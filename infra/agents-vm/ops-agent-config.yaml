@@ -1,0 +1,21 @@
+# Google Cloud Ops Agent config for the agents VM, installed by bootstrap.sh
+# to /etc/google-cloud-ops-agent/config.yaml. Merged with the agent's
+# built-in defaults (syslog + host metrics stay on).
+#
+# Receiver IDs become Cloud Logging log names, so query them with
+#   gcloud logging read 'logName:"agent-runs"'
+# Globs cover every agent user, so new agents need no config change.
+logging:
+  receivers:
+    agent-runs:
+      type: files
+      include_paths: [/home/*/logs/agent-runs/*.json]
+      record_log_file_path: true
+    runner-diag:
+      type: files
+      include_paths: [/home/*/actions-runner/_diag/*.log]
+      record_log_file_path: true
+  service:
+    pipelines:
+      agents:
+        receivers: [agent-runs, runner-diag]

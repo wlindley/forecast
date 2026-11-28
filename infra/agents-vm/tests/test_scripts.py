@@ -56,5 +56,35 @@ class AddAgentArgumentsTest(unittest.TestCase):
         self.assertIn("must be run as root", result.stderr)
 
 
+class BootstrapArgumentsTest(unittest.TestCase):
+    def test_rejects_arguments(self):
+        result = run_script("bootstrap.sh", "extra")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("usage: bootstrap.sh", result.stderr)
+
+    @NON_ROOT
+    def test_requires_root(self):
+        result = run_script("bootstrap.sh")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("must be run as root", result.stderr)
+
+
+class OpsAgentConfigTest(unittest.TestCase):
+    def setUp(self):
+        with open(os.path.join(VM_DIR, "ops-agent-config.yaml")) as f:
+            self.config = f.read()
+
+    def test_ships_agent_run_logs_of_every_agent_user(self):
+        self.assertIn("    agent-runs:\n", self.config)
+        self.assertIn("/home/*/logs/agent-runs/*.json", self.config)
+
+    def test_ships_runner_diagnostics_of_every_agent_user(self):
+        self.assertIn("    runner-diag:\n", self.config)
+        self.assertIn("/home/*/actions-runner/_diag/*.log", self.config)
+
+    def test_pipeline_uses_both_receivers(self):
+        self.assertIn("receivers: [agent-runs, runner-diag]", self.config)
+
+
 if __name__ == "__main__":
     unittest.main()
