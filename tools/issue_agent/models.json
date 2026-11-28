@@ -1,0 +1,4 @@
+{
+  "heavy": [null, "claude-opus-5-5-medium"],
+  "light": [null, "claude-sonnet-5-5-medium"]
+}
