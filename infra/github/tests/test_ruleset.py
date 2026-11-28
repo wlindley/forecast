@@ -2,8 +2,9 @@
 
 The ruleset is applied by hand with `gh api` (see infra/github/README.md), so
 these tests guard the two things that would silently break merging: the
-approval count (the agent posts as wlindley, who can't approve his own PRs)
-and the required check name, which must match the CI job in tests.yml.
+approval count (1, owner's choice on #1: he bypasses until the agent posts
+as a GitHub App he can approve) and the required check name, which must
+match the CI job in tests.yml.
 """
 
 import json
@@ -28,8 +29,8 @@ def workflow_job_names():
 
 
 class RulesetTest(unittest.TestCase):
-    def test_pull_request_needs_no_approval(self):
-        self.assertEqual(load_rules()["pull_request"]["required_approving_review_count"], 0)
+    def test_pull_request_needs_one_approval(self):
+        self.assertEqual(load_rules()["pull_request"]["required_approving_review_count"], 1)
 
     def test_required_check_is_the_ci_job(self):
         checks = load_rules()["required_status_checks"]["required_status_checks"]

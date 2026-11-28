@@ -11,9 +11,9 @@ gh api repos/wlindley/forecast/rulesets/$RULESET -q '.rules[].type'   # expect r
 ```
 
 What the ruleset enforces on `main`:
-- Changes arrive by PR (no direct pushes), but **no approval is required**.
-  The agent posts with your credentials, so you are the PR author and GitHub
-  never lets an author approve their own PR.
+- Changes arrive by PR (no direct pushes) with **1 approval**. Until the
+  agent posts as its own GitHub App (design §13), it posts as you, so you
+  bypass this rule when merging its PRs. After cutover you approve them.
 - The **`unit-tests`** check from `.github/workflows/tests.yml` must pass,
   and it must be reported by GitHub Actions (`integration_id` 15368), so a
   hand-made commit status with the same name doesn't count.
@@ -21,7 +21,7 @@ What the ruleset enforces on `main`:
 
 ## Maintainer notes
 - **Tests:** `python3 -m unittest discover -s infra/github/tests` (also run by CI).
-  They pin the approval count to 0 and require the check name in the ruleset
+  They pin the approval count to 1 and require the check name in the ruleset
   to equal the job `name:` in `tests.yml`. Renaming the job without updating
   the ruleset would block every PR forever, so the test fails first.
 - `strict_required_status_checks_policy` is `false`: a PR doesn't have to be
