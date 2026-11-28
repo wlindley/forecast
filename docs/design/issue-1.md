@@ -1,6 +1,6 @@
 # Issue #1: Event-driven issue agent (GitHub Actions + Antigravity CLI)
 
-Status: **plan, rev 2 (GCE VM operations added), awaiting approval**. No code changes until approved.
+Status: **plan, rev 3 (§9 path to autonomy added), awaiting approval**. No code changes until approved.
 
 ## 1. Findings that shape the plan
 
@@ -313,3 +313,34 @@ cd ~forecast-agent/actions-runner && sudo ./svc.sh install forecast-agent && sud
    may need package registries and docs, and inbound is already closed.
    Revisit once the set of agents is known.
 4. Add the `main` branch ruleset (PR + your approval)? **Yes.**
+
+## 9. Path to full autonomy (later, not in this delivery)
+Goal: agents generate, review, and merge code without you in the loop.
+**Nothing in this design blocks that.** The one thing gating autonomy today
+is the `main` ruleset's "PR + your approval" rule. That's a repo setting, not
+part of the architecture. What's built now carries over unchanged: the VM,
+one Linux user and runner per agent, `dispatch.py`, the trusted-entry
+filtering, and the logs.
+
+What changes when you want it:
+
+| Need | Why today's setup isn't enough | Change |
+|---|---|---|
+| Separate author and reviewer identities | Everything posts as `github-actions[bot]`, and GitHub won't count a review from a PR's own author | One **GitHub App per role** (e.g. `forecast-author`, `forecast-reviewer`). Each App's private key lives only in that role's Linux user on the VM. Each job mints a 1-hour installation token (`actions/create-github-app-token`) |
+| Agents reacting to each other | Events created with `GITHUB_TOKEN` never trigger workflows | App tokens *do* trigger workflows. Loop safety then comes from the pending rule (marker + last-trusted-entry), a cap on agent turns per thread, and the `concurrency` group |
+| Objective merge gate | There's no CI yet | A `ci.yml` on **GitHub-hosted** runners (runs tests, keeps fork code off the VM), made a required status check |
+| Merging without you | The ruleset requires your approval | Ruleset: required CI check + 1 approval, with the reviewer App as approver. Enable auto-merge. The author App can never approve its own PR |
+| Keeping control of the guard rails | Agents could weaken their own checks | `CODEOWNERS` assigns `.github/`, `infra/`, `tools/issue_agent/`, and the ruleset-related docs to you, with "require code owner review". Agents merge product code alone, but changes to the harness, CI, or VM still need you |
+| Agents starting work on their own | Only issues *you* author are pending | Add the author App to the trusted-author set, so a planner agent can open issues. `agent_logins` is already a set, so this is a config change |
+| Kill switch | n/a | Repo variable `AGENT_AUTONOMY` (`off` / `review-only` / `auto-merge`), read by the workflow. Disabling the workflow stops everything |
+
+Credentials stay off GitHub: App private keys sit on the VM next to the
+`agy` sign-in, per agent user (or in GCP Secret Manager, readable only by
+that VM's service account, if we want key rotation). Prompt-injection
+exposure stays the same as long as the trusted set only includes you and
+your Apps.
+
+Choices made now that keep this cheap later: `agent_logins` is a set and not
+a single login, each agent gets its own runner label, the workflow reads
+nothing but its own token, and the harness/infra paths are already separate
+from product code.
