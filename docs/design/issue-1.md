@@ -1,7 +1,7 @@
 # Issue #1: Event-driven issue agent (GitHub Actions + Antigravity CLI)
 
 Status: **rev 7** (rev 5 approved; owner already has Google AI Pro, so the fallback
-is Claude Opus/Sonnet 5.5; §10.5 Q2, §11.4 recommendations accepted). Region is `us-west1` (owner's
+is Claude Opus/Sonnet 5.5; §10.5 Q2, §11.4 recommendations accepted). Region is `us-west1`, zone `us-west1-c` (owner's
 change). §8 answers: dedicated project, e2-medium, no egress lock yet, `main`
 ruleset. Autonomy (§9) becomes its own follow-up issue.
 
@@ -257,7 +257,7 @@ reviews and inline review comments wait for the 30-minute schedule.
 On your laptop (needs `gcloud` signed in as you). Pick your own project ID.
 ```bash
 # 1. Project, APIs and a logs-only service account
-PROJECT=agents-wlindley; REGION=us-west1; ZONE=us-west1-b
+PROJECT=agents-wlindley; REGION=us-west1; ZONE=us-west1-c
 gcloud projects create $PROJECT && gcloud config set project $PROJECT
 gcloud billing projects link $PROJECT --billing-account=<BILLING_ACCOUNT_ID>   # gcloud billing accounts list
 gcloud services enable compute.googleapis.com iap.googleapis.com logging.googleapis.com monitoring.googleapis.com
@@ -445,7 +445,7 @@ The public job log prints which model handled each thread.
 repo code that each job checks out. I need two things from the VM so the
 slugs and the classifier are real, not guessed:
 ```bash
-gcloud compute ssh agents-vm --zone=us-west1-b --tunnel-through-iap
+gcloud compute ssh agents-vm --zone=us-west1-c --tunnel-through-iap
 sudo -iu forecast-agent
 agy models                                                 # paste the output
 agy -p "Reply with exactly: ok" --output-format json       # paste the quota error JSON
