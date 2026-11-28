@@ -19,7 +19,7 @@ import subprocess
 from datetime import datetime
 from typing import Callable
 
-from issue_agent.thread import MARKER, Entry, Kind, Thread, pending
+from issue_agent.thread import MARKER, Entry, Kind, Thread, Trust, pending
 
 Runner = Callable[[list[str]], str]
 
@@ -64,7 +64,7 @@ class GitHubSource:
                              + self._review_comments(r["number"])) for r in raws]
 
     def pending(self) -> list[Thread]:
-        return pending([*self.issues(), *self.pull_requests()], self._owner)
+        return pending([*self.issues(), *self.pull_requests()], Trust(self._owner))
 
 
 def main(argv: list[str] | None = None) -> None:
