@@ -18,8 +18,10 @@ flowchart LR
   conversation's VM is paused**. To restart, ask the agent in that conversation
   to "restart the issue agent per `docs/issue-agent.md`".
 - `tools/issue_agent/` (Python, stdlib only) decides what is pending:
-  - `thread.py` — pure rules (tests in `tests/`).
+  - `thread.py` — pure rules (`Trust`, `pending`; tests in `tests/`).
   - `github_source.py` — `gh` I/O + CLI printing pending threads as JSON.
+    `--agent-login forecast-agent[bot]` also trusts marked entries by that
+    bot (for the replacement below); without it, behaviour is as described here.
 - Replacement in progress (design `docs/design/issue-1.md`): a self-hosted
   Actions runner on `agents-vm` running `agy` headless.
   - `agy_runner.py` — the `agy` subprocess boundary (`AgentRunner` protocol).

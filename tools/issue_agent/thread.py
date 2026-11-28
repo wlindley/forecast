@@ -2,14 +2,18 @@
 
 User docs:
     Build `Thread`s (an issue or PR plus its entries: body, comments, reviews)
-    and call `pending(threads, owner)` to get the ones whose most recent
-    owner-authored entry is not an agent reply, in processing order.
+    and a `Trust` (the owner plus any agent bot logins), then call
+    `pending(threads, trust)` to get the threads whose latest trusted entry is
+    an owner request, in processing order. `Trust(owner)` alone keeps the
+    legacy behaviour, where the agent posts as the owner.
 
 Maintainer docs:
-    The agent posts with the owner's GitHub credentials, so authorship alone
-    cannot tell the agent and the owner apart; the hidden `MARKER` does.
-    Entries by anyone other than the owner are ignored entirely: this is the
-    trust boundary that keeps third parties from steering the agent.
+    Trusted entries are the owner's, plus entries by `agent_logins` that carry
+    the hidden `MARKER`. Everyone else is ignored entirely: this is the trust
+    boundary that keeps third parties from steering the agent. A thread is
+    pending iff its last trusted entry is by the owner and is unmarked; the
+    marker check also covers the legacy agent, which posts as the owner.
+    Unmarked bot entries are ignored so only deliberate agent replies count.
 """
 from __future__ import annotations
 
@@ -37,6 +41,28 @@ class Entry:
 
 
 @dataclass(frozen=True)
+class Trust:
+    """Who may steer the agent: the owner, and agent logins when they use the marker."""
+    owner: str
+    agent_logins: frozenset[str] = frozenset()
+    marker: str = MARKER
+
+    def __post_init__(self):
+        if isinstance(self.agent_logins, str):
+            raise TypeError("agent_logins must be a collection of logins, not a str")
+        object.__setattr__(self, "agent_logins", frozenset(self.agent_logins))
+
+    def admits(self, entry: Entry) -> bool:
+        if entry.author == self.owner:
+            return True
+        return entry.author in self.agent_logins and entry.is_agent_reply(self.marker)
+
+    def is_request(self, entry: Entry) -> bool:
+        """An owner entry that isn't an agent reply, i.e. one awaiting a response."""
+        return entry.author == self.owner and not entry.is_agent_reply(self.marker)
+
+
+@dataclass(frozen=True)
 class Thread:
     kind: Kind
     number: int
@@ -44,17 +70,17 @@ class Thread:
     url: str
     entries: tuple[Entry, ...]
 
-    def entries_by(self, owner: str) -> tuple[Entry, ...]:
-        """Owner-authored entries, chronological (source order is not trusted)."""
-        owned = (e for e in self.entries if e.author == owner)
-        return tuple(sorted(owned, key=lambda e: e.created_at))
+    def trusted_entries(self, trust: Trust) -> tuple[Entry, ...]:
+        """Trusted entries, chronological (source order is not trusted)."""
+        trusted = (e for e in self.entries if trust.admits(e))
+        return tuple(sorted(trusted, key=lambda e: e.created_at))
 
-    def needs_response(self, owner: str, marker: str = MARKER) -> bool:
-        owned = self.entries_by(owner)
-        return bool(owned) and not owned[-1].is_agent_reply(marker)
+    def needs_response(self, trust: Trust) -> bool:
+        trusted = self.trusted_entries(trust)
+        return bool(trusted) and trust.is_request(trusted[-1])
 
 
-def pending(threads: Iterable[Thread], owner: str, marker: str = MARKER) -> list[Thread]:
+def pending(threads: Iterable[Thread], trust: Trust) -> list[Thread]:
     """Threads awaiting a response, lowest number (oldest) first."""
-    waiting = (t for t in threads if t.needs_response(owner, marker))
+    waiting = (t for t in threads if t.needs_response(trust))
     return sorted(waiting, key=lambda t: t.number)
