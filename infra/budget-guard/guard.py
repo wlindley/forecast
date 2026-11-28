@@ -45,6 +45,7 @@ class GuardConfig:
 class Decision:
     action: Action
     reason: str
+    malformed: bool = False
 
 
 class _Malformed(Exception):
@@ -55,7 +56,7 @@ def decide(message: bytes | str, config: GuardConfig) -> Decision:
     try:
         name, cost, budget = _parse(message)
     except _Malformed as exc:
-        return Decision(Action.NONE, f"malformed alert: {exc}")
+        return Decision(Action.NONE, f"malformed alert: {exc}", malformed=True)
     if name != config.budget_name:
         return Decision(Action.NONE, f"ignored: budget {name!r} is not {config.budget_name!r}")
     ratio = cost / budget
