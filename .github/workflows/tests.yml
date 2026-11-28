@@ -1,0 +1,36 @@
+# CI gate for every PR into main (docs/design/issue-1.md §12).
+# The job name below is the required status check in infra/github/ruleset-main.json;
+# infra/github/tests/test_ruleset.py fails if the two drift apart.
+name: tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    name: unit-tests
+    # GitHub-hosted on purpose: PR code must never run on the self-hosted agent
+    # runner, which holds the agy sign-in. ubuntu-latest ships shellcheck.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: issue_agent
+        run: python3 -m unittest discover -v -s tools/issue_agent/tests -t tools
+      - name: agents-vm
+        run: python3 -m unittest discover -v -s infra/agents-vm/tests
+      - name: github ruleset
+        run: python3 -m unittest discover -v -s infra/github/tests
