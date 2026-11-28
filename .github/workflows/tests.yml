@@ -34,3 +34,5 @@ jobs:
         run: python3 -m unittest discover -v -s infra/agents-vm/tests
       - name: github ruleset
         run: python3 -m unittest discover -v -s infra/github/tests
+      - name: budget-guard
+        run: python3 -m unittest discover -v -s infra/budget-guard/tests -t infra/budget-guard
