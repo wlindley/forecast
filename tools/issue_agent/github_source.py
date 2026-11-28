@@ -29,7 +29,7 @@ def gh(args: list[str]) -> str:
 
 
 def _entry(raw: dict) -> Entry:
-    when = raw.get("createdAt") or raw.get("submittedAt") or raw.get("created_at")
+    when = raw.get("createdAt") or raw.get("submitted_at") or raw.get("created_at")
     author = raw.get("author") or raw.get("user") or {}
     return Entry(author.get("login", ""), raw.get("body") or "",
                  datetime.fromisoformat(when.replace("Z", "+00:00")))
@@ -44,24 +44,32 @@ class GitHubSource:
                          "--author", self._owner, "--limit", "100", "--json", fields])
         return json.loads(out)
 
+    def _api(self, path: str) -> list[dict]:
+        # --slurp wraps each page in an outer array; flatten so nothing past page 1 is lost.
+        out = self._run(["api", "--paginate", "--slurp", f"repos/{self._repo}/{path}?per_page=100"])
+        return [item for page in json.loads(out) for item in page]
+
     def _thread(self, kind: Kind, raw: dict, extra: list[dict]) -> Thread:
-        entries = [_entry(raw), *map(_entry, raw.get("comments", [])), *map(_entry, extra)]
+        entries = [_entry(raw), *map(_entry, extra)]
         return Thread(kind, raw["number"], raw["title"], raw["url"], tuple(entries))
 
     def issues(self) -> list[Thread]:
-        raws = self._list("issue", "number,title,url,author,body,createdAt,comments")
-        return [self._thread(Kind.ISSUE, r, []) for r in raws]
+        raws = self._list("issue", "number,title,url,author,body,createdAt")
+        return [self._thread(Kind.ISSUE, r, self._api(f"issues/{r['number']}/comments"))
+                for r in raws]
 
-    def _review_comments(self, number: int) -> list[dict]:
-        return json.loads(self._run(["api", f"repos/{self._repo}/pulls/{number}/comments"]))
+    def _pr_entries(self, number: int) -> list[dict]:
+        # Drafts (no submitted_at) aren't published; empty-body reviews (bare
+        # approvals carrying inline comments) are noise.
+        reviews = [v for v in self._api(f"pulls/{number}/reviews")
+                   if v.get("submitted_at") and v.get("body")]
+        return [*self._api(f"issues/{number}/comments"), *reviews,
+                *self._api(f"pulls/{number}/comments")]
 
     def pull_requests(self) -> list[Thread]:
-        fields = "number,title,url,author,body,createdAt,comments,reviews"
+        fields = "number,title,url,author,body,createdAt"
         raws = [r for r in self._list("pr", fields) if MARKER in (r.get("body") or "")]
-        # Empty-body reviews (e.g. bare approvals carrying inline comments) are noise.
-        return [self._thread(Kind.PULL_REQUEST, r,
-                             [v for v in r.get("reviews", []) if v.get("body")]
-                             + self._review_comments(r["number"])) for r in raws]
+        return [self._thread(Kind.PULL_REQUEST, r, self._pr_entries(r["number"])) for r in raws]
 
     def pending(self) -> list[Thread]:
         return pending([*self.issues(), *self.pull_requests()], Trust(self._owner))
