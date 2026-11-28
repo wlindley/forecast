@@ -1,6 +1,6 @@
 # Issue #1: Event-driven issue agent (GitHub Actions + Antigravity CLI)
 
-Status: **plan, awaiting approval**. No code changes until approved.
+Status: **plan, rev 2 (GCE VM operations added), awaiting approval**. No code changes until approved.
 
 ## 1. Findings that shape the plan
 
@@ -113,11 +113,15 @@ pending, so the next run retries it. That costs no quota.
   runs, exit 1.
 
 ### 3.5 Delivery (separate PRs, each commit ≤ ~100 LOC)
+0. **VM bootstrap PR:** `infra/agents-vm/` holds `bootstrap.sh` (idempotent
+   OS setup, Ops Agent and log config), `add-agent.sh <name>` (creates one
+   isolated agent user) and a README. Shell scripts are checked with
+   `shellcheck` and `bash -n` before each commit. You run them yourself (§7).
 1. **Smoke PR (verify first):** a `workflow_dispatch`-only
    `agy-smoke.yml` that runs `agy -p "Reply with exactly: ok" --output-format json`
    on the runner. It proves the runner, keyring, and quota path work before
    anything else lands. (Biggest risk: a systemd runner service may not see
-   the user's dbus keyring. See the fallback in §5 step 6.)
+   the user's dbus keyring. See the fallback in §7 step 9.)
 2. `thread.py` rule change, then `github_source.py` changes (TDD).
 3. `prompt.py` + `worker_prompt.md`, `agy_runner.py`, `dispatch.py` (TDD).
 4. `issue-agent.yml` + updated `docs/issue-agent.md`. The subagent harness
@@ -125,56 +129,187 @@ pending, so the next run retries it. That costs no quota.
 5. After you confirm a few real threads went through: a follow-up PR removes
    `wait_for_work.sh` and the subagent docs.
 
+PRs 1 and 4 change `.github/workflows/`. `GITHUB_TOKEN` can never push
+workflow files (it has no `workflows` scope), so the current harness (or you)
+delivers those two. After cutover, any workflow change needs you.
+
 ## 4. Credentials without exposing them in this public repo (your Q5)
 
 | Credential | Lives in | Exposure |
 |---|---|---|
-| agy Google sign-in | The VM's OS keyring, for a dedicated `forecast-agent` user | Never leaves the VM, never in GitHub |
+| agy Google sign-in | Keyring of the `forecast-agent` Linux user on the VM | Never leaves the VM, never in GitHub |
 | GitHub write access | `GITHUB_TOKEN`, minted automatically per job | Nothing stored. Scoped to this repo, expires at job end, masked in logs |
-| (C1 only) `GEMINI_API_KEY` | Actions **repository secret** | Encrypted, masked in logs, not passed to fork-PR workflows |
+| Runner registration | `~forecast-agent/actions-runner/.credentials` (mode 600) | Only lets the VM *pull* jobs for this repo. Revoke by removing the runner in repo settings |
+| VM's GCP identity | Dedicated service account `agents-vm` with **only** `logging.logWriter` + `monitoring.metricWriter` | A compromised agent can write logs, nothing else. It is **not** the default compute SA (that one has project Editor) |
+| Your access to the VM | Your Google account via IAP + OS Login | No SSH keys stored anywhere, no open port |
 
 Hardening for a self-hosted runner on a public repo:
 - Repo setting **Actions → General → Fork pull request workflows → "Require
   approval for all external contributors"**.
 - No `pull_request*` triggers (§3.1), plus the job-level `if:` on sender.
-- A dedicated VM or user with no other secrets on it. The runner's unique
-  label `forecast-agent` keeps other workflows off it.
+- A **branch ruleset on `main`**: PR required with 1 approval, no force-push
+  or deletion, admin bypass for you. The bot can open PRs but can never land
+  code on `main` without your approval (it can't approve its own PRs).
 - Nothing secret is committed. `.env` is already gitignored, and the
   workflow reads no secrets except `GITHUB_TOKEN`.
 
-## 5. Commands you'll run (C2). Do this after approval, before PR 1 merges.
+## 5. GCE VM operations (your round-3 answers)
 
-On an Ubuntu 24.04 VM (an existing box is fine; otherwise a small cloud VM
-with ≥2 GB RAM):
-```bash
-# 1. Dedicated user, kept running without a login session
-sudo adduser --disabled-password --gecos "" forecast-agent
-sudo loginctl enable-linger forecast-agent
-sudo apt-get update && sudo apt-get install -y git python3 gh gnome-keyring dbus-user-session libsecret-tools
-
-# 2. As that user: install agy (follow https://antigravity.google/docs/install/), then sign in once
-sudo -iu forecast-agent
-agy            # over SSH it prints a URL: open it locally, paste the code back, then /quit
-mkdir -p ~/.gemini/antigravity-cli
-echo '{"useG1Credits": false}' > ~/.gemini/antigravity-cli/settings.json   # merge if the file exists
-agy -p "Reply with exactly: ok" --output-format json   # expect "status":"SUCCESS"
-
-# 3. Register the runner (get the token from: repo Settings → Actions → Runners → New self-hosted runner → Linux,
-#    and run its download/extract lines into ~/actions-runner first)
-cd ~/actions-runner
-./config.sh --url https://github.com/wlindley/forecast --token <TOKEN> --labels forecast-agent --unattended
-exit           # back to your sudo user
-cd ~forecast-agent/actions-runner && sudo ./svc.sh install forecast-agent && sudo ./svc.sh start
+### 5.1 Layout: one VM, one Linux user per agent
+```mermaid
+flowchart LR
+  subgraph GCP["Dedicated GCP project (agents-*)"]
+    subgraph VPC["agents-vpc: no ingress except IAP SSH"]
+      VM["agents-vm (e2-medium, Ubuntu 24.04, no public IP, Shielded VM)"]
+    end
+    NAT["Cloud NAT (outbound only)"]
+    LOG[("Cloud Logging (private, 30-day retention)")]
+  end
+  VM --> NAT --> GH[("GitHub / Google APIs")]
+  VM -->|Ops Agent, SA agents-vm| LOG
+  YOU["You: gcloud compute ssh --tunnel-through-iap"] -->|IAP, your Google identity| VM
 ```
-On your laptop:
+- Each agent (this one is `forecast-agent`; future ones get their own) is a
+  separate Linux user with its own home (mode 700), keyring/agy sign-in,
+  `actions-runner/` and a unique runner label. No agent user has `sudo`.
+- A dedicated GCP project keeps the blast radius and the bill separate from
+  anything else you run. Estimated cost: ~$25/mo VM + ~$3 disk + ~$1–2 NAT;
+  logging stays inside the free 50 GiB/mo.
+- Separate users share a kernel, so this isolates agents from *mistakes*, not
+  from a determined attacker. Anything you don't trust goes on its own VM.
+
+### 5.2 How code gets deployed
+| Layer | How it gets to the VM | Who triggers it |
+|---|---|---|
+| Forecast agent code (`tools/issue_agent/`, worker prompt) | Each job runs `actions/checkout` of `main` into a fresh workspace. **Merging to `main` is the deploy**; nothing to copy | You, by merging a PR |
+| Workflow definition | Always read from `main` for `issues`/`issue_comment`/`schedule`/`workflow_dispatch` events | You, by merging |
+| VM config (packages, users, Ops Agent, log config) | `infra/agents-vm/*.sh`, committed and idempotent. Re-run over IAP SSH after changes (§7) | You, manually; the runner has no sudo so it can't change its own host |
+| Runner binary | Self-updates (GitHub default) | Automatic |
+| OS security patches | `unattended-upgrades` | Automatic |
+| `agy` | Reinstalled/updated by `bootstrap.sh`; version is logged by every run | You, when re-running bootstrap |
+
+The VM holds no state worth backing up. To rebuild: recreate it (§7), re-run
+bootstrap, sign `agy` in again, re-register the runner.
+
+### 5.3 Getting logs off the VM
+Workflow logs on a **public repo are visible to anyone**, so they only get a
+summary. Full detail stays private in Cloud Logging.
+
+| What | Where | Who can read it |
+|---|---|---|
+| Per-thread summary: thread, ok/error, duration, token usage, agy version | Actions job log (`dispatch.py` prints it) | Public |
+| Full agy JSON output + stderr, one file per run | `~forecast-agent/logs/agent-runs/<utc>-<kind>-<n>.json` on the VM (7-day local rotation) | Only via IAP SSH |
+| Same files, runner `_diag/` logs, journald | Shipped by the Google **Ops Agent** to Cloud Logging, log names `agent-runs`, `runner-diag` | Only your GCP project (30-day retention) |
+| VM health (CPU, memory, disk) | Cloud Monitoring via Ops Agent, plus an alert email when disk > 85% | Your GCP project |
+
+Debugging, from your laptop:
 ```bash
-# 4. Let Actions open PRs, with read-only default token permissions (the workflow grants writes explicitly)
+gcloud logging read 'logName:"agent-runs"' --freshness=1d --limit=20 --format=json
+gcloud compute ssh agents-vm --zone=$ZONE --tunnel-through-iap -- sudo -u forecast-agent ls -lt '~/logs/agent-runs' | head
+```
+If you want me to diagnose a failure, paste the relevant log lines into the
+thread. The agent itself gets no GCP read access, by design.
+
+### 5.4 Stopping others from talking to the VM or injecting requests
+| Channel | Control |
+|---|---|
+| Network, inbound | No external IP. The VPC's only ingress rule is TCP 22 from Google's IAP range (35.235.240.0/20), and IAP only lets through your Google identity. The default VPC (with its allow-ssh/rdp/icmp rules) isn't used. The runner only makes **outbound** HTTPS long-polls to GitHub, so it needs no open port |
+| Network, outbound | Cloud NAT. Optional later: restrict egress to GitHub/Google ranges (§8 Q3) |
+| GCP | VM uses the logs-only SA; OS Login with project-wide SSH keys blocked; Shielded VM |
+| GitHub jobs | Runner registered **only** to `wlindley/forecast` with label `forecast-agent`. The job's `if:` drops other people's events before the runner sees them. No `pull_request*` triggers, so fork code never runs. Fork-PR approval required |
+| Content (prompt injection) | `dispatch.py` puts a **pre-filtered transcript of trusted entries only** (yours + marked bot entries) into the prompt, and the worker prompt says not to read other users' comments. Other people's comments never reach the model through the harness |
+| Blast radius if all else fails | `GITHUB_TOKEN` is repo-scoped and expires with the job. It can't touch workflows, and the ruleset means it can't land code on `main`. The VM SA can only write logs |
+
+Changes to §3.3 that follow from this: `prompt.worker_prompt(thread)` takes
+the trusted entries and embeds them; `dispatch.py` writes the full agy
+output to the log directory (path injected, so tests use a temp dir) and
+prints only the summary.
+
+## 6. Latency (your Q4)
+Issues and issue comments, including comments in a PR's Conversation tab,
+trigger a run **immediately** (typically under a minute to start). Only PR
+reviews and inline review comments wait for the 30-minute schedule.
+
+## 7. Commands you'll run. Do this after approval, before PR 1 merges.
+
+On your laptop (needs `gcloud` signed in as you). Pick your own project ID.
+```bash
+# 1. Project, APIs and a logs-only service account
+PROJECT=agents-wlindley; REGION=us-central1; ZONE=us-central1-a
+gcloud projects create $PROJECT && gcloud config set project $PROJECT
+gcloud billing projects link $PROJECT --billing-account=<BILLING_ACCOUNT_ID>   # gcloud billing accounts list
+gcloud services enable compute.googleapis.com iap.googleapis.com logging.googleapis.com monitoring.googleapis.com
+gcloud iam service-accounts create agents-vm --display-name="Agents VM (write logs only)"
+SA=agents-vm@$PROJECT.iam.gserviceaccount.com
+for ROLE in roles/logging.logWriter roles/monitoring.metricWriter; do
+  gcloud projects add-iam-policy-binding $PROJECT --member=serviceAccount:$SA --role=$ROLE
+done
+
+# 2. Private network: IAP SSH in, NAT out, nothing else
+gcloud compute networks create agents-vpc --subnet-mode=custom
+gcloud compute networks subnets create agents-subnet --network=agents-vpc \
+  --region=$REGION --range=10.10.0.0/24 --enable-private-ip-google-access
+gcloud compute firewall-rules create agents-allow-iap-ssh --network=agents-vpc \
+  --direction=INGRESS --allow=tcp:22 --source-ranges=35.235.240.0/20
+gcloud compute routers create agents-router --network=agents-vpc --region=$REGION
+gcloud compute routers nats create agents-nat --router=agents-router --region=$REGION \
+  --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges
+
+# 3. The VM
+gcloud compute instances create agents-vm --zone=$ZONE --machine-type=e2-medium \
+  --network-interface=subnet=agents-subnet,no-address \
+  --service-account=$SA --scopes=cloud-platform \
+  --image-family=ubuntu-2404-lts-amd64 --image-project=ubuntu-os-cloud \
+  --boot-disk-size=30GB --boot-disk-type=pd-balanced \
+  --shielded-secure-boot --shielded-vtpm --shielded-integrity-monitoring \
+  --metadata=enable-oslogin=TRUE,block-project-ssh-keys=TRUE
+
+# 4. Repo hardening: read-only default token, Actions may open PRs
 gh api -X PUT repos/wlindley/forecast/actions/permissions/workflow \
   -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true
-# 5. In the web UI: Settings → Actions → General → "Require approval for all external contributors"
+# 5. Ruleset on main: PR + 1 approval, no force-push/deletion, admin (you) can bypass
+gh api -X POST repos/wlindley/forecast/rulesets --input - <<'EOF'
+{"name": "protect-main", "target": "branch", "enforcement": "active",
+ "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+ "rules": [{"type": "deletion"}, {"type": "non_fast_forward"},
+   {"type": "pull_request", "parameters": {"required_approving_review_count": 1,
+     "dismiss_stale_reviews_on_push": true, "require_code_owner_review": false,
+     "require_last_push_approval": false, "required_review_thread_resolution": false}}],
+ "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]}
+EOF
+# 6. Web UI: Settings → Actions → General → "Require approval for all external contributors"
 ```
-6. After the smoke PR merges: `gh workflow run agy-smoke.yml && gh run watch`.
+On the VM, after PR 0 merges:
+```bash
+# 7. Bootstrap the host and create the agent user
+gcloud compute ssh agents-vm --zone=$ZONE --tunnel-through-iap
+git clone https://github.com/wlindley/forecast.git /tmp/forecast
+sudo bash /tmp/forecast/infra/agents-vm/bootstrap.sh          # packages, unattended-upgrades, Ops Agent + log config
+sudo bash /tmp/forecast/infra/agents-vm/add-agent.sh forecast-agent
+
+# 8. As the agent user: sign agy in once, then register the runner
+sudo -iu forecast-agent
+agy            # prints a URL: open it on your laptop, paste the code back, then /quit
+agy -p "Reply with exactly: ok" --output-format json   # expect "status":"SUCCESS"
+# Runner token: repo Settings → Actions → Runners → New self-hosted runner → Linux.
+# Run its download/extract lines inside ~/actions-runner, then:
+cd ~/actions-runner && ./config.sh --url https://github.com/wlindley/forecast \
+  --token <TOKEN> --labels forecast-agent --unattended
+exit
+cd ~forecast-agent/actions-runner && sudo ./svc.sh install forecast-agent && sudo ./svc.sh start
+```
+9. After the smoke PR merges: `gh workflow run agy-smoke.yml && gh run watch`.
    If it fails with "authentication required", the service can't reach the
    keyring. The fallback is to run the runner as a `systemd --user` service
-   of `forecast-agent` instead of `svc.sh`. I'll include that unit file if
-   it's needed.
+   of `forecast-agent` instead of `svc.sh`. `add-agent.sh` will ship that unit
+   file, ready to enable.
+
+## 8. Open questions (my recommended answer in **bold**)
+1. Dedicated GCP project for agents, or reuse an existing project?
+   **Dedicated.**
+2. Machine size: e2-small (2 GB, ~$12/mo) or e2-medium (4 GB, ~$25/mo)?
+   **e2-medium.** `agy` plus test runs is tight in 2 GB.
+3. Lock outbound traffic to GitHub/Google ranges only? **Not now.** The agent
+   may need package registries and docs, and inbound is already closed.
+   Revisit once the set of agents is known.
+4. Add the `main` branch ruleset (PR + your approval)? **Yes.**
