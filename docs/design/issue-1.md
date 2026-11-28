@@ -95,8 +95,8 @@ instead of only PRs authored by `wlindley`.
 ### 3.3 Modules (DAG: workflow → dispatch → {github_source → thread, prompt, agy_runner})
 | Module | Responsibility | Public interface |
 |---|---|---|
-| `thread.py` (change) | Pure pending rules | `pending(threads, owner, agent_logins=frozenset())` |
-| `github_source.py` (change) | gh I/O to `Thread`s | `GitHubSource(repo, owner, agent_logins, run)`, CLI `--agent-login` |
+| `thread.py` (change, done) | Pure pending rules | `Trust(owner, agent_logins=frozenset())`; `pending(threads, trust)`; `Thread.trusted_entries(trust)` |
+| `github_source.py` (change, done) | gh I/O to `Thread`s. Comments/reviews come from the paginated REST API, because gh's GraphQL JSON drops the `[bot]` suffix on comment authors, so a user named like the App would look like the bot | `GitHubSource(repo, owner, run, *, agent_logins)`, CLI `--agent-login` |
 | `prompt.py` (new) | Builds the worker prompt for one thread from `worker_prompt.md` (the Worker playbook plus GEMINI.md rules, copied into the repo because the runner has no access to your `~/GEMINI.md`) | `worker_prompt(thread) -> str` |
 | `agy_runner.py` (new) | External boundary: runs `agy` headless, parses the JSON envelope | `AgentRunner` protocol; `AgyRunner(timeout).run(prompt, cwd) -> RunResult(ok, error, usage)` |
 | `dispatch.py` (new) | Orchestrates: pending threads oldest first, one agent run each, keeps going after a failure, exits non-zero if any failed | `dispatch(source, runner) -> int`, `main()` |
