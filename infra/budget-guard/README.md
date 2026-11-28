@@ -29,12 +29,23 @@ gcloud functions deploy budget-guard --gen2 --project=$PROJECT --region=$REGION 
   --trigger-topic=budget-alerts --service-account=$GUARD --trigger-service-account=$GUARD \
   --max-instances=1 --memory=256Mi \
   --set-env-vars=PROJECT=$PROJECT,ZONE=$ZONE,INSTANCE=agents-vm,BUDGET_NAME=agents-monthly
-gcloud functions add-invoker-policy-binding budget-guard --project=$PROJECT --region=$REGION \
-  --member=serviceAccount:$GUARD
+```
+Then grant the two permissions the Pub/Sub push needs (see
+[Invoker permissions](#invoker-permissions) for why):
+```bash
+PROJECT_NUMBER=$(gcloud projects describe $PROJECT --format='value(projectNumber)')
+gcloud run services add-iam-policy-binding budget-guard --project=$PROJECT --region=$REGION \
+  --member=serviceAccount:$GUARD --role=roles/run.invoker
+gcloud iam service-accounts add-iam-policy-binding $GUARD --project=$PROJECT \
+  --member=serviceAccount:service-$PROJECT_NUMBER@gcp-sa-pubsub.iam.gserviceaccount.com \
+  --role=roles/iam.serviceAccountTokenCreator
 ```
 
 ## Self-test (safe: uses a fake budget name, so nothing is stopped)
+Wait ~2 minutes after an IAM change before running this: grants take a moment
+to reach Cloud Run.
 ```bash
+PROJECT=agents-wlindley; REGION=us-west1
 gcloud pubsub topics publish budget-alerts --project=$PROJECT \
   --message='{"budgetDisplayName":"budget-guard-selftest","costAmount":100,"budgetAmount":40,"currencyCode":"USD"}'
 sleep 30
@@ -48,6 +59,31 @@ gcloud functions logs read budget-guard --gen2 --project=$PROJECT --region=$REGI
   (~every 30 min) while spend is still over 100% for the month.
 - **Billing unlinked:** `gcloud billing projects link $PROJECT --billing-account=<ID>`,
   then start the VM. If resources were deleted, rebuild with design §7.
+
+## Invoker permissions
+The function is private (no unauthenticated access). Eventarc delivers each
+alert as a Pub/Sub push to the underlying Cloud Run service, signed with an
+OIDC token for `$GUARD` (the `--trigger-service-account`). If the logs show
+`The request was not authenticated ... lacks {run.routes.invoke}`, one of
+these is missing:
+- `$GUARD` needs `roles/run.invoker` **on the Cloud Run service**. We grant
+  it with `gcloud run services add-iam-policy-binding` because that targets
+  the service directly, rather than relying on the
+  `gcloud functions add-invoker-policy-binding` shortcut.
+- The Pub/Sub service agent needs `roles/iam.serviceAccountTokenCreator` on
+  `$GUARD` to mint that token. Projects created after April 2021 usually
+  have this already; granting it again is harmless.
+
+Check both, and which account the trigger signs as:
+```bash
+gcloud run services get-iam-policy budget-guard --project=$PROJECT --region=$REGION
+gcloud iam service-accounts get-iam-policy $GUARD --project=$PROJECT
+gcloud functions describe budget-guard --gen2 --project=$PROJECT --region=$REGION \
+  --format='value(eventTrigger.serviceAccountEmail)'   # expect $GUARD
+```
+Alerts that were rejected before the fix are retried by Pub/Sub, so an old
+401 in the logs can show up just after the fix. Run the self-test again
+and look at the newest line.
 
 ## Maintainer notes
 - Modules (DAG `main → {handler → guard, gcp_actions}`):
