@@ -1,6 +1,7 @@
 # Issue #1: Event-driven issue agent (GitHub Actions + Antigravity CLI)
 
-Status: **rev 5 proposed** (rev 4 approved). Region is `us-west1` (owner's
+Status: **rev 5 approved** (owner already has Google AI Pro, so the fallback
+is Claude Opus/Sonnet 5.5; §10.5 Q2, §11.4 recommendations accepted). Region is `us-west1` (owner's
 change). §8 answers: dedicated project, e2-medium, no egress lock yet, `main`
 ruleset. Autonomy (§9) becomes its own follow-up issue.
 
@@ -132,6 +133,9 @@ pending, so the next run retries it. That costs no quota.
    the user's dbus keyring. See the fallback in §7 step 9.)
    Rev 5: the smoke workflow tries **each model in both chains** (§10) and
    reports per-model ok / quota-exhausted, so a bad slug fails loudly.
+   To do that it uses the real code rather than shell: `models.json`, the
+   `model_policy` loader + quota classifier, and `agy_runner` move from PR 3
+   into PR 1, run by a small tested `smoke.py`.
 2. `thread.py` rule change, then `github_source.py` changes (TDD).
 3. `prompt.py` + `worker_prompt.md`, `agy_runner.py` (with a `model`
    argument), `model_policy.py` + `models.json`, `dispatch.py` (TDD).
@@ -383,9 +387,19 @@ Two tiers, each an ordered chain in a committed `tools/issue_agent/models.json`
 (merging is deploying, §5.2). `null` means "the account's default model, no
 `--model` flag", so the chain keeps working when Google changes the default.
 ```json
-{"heavy": [null, "<claude-opus slug>"],
- "light": [null, "<claude-sonnet slug>"]}
+{"heavy": [null, "claude-opus-5-5-medium"],
+ "light": [null, "claude-sonnet-5-5-medium"]}
 ```
+Slugs come from `agy models` on the VM (rev 5 approval). `-medium` is the
+Opus variant verified headless there; switching effort level is a one-line
+`models.json` change.
+
+Captured quota error (default model): `status: "ERROR"`, `error: "Individual
+quota reached. Please upgrade your subscription to increase your limits.
+Resets in …"`, and stderr `AGY_ERROR: {"status":"RESOURCE_EXHAUSTED",
+"error_code":429,…}`. The classifier treats an error as quota when the
+envelope's `error` mentions "quota" or stderr says `RESOURCE_EXHAUSTED`.
+
 - **heavy** (Opus): every worker run. Clarifying questions, plans, code and
   PR replies all run in one `agy` session, so they share a tier.
 - **light** (Sonnet): the smoke/health check and any later lightweight
