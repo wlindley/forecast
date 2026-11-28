@@ -15,7 +15,7 @@ Forecast alerts and alerts for any other budget never trigger an action.
 ## Deploy (you, from your laptop, from the repo root, after this PR merges)
 Needs the budget and topic from design §11.3, which you've already created.
 ```bash
-PROJECT=agents-wlindley; REGION=us-west1; ZONE=us-west1-b
+PROJECT=agents-wlindley; REGION=us-west1; ZONE=us-west1-c
 gcloud services enable run.googleapis.com cloudfunctions.googleapis.com cloudbuild.googleapis.com \
   eventarc.googleapis.com artifactregistry.googleapis.com --project=$PROJECT
 gcloud iam service-accounts create budget-guard --project=$PROJECT \

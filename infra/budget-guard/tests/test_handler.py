@@ -6,7 +6,7 @@ import unittest
 from guard import Action, GuardConfig
 from handler import Settings, handle
 
-ENV = {"PROJECT": "agents-wlindley", "ZONE": "us-west1-b",
+ENV = {"PROJECT": "agents-wlindley", "ZONE": "us-west1-c",
        "INSTANCE": "agents-vm", "BUDGET_NAME": "agents-monthly"}
 CONFIG = GuardConfig(budget_name="agents-monthly")
 
@@ -66,7 +66,7 @@ class SettingsTest(unittest.TestCase):
     def test_reads_env(self):
         settings = Settings.from_env(ENV)
         self.assertEqual((settings.project, settings.zone, settings.instance),
-                         ("agents-wlindley", "us-west1-b", "agents-vm"))
+                         ("agents-wlindley", "us-west1-c", "agents-vm"))
         self.assertEqual(settings.guard, CONFIG)
 
     def test_missing_variable_names_it(self):
