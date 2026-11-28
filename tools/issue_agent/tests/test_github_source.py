@@ -1,16 +1,20 @@
+import io
 import json
 import unittest
+from contextlib import redirect_stdout
 
-from issue_agent.github_source import GitHubSource
+from issue_agent.github_source import GitHubSource, main
 from issue_agent.thread import MARKER, Kind
 
-OWNER, REPO = "wlindley", "wlindley/forecast"
+OWNER, REPO, BOT = "wlindley", "wlindley/forecast", "forecast-agent[bot]"
+# How `gh ... list --json author` shows an App: `app/<slug>` plus is_bot.
+GH_BOT = {"login": "app/forecast-agent", "is_bot": True}
 
 
-def raw(number, body):
+def raw(number, body, author=None):
     """An issue/PR as `gh issue|pr list --json` returns it."""
     return {"number": number, "title": f"t{number}", "url": f"u{number}",
-            "author": {"login": OWNER}, "body": body,
+            "author": author or {"login": OWNER}, "body": body,
             "createdAt": "2026-01-01T00:00:00Z"}
 
 
@@ -41,17 +45,24 @@ class FakeGh:
         return json.dumps(list(self.issues if args[0] == "issue" else self.prs))
 
 
-def source(**fake):
-    return GitHubSource(REPO, OWNER, FakeGh(**fake))
+def source(agent_logins=frozenset(), **fake):
+    return GitHubSource(REPO, OWNER, FakeGh(**fake), agent_logins=agent_logins)
 
 
 class GitHubSourceTest(unittest.TestCase):
-    def test_lists_only_open_threads_by_owner(self):
+    def test_lists_only_open_issues_by_owner(self):
         fake = FakeGh()
         GitHubSource(REPO, OWNER, fake).pending()
-        for call in (c for c in fake.calls if c[0] != "api"):
-            self.assertEqual(call[call.index("--author") + 1], OWNER)
-            self.assertEqual(call[call.index("--state") + 1], "open")
+        call = next(c for c in fake.calls if c[0] == "issue")
+        self.assertEqual(call[call.index("--author") + 1], OWNER)
+        self.assertEqual(call[call.index("--state") + 1], "open")
+
+    def test_lists_open_prs_by_any_author_to_filter_by_trust(self):
+        fake = FakeGh()
+        GitHubSource(REPO, OWNER, fake).pending()
+        call = next(c for c in fake.calls if c[0] == "pr")
+        self.assertNotIn("--author", call)
+        self.assertEqual(call[call.index("--state") + 1], "open")
 
     def test_new_issue_is_pending(self):
         found = source(issues=[raw(2, "add X")]).pending()
@@ -96,6 +107,43 @@ class GitHubSourceTest(unittest.TestCase):
 
     def test_untouched_agent_pr_is_not_pending(self):
         self.assertEqual(source(prs=[raw(4, f"{MARKER} PR")]).pending(), [])
+
+
+class AgentLoginTest(unittest.TestCase):
+    OWNER_ASKS = {f"repos/{REPO}/issues/4/comments": [rest("rename", 5)]}
+
+    def test_marked_pr_opened_by_agent_bot_is_included(self):
+        found = source({BOT}, prs=[raw(4, f"{MARKER} PR", GH_BOT)], api=self.OWNER_ASKS)
+        self.assertEqual([t.number for t in found.pending()], [4])
+
+    def test_bot_pr_is_ignored_without_agent_logins(self):
+        found = source(prs=[raw(4, f"{MARKER} PR", GH_BOT)], api=self.OWNER_ASKS)
+        self.assertEqual(found.pending(), [])
+
+    def test_marked_pr_by_untrusted_user_is_ignored(self):
+        found = source({BOT}, prs=[raw(4, f"{MARKER} PR", {"login": "eve"})],
+                       api=self.OWNER_ASKS)
+        self.assertEqual(found.pending(), [])
+
+    def test_human_user_named_like_the_app_is_not_the_bot(self):
+        found = source({BOT}, prs=[raw(4, f"{MARKER} PR", {"login": "forecast-agent"})],
+                       api=self.OWNER_ASKS)
+        self.assertEqual(found.pending(), [])
+
+    def test_marked_bot_reply_last_is_not_pending(self):
+        api = {f"repos/{REPO}/issues/2/comments": [rest(f"{MARKER} q?", 1, login=BOT)]}
+        self.assertEqual(source({BOT}, issues=[raw(2, "add X")], api=api).pending(), [])
+
+
+class MainTest(unittest.TestCase):
+    def test_agent_login_flag_trusts_bot_replies_and_prints_json(self):
+        api = {f"repos/{REPO}/issues/2/comments": [rest(f"{MARKER} q?", 1, login=BOT)]}
+        fake = FakeGh(issues=[raw(2, "add X"), raw(3, "add Y")], api=api)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            main(["--agent-login", BOT], run=fake)
+        self.assertEqual(json.loads(out.getvalue()),
+                         [{"kind": "issue", "number": 3, "title": "t3", "url": "u3"}])
 
 
 if __name__ == "__main__":
