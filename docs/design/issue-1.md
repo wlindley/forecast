@@ -1,6 +1,6 @@
 # Issue #1: Event-driven issue agent (GitHub Actions + Antigravity CLI)
 
-Status: **rev 5 approved** (owner already has Google AI Pro, so the fallback
+Status: **rev 7** (rev 5 approved; owner already has Google AI Pro, so the fallback
 is Claude Opus/Sonnet 5.5; §10.5 Q2, §11.4 recommendations accepted). Region is `us-west1` (owner's
 change). §8 answers: dedicated project, e2-medium, no egress lock yet, `main`
 ruleset. Autonomy (§9) becomes its own follow-up issue.
@@ -8,6 +8,10 @@ ruleset. Autonomy (§9) becomes its own follow-up issue.
 Rev 5 adds §10 (fall back to Claude when the default model is out of quota)
 and §11 (GCP budget caps, alerts plus automatic enforcement). Neither one
 requires re-running `bootstrap.sh` or `add-agent.sh`.
+
+Rev 7 (owner's answers on #1): `main` keeps **1 approval** (you bypass
+until cutover), and the agent's GitHub identity becomes a **GitHub App**
+instead of `GITHUB_TOKEN` (§13).
 
 ## 1. Findings that shape the plan
 
@@ -543,9 +547,44 @@ results belong in a merge gate, not in PR descriptions.
   all three suites (`tools/issue_agent`, `infra/agents-vm`, `infra/github`).
   PR code never runs on the self-hosted agent runner.
 - `infra/github/ruleset-main.json` replaces the §7 step 5 ruleset: PR still
-  required, **0 approvals**, `unit-tests` (from GitHub Actions) required, no
-  force-push or deletion, admin bypass kept. You apply it with the commands in
+  required, `unit-tests` (from GitHub Actions) required, no force-push or
+  deletion, admin bypass kept. You apply it with the commands in
   `infra/github/README.md`.
+  Rev 7: approvals stay at **1** (your choice); you bypass until cutover.
 - PR bodies no longer list test results. The check on the PR is the record.
-- §9 (autonomy) still holds: when reviewer Apps exist, raise the approval
-  count back to 1 and add CODEOWNERS for the harness paths.
+- §9 (autonomy) still holds: when reviewer Apps exist, add CODEOWNERS for
+  the harness paths.
+
+## 13. Agent identity: a GitHub App (rev 7, replaces §3.2's `GITHUB_TOKEN`)
+Why: GitHub doesn't start `pull_request` workflows for events made with
+`GITHUB_TOKEN`, so the required `unit-tests` check would never run on bot
+PRs. Events made with an App installation token do start workflows.
+
+- **App `forecast-agent`** (you create it once): owned by you, private, no
+  webhook, installed **only on `wlindley/forecast`**. Permissions:
+  Contents, Issues, Pull requests = read/write; Metadata = read. No
+  Workflows, Administration, or Secrets permission.
+- **Private key** lives on the VM only, `~forecast-agent/.config/forecast-agent/app.pem`
+  (mode 600). Not an Actions secret. App ID and installation ID aren't secret
+  and go in a committed config.
+- **New module `app_token.py`** (PR 3): builds the App JWT (signed with
+  `openssl dgst -sha256 -sign`, since the stdlib has no RSA) and exchanges it
+  for a 1-hour installation token. `dispatch.py` sets `GH_TOKEN` from it.
+  Tests: JWT claims (iat backdated 60 s, exp ≤ 10 min, iss = App ID) with a
+  fake signer; token exchange with a fake HTTP boundary; a missing key file
+  is a clear error.
+- **Pending rule:** `agent_logins = {"forecast-agent[bot]"}` (was
+  `github-actions[bot]`).
+- **No loops:** the App's events have sender `forecast-agent[bot]`, so
+  `issue-agent.yml`'s `if:` (§3.1) drops them. They only start `tests.yml`,
+  which runs on GitHub-hosted runners.
+- **Cost:** none. GitHub Apps are free, and Actions minutes are free on a
+  public repo (and on self-hosted runners).
+- **Security vs `GITHUB_TOKEN`:** one new long-lived secret (the key). If the
+  VM were compromised, an attacker could mint tokens with the permissions
+  above on this one repo until you revoke the key (App settings, takes
+  effect at once). They still can't change workflows, and they can't land
+  code on `main` without your approval. That matches today's exposure: the
+  VM already holds the agy sign-in.
+- After cutover the PRs are authored by `forecast-agent[bot]`, so you can
+  approve them and the 1-approval rule applies without bypassing.
