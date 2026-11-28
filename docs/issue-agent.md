@@ -28,6 +28,8 @@ flowchart LR
   - `smoke.py` — run by `.github/workflows/agy-smoke.yml` (manual) to check
     the runner can reach every configured model.
 - Tests: `python3 -m unittest discover -s tools/issue_agent/tests -t tools`
+- CI: `.github/workflows/tests.yml` runs every test suite on each PR; its
+  `unit-tests` check must pass to merge (ruleset in `infra/github/`).
 
 ## Rules: what counts as pending
 
@@ -53,7 +55,9 @@ flowchart LR
      from up-to-date `main`, using strict TDD and the coding rules in the
      user's `GEMINI.md` (commits ≈100 LOC, hard max 200). Push, open a PR whose
      body starts with the agent header + marker and says `Closes #<n>`, then
-     comment on the issue linking the PR.
+     comment on the issue linking the PR. Don't paste test results into the
+     PR body: the required `unit-tests` check is the merge gate. If it fails,
+     fix it on the branch before replying.
    - **PR feedback** → address it with new commits on the PR branch and reply.
 3. Always finish by posting exactly one marked comment on the thread (even on
    failure: explain what blocked you), so the thread stops being pending.

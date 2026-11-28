@@ -533,3 +533,19 @@ the VM is never stopped by accident.
 1. Budget amount? **\$40/month** (expected ~\$30, plus headroom).
 2. Enforcement? (a) **Stop the VM at 100% and unlink billing at 150%.**
    (b) Stop the VM only (no true hard cap). (c) Email alerts only.
+
+## 12. Merge gate: required CI instead of your approval (rev 6)
+Your feedback on #1: the ruleset asks for an approval you can't give (the
+agent posts as you, and authors can't approve their own PRs), and test
+results belong in a merge gate, not in PR descriptions.
+- `.github/workflows/tests.yml`: one job, **`unit-tests`**, on GitHub-hosted
+  `ubuntu-latest` for every PR into `main` and every push to `main`. It runs
+  all three suites (`tools/issue_agent`, `infra/agents-vm`, `infra/github`).
+  PR code never runs on the self-hosted agent runner.
+- `infra/github/ruleset-main.json` replaces the §7 step 5 ruleset: PR still
+  required, **0 approvals**, `unit-tests` (from GitHub Actions) required, no
+  force-push or deletion, admin bypass kept. You apply it with the commands in
+  `infra/github/README.md`.
+- PR bodies no longer list test results. The check on the PR is the record.
+- §9 (autonomy) still holds: when reviewer Apps exist, raise the approval
+  count back to 1 and add CODEOWNERS for the harness paths.
