@@ -1,0 +1,30 @@
+# Smoke check for the self-hosted agent runner (design docs/design/issue-1.md §3.5 PR 1, §10).
+# Proves the runner, the agy keyring sign-in, and every model in models.json work headless.
+# Manual only: `gh workflow run agy-smoke.yml && gh run watch`.
+name: agy-smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-agent
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: [self-hosted, forecast-agent]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      # add-agent.sh installs agy per user into ~/.local/bin, which the runner service's PATH lacks.
+      - name: Put agy on PATH
+        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: agy version
+        run: agy --version || echo "agy --version unsupported"
+      - name: Try every configured model
+        env:
+          PYTHONPATH: tools
+        run: python3 -m issue_agent.smoke

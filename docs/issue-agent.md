@@ -20,6 +20,13 @@ flowchart LR
 - `tools/issue_agent/` (Python, stdlib only) decides what is pending:
   - `thread.py` — pure rules (tests in `tests/`).
   - `github_source.py` — `gh` I/O + CLI printing pending threads as JSON.
+- Replacement in progress (design `docs/design/issue-1.md`): a self-hosted
+  Actions runner on `agents-vm` running `agy` headless.
+  - `agy_runner.py` — the `agy` subprocess boundary (`AgentRunner` protocol).
+  - `model_policy.py` + `models.json` — fallback chains (default model →
+    Claude) and the quota-error classifier.
+  - `smoke.py` — run by `.github/workflows/agy-smoke.yml` (manual) to check
+    the runner can reach every configured model.
 - Tests: `python3 -m unittest discover -s tools/issue_agent/tests -t tools`
 
 ## Rules: what counts as pending

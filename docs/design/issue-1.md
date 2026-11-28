@@ -1,8 +1,13 @@
 # Issue #1: Event-driven issue agent (GitHub Actions + Antigravity CLI)
 
-Status: **approved (rev 4)**. Region is `us-west1` (owner's change). §8
-answers: dedicated project, e2-medium, no egress lock yet, `main` ruleset.
-Autonomy (§9) becomes its own follow-up issue.
+Status: **rev 5 approved** (owner already has Google AI Pro, so the fallback
+is Claude Opus/Sonnet 5.5; §10.5 Q2, §11.4 recommendations accepted). Region is `us-west1` (owner's
+change). §8 answers: dedicated project, e2-medium, no egress lock yet, `main`
+ruleset. Autonomy (§9) becomes its own follow-up issue.
+
+Rev 5 adds §10 (fall back to Claude when the default model is out of quota)
+and §11 (GCP budget caps, alerts plus automatic enforcement). Neither one
+requires re-running `bootstrap.sh` or `add-agent.sh`.
 
 ## 1. Findings that shape the plan
 
@@ -91,8 +96,10 @@ instead of only PRs authored by `wlindley`.
 | `prompt.py` (new) | Builds the worker prompt for one thread from `worker_prompt.md` (the Worker playbook plus GEMINI.md rules, copied into the repo because the runner has no access to your `~/GEMINI.md`) | `worker_prompt(thread) -> str` |
 | `agy_runner.py` (new) | External boundary: runs `agy` headless, parses the JSON envelope | `AgentRunner` protocol; `AgyRunner(timeout).run(prompt, cwd) -> RunResult(ok, error, usage)` |
 | `dispatch.py` (new) | Orchestrates: pending threads oldest first, one agent run each, keeps going after a failure, exits non-zero if any failed | `dispatch(source, runner) -> int`, `main()` |
+| `model_policy.py` (new, rev 5) | Model fallback chains and quota-error classification (§10) | `ModelChain`, `FallbackRunner(make_runner, chain)` (is an `AgentRunner`) |
 
-`agy` flags: `-p <prompt> --output-format json --dangerously-skip-permissions --print-timeout 45m`.
+`agy` flags: `-p <prompt> --output-format json --dangerously-skip-permissions --print-timeout 45m`,
+plus `--model <slug>` when the fallback chain picks a non-default model (§10).
 Quota exhaustion or an auth failure shows up as a failed run. The workflow
 goes red (GitHub emails you), nothing is posted, and the thread stays
 pending, so the next run retries it. That costs no quota.
@@ -124,12 +131,21 @@ pending, so the next run retries it. That costs no quota.
    on the runner. It proves the runner, keyring, and quota path work before
    anything else lands. (Biggest risk: a systemd runner service may not see
    the user's dbus keyring. See the fallback in §7 step 9.)
+   Rev 5: the smoke workflow tries **each model in both chains** (§10) and
+   reports per-model ok / quota-exhausted, so a bad slug fails loudly.
+   To do that it uses the real code rather than shell: `models.json`, the
+   `model_policy` loader + quota classifier, and `agy_runner` move from PR 3
+   into PR 1, run by a small tested `smoke.py`.
 2. `thread.py` rule change, then `github_source.py` changes (TDD).
-3. `prompt.py` + `worker_prompt.md`, `agy_runner.py`, `dispatch.py` (TDD).
+3. `prompt.py` + `worker_prompt.md`, `agy_runner.py` (with a `model`
+   argument), `model_policy.py` + `models.json`, `dispatch.py` (TDD).
 4. `issue-agent.yml` + updated `docs/issue-agent.md`. The subagent harness
    stays as a fallback (your Q3).
 5. After you confirm a few real threads went through: a follow-up PR removes
    `wait_for_work.sh` and the subagent docs.
+6. Rev 5: `infra/budget-guard/` (the budget enforcement function, §11.2)
+   with TDD, plus its deploy commands. Independent of PRs 1–5, so it can go
+   first.
 
 PRs 1 and 4 change `.github/workflows/`. `GITHUB_TOKEN` can never push
 workflow files (it has no `workflows` scope), so the current harness (or you)
@@ -346,3 +362,174 @@ Choices made now that keep this cheap later: `agent_logins` is a set and not
 a single login, each agent gets its own runner label, the workflow reads
 nothing but its own token, and the harness/infra paths are already separate
 from product code.
+
+## 10. Model fallback when the default model is out of quota (rev 5)
+
+### 10.1 Findings (https://antigravity.google/docs/models/, /docs/plans/, /docs/cli/headless/)
+- On **Free and Google AI Plus**, the default model is **Gemini 4 Hydrogen**.
+  Quota is tracked in **two separate buckets**: "Gemini models" and "Claude
+  and GPT models" (each with weekly and 5-hour limits). Running out of the
+  Gemini bucket leaves the Claude bucket untouched, so falling back works.
+- **Important:** the only Claude models on Plus are **Claude Opus 4.6
+  (Thinking)** and **Claude Sonnet 4.6 (Thinking)**, and both are **removed
+  on November 30, 2026**. Their replacements (Opus 5.5 / Sonnet 5.5) need a
+  **paid Google AI Pro** plan (not a trial). On Plus after Nov 30, the only
+  option left is to wait for the Gemini quota to refresh. See Q1 in §10.5.
+- Headless `agy` picks a model with `--model <slug>`. `agy models` lists the
+  slugs available to the signed-in account. An unknown slug fails loudly
+  (`status: ERROR`, exit 1) instead of silently using another model.
+- A failed run returns `status != SUCCESS` with an `error` string. The docs
+  don't give the exact quota-exhaustion message, so the classifier is built
+  from the real message captured on the VM (see §10.4).
+
+### 10.2 Design
+Two tiers, each an ordered chain in a committed `tools/issue_agent/models.json`
+(merging is deploying, §5.2). `null` means "the account's default model, no
+`--model` flag", so the chain keeps working when Google changes the default.
+```json
+{"heavy": [null, "claude-opus-5-5-medium"],
+ "light": [null, "claude-sonnet-5-5-medium"]}
+```
+Slugs come from `agy models` on the VM (rev 5 approval). `-medium` is the
+Opus variant verified headless there; switching effort level is a one-line
+`models.json` change.
+
+Captured quota error (default model): `status: "ERROR"`, `error: "Individual
+quota reached. Please upgrade your subscription to increase your limits.
+Resets in …"`, and stderr `AGY_ERROR: {"status":"RESOURCE_EXHAUSTED",
+"error_code":429,…}`. The classifier treats an error as quota when the
+envelope's `error` mentions "quota" or stderr says `RESOURCE_EXHAUSTED`.
+
+- **heavy** (Opus): every worker run. Clarifying questions, plans, code and
+  PR replies all run in one `agy` session, so they share a tier.
+- **light** (Sonnet): the smoke/health check and any later lightweight
+  calls (e.g. summarising logs). No separate triage step is added now.
+- Sonnet isn't a last resort for heavy: it draws on the same Claude bucket
+  as Opus, so it would run out at the same time.
+
+`FallbackRunner` wraps the real `AgyRunner` and implements the same
+`AgentRunner` protocol, so `dispatch.py` doesn't change (decorator,
+open/closed). For each run it tries the chain in order:
+- `SUCCESS` → return it.
+- **Quota error** → mark that model exhausted **for the rest of this
+  dispatch run** (so later threads skip it without spending a call), then
+  try the next model.
+- **Any other error** (timeout, auth failure, unknown slug, crash) → return
+  it with no fallback. A different model wouldn't fix it, and a run that
+  failed partway may already have side effects.
+- Chain exhausted → fail with `all models out of quota`. The thread stays
+  pending and the next scheduled run retries it, as in §3.3.
+
+If quota runs out mid-run, the next model starts the thread from scratch.
+`worker_prompt.md` will tell it to fetch and reuse an existing
+`issue-<n>-*` branch, so commits that were already pushed aren't lost.
+The public job log prints which model handled each thread.
+
+### 10.3 Boundary test cases (`model_policy`, fake `AgentRunner` only)
+- First model succeeds → one call, no `--model` flag for `null`.
+- First model out of quota → second model called, its result returned.
+- Non-quota error on the first model → no second call, error returned.
+- Every model out of quota → `all models out of quota`.
+- A model that ran out on thread 1 is skipped for thread 2 in the same run.
+- Quota classifier: the captured real messages → quota. Unknown-model,
+  auth, and timeout errors → not quota.
+- `models.json` loader: missing tier, empty chain, or non-string slug →
+  rejected with a clear error.
+
+### 10.4 What you need to do
+**No re-run of `bootstrap.sh` or `add-agent.sh`.** The fallback lives in the
+repo code that each job checks out. I need two things from the VM so the
+slugs and the classifier are real, not guessed:
+```bash
+gcloud compute ssh agents-vm --zone=us-west1-b --tunnel-through-iap
+sudo -iu forecast-agent
+agy models                                                 # paste the output
+agy -p "Reply with exactly: ok" --output-format json       # paste the quota error JSON
+agy -p "Reply with exactly: ok" --output-format json --model <opus slug from agy models>
+```
+The last command should return `"status":"SUCCESS"`, which confirms the
+Claude bucket works headless. Paste the outputs here (they hold no secrets).
+The runner registration from step 8 stays as it is.
+
+### 10.5 Questions (my recommended answer in **bold**)
+1. Plus loses Claude on Nov 30. Which plan? (a) **Upgrade to paid Google AI
+   Pro, then Opus 5.5 / Sonnet 5.5 become the fallback**. (b) Stay on Plus:
+   the 4.6 models cover the next 2 days, then the chain is just the default
+   model and the agent waits for the weekly refresh. (c) A Gemini API key as
+   the last fallback: billed separately with no automatic cap, so not
+   recommended. The code is the same for (a) and (b); only `models.json`
+   changes.
+2. Opus for all worker runs, Sonnet for the smoke check only, with no
+   separate triage step for now? **Yes.**
+
+## 11. GCP budget caps (rev 5)
+
+### 11.1 What a budget can and can't do
+- A Cloud Billing **budget only sends alerts. It doesn't stop spending.**
+  Enforcing a cap needs a budget → Pub/Sub → function that acts on the
+  alert. Billing data arrives several hours late, so the cap is approximate:
+  plan for some overshoot.
+- **Model usage is not on the GCP bill.** `agy` runs on your Google AI
+  subscription and its quota (with `useG1Credits: false`). The GCP project
+  only pays for the VM (~\$25), disk (~\$3), NAT (~\$1–2) and logging (free
+  tier). The budget guards against runaway costs (a log flood, a compromised
+  VM, a mistake), not against model spend.
+
+### 11.2 Design
+```mermaid
+flowchart LR
+  B["Budget agents-monthly (project-scoped)"] -->|email at 50/90/100% actual, 100% forecast| YOU["You"]
+  B -->|every ~30 min| T["Pub/Sub topic budget-alerts"]
+  T --> F["Cloud Run function budget-guard (SA budget-guard)"]
+  F -->|cost >= 100% budget| S["Stop agents-vm"]
+  F -->|cost >= 150% budget| U["Unlink billing from the project (hard cap)"]
+```
+- **Budget** `agents-monthly`: **\$40/month**, scoped to this project only.
+  Emails go to billing admins at 50%, 90%, 100% actual and 100% forecast.
+- **Soft cap, 100%:** `budget-guard` stops `agents-vm`. That's reversible
+  (`gcloud compute instances start`) and removes almost all spend. The disk
+  and NAT gateway keep costing ~\$4/month.
+- **Hard cap, 150%:** `budget-guard` unlinks billing from the project. That
+  stops every paid service. It's safe here because the VM holds no state
+  (§5.2), but resources may be deleted if billing stays off, so rebuild with
+  §7. The 150% margin allows for billing-data delay before the hard cap.
+- `budget-guard` runs as its own service account with only **Compute
+  Instance Admin** on the project and **Project Billing Manager** (needed to
+  unlink billing). The VM's `agents-vm` SA still can't touch either.
+- Code: `infra/budget-guard/main.py` (stdlib +
+  `google-cloud-compute`/`google-cloud-billing`). A pure `decide(alert,
+  budget) -> Action` (`NONE` / `STOP_VM` / `UNLINK_BILLING`) is tested at
+  its boundary; the GCP calls sit behind a small `CloudActions` boundary with
+  a hand-written fake.
+- Tests: below 100% → `NONE`. Exactly 100% → `STOP_VM`. 150% and above →
+  `UNLINK_BILLING`. Forecast-only alerts → `NONE` (forecasts only email).
+  Alert for another budget or project → `NONE`. Malformed message → `NONE`
+  and logged, never raises (so Pub/Sub doesn't redeliver forever).
+
+### 11.3 Commands you'll run
+**Now, on your laptop (safe, no code needed):** create the budget with
+email alerts. The Pub/Sub topic is created now too, so enforcement can be
+attached later without editing the budget.
+```bash
+PROJECT=agents-wlindley; BILLING=<BILLING_ACCOUNT_ID>    # gcloud billing accounts list
+gcloud services enable billingbudgets.googleapis.com pubsub.googleapis.com --project=$PROJECT
+gcloud pubsub topics create budget-alerts --project=$PROJECT
+gcloud billing budgets create --billing-account=$BILLING \
+  --display-name=agents-monthly --budget-amount=40USD \
+  --filter-projects=projects/$PROJECT \
+  --threshold-rule=percent=0.5 --threshold-rule=percent=0.9 \
+  --threshold-rule=percent=1.0 --threshold-rule=percent=1.0,basis=forecasted-spend \
+  --notifications-rule-pubsub-topic=projects/$PROJECT/topics/budget-alerts
+```
+**After the budget-guard PR merges:** enable `run`, `cloudfunctions`,
+`cloudbuild`, `eventarc` and `artifactregistry`, create the `budget-guard`
+SA with the two roles above, and deploy with `gcloud functions deploy
+budget-guard --gen2 --region=us-west1 --trigger-topic=budget-alerts ...`.
+The exact commands ship in `infra/budget-guard/README.md`, with a
+self-test that publishes a fake 100% alert for a *test* budget name, so
+the VM is never stopped by accident.
+
+### 11.4 Questions (my recommended answer in **bold**)
+1. Budget amount? **\$40/month** (expected ~\$30, plus headroom).
+2. Enforcement? (a) **Stop the VM at 100% and unlink billing at 150%.**
+   (b) Stop the VM only (no true hard cap). (c) Email alerts only.
