@@ -1,0 +1,348 @@
+# Issue #1: Event-driven issue agent (GitHub Actions + Antigravity CLI)
+
+Status: **approved (rev 4)**. Region is `us-west1` (owner's change). §8
+answers: dedicated project, e2-medium, no egress lock yet, `main` ruleset.
+Autonomy (§9) becomes its own follow-up issue.
+
+## 1. Findings that shape the plan
+
+All of these come from the Antigravity CLI docs
+(https://antigravity.google/docs/cli/headless/, /docs/install/, /docs/plans/,
+/docs/cli/credits/, /docs/cli/reference/).
+
+| Question | Finding |
+|---|---|
+| Can `agy` run unattended? | Yes. `agy -p "<prompt>"` is headless mode. `--output-format json` returns a status/usage envelope, `--dangerously-skip-permissions` auto-approves tools, and `--print-timeout` caps run time. |
+| How does headless `agy` authenticate? | It uses **cached credentials from the OS keyring** (Secret Service/dbus on Linux). You sign in once interactively; over SSH the CLI prints a URL and you paste a code back. In CI with no cached sign-in, it exits with "authentication required". |
+| The alternative for CI | Set `"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json` and provide `GEMINI_API_KEY`. Requests then go **straight to the Gemini API**, with no account session. |
+| Does usage stop automatically at my quota? (your Q2) | **Only with account sign-in.** Free and **Google AI Plus** plans get "a meaningful quota, refreshed weekly", and overage credits are only offered on Pro/Ultra. With your Google account, the agent just stops when the weekly quota runs out. I'd still set `"useG1Credits": false` to be explicit. **With an API key**, usage is billed separately on the Gemini API, **does not draw on your subscription, and has no automatic cap.** |
+
+**Consequence:** GitHub-hosted runners are fresh VMs with no keyring and no
+browser, so they can't use your subscription sign-in. To get "C + agy +
+capped by my quota", the Actions jobs need to run on a **self-hosted runner**:
+a VM you control where `agy` is signed in once.
+
+## 2. Options under your constraints
+
+| | Trigger | Runs on | Model auth | Capped by plan quota | Credentials to manage |
+|---|---|---|---|---|---|
+| **C2 (recommended)** | GitHub Actions events | Self-hosted runner on your VM | Your Google account (keyring) | **Yes** | None in GitHub. agy sign-in lives in the VM keyring. |
+| C1 | GitHub Actions events | GitHub-hosted runner | `GEMINI_API_KEY` | **No** (separate pay-per-token) | One Actions secret |
+| B′ | systemd timer, polling every 5 min (no Actions) | Your VM | Your Google account (keyring) | Yes | A GitHub token on the VM |
+
+C2 reacts within seconds, uses your subscription, and keeps no secrets in
+GitHub. Its cost is the self-hosted-runner hardening in §4. B′ is the fallback
+if you'd rather not attach a runner to a public repo.
+
+## 3. Design (C2)
+
+```mermaid
+flowchart LR
+  E["GitHub event: issues / issue_comment / schedule / dispatch"] --> WF["issue-agent.yml (job if: sender is wlindley)"]
+  WF --> R["self-hosted runner (your VM, label forecast-agent)"]
+  R --> D["dispatch.py"]
+  D --> GS["github_source.pending()"]
+  GS --> T["thread.py rules"]
+  D --> P["prompt.py (worker playbook)"]
+  D --> A["AgyRunner: agy -p ... --output-format json"]
+  A --> GH[(GitHub via gh + GITHUB_TOKEN)]
+```
+
+### 3.1 Workflow `.github/workflows/issue-agent.yml`
+- Triggers:
+  - `issues: [opened, edited]` and `issue_comment: [created, edited]`. These
+    also cover comments in a PR's Conversation tab, and react instantly.
+  - `schedule: '*/30 * * * *'` as a safety net. It picks up PR reviews and
+    inline review comments, plus anything missed.
+  - `workflow_dispatch` for manual runs.
+  - **No** `pull_request*` / `pull_request_review*` triggers. For fork PRs,
+    those run the workflow file *from the fork*, which would let a stranger
+    run code on your runner. The triggers above always use the workflow
+    from `main`.
+- Job: `if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event.sender.login == 'wlindley'`.
+  GitHub evaluates this before it hands the job to your runner, so other
+  people's events never reach the VM.
+- `runs-on: [self-hosted, forecast-agent]`, `timeout-minutes: 120`, and
+  `concurrency: {group: issue-agent, cancel-in-progress: false}` so only one
+  agent run happens at a time. Every run handles *all* pending threads, so
+  duplicate or missed events don't matter.
+- `permissions: {contents: write, issues: write, pull-requests: write}`.
+  `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` is minted per job, scoped to this
+  repo, and expires when the job ends.
+
+### 3.2 Agent identity (changes the pending rule)
+With `GITHUB_TOKEN`, the agent posts as **`github-actions[bot]`**, not as you.
+Events created with `GITHUB_TOKEN` don't trigger workflows, which prevents
+loops. The `🤖 **Agent:**` header and marker stay for continuity.
+
+New pending rule in `thread.py`, backward compatible with the current harness:
+> Keep only entries by trusted logins (`owner` plus `agent_logins`, e.g.
+> `github-actions[bot]`). A thread is pending iff the **last** trusted entry
+> is by the owner and lacks the marker.
+
+`github_source.py` finds PRs by marker, whichever trusted login opened them,
+instead of only PRs authored by `wlindley`.
+
+### 3.3 Modules (DAG: workflow → dispatch → {github_source → thread, prompt, agy_runner})
+| Module | Responsibility | Public interface |
+|---|---|---|
+| `thread.py` (change) | Pure pending rules | `pending(threads, owner, agent_logins=frozenset())` |
+| `github_source.py` (change) | gh I/O to `Thread`s | `GitHubSource(repo, owner, agent_logins, run)`, CLI `--agent-login` |
+| `prompt.py` (new) | Builds the worker prompt for one thread from `worker_prompt.md` (the Worker playbook plus GEMINI.md rules, copied into the repo because the runner has no access to your `~/GEMINI.md`) | `worker_prompt(thread) -> str` |
+| `agy_runner.py` (new) | External boundary: runs `agy` headless, parses the JSON envelope | `AgentRunner` protocol; `AgyRunner(timeout).run(prompt, cwd) -> RunResult(ok, error, usage)` |
+| `dispatch.py` (new) | Orchestrates: pending threads oldest first, one agent run each, keeps going after a failure, exits non-zero if any failed | `dispatch(source, runner) -> int`, `main()` |
+
+`agy` flags: `-p <prompt> --output-format json --dangerously-skip-permissions --print-timeout 45m`.
+Quota exhaustion or an auth failure shows up as a failed run. The workflow
+goes red (GitHub emails you), nothing is posted, and the thread stays
+pending, so the next run retries it. That costs no quota.
+
+### 3.4 Boundary test cases
+- `thread`: owner entry after a marked bot entry → pending. Marked bot entry
+  last → not pending. Bot entry without the marker → ignored. Entries by
+  other users → ignored. Legacy case (owner-authored marked entry last) →
+  not pending. No `agent_logins` → current behaviour unchanged.
+- `github_source`: marked PR opened by the bot → included. Unmarked PR →
+  excluded. PR by an untrusted user → excluded. Issue by another user →
+  excluded.
+- `prompt`: contains kind, number, and URL. Contains the header/marker and
+  "exactly one comment" rules. Rejects nothing; it's pure formatting.
+- `agy_runner` (hand-written fake of the subprocess boundary only):
+  SUCCESS envelope → ok with usage. ERROR envelope → not ok with error.
+  Non-zero exit or non-JSON stdout → not ok. Timeout → not ok.
+- `dispatch` (fake `AgentRunner`): no pending threads → no runs, exit 0. Two
+  pending threads → run oldest first, exit 0. First fails → second still
+  runs, exit 1.
+
+### 3.5 Delivery (separate PRs, each commit ≤ ~100 LOC)
+0. **VM bootstrap PR:** `infra/agents-vm/` holds `bootstrap.sh` (idempotent
+   OS setup, Ops Agent and log config), `add-agent.sh <name>` (creates one
+   isolated agent user) and a README. Shell scripts are checked with
+   `shellcheck` and `bash -n` before each commit. You run them yourself (§7).
+1. **Smoke PR (verify first):** a `workflow_dispatch`-only
+   `agy-smoke.yml` that runs `agy -p "Reply with exactly: ok" --output-format json`
+   on the runner. It proves the runner, keyring, and quota path work before
+   anything else lands. (Biggest risk: a systemd runner service may not see
+   the user's dbus keyring. See the fallback in §7 step 9.)
+2. `thread.py` rule change, then `github_source.py` changes (TDD).
+3. `prompt.py` + `worker_prompt.md`, `agy_runner.py`, `dispatch.py` (TDD).
+4. `issue-agent.yml` + updated `docs/issue-agent.md`. The subagent harness
+   stays as a fallback (your Q3).
+5. After you confirm a few real threads went through: a follow-up PR removes
+   `wait_for_work.sh` and the subagent docs.
+
+PRs 1 and 4 change `.github/workflows/`. `GITHUB_TOKEN` can never push
+workflow files (it has no `workflows` scope), so the current harness (or you)
+delivers those two. After cutover, any workflow change needs you.
+
+## 4. Credentials without exposing them in this public repo (your Q5)
+
+| Credential | Lives in | Exposure |
+|---|---|---|
+| agy Google sign-in | Keyring of the `forecast-agent` Linux user on the VM | Never leaves the VM, never in GitHub |
+| GitHub write access | `GITHUB_TOKEN`, minted automatically per job | Nothing stored. Scoped to this repo, expires at job end, masked in logs |
+| Runner registration | `~forecast-agent/actions-runner/.credentials` (mode 600) | Only lets the VM *pull* jobs for this repo. Revoke by removing the runner in repo settings |
+| VM's GCP identity | Dedicated service account `agents-vm` with **only** `logging.logWriter` + `monitoring.metricWriter` | A compromised agent can write logs, nothing else. It is **not** the default compute SA (that one has project Editor) |
+| Your access to the VM | Your Google account via IAP + OS Login | No SSH keys stored anywhere, no open port |
+
+Hardening for a self-hosted runner on a public repo:
+- Repo setting **Actions → General → Fork pull request workflows → "Require
+  approval for all external contributors"**.
+- No `pull_request*` triggers (§3.1), plus the job-level `if:` on sender.
+- A **branch ruleset on `main`**: PR required with 1 approval, no force-push
+  or deletion, admin bypass for you. The bot can open PRs but can never land
+  code on `main` without your approval (it can't approve its own PRs).
+- Nothing secret is committed. `.env` is already gitignored, and the
+  workflow reads no secrets except `GITHUB_TOKEN`.
+
+## 5. GCE VM operations (your round-3 answers)
+
+### 5.1 Layout: one VM, one Linux user per agent
+```mermaid
+flowchart LR
+  subgraph GCP["Dedicated GCP project (agents-*)"]
+    subgraph VPC["agents-vpc: no ingress except IAP SSH"]
+      VM["agents-vm (e2-medium, Ubuntu 24.04, no public IP, Shielded VM)"]
+    end
+    NAT["Cloud NAT (outbound only)"]
+    LOG[("Cloud Logging (private, 30-day retention)")]
+  end
+  VM --> NAT --> GH[("GitHub / Google APIs")]
+  VM -->|Ops Agent, SA agents-vm| LOG
+  YOU["You: gcloud compute ssh --tunnel-through-iap"] -->|IAP, your Google identity| VM
+```
+- Each agent (this one is `forecast-agent`; future ones get their own) is a
+  separate Linux user with its own home (mode 700), keyring/agy sign-in,
+  `actions-runner/` and a unique runner label. No agent user has `sudo`.
+- A dedicated GCP project keeps the blast radius and the bill separate from
+  anything else you run. Estimated cost: ~$25/mo VM + ~$3 disk + ~$1–2 NAT;
+  logging stays inside the free 50 GiB/mo.
+- Separate users share a kernel, so this isolates agents from *mistakes*, not
+  from a determined attacker. Anything you don't trust goes on its own VM.
+
+### 5.2 How code gets deployed
+| Layer | How it gets to the VM | Who triggers it |
+|---|---|---|
+| Forecast agent code (`tools/issue_agent/`, worker prompt) | Each job runs `actions/checkout` of `main` into a fresh workspace. **Merging to `main` is the deploy**; nothing to copy | You, by merging a PR |
+| Workflow definition | Always read from `main` for `issues`/`issue_comment`/`schedule`/`workflow_dispatch` events | You, by merging |
+| VM config (packages, users, Ops Agent, log config) | `infra/agents-vm/*.sh`, committed and idempotent. Re-run over IAP SSH after changes (§7) | You, manually; the runner has no sudo so it can't change its own host |
+| Runner binary | Self-updates (GitHub default) | Automatic |
+| OS security patches | `unattended-upgrades` | Automatic |
+| `agy` | Installed per agent user into `~/.local/bin` by `add-agent.sh` (the official installer is per-user); re-running it updates `agy`. Version is logged by every run | You, when re-running `add-agent.sh` |
+
+The VM holds no state worth backing up. To rebuild: recreate it (§7), re-run
+bootstrap, sign `agy` in again, re-register the runner.
+
+### 5.3 Getting logs off the VM
+Workflow logs on a **public repo are visible to anyone**, so they only get a
+summary. Full detail stays private in Cloud Logging.
+
+| What | Where | Who can read it |
+|---|---|---|
+| Per-thread summary: thread, ok/error, duration, token usage, agy version | Actions job log (`dispatch.py` prints it) | Public |
+| Full agy JSON output + stderr, one file per run | `~forecast-agent/logs/agent-runs/<utc>-<kind>-<n>.json` on the VM (7-day local rotation) | Only via IAP SSH |
+| Same files, runner `_diag/` logs, journald | Shipped by the Google **Ops Agent** to Cloud Logging, log names `agent-runs`, `runner-diag` | Only your GCP project (30-day retention) |
+| VM health (CPU, memory, disk) | Cloud Monitoring via Ops Agent, plus an alert email when disk > 85% | Your GCP project |
+
+Debugging, from your laptop:
+```bash
+gcloud logging read 'logName:"agent-runs"' --freshness=1d --limit=20 --format=json
+gcloud compute ssh agents-vm --zone=$ZONE --tunnel-through-iap -- sudo -u forecast-agent ls -lt '~/logs/agent-runs' | head
+```
+If you want me to diagnose a failure, paste the relevant log lines into the
+thread. The agent itself gets no GCP read access, by design.
+
+### 5.4 Stopping others from talking to the VM or injecting requests
+| Channel | Control |
+|---|---|
+| Network, inbound | No external IP. The VPC's only ingress rule is TCP 22 from Google's IAP range (35.235.240.0/20), and IAP only lets through your Google identity. The default VPC (with its allow-ssh/rdp/icmp rules) isn't used. The runner only makes **outbound** HTTPS long-polls to GitHub, so it needs no open port |
+| Network, outbound | Cloud NAT. Optional later: restrict egress to GitHub/Google ranges (§8 Q3) |
+| GCP | VM uses the logs-only SA; OS Login with project-wide SSH keys blocked; Shielded VM |
+| GitHub jobs | Runner registered **only** to `wlindley/forecast` with label `forecast-agent`. The job's `if:` drops other people's events before the runner sees them. No `pull_request*` triggers, so fork code never runs. Fork-PR approval required |
+| Content (prompt injection) | `dispatch.py` puts a **pre-filtered transcript of trusted entries only** (yours + marked bot entries) into the prompt, and the worker prompt says not to read other users' comments. Other people's comments never reach the model through the harness |
+| Blast radius if all else fails | `GITHUB_TOKEN` is repo-scoped and expires with the job. It can't touch workflows, and the ruleset means it can't land code on `main`. The VM SA can only write logs |
+
+Changes to §3.3 that follow from this: `prompt.worker_prompt(thread)` takes
+the trusted entries and embeds them; `dispatch.py` writes the full agy
+output to the log directory (path injected, so tests use a temp dir) and
+prints only the summary.
+
+## 6. Latency (your Q4)
+Issues and issue comments, including comments in a PR's Conversation tab,
+trigger a run **immediately** (typically under a minute to start). Only PR
+reviews and inline review comments wait for the 30-minute schedule.
+
+## 7. Commands you'll run. Do this after approval, before PR 1 merges.
+
+On your laptop (needs `gcloud` signed in as you). Pick your own project ID.
+```bash
+# 1. Project, APIs and a logs-only service account
+PROJECT=agents-wlindley; REGION=us-west1; ZONE=us-west1-b
+gcloud projects create $PROJECT && gcloud config set project $PROJECT
+gcloud billing projects link $PROJECT --billing-account=<BILLING_ACCOUNT_ID>   # gcloud billing accounts list
+gcloud services enable compute.googleapis.com iap.googleapis.com logging.googleapis.com monitoring.googleapis.com
+gcloud iam service-accounts create agents-vm --display-name="Agents VM (write logs only)"
+SA=agents-vm@$PROJECT.iam.gserviceaccount.com
+for ROLE in roles/logging.logWriter roles/monitoring.metricWriter; do
+  gcloud projects add-iam-policy-binding $PROJECT --member=serviceAccount:$SA --role=$ROLE
+done
+
+# 2. Private network: IAP SSH in, NAT out, nothing else
+gcloud compute networks create agents-vpc --subnet-mode=custom
+gcloud compute networks subnets create agents-subnet --network=agents-vpc \
+  --region=$REGION --range=10.10.0.0/24 --enable-private-ip-google-access
+gcloud compute firewall-rules create agents-allow-iap-ssh --network=agents-vpc \
+  --direction=INGRESS --allow=tcp:22 --source-ranges=35.235.240.0/20
+gcloud compute routers create agents-router --network=agents-vpc --region=$REGION
+gcloud compute routers nats create agents-nat --router=agents-router --region=$REGION \
+  --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges
+
+# 3. The VM
+gcloud compute instances create agents-vm --zone=$ZONE --machine-type=e2-medium \
+  --network-interface=subnet=agents-subnet,no-address \
+  --service-account=$SA --scopes=cloud-platform \
+  --image-family=ubuntu-2404-lts-amd64 --image-project=ubuntu-os-cloud \
+  --boot-disk-size=30GB --boot-disk-type=pd-balanced \
+  --shielded-secure-boot --shielded-vtpm --shielded-integrity-monitoring \
+  --metadata=enable-oslogin=TRUE,block-project-ssh-keys=TRUE
+
+# 4. Repo hardening: read-only default token, Actions may open PRs
+gh api -X PUT repos/wlindley/forecast/actions/permissions/workflow \
+  -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true
+# 5. Ruleset on main: PR + 1 approval, no force-push/deletion, admin (you) can bypass
+gh api -X POST repos/wlindley/forecast/rulesets --input - <<'EOF'
+{"name": "protect-main", "target": "branch", "enforcement": "active",
+ "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+ "rules": [{"type": "deletion"}, {"type": "non_fast_forward"},
+   {"type": "pull_request", "parameters": {"required_approving_review_count": 1,
+     "dismiss_stale_reviews_on_push": true, "require_code_owner_review": false,
+     "require_last_push_approval": false, "required_review_thread_resolution": false}}],
+ "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]}
+EOF
+# 6. Web UI: Settings → Actions → General → "Require approval for all external contributors"
+```
+On the VM, after PR 0 merges:
+```bash
+# 7. Bootstrap the host and create the agent user
+gcloud compute ssh agents-vm --zone=$ZONE --tunnel-through-iap
+git clone https://github.com/wlindley/forecast.git /tmp/forecast
+sudo bash /tmp/forecast/infra/agents-vm/bootstrap.sh          # packages, unattended-upgrades, Ops Agent + log config
+sudo bash /tmp/forecast/infra/agents-vm/add-agent.sh forecast-agent
+
+# 8. As the agent user: sign agy in once, then register the runner
+sudo -iu forecast-agent
+agy            # prints a URL: open it on your laptop, paste the code back, then /quit
+agy -p "Reply with exactly: ok" --output-format json   # expect "status":"SUCCESS"
+# Runner token: repo Settings → Actions → Runners → New self-hosted runner → Linux.
+# Run its download/extract lines inside ~/actions-runner, then:
+cd ~/actions-runner && ./config.sh --url https://github.com/wlindley/forecast \
+  --token <TOKEN> --labels forecast-agent --unattended
+exit
+cd ~forecast-agent/actions-runner && sudo ./svc.sh install forecast-agent && sudo ./svc.sh start
+```
+9. After the smoke PR merges: `gh workflow run agy-smoke.yml && gh run watch`.
+   If it fails with "authentication required", the service can't reach the
+   keyring. The fallback is to run the runner as a `systemd --user` service
+   of `forecast-agent` instead of `svc.sh`. `add-agent.sh` will ship that unit
+   file, ready to enable.
+
+## 8. Open questions (my recommended answer in **bold**)
+1. Dedicated GCP project for agents, or reuse an existing project?
+   **Dedicated.**
+2. Machine size: e2-small (2 GB, ~$12/mo) or e2-medium (4 GB, ~$25/mo)?
+   **e2-medium.** `agy` plus test runs is tight in 2 GB.
+3. Lock outbound traffic to GitHub/Google ranges only? **Not now.** The agent
+   may need package registries and docs, and inbound is already closed.
+   Revisit once the set of agents is known.
+4. Add the `main` branch ruleset (PR + your approval)? **Yes.**
+
+## 9. Path to full autonomy (later, not in this delivery)
+Goal: agents generate, review, and merge code without you in the loop.
+**Nothing in this design blocks that.** The one thing gating autonomy today
+is the `main` ruleset's "PR + your approval" rule. That's a repo setting, not
+part of the architecture. What's built now carries over unchanged: the VM,
+one Linux user and runner per agent, `dispatch.py`, the trusted-entry
+filtering, and the logs.
+
+What changes when you want it:
+
+| Need | Why today's setup isn't enough | Change |
+|---|---|---|
+| Separate author and reviewer identities | Everything posts as `github-actions[bot]`, and GitHub won't count a review from a PR's own author | One **GitHub App per role** (e.g. `forecast-author`, `forecast-reviewer`). Each App's private key lives only in that role's Linux user on the VM. Each job mints a 1-hour installation token (`actions/create-github-app-token`) |
+| Agents reacting to each other | Events created with `GITHUB_TOKEN` never trigger workflows | App tokens *do* trigger workflows. Loop safety then comes from the pending rule (marker + last-trusted-entry), a cap on agent turns per thread, and the `concurrency` group |
+| Objective merge gate | There's no CI yet | A `ci.yml` on **GitHub-hosted** runners (runs tests, keeps fork code off the VM), made a required status check |
+| Merging without you | The ruleset requires your approval | Ruleset: required CI check + 1 approval, with the reviewer App as approver. Enable auto-merge. The author App can never approve its own PR |
+| Keeping control of the guard rails | Agents could weaken their own checks | `CODEOWNERS` assigns `.github/`, `infra/`, `tools/issue_agent/`, and the ruleset-related docs to you, with "require code owner review". Agents merge product code alone, but changes to the harness, CI, or VM still need you |
+| Agents starting work on their own | Only issues *you* author are pending | Add the author App to the trusted-author set, so a planner agent can open issues. `agent_logins` is already a set, so this is a config change |
+| Kill switch | n/a | Repo variable `AGENT_AUTONOMY` (`off` / `review-only` / `auto-merge`), read by the workflow. Disabling the workflow stops everything |
+
+Credentials stay off GitHub: App private keys sit on the VM next to the
+`agy` sign-in, per agent user (or in GCP Secret Manager, readable only by
+that VM's service account, if we want key rotation). Prompt-injection
+exposure stays the same as long as the trusted set only includes you and
+your Apps.
+
+Choices made now that keep this cheap later: `agent_logins` is a set and not
+a single login, each agent gets its own runner label, the workflow reads
+nothing but its own token, and the harness/infra paths are already separate
+from product code.
