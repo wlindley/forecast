@@ -27,7 +27,7 @@ done
 gcloud functions deploy budget-guard --gen2 --project=$PROJECT --region=$REGION \
   --runtime=python312 --source=infra/budget-guard --entry-point=budget_guard \
   --trigger-topic=budget-alerts --service-account=$GUARD --trigger-service-account=$GUARD \
-  --max-instances=1 --memory=256Mi \
+  --max-instances=1 --memory=512Mi \
   --set-env-vars=PROJECT=$PROJECT,ZONE=$ZONE,INSTANCE=agents-vm,BUDGET_NAME=agents-monthly
 ```
 Then grant the two permissions the Pub/Sub push needs (see
