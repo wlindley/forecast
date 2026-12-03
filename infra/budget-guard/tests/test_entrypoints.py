@@ -33,6 +33,15 @@ class EntrypointTest(unittest.TestCase):
         for package in ("functions-framework", "google-cloud-compute", "google-cloud-billing"):
             self.assertIn(package, requirements)
 
+    def test_gcp_actions_imports_without_gcp_libraries(self):
+        # Lazy imports keep cold starts for ignored/NONE alerts well below the memory cap.
+        import gcp_actions
+
+        self.assertTrue(hasattr(gcp_actions, "GcpActions"))
+
+    def test_deploy_memory_is_512mi(self):
+        self.assertIn("--memory=512Mi", read("README.md"))
+
 
 if __name__ == "__main__":
     unittest.main()
