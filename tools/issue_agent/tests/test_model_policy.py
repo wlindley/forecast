@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 
 from issue_agent.agy_runner import RunResult
-from issue_agent.model_policy import ModelChains, is_quota_error
+from issue_agent.model_policy import FallbackRunner, ModelChains, is_quota_error
 
 QUOTA_ERROR = ("Individual quota reached. Please upgrade your subscription to increase "
                "your limits. Resets in 122h25m5s.")
@@ -59,6 +59,47 @@ class QuotaClassifierTest(unittest.TestCase):
 
     def test_success_is_not_quota(self):
         self.assertFalse(is_quota_error(RunResult(True, "", {}, "quota fine")))
+
+
+class FakeRunner:
+    def __init__(self, outcomes):
+        self._outcomes, self.calls = outcomes, []
+
+    def run(self, prompt, cwd, model=None):
+        self.calls.append((prompt, cwd, model))
+        return self._outcomes[model]
+
+
+class FallbackRunnerTest(unittest.TestCase):
+    def test_first_model_succeeds_stops_after_one_call(self):
+        inner = FakeRunner({None: RunResult(True, "", {"total_tokens": 3})})
+        result = FallbackRunner(inner, (None, "opus")).run("p", "/w")
+        self.assertEqual((result.ok, result.model), (True, None))
+        self.assertEqual(inner.calls, [("p", "/w", None)])
+
+    def test_quota_error_falls_back_to_next_model(self):
+        inner = FakeRunner({None: RunResult(False, QUOTA_ERROR), "opus": RunResult(True)})
+        result = FallbackRunner(inner, (None, "opus")).run("p", "/w")
+        self.assertEqual((result.ok, result.model), (True, "opus"))
+        self.assertEqual(inner.calls, [("p", "/w", None), ("p", "/w", "opus")])
+
+    def test_non_quota_error_does_not_fall_back(self):
+        inner = FakeRunner({None: RunResult(False, "timed out"), "opus": RunResult(True)})
+        result = FallbackRunner(inner, (None, "opus")).run("p", "/w")
+        self.assertEqual((result.ok, result.error), (False, "timed out"))
+        self.assertEqual(inner.calls, [("p", "/w", None)])
+
+    def test_all_models_out_of_quota_reports_exhausted(self):
+        inner = FakeRunner({None: RunResult(False, QUOTA_ERROR), "opus": RunResult(False, QUOTA_ERROR)})
+        result = FallbackRunner(inner, (None, "opus")).run("p", "/w")
+        self.assertEqual((result.ok, result.error), (False, "all models out of quota"))
+
+    def test_exhausted_model_is_skipped_on_later_calls(self):
+        inner = FakeRunner({None: RunResult(False, QUOTA_ERROR), "opus": RunResult(True)})
+        fb = FallbackRunner(inner, (None, "opus"))
+        fb.run("p1", "/w")
+        fb.run("p2", "/w")
+        self.assertEqual(inner.calls, [("p1", "/w", None), ("p1", "/w", "opus"), ("p2", "/w", "opus")])
 
 
 if __name__ == "__main__":

@@ -35,6 +35,7 @@ class RunResult:
     error: str = ""
     usage: Mapping = field(default_factory=dict)
     output: str = ""
+    model: str | None = None
 
 
 class AgentRunner(Protocol):

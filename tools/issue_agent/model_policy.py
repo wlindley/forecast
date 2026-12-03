@@ -14,14 +14,15 @@ Maintainer docs:
     quota classifier is deliberately narrow: only quota failures justify
     trying the next model; anything else (auth, unknown slug, timeout) would
     fail the same way on every model. Markers come from the real error
-    captured on the VM (design §10.2). `FallbackRunner` lands here in PR 3.
+    captured on the VM (design §10.2). `FallbackRunner` wraps any
+    `AgentRunner` and remembers exhausted models across calls in one run.
 """
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from issue_agent.agy_runner import RunResult
+from issue_agent.agy_runner import AgentRunner, RunResult
 
 Chain = tuple[str | None, ...]
 TIERS = ("heavy", "light")
@@ -59,3 +60,22 @@ def is_quota_error(result: RunResult) -> bool:
         return False
     return (_QUOTA_ERROR_MARKER in result.error.lower()
             or _QUOTA_OUTPUT_MARKER in result.output)
+
+
+class FallbackRunner:
+    """AgentRunner decorator: tries a model chain in order, skipping quota-exhausted models."""
+
+    def __init__(self, inner: AgentRunner, chain: Chain):
+        self._inner = inner
+        self._chain = chain
+        self._exhausted: set[str | None] = set()
+
+    def run(self, prompt: str, cwd: str, model: str | None = None) -> RunResult:
+        for candidate in self._chain:
+            if candidate in self._exhausted:
+                continue
+            result = replace(self._inner.run(prompt, cwd, candidate), model=candidate)
+            if result.ok or not is_quota_error(result):
+                return result
+            self._exhausted.add(candidate)
+        return RunResult(False, "all models out of quota")
