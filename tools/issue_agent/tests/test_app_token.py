@@ -22,6 +22,12 @@ class AppConfigTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 AppConfig.parse(bad, Path("/k.pem"))
 
+    def test_committed_app_json_is_valid(self):
+        path = Path(__file__).resolve().parents[1] / "app.json"
+        cfg = AppConfig.parse(path.read_text())
+        self.assertGreater(cfg.app_id, 0)
+        self.assertGreater(cfg.installation_id, 0)
+
 
 class BuildJwtTest(unittest.TestCase):
     def test_claims_and_signature_encoding(self):
