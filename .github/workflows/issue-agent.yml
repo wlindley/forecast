@@ -1,0 +1,56 @@
+# Event-driven issue agent on the self-hosted runner (design docs/design/issue-1.md §3.1, §13).
+# Security invariants:
+# - Never add pull_request* triggers here (they would run fork code on the VM).
+# - The job-level `if:` drops events from non-owner senders before they reach the runner.
+# - Writes authenticate with the forecast-agent GitHub App token minted by dispatch.py,
+#   never with GITHUB_TOKEN (which cannot trigger required CI checks on bot PRs).
+name: issue-agent
+
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-agent
+  cancel-in-progress: false
+
+jobs:
+  respond:
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      github.event.sender.login == 'wlindley'
+    runs-on: [self-hosted, forecast-agent]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # add-agent.sh installs agy per user into ~/.local/bin, which the runner service's PATH lacks.
+      - name: Put agy on PATH
+        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Configure bot git identity and gh credential helper
+        run: |
+          git config --local user.name "forecast-agent[bot]"
+          git config --local user.email "6053044+forecast-agent[bot]@users.noreply.github.com"
+          git config --local credential.https://github.com.helper '!gh auth git-credential'
+      - name: agy version
+        run: agy --version || echo "agy --version unsupported"
+      - name: Dispatch pending owner threads
+        env:
+          PYTHONPATH: tools
+        run: >-
+          python3 -m issue_agent.dispatch
+          --repo wlindley/forecast
+          --owner wlindley
+          --agent-login forecast-agent[bot]
+          --app-config tools/issue_agent/app.json
