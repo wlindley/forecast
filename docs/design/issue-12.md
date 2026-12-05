@@ -63,12 +63,12 @@ flowchart LR
 ## 4. Module DAG, Interfaces & Boundary Tests
 
 Strict one-way DAG under `forecast_data/` (plus `infra/forecast-data/`):
-`cli → {ingest, backup, web/app}` · `ingest → {sources/*, storage/duckdb_store, state}` · `web/app → analytics → storage/duckdb_store` · `backup → {boundaries/object_store, storage/duckdb_store, state}` · `sources/* → {boundaries/http → boundaries/clock, models}` · `{storage, analytics, state} → models`.
+`cli → {ingest, backup, web/app}` · `ingest → {sources/*, storage/duckdb_store, state, boundaries/clock}` · `web/app → analytics → {storage/duckdb_store, boundaries/clock}` · `backup → {boundaries/object_store, boundaries/clock, storage/duckdb_store, state}` · `sources/* → {boundaries/http, models}` · `{storage, analytics, state} → models`.
 
 | Module | Responsibility & Public Interface | Boundary Test Cases (hand-written fakes only, no mocks) |
 |---|---|---|
 | `models.py` | Frozen domain types, 5m UTC invariants, unit conversions (`align_5m_floor/ceil`, `mw_to_kw`, `w_to_kw`, `utc_grid_5m`) | Rejects unaligned/naive timestamps; exact conversions; preserves negative load; grid generation |
-| `boundaries/{clock,http,object_store}.py` | `Clock`, `HttpClient` (`UrllibHttpClient` + `RetryPolicy`), `ObjectStore` (`GcsCliObjectStore`) | Retries 429/5xx/timeout with fake `Clock`; no retry on 400/401/404; forwards API key header |
+| `boundaries/{clock,http,object_store}.py` | Minimal protocols & thin wrappers: `Clock` (`SystemClock`), `HttpClient` (`RequestsHttpClient` + `urllib3.Retry`), `ObjectStore` (`GcsCliObjectStore` over `subprocess.run`) | Retries 429/5xx via `urllib3.Retry` against loopback server; no retry on 400/401/404; raises `requests.HTTPError` / `CalledProcessError`; forwards API key header |
 | `sources/nz_emi_hist.py` | `parse_dispatch_csv`, `parse_nsp_csv`, `NzEmiHistoricalClient` | Filters `RTD`; sums multi-unit POCs (`ARI1102`); parses `+12:00`/`+13:00` DST (276/300 slots); negative load; skipped slots → `is_missing`; NSP effective dates & `EN` flags |
 | `sources/nz_emi_live.py` | `parse_rtd_json`, `NzEmiLiveClient` | Disambiguates fall-back DST via `RunDateTime`; OData `$top`/`$skip` pagination; clear 401 error |
 | `sources/heatpump.py` | `parse_catalog`, `parse_available_feeds`, `parse_timeseries`, `HeatpumpClient` | Aligns `[start, end]` to 300s; 30d chunking; skips invalid systems; W→kW; `null` → `is_missing`; covariates |
@@ -81,7 +81,7 @@ Strict one-way DAG under `forecast_data/` (plus `infra/forecast-data/`):
 
 ## 5. Delivery Plan (Small PRs, Commits ≤ 200 LOC)
 
-1. **PR 1**: `models.py`, `boundaries/*`, `requirements.txt` (`duckdb`), tests & module docs. *(Owner adds `forecast_data` to `.github/workflows/tests.yml`.)*
+1. **PR 1**: `models.py`, `boundaries/*`, `requirements.txt` (`duckdb`, `requests`, `urllib3`), tests & module docs. *(Owner adds `forecast_data` to `.github/workflows/tests.yml`.)*
 2. **PR 2**: `sources/{nz_emi_hist,nz_emi_live,heatpump}.py` + realistic fixture tests.
 3. **PR 3**: `state.py`, `storage/duckdb_store.py`, `ingest.py`, `cli.py` (backfill/poll/reconcile).
 4. **PR 4**: `backup.py` + `infra/forecast-data/` (setup script, systemd timers/services, tests).
