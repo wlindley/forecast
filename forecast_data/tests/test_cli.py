@@ -1,0 +1,95 @@
+"""Boundary tests for `forecast_data.cli` subcommand dispatch and exit codes."""
+from __future__ import annotations
+
+import io
+import json
+import pathlib
+import tempfile
+import unittest
+from datetime import date, datetime, timezone
+
+from forecast_data.cli import main
+from forecast_data.models import Observation, Quality, Source, to_epoch_utc
+from forecast_data.sources.nz_emi_hist import DEFAULT_NSP_DIR_URL, dispatch_csv_url
+from forecast_data.state import StateDb
+from forecast_data.tests.fakes import FakeClock, FakeHttpClient, make_http_error
+
+_NSP_HTML = b'<a href="20261204_NetworkSupplyPointsTable.csv">nsp</a>'
+_NSP_CSV = (
+    "POC code,Network participant,Island,Network reporting region,Zone,"
+    "Reconciliation type,Start date,End date,Embedded under POC code\n"
+    "OTA2201,VECT,NI,Auckland,1,GN,2020-09-10,,\n"
+).encode("utf-8")
+_DISPATCH_CSV = (
+    "TradingDate,TradingPeriod,IntervalDateTime,CaseTypeCode,PointOfConnectionCode,"
+    "UnitCode,LoadMegawatts,GenerationMegawatts,DollarsPerMegawattHour,IsDeadFlag,IsDisconnectedFlag\n"
+    "2026-12-01,1,2026-12-01T00:00:00+13:00,RTD,OTA2201,N/A,1.2,0.0,50.0,N,N\n"
+).encode("utf-8")
+
+
+class CliTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.data_dir = pathlib.Path(self._tmp.name)
+        self.clock = FakeClock(datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc))
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _run(self, argv: list[str], *, http: FakeHttpClient | None = None, env: dict[str, str] | None = None) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        code = main(
+            ["--data-dir", str(self.data_dir), *argv],
+            http=http or FakeHttpClient(), clock=self.clock, env=env or {}, stdout=out, stderr=err,
+        )
+        return code, out.getvalue(), err.getvalue()
+
+    def test_backfill_nz_subcommand_dispatches_and_returns_zero(self) -> None:
+        d1 = date(2026, 12, 1)
+        http = FakeHttpClient({
+            DEFAULT_NSP_DIR_URL: _NSP_HTML,
+            f"{DEFAULT_NSP_DIR_URL}/20261204_NetworkSupplyPointsTable.csv": _NSP_CSV,
+            dispatch_csv_url(d1): _DISPATCH_CSV,
+        })
+        code, out, err = self._run(["backfill", "--source", "nz_emi", "--start", "2026-12-01", "--end", "2026-12-01"], http=http)
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["results"][0]["succeeded_items"], 1)
+
+    def test_poll_nz_without_api_key_returns_exit_code_one(self) -> None:
+        code, _out, err = self._run(["poll", "--source", "nz_emi"], env={})
+        self.assertEqual(code, 1)
+        self.assertIn("NZ_EMI_API_KEY", err)
+
+    def test_poll_heatpump_and_reconcile_and_compact_subcommands(self) -> None:
+        ts_old = to_epoch_utc(datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc))
+        with StateDb(self.data_dir / "state.sqlite") as db:
+            db.upsert_observations([Observation(ts_old, Source.NZ_EMI, "OTA2201", 100.0, False, Quality.RECONCILED)])
+
+        def handler(url: str, _hdrs: object) -> bytes:
+            if url.endswith("/system/list/public.json"):
+                return json.dumps([{"id": 5, "location": "York", "last_updated": to_epoch_utc(self.clock.now_utc())}]).encode()
+            if "timeseries/data" in url:
+                return json.dumps({"heatpump_elec": [[to_epoch_utc(self.clock.now_utc()) - 300, 1500.0]]}).encode()
+            raise make_http_error(404, url)
+
+        code, out, err = self._run(["poll", "--source", "heatpump", "--workers", "1"], http=FakeHttpClient(handler=handler))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["results"][0]["succeeded_items"], 1)
+
+        code, out, err = self._run(["reconcile", "--nz-days-back", "0", "--no-refresh-catalogs", "--buffer-hours", "48"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["compacted_observations"], 1)
+
+        code, out, err = self._run(["compact", "--older-than-hours", "0"])
+        self.assertEqual(code, 0, err)
+        self.assertGreaterEqual(json.loads(out)["observations_compacted"], 1)
+
+    def test_invalid_date_range_returns_exit_code_two(self) -> None:
+        code, _out, err = self._run(["backfill", "--source", "nz_emi", "--start", "2026-12-05", "--end", "2026-12-01"])
+        self.assertEqual(code, 2)
+        self.assertTrue(err)
+
+
+if __name__ == "__main__":
+    unittest.main()
