@@ -1,0 +1,11 @@
+[Unit]
+Description=Run daily incremental GCS backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 UTC
+RandomizedDelaySec=5m
+Persistent=true
+Unit=forecast-data-backup.service
+
+[Install]
+WantedBy=timers.target

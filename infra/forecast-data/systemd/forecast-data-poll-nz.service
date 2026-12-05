@@ -1,0 +1,21 @@
+[Unit]
+Description=Poll New Zealand EMI 5-minute live RTD electrical load
+After=network-online.target
+Wants=network-online.target
+# Skip cleanly until /etc/forecast-data/env is populated with NZ_EMI_API_KEY.
+ConditionFileNotEmpty=/etc/forecast-data/env
+
+[Service]
+Type=oneshot
+User=forecast-data
+Group=forecast-data
+WorkingDirectory=/opt/forecast-data/app
+EnvironmentFile=/etc/forecast-data/config.env
+EnvironmentFile=-/etc/forecast-data/env
+ExecStart=/opt/forecast-data/venv/bin/python -m forecast_data.cli poll --source nz_emi --overlap-minutes 15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/forecast-data
+UMask=0027
