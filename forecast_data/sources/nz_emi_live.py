@@ -7,31 +7,31 @@ User docs:
     `resolve_nz_interval_utc` and `parse_rtd_json` run without HTTP I/O.
 
 Maintainer docs:
-    Depends only on `forecast_data.models`, `forecast_data.boundaries.http`, and
-    `requests.HTTPError`. Live API timestamps (`FiveMinuteIntervalDatetime`) are
-    naive NZ local times, so fall-back DST ambiguity is resolved by comparing
-    both `fold=0` (+13:00) and `fold=1` (+12:00) candidates against UTC
-    `RunDateTime`. Multi-unit POC rows are summed per `(timestamp_utc, poc)`
-    across all paginated pages before emitting canonical `Quality.LIVE` records.
+    Depends only on `forecast_data.models`, `forecast_data.boundaries.http`,
+    `forecast_data.sources.nz_emi_common`, and `requests.HTTPError`. Live API
+    timestamps (`FiveMinuteIntervalDatetime`) are naive NZ local times, so
+    fall-back DST ambiguity is resolved by comparing both `fold=0` (+13:00)
+    and `fold=1` (+12:00) candidates against UTC `RunDateTime`. Multi-unit POC
+    rows are summed across all paginated pages via `NzRtdAccumulator`.
 """
 from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
-from zoneinfo import ZoneInfo
 
 import requests
 
 from forecast_data.boundaries.http import HttpClient
 from forecast_data.models import (
-    NzCovariate, Observation, Quality, Source, align_5m_ceil, align_5m_floor,
-    mw_to_kw, to_epoch_utc, validate_5m_timestamp,
+    Quality, align_5m_ceil, align_5m_floor, to_epoch_utc, validate_5m_timestamp,
+)
+from forecast_data.sources.nz_emi_common import (
+    NZ_TZ, NzDispatchBatch, NzRtdAccumulator, decode_utf8_text,
+    parse_optional_float,
 )
 
-NZ_TZ = ZoneInfo("Pacific/Auckland")
 DEFAULT_LIVE_URL = "https://emi.azure-api.net/real-time-dispatch/"
 DEFAULT_PAGE_SIZE = 1000
 API_KEY_HEADER = "Ocp-Apim-Subscription-Key"
@@ -42,31 +42,9 @@ class NzEmiAuthError(RuntimeError):
     """Raised on missing API key or HTTP 401/403 from the NZ EMI live API."""
 
 
-@dataclass(frozen=True)
-class NzLiveBatch:
-    """Canonical live NZ EMI observations and covariates."""
-    observations: tuple[Observation, ...]
-    covariates: tuple[NzCovariate, ...]
-
-
-@dataclass
-class _LiveAccum:
-    load_kw: float | None = None
-    gen_kw: float | None = None
-    price: float | None = None
-
-
 def _parse_iso(value: str) -> datetime:
     text = value.strip()
     return datetime.fromisoformat(f"{text[:-1]}+00:00" if text.endswith(("Z", "z")) else text)
-
-
-def _optional_float(value: object) -> float | None:
-    if value is None or value == "":
-        return None
-    if isinstance(value, bool):
-        raise ValueError(f"Expected numeric value, got bool {value!r}")
-    return float(value)
 
 
 def resolve_nz_interval_utc(interval_str: str, run_datetime_str: str | None = None) -> int:
@@ -88,8 +66,7 @@ def resolve_nz_interval_utc(interval_str: str, run_datetime_str: str | None = No
 
 
 def _decode_rtd_rows(raw_json: str | bytes) -> list[Mapping[str, object]]:
-    text = raw_json.decode("utf-8-sig") if isinstance(raw_json, bytes) else raw_json
-    payload = json.loads(text)
+    payload = json.loads(decode_utf8_text(raw_json))
     if isinstance(payload, dict) and isinstance(payload.get("value"), list):
         payload = payload["value"]
     if not isinstance(payload, list):
@@ -102,29 +79,27 @@ def _aggregate_rtd_rows(
     *,
     start_utc: int | None = None,
     end_utc: int | None = None,
-) -> NzLiveBatch:
-    buckets: dict[tuple[int, str], _LiveAccum] = {}
+) -> NzDispatchBatch:
+    acc = NzRtdAccumulator()
     for row in rows:
-        ts = resolve_nz_interval_utc(str(row["FiveMinuteIntervalDatetime"]), row.get("RunDateTime") and str(row["RunDateTime"]))
+        run_raw = row.get("RunDateTime")
+        ts = resolve_nz_interval_utc(
+            str(row["FiveMinuteIntervalDatetime"]),
+            None if run_raw is None else str(run_raw),
+        )
         if (start_utc is not None and ts < start_utc) or (end_utc is not None and ts >= end_utc):
             continue
-        poc = str(row["PointOfConnectionCode"]).strip()
-        acc = buckets.setdefault((ts, poc), _LiveAccum())
-        load_mw = _optional_float(row.get("SPDLoadMegawatt"))
-        if load_mw is not None:
-            acc.load_kw = (acc.load_kw or 0.0) + mw_to_kw(load_mw)
-        gen_mw = _optional_float(row.get("SPDGenerationMegawatt"))
-        if gen_mw is not None:
-            acc.gen_kw = (acc.gen_kw or 0.0) + mw_to_kw(gen_mw)
-        if acc.price is None:
-            acc.price = _optional_float(row.get("DollarsPerMegawattHour"))
-    keys = sorted(buckets)
-    obs = tuple(Observation(ts, Source.NZ_EMI, poc, buckets[(ts, poc)].load_kw, buckets[(ts, poc)].load_kw is None, Quality.LIVE) for ts, poc in keys)
-    covs = tuple(NzCovariate(ts, poc, buckets[(ts, poc)].gen_kw, buckets[(ts, poc)].price, False, False, Quality.LIVE) for ts, poc in keys)
-    return NzLiveBatch(obs, covs)
+        acc.add(
+            ts,
+            str(row["PointOfConnectionCode"]),
+            load_mw=parse_optional_float(row.get("SPDLoadMegawatt")),
+            gen_mw=parse_optional_float(row.get("SPDGenerationMegawatt")),
+            price=parse_optional_float(row.get("DollarsPerMegawattHour")),
+        )
+    return acc.build(Quality.LIVE)
 
 
-def parse_rtd_json(raw_json: str | bytes) -> NzLiveBatch:
+def parse_rtd_json(raw_json: str | bytes) -> NzDispatchBatch:
     """Parse one NZ EMI live RTD JSON response into canonical `Quality.LIVE` rows."""
     return _aggregate_rtd_rows(_decode_rtd_rows(raw_json))
 
@@ -177,14 +152,14 @@ class NzEmiLiveClient:
             raise
         return _decode_rtd_rows(raw)
 
-    def fetch_window(self, start_utc: int, end_utc: int, *, poc: str | None = None) -> NzLiveBatch:
+    def fetch_window(self, start_utc: int, end_utc: int, *, poc: str | None = None) -> NzDispatchBatch:
         """Fetch and aggregate live RTD rows in half-open UTC window `[start, end)`."""
         start = align_5m_floor(start_utc)
         end = align_5m_ceil(end_utc)
         if start > end:
             raise ValueError(f"start_utc ({start}) must be <= end_utc ({end})")
         if start == end:
-            return NzLiveBatch((), ())
+            return NzDispatchBatch((), ())
         odata_filter = _build_odata_filter(start, end, poc)
         all_rows: list[Mapping[str, object]] = []
         skip = 0

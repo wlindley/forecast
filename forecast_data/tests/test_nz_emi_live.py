@@ -93,6 +93,11 @@ class NzEmiLiveClientTest(unittest.TestCase):
             NzEmiLiveClient(FakeHttpClient(), "   ")
         with self.assertRaises(ValueError):
             NzEmiLiveClient(FakeHttpClient(), "key", page_size=0)
+        client = NzEmiLiveClient(FakeHttpClient(), "key")
+        t0 = to_epoch_utc(datetime(2026, 12, 4, 0, 0, tzinfo=timezone.utc))
+        self.assertEqual(client.fetch_window(t0, t0).observations, ())
+        with self.assertRaises(ValueError):
+            client.fetch_window(t0 + 300, t0)
 
     def test_fetch_window_paginates_merges_straddling_poc_and_filters_half_open(self):
         t0 = to_epoch_utc(datetime(2026, 4, 4, 13, 0, tzinfo=timezone.utc))  # 02:00 +13:00

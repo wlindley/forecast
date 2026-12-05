@@ -38,6 +38,10 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
   `subprocess.CalledProcessError`).
 
 ### Upstream sources (`forecast_data.sources`)
+- `nz_emi_common` (`NZ_TZ`, `NzDispatchBatch`, `NzRtdAccumulator`,
+  `decode_utf8_text`, `parse_optional_float`): shared NZ EMI multi-unit POC
+  aggregation, canonical batch container, and UTF-8/float parsing helpers used
+  by both historical and live NZ EMI parsers.
 - `nz_emi_hist` (`NzEmiHistoricalClient`, `parse_dispatch_csv`, `parse_nsp_csv`):
   unauthenticated daily RTD CSVs and `NetworkSupplyPointsTable` hierarchy;
   filters `CaseTypeCode=RTD`, sums multi-unit POCs (`ARI1102`), preserves
@@ -59,7 +63,9 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
 - `boundaries/clock` → stdlib only
 - `boundaries/object_store` → stdlib only
 - `boundaries/http` → `requests`, `urllib3`
-- `sources/{nz_emi_hist,nz_emi_live,heatpump}` → `models`, `boundaries/http`
+- `sources/nz_emi_common` → `models`
+- `sources/{nz_emi_hist,nz_emi_live}` → `sources/nz_emi_common`, `models`, `boundaries/http`
+- `sources/heatpump` → `models`, `boundaries/http`
 
 Higher layers delivered in subsequent PRs (`sources/*`, `state`, `storage`,
 `ingest`, `backup`, `analytics`, `web`, `cli`) import downward only and accept
