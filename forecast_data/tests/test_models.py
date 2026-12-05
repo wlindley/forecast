@@ -1,12 +1,12 @@
 import math
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from forecast_data.models import (
-    INTERVAL_SECONDS, HeatpumpCovariate, Island, NzCovariate, Observation,
-    Quality, ReconciliationType, Source, align_5m_ceil, align_5m_floor,
-    mw_to_kw, require_utc, to_epoch_utc, utc_grid_5m, validate_5m_timestamp,
-    w_to_kw,
+    INTERVAL_SECONDS, Entity, HeatpumpCovariate, Island, NzCovariate,
+    NzHierarchyRow, Observation, Quality, ReconciliationType, Source,
+    align_5m_ceil, align_5m_floor, mw_to_kw, require_utc, to_epoch_utc,
+    utc_grid_5m, validate_5m_timestamp, w_to_kw,
 )
 
 
@@ -112,3 +112,48 @@ class ObservationAndCovariateTest(unittest.TestCase):
             HeatpumpCovariate(self.TS + 5, "42", heat_kw=3.0)
         with self.assertRaises(ValueError):
             HeatpumpCovariate(self.TS, "42", room_temp_c=math.nan)
+
+
+class EntityAndHierarchyTest(unittest.TestCase):
+    def test_entity_valid_and_rejects_inverted_seen_bounds(self):
+        ent = Entity(
+            Source.HEATPUMP, "42", "Bristol 5kW",
+            metadata=(("hp_output", "5"), ("location", "UK")),
+            first_seen_utc=600, last_seen_utc=900,
+        )
+        self.assertEqual(ent.metadata_dict, {"hp_output": "5", "location": "UK"})
+        with self.assertRaises(ValueError):
+            Entity(Source.HEATPUMP, "42", "Bad", first_seen_utc=900, last_seen_utc=600)
+        with self.assertRaises(ValueError):
+            Entity(Source.HEATPUMP, "", "Empty id")
+
+    def test_nz_hierarchy_rollup_inclusion_and_effective_dates(self):
+        gn = NzHierarchyRow(
+            poc="OTA2201", network="VECT", island=Island.NI, region="Auckland",
+            reconciliation_type=ReconciliationType.GN,
+            start_date=date(2020, 1, 1), end_date=date(2025, 12, 31),
+        )
+        en = NzHierarchyRow(
+            poc="EMB0011", network="TENC", island=Island.NI, region="Auckland",
+            reconciliation_type=ReconciliationType.EN,
+            embedded_under_poc="OTA2201", start_date=date(2021, 5, 1),
+        )
+        self.assertEqual((gn.is_embedded, gn.include_in_parent_rollup), (False, True))
+        self.assertEqual((en.is_embedded, en.include_in_parent_rollup), (True, False))
+        self.assertTrue(gn.is_active_on(date(2020, 1, 1)))
+        self.assertFalse(gn.is_active_on(date(2026, 1, 1)))
+        self.assertTrue(en.is_active_on(date(2026, 12, 5)))
+        self.assertFalse(en.is_active_on(date(2021, 4, 30)))
+
+    def test_nz_hierarchy_rejects_inverted_dates_or_bad_types(self):
+        with self.assertRaises(ValueError):
+            NzHierarchyRow(
+                poc="OTA2201", network="VECT", island=Island.NI, region="Auckland",
+                reconciliation_type=ReconciliationType.GN,
+                start_date=date(2025, 1, 2), end_date=date(2025, 1, 1),
+            )
+        with self.assertRaises(ValueError):
+            NzHierarchyRow(
+                poc="OTA2201", network="VECT", island="NI", region="Auckland",
+                reconciliation_type=ReconciliationType.GN, start_date=date(2020, 1, 1),
+            )

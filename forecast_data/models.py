@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from enum import Enum
 
 INTERVAL_SECONDS = 300
@@ -224,3 +224,71 @@ class HeatpumpCovariate:
     @property
     def year_month(self) -> tuple[int, int]:
         return _epoch_year_month(self.timestamp_utc)
+
+
+@dataclass(frozen=True)
+class Entity:
+    """Catalog entry for a HeatpumpMonitor system or NZ EMI POC."""
+    source: Source
+    entity_id: str
+    name: str
+    metadata: tuple[tuple[str, str], ...] = ()
+    first_seen_utc: int | None = None
+    last_seen_utc: int | None = None
+
+    def __post_init__(self) -> None:
+        _require_enum(self.source, Source, "source")
+        _require_non_empty(self.entity_id, "entity_id")
+        _require_non_empty(self.name, "name")
+        if self.first_seen_utc is not None:
+            _require_non_neg_int(self.first_seen_utc, "first_seen_utc")
+        if self.last_seen_utc is not None:
+            _require_non_neg_int(self.last_seen_utc, "last_seen_utc")
+        if (self.first_seen_utc is not None and self.last_seen_utc is not None
+                and self.first_seen_utc > self.last_seen_utc):
+            raise ValueError("first_seen_utc must be <= last_seen_utc")
+        pairs = tuple((_require_non_empty(k, "metadata key"), str(v)) for k, v in self.metadata)
+        object.__setattr__(self, "metadata", pairs)
+
+    @property
+    def metadata_dict(self) -> dict[str, str]:
+        return dict(self.metadata)
+
+
+@dataclass(frozen=True)
+class NzHierarchyRow:
+    """Effective-dated NZ EMI Network Supply Point hierarchy mapping."""
+    poc: str
+    network: str
+    island: Island
+    region: str
+    reconciliation_type: ReconciliationType
+    start_date: date
+    end_date: date | None = None
+    embedded_under_poc: str | None = None
+
+    def __post_init__(self) -> None:
+        for field in ("poc", "network", "region"):
+            _require_non_empty(getattr(self, field), field)
+        _require_enum(self.island, Island, "island")
+        _require_enum(self.reconciliation_type, ReconciliationType, "reconciliation_type")
+        if not isinstance(self.start_date, date) or isinstance(self.start_date, datetime):
+            raise ValueError(f"start_date must be date, got {self.start_date!r}")
+        if self.end_date is not None:
+            if not isinstance(self.end_date, date) or isinstance(self.end_date, datetime):
+                raise ValueError(f"end_date must be date or None, got {self.end_date!r}")
+            if self.end_date < self.start_date:
+                raise ValueError("end_date must be >= start_date")
+
+    @property
+    def is_embedded(self) -> bool:
+        return self.reconciliation_type is ReconciliationType.EN
+
+    @property
+    def include_in_parent_rollup(self) -> bool:
+        # Embedded networks (EN) are already metered inside their parent GXP;
+        # excluding them from parent rollups prevents double-counting.
+        return not self.is_embedded
+
+    def is_active_on(self, day: date) -> bool:
+        return self.start_date <= day and (self.end_date is None or day <= self.end_date)
