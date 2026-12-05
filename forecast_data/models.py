@@ -37,9 +37,12 @@ class Quality(str, Enum):
 
 
 class ReconciliationType(str, Enum):
-    """NZ EMI NSP classification: grid node (GN) vs embedded network (EN)."""
+    """NZ EMI NSP classification: grid (GN/GD/GG) vs embedded (EN/NP)."""
     GN = "GN"
+    GD = "GD"
+    GG = "GG"
     EN = "EN"
+    NP = "NP"
 
 
 class Island(str, Enum):
@@ -282,7 +285,10 @@ class NzHierarchyRow:
 
     @property
     def is_embedded(self) -> bool:
-        return self.reconciliation_type is ReconciliationType.EN
+        return (
+            self.reconciliation_type in (ReconciliationType.EN, ReconciliationType.NP)
+            or self.embedded_under_poc is not None
+        )
 
     @property
     def include_in_parent_rollup(self) -> bool:
