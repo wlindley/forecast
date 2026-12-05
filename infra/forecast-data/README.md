@@ -7,44 +7,67 @@ Idempotent VM setup and hardened `systemd` services/timers for running
 ## Consumer / Owner Guide
 
 ### 1. Create the private GCS backup bucket (run from your laptop)
-Replace `<PROJECT>` with your GCP project ID:
+Ensure `gcloud` is targeting your GCP **project ID** (e.g. `agents-wlindley` —
+the lowercase string ID, not the numeric project number or a display name with
+spaces/caps):
 ```bash
-BUCKET="gs://<PROJECT>-forecast-data"
-gcloud storage buckets create "${BUCKET}" \
-  --project="<PROJECT>" \
+PROJECT_ID=$(gcloud config get-value project)
+BUCKET="gs://${PROJECT_ID}-forecast-data"
+SA="agents-vm@${PROJECT_ID}.iam.gserviceaccount.com"
+
+gcloud storage buckets create "$BUCKET" \
+  --project="$PROJECT_ID" \
   --location=us-west1 \
   --uniform-bucket-level-access \
   --public-access-prevention
 
 # Grant agents-vm's service account access to ONLY this bucket.
-gcloud storage buckets add-iam-policy-binding "${BUCKET}" \
-  --member="serviceAccount:agents-vm@<PROJECT>.iam.gserviceaccount.com" \
+gcloud storage buckets add-iam-policy-binding "$BUCKET" \
+  --member="serviceAccount:${SA}" \
   --role="roles/storage.objectAdmin"
 ```
 
-### 2. Upload your NZ EMI Live API key (optional until approved)
+### 2. Upload your NZ EMI Live API key (optional until approved, run from your laptop)
 ```bash
+ZONE=us-west1-c
 stty -echo; printf "Paste NZ EMI Primary key: "; IFS= read -r EMI_KEY; stty echo; echo
 printf 'NZ_EMI_API_KEY=%s\n' "$EMI_KEY" | \
-  gcloud compute ssh agents-vm --zone=us-west1-c --tunnel-through-iap --ssh-flag="-T" -- \
+  gcloud compute ssh agents-vm --zone="$ZONE" --tunnel-through-iap --ssh-flag="-T" -- \
     'sudo install -d -m 750 /etc/forecast-data && sudo tee /etc/forecast-data/env >/dev/null && sudo chmod 600 /etc/forecast-data/env && if id -u forecast-data >/dev/null 2>&1; then sudo chown forecast-data:forecast-data /etc/forecast-data/env; fi'
 unset EMI_KEY
 ```
 
 ### 3. Install or update on `agents-vm` (over IAP SSH)
+SSH in as **your default OS Login user** (the account `gcloud compute ssh` lands
+in, which has `sudo` — do **not** run as `forecast-agent` or `forecast-data`,
+which are intentionally non-sudo accounts):
 ```bash
-git pull
-sudo bash infra/forecast-data/setup.sh "gs://<PROJECT>-forecast-data"
+ZONE=us-west1-c
+gcloud compute ssh agents-vm --zone="$ZONE" --tunnel-through-iap
 ```
-`setup.sh` is idempotent: it preserves `/etc/forecast-data/env` (mode `600`,
-owned by `forecast-data:forecast-data`), syncs the package into
-`/opt/forecast-data/app`, refreshes `/opt/forecast-data/venv`, and enables the
-timers below. Once PR 5 lands `forecast_data/web/app.py`, re-running `setup.sh`
-automatically enables `forecast-data-web.service` on `127.0.0.1:8080`.
+Then on `agents-vm` (still as your default OS Login user):
+```bash
+REPO_DIR=/tmp/forecast
+if [ -d "$REPO_DIR/.git" ]; then
+  git -C "$REPO_DIR" pull origin main
+else
+  git clone https://github.com/wlindley/forecast.git "$REPO_DIR"
+fi
+PROJECT_ID=$(gcloud config get-value project)
+BUCKET="gs://${PROJECT_ID}-forecast-data"
+sudo bash "$REPO_DIR/infra/forecast-data/setup.sh" "$BUCKET"
+```
+`setup.sh` is idempotent: it creates the non-sudo `forecast-data` user,
+preserves `/etc/forecast-data/env` (mode `600`, owned by
+`forecast-data:forecast-data`), syncs the package into `/opt/forecast-data/app`,
+refreshes `/opt/forecast-data/venv`, and enables the four timers plus
+`forecast-data-web.service` on `127.0.0.1:8080`.
 
 ### 4. Run initial historical backfill, manual backup, or disaster recovery
-Run manual CLI commands as the `forecast-data` user so file ownership stays
-consistent:
+From your OS Login shell on `agents-vm`, run manual CLI commands via
+`sudo -u forecast-data` with `/etc/forecast-data/config.env` loaded so
+`PYTHONPATH`, `FORECAST_DATA_DIR`, `FORECAST_BACKUP_BUCKET`, and file ownership
+stay consistent:
 ```bash
 # Resumable historical backfill (safe to interrupt and re-run)
 sudo -u forecast-data env $(sudo cat /etc/forecast-data/config.env) \
@@ -64,7 +87,14 @@ sudo systemctl start forecast-data-poll-nz.timer forecast-data-poll-heatpump.tim
   forecast-data-reconcile.timer forecast-data-backup.timer
 ```
 
-### 5. Inspect timers & logs
+### 5. Open the web explorer privately (run from your laptop)
+```bash
+ZONE=us-west1-c
+gcloud compute ssh agents-vm --zone="$ZONE" --tunnel-through-iap -- -L 8080:127.0.0.1:8080
+```
+Then open `http://localhost:8080` in your browser.
+
+### 6. Inspect timers & logs (on `agents-vm`)
 ```bash
 systemctl list-timers 'forecast-data-*'
 journalctl -u 'forecast-data-*' -n 50 --no-pager

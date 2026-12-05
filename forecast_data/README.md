@@ -98,14 +98,18 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
   diurnal & distribution charts, and CC BY 4.0 attribution.
 - `cli` (`python3 -m forecast_data.cli`): thin CLI entrypoint:
   ```bash
-  python3 -m forecast_data.cli --data-dir /var/lib/forecast-data backfill --source all --start 2020-09-10
-  python3 -m forecast_data.cli --data-dir /var/lib/forecast-data poll --source nz_emi
-  python3 -m forecast_data.cli --data-dir /var/lib/forecast-data poll --source heatpump --workers 2
-  python3 -m forecast_data.cli --data-dir /var/lib/forecast-data reconcile
-  python3 -m forecast_data.cli --data-dir /var/lib/forecast-data backup --bucket gs://<bucket>
-  python3 -m forecast_data.cli --data-dir /var/lib/forecast-data restore --bucket gs://<bucket> --snapshot latest --catch-up
-  python3 -m forecast_data.cli --data-dir /var/lib/forecast-data verify
-  python3 -m forecast_data.cli --data-dir /var/lib/forecast-data serve --host 127.0.0.1 --port 8080
+  DATA_DIR=/var/lib/forecast-data
+  PROJECT_ID=$(gcloud config get-value project)
+  BUCKET="gs://${PROJECT_ID}-forecast-data"
+
+  python3 -m forecast_data.cli --data-dir "$DATA_DIR" backfill --source all --start 2020-09-10
+  python3 -m forecast_data.cli --data-dir "$DATA_DIR" poll --source nz_emi
+  python3 -m forecast_data.cli --data-dir "$DATA_DIR" poll --source heatpump --workers 2
+  python3 -m forecast_data.cli --data-dir "$DATA_DIR" reconcile
+  python3 -m forecast_data.cli --data-dir "$DATA_DIR" backup --bucket "$BUCKET"
+  python3 -m forecast_data.cli --data-dir "$DATA_DIR" restore --bucket "$BUCKET" --snapshot latest --catch-up
+  python3 -m forecast_data.cli --data-dir "$DATA_DIR" verify
+  python3 -m forecast_data.cli --data-dir "$DATA_DIR" serve --host 127.0.0.1 --port 8080
   ```
 
 ## Maintainer Guide
