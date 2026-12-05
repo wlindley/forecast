@@ -73,12 +73,22 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
   and `poll_heatpump` (30m lookback), and daily `reconcile` (refreshes catalogs,
   logs live-vs-CSV parity deltas to `reconciliation_audit`, and compacts rows
   older than the 48h buffer to Parquet).
+- `backup` (`BackupService`): compacts finalized SQLite rows, snapshots
+  `state.sqlite` safely via `sqlite3.Connection.backup`, writes a SHA-256
+  `manifest.json` + `latest.json`, syncs Parquet incrementally to GCS via
+  `ObjectStore.rsync`, and records `BackupRecord` in `backup_history`.
+  `restore` downloads into a staging directory, verifies every SHA-256 and
+  SQLite/DuckDB integrity before atomically swapping the live directory, and
+  invokes an optional catch-up hook.
 - `cli` (`python3 -m forecast_data.cli`): thin CLI entrypoint:
   ```bash
   python3 -m forecast_data.cli --data-dir /var/lib/forecast-data backfill --source all --start 2020-09-10
   python3 -m forecast_data.cli --data-dir /var/lib/forecast-data poll --source nz_emi
   python3 -m forecast_data.cli --data-dir /var/lib/forecast-data poll --source heatpump --workers 2
   python3 -m forecast_data.cli --data-dir /var/lib/forecast-data reconcile
+  python3 -m forecast_data.cli --data-dir /var/lib/forecast-data backup --bucket gs://<bucket>
+  python3 -m forecast_data.cli --data-dir /var/lib/forecast-data restore --bucket gs://<bucket> --snapshot latest --catch-up
+  python3 -m forecast_data.cli --data-dir /var/lib/forecast-data verify
   ```
 
 ## Maintainer Guide
@@ -94,12 +104,13 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
 - `state` → `models` (stdlib `sqlite3` only)
 - `storage/duckdb_store` → `models`, `duckdb`
 - `ingest` → `sources/*`, `storage/duckdb_store`, `state`, `boundaries/clock`, `models`
-- `cli` → `ingest`, `storage/duckdb_store`, `state`, `sources/*`, `boundaries/{clock,http}`, `models`
+- `backup` → `storage/duckdb_store`, `state`, `boundaries/{clock,object_store}`, `models`
+- `cli` → `ingest`, `backup`, `storage/duckdb_store`, `state`, `sources/*`, `boundaries/{clock,http,object_store}`, `models`
 
-Higher layers delivered in PRs 4–5 (`backup`, `analytics`, `web/app`) import
-downward only and accept the minimal boundary protocols above so unit tests run
-with simple hand-written fakes (`forecast_data/tests/fakes.py`) and zero
-mocking frameworks.
+Higher layers delivered in PR 5 (`analytics`, `web/app`) import downward only
+and accept the minimal boundary protocols above so unit tests run with simple
+hand-written fakes (`forecast_data/tests/fakes.py`) and zero mocking
+frameworks.
 
 ## Data Attribution (CC BY 4.0)
 - **HeatpumpMonitor.org / OpenEnergyMonitor** — licensed under CC BY 4.0.
