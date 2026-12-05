@@ -3,7 +3,7 @@ import json
 import unittest
 from contextlib import redirect_stdout
 
-from issue_agent.github_source import GitHubSource, main
+from issue_agent.github_source import GitHubSource, main, make_gh_runner
 from issue_agent.thread import MARKER, CodeLocation, Kind
 
 OWNER, REPO, BOT = "wlindley", "wlindley/forecast", "forecast-agent[bot]"
@@ -221,6 +221,21 @@ class MainTest(unittest.TestCase):
             main(["--agent-login", BOT], run=fake)
         self.assertEqual(json.loads(out.getvalue()),
                          [{"kind": "issue", "number": 3, "title": "t3", "url": "u3"}])
+
+
+class MakeGhRunnerTest(unittest.TestCase):
+    def test_passes_fresh_env_on_each_call(self):
+        seen = []
+        tokens = iter(["t1", "t2"])
+
+        def fake_gh(args, *, env=None):
+            seen.append((args, env))
+            return "[]"
+
+        runner = make_gh_runner(lambda: {"GH_TOKEN": next(tokens)}, run=fake_gh)
+        runner(["issue", "list"])
+        runner(["pr", "list"])
+        self.assertEqual([e["GH_TOKEN"] for _, e in seen], ["t1", "t2"])
 
 
 if __name__ == "__main__":

@@ -23,7 +23,8 @@ Maintainer docs:
     are skipped. Inline PR review comments also parse `path` and `line` (falling
     back to `original_line` as outdated) into `CodeLocation` so the worker
     prompt tells the agent where each comment points. All GitHub I/O lives
-    here, behind the injectable `run` callable, keeping `thread` pure.
+    here, behind the injectable `run` callable (`make_gh_runner` injects
+    per-call env without mutating `os.environ`), keeping `thread` pure.
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ import argparse
 import json
 import subprocess
 from datetime import datetime
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Mapping
 
 from issue_agent.thread import (
     MARKER, CodeLocation, Entry, EntryKind, Kind, Thread, Trust, pending,
@@ -40,10 +41,22 @@ from issue_agent.thread import (
 SEEN_REACTION = "eyes"
 
 Runner = Callable[[list[str]], str]
+EnvFactory = Callable[[], Mapping[str, str]]
 
 
-def gh(args: list[str]) -> str:
-    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+def gh(args: list[str], *, env: Mapping[str, str] | None = None) -> str:
+    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True, env=env).stdout
+
+
+def make_gh_runner(
+    env_factory: EnvFactory,
+    *,
+    run: Callable[..., str] = gh,
+) -> Runner:
+    """Return a `Runner` injecting a fresh environment mapping on every `gh` call."""
+    def _run(args: list[str]) -> str:
+        return run(args, env=env_factory())
+    return _run
 
 
 def _login(author: dict) -> str:
