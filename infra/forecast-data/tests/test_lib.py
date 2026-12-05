@@ -1,0 +1,58 @@
+"""Boundary tests for infra/forecast-data/lib.sh (pure helpers, no root needed)."""
+
+import os
+import subprocess
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LIB = os.path.join(os.path.dirname(HERE), "lib.sh")
+
+
+def call(function, *args):
+    """Source lib.sh in a fresh bash and call one function with args."""
+    script = 'source "$0"; "$@"'
+    return subprocess.run(
+        ["bash", "-c", script, LIB, function, *args],
+        capture_output=True, text=True,
+    )
+
+
+class ValidBucketUriTest(unittest.TestCase):
+    def test_accepts_valid_gcs_bucket_and_prefix(self):
+        for uri in ("gs://my-project-forecast-data", "gs://my-bucket/", "gs://my-bucket/prod/v1/"):
+            with self.subTest(uri=uri):
+                self.assertEqual(call("valid_bucket_uri", uri).returncode, 0)
+
+    def test_rejects_invalid_and_unsafe_uris(self):
+        bad_uris = (
+            "", "s3://bucket", "gs://", "gs://ab", "gs://Bad_Bucket",
+            "gs://valid-bucket/../escape", "gs://valid-bucket/a//b", "gs://valid-bucket/a b",
+        )
+        for uri in bad_uris:
+            with self.subTest(uri=uri):
+                self.assertNotEqual(call("valid_bucket_uri", uri).returncode, 0)
+
+    def test_normalize_strips_trailing_slashes(self):
+        self.assertEqual(call("normalize_bucket_uri", "gs://my-bucket///").stdout, "gs://my-bucket\n")
+
+
+class RequireRootTest(unittest.TestCase):
+    @unittest.skipIf(os.geteuid() == 0, "needs a non-root user")
+    def test_fails_with_message_for_non_root(self):
+        result = call("require_root")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("must be run as root", result.stderr)
+
+
+class RenderConfigEnvTest(unittest.TestCase):
+    def test_renders_expected_environment_and_snap_path(self):
+        out = call("render_config_env", "gs://my-bucket/", "/var/lib/forecast-data").stdout
+        self.assertIn("FORECAST_DATA_DIR=/var/lib/forecast-data\n", out)
+        self.assertIn("FORECAST_BACKUP_BUCKET=gs://my-bucket\n", out)
+        self.assertIn("CLOUDSDK_CONFIG=/var/lib/forecast-data/.gcloud\n", out)
+        self.assertIn("PYTHONPATH=/opt/forecast-data/app\n", out)
+        self.assertIn("/snap/bin", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
