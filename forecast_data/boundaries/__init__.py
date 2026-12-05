@@ -11,14 +11,14 @@ Maintainer docs:
 """
 from forecast_data.boundaries.clock import Clock, SystemClock
 from forecast_data.boundaries.http import (
-    HttpClient, HttpError, HttpResponse, RetryPolicy, UrllibHttpClient,
+    HttpClient, RequestsHttpClient, default_retry,
 )
 from forecast_data.boundaries.object_store import (
     CommandResult, GcsCliObjectStore, ObjectStore, ObjectStoreError,
 )
 
 __all__ = [
-    "Clock", "CommandResult", "GcsCliObjectStore", "HttpClient", "HttpError",
-    "HttpResponse", "ObjectStore", "ObjectStoreError", "RetryPolicy",
-    "SystemClock", "UrllibHttpClient",
+    "Clock", "CommandResult", "GcsCliObjectStore", "HttpClient",
+    "ObjectStore", "ObjectStoreError", "RequestsHttpClient",
+    "SystemClock", "default_retry",
 ]

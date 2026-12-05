@@ -1,96 +1,120 @@
+import threading
+import time
 import unittest
-import urllib.error
-from urllib.request import Request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import requests
+from urllib3.util.retry import Retry
 
 from forecast_data.boundaries.http import (
-    HttpClient, HttpError, HttpResponse, RetryPolicy, UrllibHttpClient,
+    DEFAULT_RETRY_STATUSES,
+    HttpClient,
+    RequestsHttpClient,
+    default_retry,
 )
-from forecast_data.tests.fakes import FakeClock
 
 
-class _ScriptedOpener:
-    """Hand-written transport fake returning queued responses or raising errors."""
+class _ScriptedHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        server: _ScriptedServer = self.server  # type: ignore[assignment]
+        server.requests.append((self.path, dict(self.headers)))
+        status, body, headers, delay_s = server.responses.pop(0)
+        if delay_s:
+            time.sleep(delay_s)
+        try:
+            self.send_response(status)
+            for key, value in headers:
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            return
 
-    def __init__(self, outcomes: list[HttpResponse | Exception]) -> None:
-        self._outcomes = list(outcomes)
-        self.requests: list[tuple[Request, float]] = []
-
-    def __call__(self, req: Request, timeout_s: float) -> HttpResponse:
-        self.requests.append((req, timeout_s))
-        outcome = self._outcomes.pop(0)
-        if isinstance(outcome, Exception):
-            raise outcome
-        return outcome
-
-
-class HttpTypesTest(unittest.TestCase):
-    def test_response_text_and_case_insensitive_header_lookup(self):
-        resp = HttpResponse(200, b"hello", (("Content-Type", "text/plain"),))
-        self.assertEqual(resp.text, "hello")
-        self.assertEqual(resp.header("content-type"), "text/plain")
-        self.assertIsNone(resp.header("X-Missing"))
-
-    def test_http_error_carries_context(self):
-        err = HttpError("https://example.test/x", 401, "HTTP 401", b"denied")
-        self.assertEqual((err.url, err.status, err.body), ("https://example.test/x", 401, b"denied"))
-
-    def test_retry_policy_validation_and_capped_backoff(self):
-        policy = RetryPolicy(max_attempts=4, base_delay_s=1.0, max_delay_s=5.0)
-        self.assertEqual([policy.delay_for(a) for a in (1, 2, 3, 4)], [1.0, 2.0, 4.0, 5.0])
-        self.assertEqual(policy.delay_for(1, retry_after_s=3.5), 3.5)
-        self.assertEqual(policy.delay_for(1, retry_after_s=99.0), 5.0)
-        self.assertTrue(policy.should_retry_status(429))
-        self.assertFalse(policy.should_retry_status(401))
-        for bad in ({"max_attempts": 0}, {"base_delay_s": -1.0}, {"base_delay_s": 5.0, "max_delay_s": 2.0}):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
-                RetryPolicy(**bad)
+    def log_message(self, format: str, *args: object) -> None:
+        return
 
 
-class UrllibHttpClientTest(unittest.TestCase):
-    def test_get_forwards_api_key_header_and_default_user_agent(self):
-        opener = _ScriptedOpener([HttpResponse(200, b'{"ok":true}')])
-        client = UrllibHttpClient(clock=FakeClock(), opener=opener)
-        self.assertIsInstance(client, HttpClient)
-        resp = client.get("https://api.example/rtd", headers={"Ocp-Apim-Subscription-Key": "secret-k"}, timeout_s=12.0)
-        self.assertEqual((resp.status, resp.text), (200, '{"ok":true}'))
-        req, timeout = opener.requests[0]
-        self.assertEqual((req.get_header("Ocp-apim-subscription-key"), timeout), ("secret-k", 12.0))
-        self.assertIn("forecast-data", req.get_header("User-agent"))
+class _ScriptedServer(HTTPServer):
+    def __init__(self, responses: list[tuple[int, bytes, tuple[tuple[str, str], ...], float]]) -> None:
+        super().__init__(("127.0.0.1", 0), _ScriptedHandler)
+        self.responses = list(responses)
+        self.requests: list[tuple[str, dict[str, str]]] = []
+        self._thread = threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        self._thread.start()
 
-    def test_retries_429_5xx_and_timeouts_using_clock(self):
-        clock = FakeClock()
-        opener = _ScriptedOpener([
-            HttpResponse(429, b"slow down", (("Retry-After", "3"),)),
-            HttpResponse(503, b"unavailable", (("Retry-After", "not-a-number"),)),
-            TimeoutError("read timed out"),
-            HttpResponse(200, b"recovered"),
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.server_port}"
+
+    def close_server(self) -> None:
+        self.shutdown()
+        self.server_close()
+        self._thread.join(timeout=2.0)
+
+
+def _fast_retry(total: int = 2) -> Retry:
+    return Retry(
+        total=total,
+        backoff_factor=0.0,
+        status_forcelist=DEFAULT_RETRY_STATUSES,
+        allowed_methods=frozenset({"GET"}),
+        respect_retry_after_header=True,
+        raise_on_status=False,
+    )
+
+
+class RequestsHttpClientTest(unittest.TestCase):
+    def test_default_retry_configures_expected_policy(self) -> None:
+        retry = default_retry()
+        self.assertEqual((retry.total, retry.backoff_factor, retry.backoff_max), (3, 1.0, 30.0))
+        self.assertEqual(tuple(retry.status_forcelist), DEFAULT_RETRY_STATUSES)
+        self.assertEqual(retry.allowed_methods, frozenset({"GET"}))
+        self.assertTrue(retry.respect_retry_after_header)
+        self.assertFalse(retry.raise_on_status)
+
+    def test_get_forwards_api_key_header_and_default_user_agent(self) -> None:
+        srv = _ScriptedServer([(200, b'{"ok":true}', (), 0.0)])
+        self.addCleanup(srv.close_server)
+        with RequestsHttpClient(default_headers={"X-App": "forecast"}) as client:
+            self.assertIsInstance(client, HttpClient)
+            body = client.get(f"{srv.base_url}/rtd", headers={"Ocp-Apim-Subscription-Key": "secret-k"})
+        self.assertEqual(body, b'{"ok":true}')
+        path, hdrs = srv.requests[0]
+        self.assertEqual((path, hdrs["Ocp-Apim-Subscription-Key"], hdrs["X-App"]), ("/rtd", "secret-k", "forecast"))
+        self.assertIn("forecast-data", hdrs["User-Agent"])
+
+    def test_retries_429_and_5xx_then_returns_body(self) -> None:
+        srv = _ScriptedServer([
+            (429, b"slow down", (("Retry-After", "0"),), 0.0),
+            (503, b"unavailable", (), 0.0),
+            (200, b"recovered", (), 0.0),
         ])
-        client = UrllibHttpClient(clock=clock, retry=RetryPolicy(max_attempts=4, base_delay_s=1.0), opener=opener)
-        self.assertEqual(client.get("https://api.example/data").body, b"recovered")
-        self.assertEqual(clock.sleeps, [3.0, 2.0, 4.0])
+        self.addCleanup(srv.close_server)
+        with RequestsHttpClient(retry=_fast_retry(total=2)) as client:
+            self.assertEqual(client.get(f"{srv.base_url}/data"), b"recovered")
+        self.assertEqual(len(srv.requests), 3)
 
-    def test_no_retry_on_client_errors_and_secret_not_leaked(self):
+    def test_no_retry_on_client_errors_and_secret_not_leaked(self) -> None:
         for status in (400, 401, 403, 404):
             with self.subTest(status=status):
-                clock = FakeClock()
-                opener = _ScriptedOpener([HttpResponse(status, b"denied")])
-                client = UrllibHttpClient(clock=clock, retry=RetryPolicy(max_attempts=3), opener=opener)
-                with self.assertRaises(HttpError) as ctx:
-                    client.get("https://api.example/rtd", headers={"Ocp-Apim-Subscription-Key": "top-secret"})
-                self.assertEqual((ctx.exception.status, clock.sleeps, len(opener.requests)), (status, [], 1))
+                srv = _ScriptedServer([(status, b"denied", (), 0.0)])
+                self.addCleanup(srv.close_server)
+                with RequestsHttpClient(retry=_fast_retry(total=2)) as client:
+                    with self.assertRaises(requests.HTTPError) as ctx:
+                        client.get(f"{srv.base_url}/rtd", headers={"Ocp-Apim-Subscription-Key": "top-secret"})
+                self.assertEqual((ctx.exception.response.status_code, len(srv.requests)), (status, 1))
                 self.assertNotIn("top-secret", str(ctx.exception))
 
-    def test_exhausted_retries_raise_http_error_for_status_and_network_error(self):
-        clock = FakeClock()
-        opener = _ScriptedOpener([HttpResponse(502, b"gw"), HttpResponse(502, b"gw")])
-        client = UrllibHttpClient(clock=clock, retry=RetryPolicy(max_attempts=2, base_delay_s=0.5), opener=opener)
-        with self.assertRaises(HttpError) as ctx:
-            client.get("https://api.example/x")
-        self.assertEqual((ctx.exception.status, clock.sleeps), (502, [0.5]))
+    def test_exhausted_retries_and_timeout_raise_requests_errors(self) -> None:
+        srv = _ScriptedServer([(502, b"gw", (), 0.0), (502, b"gw", (), 0.0)])
+        self.addCleanup(srv.close_server)
+        with RequestsHttpClient(retry=_fast_retry(total=1)) as client:
+            with self.assertRaises(requests.HTTPError) as ctx:
+                client.get(f"{srv.base_url}/x")
+        self.assertEqual((ctx.exception.response.status_code, len(srv.requests)), (502, 2))
 
-        clock2 = FakeClock()
-        opener2 = _ScriptedOpener([urllib.error.URLError("dns"), urllib.error.URLError("dns")])
-        client2 = UrllibHttpClient(clock=clock2, retry=RetryPolicy(max_attempts=2, base_delay_s=0.5), opener=opener2)
-        with self.assertRaises(HttpError) as ctx2:
-            client2.get("https://api.example/y")
-        self.assertEqual((ctx2.exception.status, clock2.sleeps), (None, [0.5]))
+        slow = _ScriptedServer([(200, b"late", (), 0.15)])
+        self.addCleanup(slow.close_server)
+        with RequestsHttpClient(retry=_fast_retry(total=0)) as client:
+            with self.assertRaises(requests.RequestException):
+                client.get(f"{slow.base_url}/slow", timeout_s=0.03)
