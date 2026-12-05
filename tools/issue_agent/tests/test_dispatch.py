@@ -19,20 +19,31 @@ def make_thread(number: int, body: str = "do it") -> Thread:
 
 
 class FakeSource:
-    def __init__(self, threads):
+    def __init__(self, threads, *, events=None, fail_ack=frozenset()):
         self._threads = list(threads)
+        self._events = events if events is not None else []
+        self._fail_ack = set(fail_ack)
+        self.acked = []
 
     def pending(self):
         return list(self._threads)
 
+    def acknowledge(self, thread):
+        self._events.append(f"ack:{thread.number}")
+        if thread.number in self._fail_ack:
+            raise RuntimeError("secret error body should not leak")
+        self.acked.append(thread.number)
+
 
 class FakeRunner:
-    def __init__(self, results):
+    def __init__(self, results, *, events=None):
         self._results = iter(results)
+        self._events = events if events is not None else []
         self.calls = []
 
     def run(self, prompt, cwd, model=None):
         self.calls.append((prompt, cwd))
+        self._events.append("run")
         return next(self._results)
 
 
@@ -82,6 +93,30 @@ class DispatchTest(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertEqual(len(runner.calls), 2)
             self.assertIn("boom", out.getvalue())
+
+    def test_acknowledges_all_pending_threads_before_running_agent(self):
+        events = []
+        t1, t2 = make_thread(2), make_thread(5)
+        source = FakeSource([t1, t2], events=events)
+        runner = FakeRunner([RunResult(True), RunResult(True)], events=events)
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as td:
+            rc = dispatch(source, runner, TRUST, "/w", Path(td), out=out)
+            self.assertEqual(rc, 0)
+            self.assertEqual(events, ["ack:2", "ack:5", "run", "run"])
+
+    def test_acknowledge_failure_warns_safely_and_does_not_block_dispatch(self):
+        t1, t2 = make_thread(1), make_thread(2)
+        source = FakeSource([t1, t2], fail_ack={1})
+        runner = FakeRunner([RunResult(True), RunResult(True)])
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as td:
+            rc = dispatch(source, runner, TRUST, "/w", Path(td), out=out)
+            self.assertEqual(rc, 0)
+            self.assertEqual(source.acked, [2])
+            self.assertEqual(len(runner.calls), 2)
+            self.assertIn("RuntimeError", out.getvalue())
+            self.assertNotIn("secret error body", out.getvalue())
 
 
 if __name__ == "__main__":
