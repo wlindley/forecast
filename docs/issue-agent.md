@@ -10,8 +10,9 @@ features as PRs.
 flowchart LR
   E["GitHub event (issues / issue_comment / 30m schedule / dispatch)"] --> WF["issue-agent.yml (if sender == wlindley)"]
   WF --> R["self-hosted runner on agents-vm (forecast-agent)"]
-  R --> D["dispatch.py + app_token.py"]
+  R --> D["dispatch.py (worker pool + active re-poll) + app_token.py"]
   D --> GS["github_source.py -> thread.py"]
+  D --> WS["workspace.py (ephemeral local clones)"]
   D --> P["prompt.py + worker_prompt.md"]
   D --> FB["FallbackRunner -> AgyRunner (agy headless)"]
   FB --> GH[("GitHub as forecast-agent[bot]")]
@@ -22,9 +23,21 @@ flowchart LR
   [`docs/design/issue-1.md`](design/issue-1.md)).
 - **Identity:** mints a 1-hour installation token for the `forecast-agent`
   GitHub App (`tools/issue_agent/app.json` + private key at
-  `~forecast-agent/.config/forecast-agent/app.pem` on the VM). Bot PRs trigger
-  the required `unit-tests` CI check, and you can approve them without
-  bypassing the `main` ruleset.
+  `~forecast-agent/.config/forecast-agent/app.pem` on the VM). `TokenCache`
+  refreshes the token every 30 min and passes `GH_TOKEN` per subprocess
+  without mutating `os.environ`. Bot PRs trigger the required `unit-tests` CI
+  check, and you can approve them without bypassing the `main` ruleset.
+- **Parallelism & workspace isolation:** `dispatch.py` runs up to
+  `--max-workers` threads concurrently (default `2`, leaving RAM headroom on
+  `e2-medium`). Each worker runs in an ephemeral local git clone
+  (`workspace.py`, `git clone --local` with `origin` URL and local bot git
+  config copied, fetched fresh, and deleted on exit) so sibling workers never
+  collide on branches or `.git` locks. While at least one worker is active, a
+  slot is free, and elapsed time is under `--pickup-window` (default `45m`),
+  the dispatcher re-polls every `--poll-interval` (default `30s`) to pick up
+  staggered arrivals without waiting for the Actions job to finish; in-flight
+  tracking and unanswered-request fingerprints prevent duplicate runs or
+  spin-retries.
 - **Model fallback:** `FallbackRunner` tries `models.json` `heavy` chain in
   order (default model → Claude Opus), falling back only on quota errors.
 - **Logs:** public Actions logs print only a short per-thread summary
@@ -37,8 +50,9 @@ flowchart LR
   - `agy_runner.py` — `agy` subprocess boundary (`AgentRunner` protocol).
   - `model_policy.py` + `models.json` — model chains, quota classifier, `FallbackRunner`.
   - `prompt.py` + `worker_prompt.md` — worker prompt with pre-filtered trusted transcript.
-  - `app_token.py` + `app.json` — RS256 App JWT (`openssl`) → installation token.
-  - `dispatch.py` — acknowledges pending threads with 👀 upfront, then runs them sequentially, oldest first.
+  - `app_token.py` + `app.json` — RS256 App JWT (`openssl`) → installation token + thread-safe `TokenCache`.
+  - `workspace.py` — ephemeral per-thread local git clones (`GitCloneWorkspace`) with guaranteed cleanup.
+  - `dispatch.py` — bounded worker pool (`--max-workers`), 👀 acknowledgements, active re-polling (`--poll-interval`, `--pickup-window`), and request deduplication.
   - `smoke.py` — run by `.github/workflows/agy-smoke.yml` (manual) to verify all models.
 - **Tests:** `python3 -m unittest discover -s tools/issue_agent/tests -t tools`
 - **CI:** `.github/workflows/tests.yml` runs every test suite on GitHub-hosted
