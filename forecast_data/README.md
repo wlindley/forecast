@@ -37,6 +37,25 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
   wrapper over `gcloud storage` via `subprocess.run` (propagates standard
   `subprocess.CalledProcessError`).
 
+### Upstream sources (`forecast_data.sources`)
+- `nz_emi_common` (`NZ_TZ`, `NzDispatchBatch`, `NzRtdAccumulator`,
+  `decode_utf8_text`, `parse_optional_float`): shared NZ EMI multi-unit POC
+  aggregation, canonical batch container, and UTF-8/float parsing helpers used
+  by both historical and live NZ EMI parsers.
+- `nz_emi_hist` (`NzEmiHistoricalClient`, `parse_dispatch_csv`, `parse_nsp_csv`):
+  unauthenticated daily RTD CSVs and `NetworkSupplyPointsTable` hierarchy;
+  filters `CaseTypeCode=RTD`, sums multi-unit POCs (`ARI1102`), preserves
+  signed loads and `+12:00`/`+13:00` DST offsets, and materializes skipped
+  intervals as `is_missing=True` on the 288/276/300-slot NZ trading-day grid.
+- `nz_emi_live` (`NzEmiLiveClient`, `parse_rtd_json`, `resolve_nz_interval_utc`):
+  OData `$top`/`$skip` client using `Ocp-Apim-Subscription-Key`; disambiguates
+  fall-back DST via UTC `RunDateTime` and raises `NzEmiAuthError` on `401`/`403`
+  without leaking secrets.
+- `heatpump` (`HeatpumpClient`, `parse_catalog`, `parse_available_feeds`,
+  `parse_timeseries`, `chunk_utc_range`): aligns `[start, end)` to 300s
+  multiples, splits into 30-day half-open chunks, converts W→kW, skips invalid
+  systems, and maps missing/null slots to `is_missing=True`.
+
 ## Maintainer Guide
 
 ### Strict one-way DAG
@@ -44,6 +63,9 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
 - `boundaries/clock` → stdlib only
 - `boundaries/object_store` → stdlib only
 - `boundaries/http` → `requests`, `urllib3`
+- `sources/nz_emi_common` → `models`
+- `sources/{nz_emi_hist,nz_emi_live}` → `sources/nz_emi_common`, `models`, `boundaries/http`
+- `sources/heatpump` → `models`, `boundaries/http`
 
 Higher layers delivered in subsequent PRs (`sources/*`, `state`, `storage`,
 `ingest`, `backup`, `analytics`, `web`, `cli`) import downward only and accept

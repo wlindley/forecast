@@ -73,7 +73,10 @@ class UnitConversionAndEnumTest(unittest.TestCase):
     def test_domain_enum_values(self):
         self.assertEqual((Source.NZ_EMI.value, Source.HEATPUMP.value), ("nz_emi", "heatpump"))
         self.assertEqual((Quality.LIVE.value, Quality.RECONCILED.value), ("live", "reconciled"))
-        self.assertEqual((ReconciliationType.GN.value, ReconciliationType.EN.value), ("GN", "EN"))
+        self.assertEqual(
+            tuple(rt.value for rt in ReconciliationType),
+            ("GN", "GD", "GG", "EN", "NP"),
+        )
         self.assertEqual((Island.NI.value, Island.SI.value), ("NI", "SI"))
 
 
@@ -138,8 +141,19 @@ class EntityAndHierarchyTest(unittest.TestCase):
             reconciliation_type=ReconciliationType.EN,
             embedded_under_poc="OTA2201", start_date=date(2021, 5, 1),
         )
+        gd = NzHierarchyRow(
+            poc="TWI2201", network="NZAS", island=Island.SI, region="Southland",
+            reconciliation_type=ReconciliationType.GD, start_date=date(2020, 1, 1),
+        )
+        np_row = NzHierarchyRow(
+            poc="ANI0331", network="BOPD", island=Island.NI, region="Bay of Plenty",
+            reconciliation_type=ReconciliationType.NP,
+            embedded_under_poc="MAT1101", start_date=date(2020, 1, 1),
+        )
         self.assertEqual((gn.is_embedded, gn.include_in_parent_rollup), (False, True))
+        self.assertEqual((gd.is_embedded, gd.include_in_parent_rollup), (False, True))
         self.assertEqual((en.is_embedded, en.include_in_parent_rollup), (True, False))
+        self.assertEqual((np_row.is_embedded, np_row.include_in_parent_rollup), (True, False))
         self.assertTrue(gn.is_active_on(date(2020, 1, 1)))
         self.assertFalse(gn.is_active_on(date(2026, 1, 1)))
         self.assertTrue(en.is_active_on(date(2026, 12, 5)))
