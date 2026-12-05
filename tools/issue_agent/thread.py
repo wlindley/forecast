@@ -42,8 +42,9 @@ class EntryKind(Enum):
     REVIEW_COMMENT = "review_comment"
     REVIEW = "review"
 
-
-_COMMENT_KINDS = frozenset({EntryKind.ISSUE_COMMENT, EntryKind.REVIEW_COMMENT})
+    @property
+    def needs_source_id(self) -> bool:
+        return self in (EntryKind.ISSUE_COMMENT, EntryKind.REVIEW_COMMENT)
 
 
 @dataclass(frozen=True)
@@ -55,7 +56,7 @@ class Entry:
     source_id: int | None = None
 
     def __post_init__(self):
-        needs_id = self.kind in _COMMENT_KINDS
+        needs_id = self.kind is not None and self.kind.needs_source_id
         # bool subclasses int in Python; reject it explicitly.
         valid_id = (isinstance(self.source_id, int)
                     and not isinstance(self.source_id, bool)

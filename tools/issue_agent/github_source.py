@@ -17,7 +17,10 @@ Maintainer docs:
     `[bot]` suffix that no human login can have; gh's GraphQL JSON drops it on
     comments, which would let a user named like the App pass as the bot.
     Bot authors from `gh ... list` (`app/<slug>`, is_bot) are mapped to the
-    same REST form. All GitHub I/O lives here, behind the injectable `run`
+    same REST form. Each entry records its `EntryKind` (and REST comment id)
+    so `acknowledge(thread)` can post idempotent `eyes` reactions to the exact
+    issue or comment endpoint; top-level PR reviews have no reactions API and
+    are skipped. All GitHub I/O lives here, behind the injectable `run`
     callable, keeping `thread` pure.
 """
 from __future__ import annotations
@@ -28,7 +31,9 @@ import subprocess
 from datetime import datetime
 from typing import Callable, Iterable
 
-from issue_agent.thread import MARKER, Entry, Kind, Thread, Trust, pending
+from issue_agent.thread import MARKER, Entry, EntryKind, Kind, Thread, Trust, pending
+
+SEEN_REACTION = "eyes"
 
 Runner = Callable[[list[str]], str]
 
@@ -43,11 +48,26 @@ def _login(author: dict) -> str:
     return login.removeprefix("app/") + "[bot]" if author.get("is_bot") else login
 
 
-def _entry(raw: dict) -> Entry:
+def _entry(raw: dict, kind: EntryKind | None = None) -> Entry:
     when = raw.get("createdAt") or raw.get("submitted_at") or raw.get("created_at")
     author = raw.get("author") or raw.get("user") or {}
+    needs_id = kind is not None and kind.needs_source_id
+    source_id = raw.get("id") if needs_id else None
+    if needs_id and source_id is None:
+        kind = None
     return Entry(_login(author), raw.get("body") or "",
-                 datetime.fromisoformat(when.replace("Z", "+00:00")))
+                 datetime.fromisoformat(when.replace("Z", "+00:00")),
+                 kind=kind, source_id=source_id)
+
+
+def _reaction_path(repo: str, thread: Thread, entry: Entry) -> str | None:
+    if entry.kind is EntryKind.ISSUE_BODY:
+        return f"repos/{repo}/issues/{thread.number}/reactions"
+    if entry.kind is EntryKind.ISSUE_COMMENT:
+        return f"repos/{repo}/issues/comments/{entry.source_id}/reactions"
+    if entry.kind is EntryKind.REVIEW_COMMENT:
+        return f"repos/{repo}/pulls/comments/{entry.source_id}/reactions"
+    return None
 
 
 class GitHubSource:
@@ -66,23 +86,30 @@ class GitHubSource:
         out = self._run(["api", "--paginate", "--slurp", f"repos/{self._repo}/{path}?per_page=100"])
         return [item for page in json.loads(out) for item in page]
 
-    def _thread(self, kind: Kind, raw: dict, extra: list[dict]) -> Thread:
-        entries = [_entry(raw), *map(_entry, extra)]
-        return Thread(kind, raw["number"], raw["title"], raw["url"], tuple(entries))
+    def _entries(self, path: str, kind: EntryKind) -> list[Entry]:
+        return [_entry(item, kind) for item in self._api(path)]
+
+    def _thread(self, kind: Kind, raw: dict, extra: list[Entry]) -> Thread:
+        entries = (_entry(raw, EntryKind.ISSUE_BODY), *extra)
+        return Thread(kind, raw["number"], raw["title"], raw["url"], entries)
 
     def issues(self) -> list[Thread]:
         raws = self._list("issue", "number,title,url,author,body,createdAt",
                           "--author", self._owner)
-        return [self._thread(Kind.ISSUE, r, self._api(f"issues/{r['number']}/comments"))
+        return [self._thread(Kind.ISSUE, r,
+                             self._entries(f"issues/{r['number']}/comments", EntryKind.ISSUE_COMMENT))
                 for r in raws]
 
-    def _pr_entries(self, number: int) -> list[dict]:
+    def _pr_entries(self, number: int) -> list[Entry]:
         # Drafts (no submitted_at) aren't published; empty-body reviews (bare
         # approvals carrying inline comments) are noise.
-        reviews = [v for v in self._api(f"pulls/{number}/reviews")
+        reviews = [_entry(v, EntryKind.REVIEW) for v in self._api(f"pulls/{number}/reviews")
                    if v.get("submitted_at") and v.get("body")]
-        return [*self._api(f"issues/{number}/comments"), *reviews,
-                *self._api(f"pulls/{number}/comments")]
+        return [
+            *self._entries(f"issues/{number}/comments", EntryKind.ISSUE_COMMENT),
+            *reviews,
+            *self._entries(f"pulls/{number}/comments", EntryKind.REVIEW_COMMENT),
+        ]
 
     def _opened_by_agent(self, raw: dict) -> bool:
         # Marked, and by the owner (legacy) or an agent login: admits() checks both.
@@ -95,6 +122,13 @@ class GitHubSource:
 
     def pending(self) -> list[Thread]:
         return pending([*self.issues(), *self.pull_requests()], self._trust)
+
+    def acknowledge(self, thread: Thread, reaction: str = SEEN_REACTION) -> None:
+        """Add `reaction` to every unanswered owner request on `thread`."""
+        for entry in thread.unanswered_requests(self._trust):
+            path = _reaction_path(self._repo, thread, entry)
+            if path is not None:
+                self._run(["api", "--method", "POST", path, "-f", f"content={reaction}"])
 
 
 def main(argv: list[str] | None = None, run: Runner = gh) -> None:
