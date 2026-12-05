@@ -24,14 +24,16 @@ import requests
 
 from forecast_data.boundaries.clock import Clock
 from forecast_data.models import (
-    Entity, Quality, Source, align_5m_ceil, align_5m_floor, to_epoch_utc,
+    INTERVAL_SECONDS, Entity, Observation, Quality, Source, align_5m_ceil,
+    align_5m_floor, to_epoch_utc,
 )
 from forecast_data.sources.heatpump import (
     REQUESTED_FEEDS, HeatpumpBatch, HeatpumpClient, HeatpumpSystemFeeds, chunk_utc_range,
 )
-from forecast_data.sources.nz_emi_hist import NzEmiHistoricalClient
-from forecast_data.sources.nz_emi_live import NzEmiLiveClient
-from forecast_data.state import StateDb
+from forecast_data.sources.nz_emi_common import NZ_TZ
+from forecast_data.sources.nz_emi_hist import NzEmiHistoricalClient, nz_trading_day_grid_utc
+from forecast_data.sources.nz_emi_live import NzEmiAuthError, NzEmiLiveClient
+from forecast_data.state import ReconciliationAudit, StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
 
 
@@ -70,6 +72,29 @@ def _nz_entities_from_hierarchy(rows: Sequence[object]) -> list[Entity]:
                 metadata=(("island", row.island.value), ("network", row.network), ("region", row.region)),
             )
     return list(seen.values())
+
+
+def _compute_parity_audit(
+    trading_date: date,
+    reconciled_utc: int,
+    live_rows: Sequence[tuple[int, str, float | None, bool]],
+    rec_obs: Sequence[Observation],
+) -> ReconciliationAudit:
+    """Compare live RTD observations against reconciled daily CSV observations."""
+    live_map = {(ts, eid): load for ts, eid, load, missing in live_rows if not missing and load is not None}
+    diffs: list[float] = []
+    missing_live = 0
+    for rec in rec_obs:
+        if rec.is_missing or rec.load_kw is None:
+            continue
+        live_val = live_map.get((rec.timestamp_utc, rec.entity_id))
+        if live_val is None:
+            missing_live += 1
+        else:
+            diffs.append(abs(rec.load_kw - live_val))
+    max_diff = max(diffs) if diffs else None
+    mean_diff = (sum(diffs) / len(diffs)) if diffs else None
+    return ReconciliationAudit(trading_date, reconciled_utc, len(diffs), missing_live, max_diff, mean_diff)
 
 
 class IngestService:
@@ -291,3 +316,86 @@ class IngestService:
                     ])
                 ok += 1
         return self._finish_summary(run_id, Source.HEATPUMP.value, "poll", ok, 0, failed, rows)
+
+    def poll_nz_live(self, *, overlap_minutes: int = 15, default_lookback_minutes: int = 60) -> IngestSummary:
+        """Poll NZ EMI live 5m RTD endpoint with `overlap_minutes` cursor overlap."""
+        if self._nz_live is None:
+            raise NzEmiAuthError("NZ EMI live client not configured (set NZ_EMI_API_KEY)")
+        now = self._now_epoch()
+        now_aligned = align_5m_floor(now)
+        cp = self._state.get_checkpoint(Source.NZ_EMI, "poll_cursor", "latest")
+        if cp is not None and cp.detail.isdigit():
+            start_utc = max(0, int(cp.detail) - overlap_minutes * 60)
+        else:
+            start_utc = max(0, now_aligned - default_lookback_minutes * 60)
+        end_utc = now_aligned + INTERVAL_SECONDS
+        run_id = self._state.start_ingest_run("poll", Source.NZ_EMI.value, now)
+        batch = self._nz_live.fetch_window(start_utc, end_utc)
+        rows = self._state.upsert_observations(batch.observations)
+        self._state.upsert_nz_covariates(batch.covariates)
+        if batch.observations:
+            latest_ts = max(o.timestamp_utc for o in batch.observations)
+            self._state.set_checkpoint(Source.NZ_EMI, "poll_cursor", "latest", "done", now, str(latest_ts))
+            pocs = sorted({o.entity_id for o in batch.observations})
+            self._state.upsert_entities([Entity(Source.NZ_EMI, poc, poc, last_seen_utc=latest_ts) for poc in pocs])
+        return self._finish_summary(run_id, Source.NZ_EMI.value, "poll", 1, 0, 0, rows)
+
+    def _fetch_existing_nz_live(self, start_utc: int, end_utc: int) -> list[tuple[int, str, float | None, bool]]:
+        with self._store.open_query_connection() as con:
+            rows = con.execute(
+                "SELECT timestamp_utc, entity_id, load_kw, is_missing FROM v_observations "
+                "WHERE source = 'nz_emi' AND quality = 'live' AND timestamp_utc >= ? AND timestamp_utc < ?",
+                [start_utc, end_utc],
+            ).fetchall()
+        return [(int(r[0]), str(r[1]), r[2], bool(r[3])) for r in rows]
+
+    def _reconcile_nz_day(self, day: date) -> str:
+        assert self._nz_hist is not None
+        key = day.isoformat()
+        existing = self._state.get_checkpoint(Source.NZ_EMI, "reconcile_day", key)
+        if existing is not None and existing.status == "done":
+            return "skipped"
+        try:
+            batch = self._nz_hist.fetch_dispatch_day(day)
+        except requests.HTTPError as exc:
+            if exc.response is not None and exc.response.status_code == 404:
+                return "skipped"
+            return "failed"
+        except requests.RequestException:
+            return "failed"
+        grid = nz_trading_day_grid_utc(day)
+        live_rows = self._fetch_existing_nz_live(grid[0], grid[-1] + INTERVAL_SECONDS)
+        now = self._now_epoch()
+        audit = _compute_parity_audit(day, now, live_rows, batch.observations)
+        self._state.upsert_observations(batch.observations)
+        self._state.upsert_nz_covariates(batch.covariates)
+        self._state.record_reconciliation_audit(audit)
+        self._state.set_checkpoint(Source.NZ_EMI, "reconcile_day", key, "done", now)
+        self._state.set_checkpoint(Source.NZ_EMI, "backfill_day", key, "done", now)
+        return "reconciled"
+
+    def reconcile(
+        self, *, nz_days_back: int = 3, buffer_hours: int = 48, refresh_catalogs: bool = True
+    ) -> ReconcileSummary:
+        """Refresh catalogs, reconcile recent NZ CSVs with parity audit, and compact to Parquet."""
+        if nz_days_back < 0 or buffer_hours < 0:
+            raise ValueError("nz_days_back and buffer_hours must be >= 0")
+        if refresh_catalogs:
+            if self._nz_hist is not None:
+                self._refresh_nz_nsp()
+            if self._heatpump is not None:
+                self._state.upsert_entities(self._heatpump.fetch_catalog())
+        today_nz = self._clock.now_utc().astimezone(NZ_TZ).date()
+        reconciled = skipped = failed = 0
+        if self._nz_hist is not None and nz_days_back > 0:
+            for offset in range(nz_days_back, 0, -1):
+                outcome = self._reconcile_nz_day(today_nz - timedelta(days=offset))
+                if outcome == "reconciled":
+                    reconciled += 1
+                elif outcome == "skipped":
+                    skipped += 1
+                else:
+                    failed += 1
+        cutoff = align_5m_floor(self._now_epoch()) - buffer_hours * 3600
+        comp = self._store.compact_from_sqlite(cutoff_utc=cutoff, prune_sqlite=True)
+        return ReconcileSummary(reconciled, skipped, failed, comp.observations_compacted, comp.covariates_compacted)
