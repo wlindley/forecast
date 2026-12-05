@@ -1,58 +1,54 @@
+import subprocess
 import unittest
 from pathlib import Path
-from typing import Sequence
 
-from forecast_data.boundaries.object_store import (
-    CommandResult, GcsCliObjectStore, ObjectStore, ObjectStoreError,
-)
+from forecast_data.boundaries.object_store import GcsCliObjectStore, ObjectStore
 
 
-class _RecordingRunner:
-    def __init__(self, result: CommandResult = CommandResult(0)) -> None:
-        self._result = result
+class _RecordingRun:
+    """Minimal stand-in for `subprocess.run` that records argv and returns/raises."""
+
+    def __init__(self, stdout: str = "", error: subprocess.CalledProcessError | None = None) -> None:
+        self._stdout = stdout
+        self._error = error
         self.commands: list[tuple[str, ...]] = []
 
-    def __call__(self, args: Sequence[str]) -> CommandResult:
+    def __call__(self, args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         self.commands.append(tuple(args))
-        return self._result
+        if self._error is not None:
+            raise self._error
+        return subprocess.CompletedProcess(args=args, returncode=0, stdout=self._stdout, stderr="")
 
 
 class ObjectStoreTest(unittest.TestCase):
-    def test_sync_up_and_down_build_expected_gcloud_rsync_commands(self):
-        runner = _RecordingRunner()
-        store = GcsCliObjectStore(runner=runner)
+    def test_rsync_and_cp_delegate_to_gcloud_storage(self) -> None:
+        runner = _RecordingRun()
+        store = GcsCliObjectStore(gcloud_bin="/usr/bin/gcloud", run=runner)
         self.assertIsInstance(store, ObjectStore)
-        store.sync_up(Path("/data/parquet"), "gs://my-bucket/parquet")
-        store.sync_down("gs://my-bucket/parquet", Path("/tmp/stage"), delete_unmatched=True)
+        store.rsync(Path("/data/parquet"), "gs://my-bucket/parquet")
+        store.rsync("gs://my-bucket/parquet", Path("/tmp/stage"), delete_unmatched=True)
+        store.cp(Path("/tmp/manifest.json"), "gs://my-bucket/manifest.json")
         self.assertEqual(
             runner.commands,
             [
-                ("gcloud", "storage", "rsync", "--recursive", "/data/parquet", "gs://my-bucket/parquet"),
-                ("gcloud", "storage", "rsync", "--recursive", "--delete-unmatched-destination-objects",
+                ("/usr/bin/gcloud", "storage", "rsync", "--recursive", "/data/parquet", "gs://my-bucket/parquet"),
+                ("/usr/bin/gcloud", "storage", "rsync", "--recursive", "--delete-unmatched-destination-objects",
                  "gs://my-bucket/parquet", "/tmp/stage"),
+                ("/usr/bin/gcloud", "storage", "cp", "/tmp/manifest.json", "gs://my-bucket/manifest.json"),
             ],
         )
 
-    def test_upload_download_and_list_objects(self):
-        runner = _RecordingRunner(CommandResult(0, stdout="gs://b/snap-1/\n\ngs://b/snap-2/\n"))
-        store = GcsCliObjectStore(gcloud_bin="/usr/bin/gcloud", runner=runner)
-        store.upload_file(Path("/tmp/manifest.json"), "gs://b/manifest.json")
-        store.download_file("gs://b/manifest.json", Path("/tmp/out.json"))
-        found = store.list_objects("gs://b/")
-        self.assertEqual(found, ("gs://b/snap-1/", "gs://b/snap-2/"))
-        self.assertEqual(runner.commands[0], ("/usr/bin/gcloud", "storage", "cp", "/tmp/manifest.json", "gs://b/manifest.json"))
-        self.assertEqual(runner.commands[1], ("/usr/bin/gcloud", "storage", "cp", "gs://b/manifest.json", "/tmp/out.json"))
-        self.assertEqual(runner.commands[2], ("/usr/bin/gcloud", "storage", "ls", "gs://b/"))
+    def test_ls_parses_output_and_treats_no_match_as_empty(self) -> None:
+        runner = _RecordingRun(stdout="gs://b/snap-1/\n\ngs://b/snap-2/\n")
+        self.assertEqual(GcsCliObjectStore(run=runner).ls("gs://b/"), ("gs://b/snap-1/", "gs://b/snap-2/"))
+        self.assertEqual(runner.commands, [("gcloud", "storage", "ls", "gs://b/")])
 
-    def test_list_objects_returns_empty_when_no_objects_match(self):
-        runner = _RecordingRunner(CommandResult(1, stderr="ERROR: One or more URLs matched no objects."))
-        self.assertEqual(GcsCliObjectStore(runner=runner).list_objects("gs://b/missing/"), ())
+        no_match = subprocess.CalledProcessError(1, ["gcloud"], stderr="ERROR: One or more URLs matched no objects.")
+        self.assertEqual(GcsCliObjectStore(run=_RecordingRun(error=no_match)).ls("gs://b/missing/"), ())
 
-    def test_rejects_invalid_gcs_uris_and_wraps_cli_failures(self):
-        store = GcsCliObjectStore(runner=_RecordingRunner(CommandResult(1, stderr="AccessDenied")))
-        for bad_uri in ("", "s3://bucket/x", "gs://", "gs:///no-bucket", "gs://bucket with space/x"):
-            with self.subTest(bad_uri=bad_uri), self.assertRaises(ValueError):
-                store.upload_file(Path("/tmp/a"), bad_uri)
-        with self.assertRaises(ObjectStoreError) as ctx:
-            store.upload_file(Path("/tmp/a"), "gs://bucket/a")
+    def test_subprocess_failures_propagate_as_called_process_error(self) -> None:
+        denied = subprocess.CalledProcessError(1, ["gcloud", "storage", "ls"], stderr="AccessDenied")
+        store = GcsCliObjectStore(run=_RecordingRun(error=denied))
+        with self.assertRaises(subprocess.CalledProcessError) as ctx:
+            store.ls("gs://b/")
         self.assertEqual((ctx.exception.returncode, ctx.exception.stderr), (1, "AccessDenied"))
