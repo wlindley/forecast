@@ -143,23 +143,9 @@ class IngestService:
         self._state.set_checkpoint(Source.NZ_EMI, "backfill_day", day.isoformat(), "done", self._now_epoch())
         return written
 
-    def backfill_nz(
-        self,
-        start_date: date,
-        end_date: date,
-        *,
-        refresh_nsp: bool = True,
-        compact: bool = True,
-        fail_fast: bool = False,
-    ) -> IngestSummary:
-        """Idempotently backfill NZ EMI historical RTD trading days `[start_date, end_date]`."""
-        if self._nz_hist is None:
-            raise ValueError("nz_hist client is required for NZ backfill")
-        days = _iter_dates(start_date, end_date)
-        run_id = self._state.start_ingest_run("backfill", Source.NZ_EMI.value, self._now_epoch())
-        if refresh_nsp:
-            self._refresh_nz_nsp()
-        done = self._state.list_completed_keys(Source.NZ_EMI, "backfill_day")
+    def _run_nz_days(
+        self, days: Sequence[date], done: frozenset[str], run_id: int, fail_fast: bool
+    ) -> tuple[int, int, int, int]:
         ok = skipped = failed = rows = 0
         for day in days:
             if day.isoformat() in done:
@@ -174,6 +160,20 @@ class IngestService:
                 if fail_fast:
                     self._state.finish_ingest_run(run_id, self._now_epoch(), "failed", rows, str(exc))
                     raise
+        return ok, skipped, failed, rows
+
+    def backfill_nz(
+        self, start_date: date, end_date: date, *, refresh_nsp: bool = True, compact: bool = True, fail_fast: bool = False
+    ) -> IngestSummary:
+        """Idempotently backfill NZ EMI historical RTD trading days `[start_date, end_date]`."""
+        if self._nz_hist is None:
+            raise ValueError("nz_hist client is required for NZ backfill")
+        days = _iter_dates(start_date, end_date)
+        run_id = self._state.start_ingest_run("backfill", Source.NZ_EMI.value, self._now_epoch())
+        if refresh_nsp:
+            self._refresh_nz_nsp()
+        done = self._state.list_completed_keys(Source.NZ_EMI, "backfill_day")
+        ok, skipped, failed, rows = self._run_nz_days(days, done, run_id, fail_fast)
         if compact and ok > 0:
             self._store.compact_from_sqlite(only_reconciled=True, prune_sqlite=True)
         return self._finish_summary(run_id, Source.NZ_EMI.value, "backfill", ok, skipped, failed, rows)
@@ -224,30 +224,10 @@ class IngestService:
                     tasks.append((sid, feeds.requested_feeds, c_start, c_end, Quality.RECONCILED))
         return tasks, skipped, failed
 
-    def backfill_heatpump(
-        self,
-        start_utc: int,
-        end_utc: int,
-        *,
-        system_ids: Sequence[str] | None = None,
-        workers: int = 2,
-        compact: bool = True,
-        fail_fast: bool = False,
-    ) -> IngestSummary:
-        """Idempotently backfill HeatpumpMonitor systems in 30-day aligned chunks."""
-        if self._heatpump is None:
-            raise ValueError("heatpump client is required for HeatpumpMonitor backfill")
-        if workers < 1:
-            raise ValueError(f"workers must be >= 1, got {workers!r}")
-        start, end = align_5m_floor(start_utc), align_5m_ceil(end_utc)
-        run_id = self._state.start_ingest_run("backfill", Source.HEATPUMP.value, self._now_epoch())
-        catalog = self._heatpump.fetch_catalog()
-        self._state.upsert_entities(catalog)
-        wanted = set(system_ids) if system_ids is not None else None
-        entities = [e for e in catalog if wanted is None or e.entity_id in wanted]
-        done = self._state.list_completed_keys(Source.HEATPUMP, "backfill_chunk")
-        tasks, skipped, failed = self._plan_heatpump_tasks(entities, start, end, workers, done)
-        ok = rows = 0
+    def _execute_hpm_backfill_tasks(
+        self, tasks: list[tuple[str, tuple[str, ...], int, int, Quality]], workers: int, run_id: int, fail_fast: bool
+    ) -> tuple[int, int, int]:
+        ok = failed = rows = 0
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for sid, c_start, c_end, batch, err in pool.map(self._safe_fetch_hpm_chunk, tasks):
                 key = f"{sid}:{c_start}:{c_end}"
@@ -262,9 +242,27 @@ class IngestService:
                 self._state.upsert_heatpump_covariates(batch.covariates)
                 self._state.set_checkpoint(Source.HEATPUMP, "backfill_chunk", key, "done", self._now_epoch())
                 ok += 1
+        return ok, failed, rows
+
+    def backfill_heatpump(
+        self, start_utc: int, end_utc: int, *, system_ids: Sequence[str] | None = None,
+        workers: int = 2, compact: bool = True, fail_fast: bool = False,
+    ) -> IngestSummary:
+        """Idempotently backfill HeatpumpMonitor systems in 30-day aligned chunks."""
+        if self._heatpump is None or workers < 1:
+            raise ValueError("heatpump client is required and workers must be >= 1")
+        start, end = align_5m_floor(start_utc), align_5m_ceil(end_utc)
+        run_id = self._state.start_ingest_run("backfill", Source.HEATPUMP.value, self._now_epoch())
+        catalog = self._heatpump.fetch_catalog()
+        self._state.upsert_entities(catalog)
+        wanted = set(system_ids) if system_ids is not None else None
+        entities = [e for e in catalog if wanted is None or e.entity_id in wanted]
+        done = self._state.list_completed_keys(Source.HEATPUMP, "backfill_chunk")
+        tasks, skipped, plan_failed = self._plan_heatpump_tasks(entities, start, end, workers, done)
+        ok, run_failed, rows = self._execute_hpm_backfill_tasks(tasks, workers, run_id, fail_fast)
         if compact and ok > 0:
             self._store.compact_from_sqlite(only_reconciled=True, prune_sqlite=True)
-        return self._finish_summary(run_id, Source.HEATPUMP.value, "backfill", ok, skipped, failed, rows)
+        return self._finish_summary(run_id, Source.HEATPUMP.value, "backfill", ok, skipped, plan_failed + run_failed, rows)
 
     def _active_heatpump_entities(
         self, now: int, active_within_days: int, system_ids: Sequence[str] | None
@@ -280,19 +278,23 @@ class IngestService:
             or (wanted is None and (e.last_seen_utc is None or e.last_seen_utc >= cutoff))
         ]
 
+    def _persist_hpm_poll(self, batch: HeatpumpBatch, ent: Entity) -> int:
+        written = self._state.upsert_observations(batch.observations)
+        self._state.upsert_heatpump_covariates(batch.covariates)
+        seen = [o.timestamp_utc for o in batch.observations if not o.is_missing]
+        if seen:
+            self._state.upsert_entities([
+                Entity(ent.source, ent.entity_id, ent.name, ent.metadata, ent.first_seen_utc, max(seen))
+            ])
+        return written
+
     def poll_heatpump(
-        self,
-        *,
-        lookback_minutes: int = 30,
-        active_within_days: int = 14,
-        workers: int = 2,
-        system_ids: Sequence[str] | None = None,
+        self, *, lookback_minutes: int = 30, active_within_days: int = 14,
+        workers: int = 2, system_ids: Sequence[str] | None = None,
     ) -> IngestSummary:
         """Poll recent 5-minute windows for active HeatpumpMonitor systems."""
-        if self._heatpump is None:
-            raise ValueError("heatpump client is required for HeatpumpMonitor poll")
-        if workers < 1:
-            raise ValueError(f"workers must be >= 1, got {workers!r}")
+        if self._heatpump is None or workers < 1:
+            raise ValueError("heatpump client is required and workers must be >= 1")
         now = self._now_epoch()
         end_utc = align_5m_floor(now)
         start_utc = max(0, end_utc - lookback_minutes * 60)
@@ -306,14 +308,7 @@ class IngestService:
                 if err is not None or batch is None:
                     failed += 1
                     continue
-                rows += self._state.upsert_observations(batch.observations)
-                self._state.upsert_heatpump_covariates(batch.covariates)
-                seen = [o.timestamp_utc for o in batch.observations if not o.is_missing]
-                if seen:
-                    ent = by_id[sid]
-                    self._state.upsert_entities([
-                        Entity(ent.source, sid, ent.name, ent.metadata, ent.first_seen_utc, max(seen))
-                    ])
+                rows += self._persist_hpm_poll(batch, by_id[sid])
                 ok += 1
         return self._finish_summary(run_id, Source.HEATPUMP.value, "poll", ok, 0, failed, rows)
 
