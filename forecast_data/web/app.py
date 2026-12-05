@@ -138,3 +138,86 @@ def _dispatch_api(path: str, params: dict[str, list[str]], analytics: AnalyticsS
         return asdict(analytics.get_profile(query, bins=bins))
     return None
 
+class ForecastHttpServer(ThreadingHTTPServer):
+    """Threaded HTTP server carrying `AnalyticsService` and static directory."""
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(
+        self, server_address: tuple[str, int], analytics: AnalyticsService,
+        static_dir: pathlib.Path, *, quiet: bool = False,
+    ) -> None:
+        self.analytics = analytics
+        self.static_dir = static_dir.resolve()
+        self.quiet = quiet
+        super().__init__(server_address, ForecastRequestHandler)
+
+
+class ForecastRequestHandler(BaseHTTPRequestHandler):
+    """Read-only request handler for static assets and `/api/*` JSON routes."""
+    server: ForecastHttpServer
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        if not self.server.quiet:
+            super().log_message(format, *args)
+
+    def _send_bytes(self, status: int, body: bytes, content_type: str, *, cache_control: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", cache_control)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_json(self, status: int, payload: object) -> None:
+        raw = json.dumps(payload, allow_nan=False).encode("utf-8")
+        self._send_bytes(status, raw, "application/json; charset=utf-8", cache_control="no-store")
+
+    def _serve_static(self, rel_path: str) -> None:
+        decoded = unquote(rel_path).lstrip("/")
+        target = (self.server.static_dir / decoded).resolve()
+        if not target.is_relative_to(self.server.static_dir) or not target.is_file():
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+            return
+        mime, _ = mimetypes.guess_type(target.name)
+        ctype = f"{mime}; charset=utf-8" if mime and mime.startswith("text/") else (mime or "application/octet-stream")
+        self._send_bytes(HTTPStatus.OK, target.read_bytes(), ctype, cache_control="no-cache")
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path
+        if path in ("/", "/index.html"):
+            self._serve_static("index.html")
+            return
+        if path.startswith("/static/"):
+            self._serve_static(path[len("/static/"):])
+            return
+        if not path.startswith("/api/"):
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+            return
+        try:
+            payload = _dispatch_api(path, parse_qs(parsed.query, keep_blank_values=False), self.server.analytics)
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+        if payload is None:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+            return
+        self._send_json(HTTPStatus.OK, payload)
+
+
+def create_server(
+    analytics: AnalyticsService,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8080,
+    static_dir: pathlib.Path | None = None,
+    quiet: bool = False,
+) -> ForecastHttpServer:
+    """Create a configured `ForecastHttpServer` bound to `host:port`."""
+    if not host or not host.strip():
+        raise ValueError("host must be a non-empty string")
+    if port < 0 or port > 65535:
+        raise ValueError(f"port must be in 0..65535, got {port!r}")
+    return ForecastHttpServer((host, port), analytics, static_dir or DEFAULT_STATIC_DIR, quiet=quiet)
