@@ -3,9 +3,10 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from forecast_data.models import (
-    INTERVAL_SECONDS, Island, Quality, ReconciliationType, Source,
-    align_5m_ceil, align_5m_floor, mw_to_kw, require_utc, to_epoch_utc,
-    utc_grid_5m, validate_5m_timestamp, w_to_kw,
+    INTERVAL_SECONDS, HeatpumpCovariate, Island, NzCovariate, Observation,
+    Quality, ReconciliationType, Source, align_5m_ceil, align_5m_floor,
+    mw_to_kw, require_utc, to_epoch_utc, utc_grid_5m, validate_5m_timestamp,
+    w_to_kw,
 )
 
 
@@ -74,3 +75,40 @@ class UnitConversionAndEnumTest(unittest.TestCase):
         self.assertEqual((Quality.LIVE.value, Quality.RECONCILED.value), ("live", "reconciled"))
         self.assertEqual((ReconciliationType.GN.value, ReconciliationType.EN.value), ("GN", "EN"))
         self.assertEqual((Island.NI.value, Island.SI.value), ("NI", "SI"))
+
+
+class ObservationAndCovariateTest(unittest.TestCase):
+    TS = 1767225900  # 2026-01-01T00:05:00Z
+
+    def test_observation_valid_signed_and_missing_and_derived_properties(self):
+        obs = Observation(self.TS, Source.NZ_EMI, "ARI1102", -3800.0, False, Quality.RECONCILED)
+        self.assertEqual(obs.timestamp_dt, datetime(2026, 1, 1, 0, 5, tzinfo=timezone.utc))
+        self.assertEqual(obs.year_month, (2026, 1))
+        missing = Observation(self.TS, Source.HEATPUMP, "42", None, True, Quality.LIVE)
+        self.assertTrue(missing.is_missing)
+        self.assertIsNone(missing.load_kw)
+
+    def test_observation_rejects_invalid_states(self):
+        bad_cases = [
+            (self.TS + 1, Source.NZ_EMI, "ARI1102", 1.0, False, Quality.LIVE),
+            (self.TS, "nz_emi", "ARI1102", 1.0, False, Quality.LIVE),
+            (self.TS, Source.NZ_EMI, "  ", 1.0, False, Quality.LIVE),
+            (self.TS, Source.NZ_EMI, "ARI1102", None, False, Quality.LIVE),
+            (self.TS, Source.NZ_EMI, "ARI1102", 1.0, True, Quality.LIVE),
+            (self.TS, Source.NZ_EMI, "ARI1102", math.nan, False, Quality.LIVE),
+            (self.TS, Source.NZ_EMI, "ARI1102", 1.0, False, "live"),
+        ]
+        for args in bad_cases:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                Observation(*args)
+
+    def test_covariates_validate_timestamps_and_finite_fields(self):
+        nz = NzCovariate(self.TS, "ARI1102", generation_kw=500.0, price_nzd_per_mwh=85.5)
+        hpm = HeatpumpCovariate(self.TS, "42", immersion_kw=0.0, outside_temp_c=-2.5)
+        self.assertEqual((nz.year_month, hpm.year_month), ((2026, 1), (2026, 1)))
+        with self.assertRaises(ValueError):
+            NzCovariate(self.TS, "ARI1102", generation_kw=math.inf)
+        with self.assertRaises(ValueError):
+            HeatpumpCovariate(self.TS + 5, "42", heat_kw=3.0)
+        with self.assertRaises(ValueError):
+            HeatpumpCovariate(self.TS, "42", room_temp_c=math.nan)

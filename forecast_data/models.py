@@ -19,6 +19,7 @@ Maintainer docs:
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 
@@ -122,3 +123,104 @@ def mw_to_kw(mw: float) -> float:
 def w_to_kw(watts: float) -> float:
     """Convert watts to kilowatts, preserving signed values."""
     return _require_finite_float(watts, "watts") / 1000.0
+
+
+def _require_non_empty(value: object, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a non-empty string, got {value!r}")
+    return value
+
+
+def _require_enum(value: object, enum_type: type[Enum], name: str) -> None:
+    if not isinstance(value, enum_type):
+        raise ValueError(f"{name} must be a {enum_type.__name__}, got {value!r}")
+
+
+def _require_optional_finite(value: object, name: str) -> float | None:
+    return None if value is None else _require_finite_float(value, name)
+
+
+def _epoch_year_month(timestamp_utc: int) -> tuple[int, int]:
+    dt = datetime.fromtimestamp(timestamp_utc, tz=timezone.utc)
+    return (dt.year, dt.month)
+
+
+@dataclass(frozen=True)
+class Observation:
+    """Single canonical 5-minute UTC load observation (kW, signed)."""
+    timestamp_utc: int
+    source: Source
+    entity_id: str
+    load_kw: float | None
+    is_missing: bool
+    quality: Quality
+
+    def __post_init__(self) -> None:
+        validate_5m_timestamp(self.timestamp_utc)
+        _require_enum(self.source, Source, "source")
+        _require_non_empty(self.entity_id, "entity_id")
+        _require_enum(self.quality, Quality, "quality")
+        if not isinstance(self.is_missing, bool):
+            raise ValueError(f"is_missing must be bool, got {self.is_missing!r}")
+        if self.is_missing and self.load_kw is not None:
+            raise ValueError("Missing observation must have load_kw=None")
+        if not self.is_missing:
+            object.__setattr__(self, "load_kw", _require_finite_float(self.load_kw, "load_kw"))
+
+    @property
+    def timestamp_dt(self) -> datetime:
+        return datetime.fromtimestamp(self.timestamp_utc, tz=timezone.utc)
+
+    @property
+    def year_month(self) -> tuple[int, int]:
+        return _epoch_year_month(self.timestamp_utc)
+
+
+@dataclass(frozen=True)
+class NzCovariate:
+    """NZ EMI 5-minute covariate row (generation, price, dead/disconnected flags)."""
+    timestamp_utc: int
+    entity_id: str
+    generation_kw: float | None = None
+    price_nzd_per_mwh: float | None = None
+    is_dead: bool = False
+    is_disconnected: bool = False
+    quality: Quality = Quality.RECONCILED
+
+    def __post_init__(self) -> None:
+        validate_5m_timestamp(self.timestamp_utc)
+        _require_non_empty(self.entity_id, "entity_id")
+        _require_enum(self.quality, Quality, "quality")
+        object.__setattr__(self, "generation_kw", _require_optional_finite(self.generation_kw, "generation_kw"))
+        object.__setattr__(
+            self, "price_nzd_per_mwh", _require_optional_finite(self.price_nzd_per_mwh, "price_nzd_per_mwh")
+        )
+        if not isinstance(self.is_dead, bool) or not isinstance(self.is_disconnected, bool):
+            raise ValueError("is_dead and is_disconnected must be bool")
+
+    @property
+    def year_month(self) -> tuple[int, int]:
+        return _epoch_year_month(self.timestamp_utc)
+
+
+@dataclass(frozen=True)
+class HeatpumpCovariate:
+    """HeatpumpMonitor 5-minute covariate row (immersion, heat, temperatures)."""
+    timestamp_utc: int
+    entity_id: str
+    immersion_kw: float | None = None
+    heat_kw: float | None = None
+    outside_temp_c: float | None = None
+    room_temp_c: float | None = None
+    quality: Quality = Quality.RECONCILED
+
+    def __post_init__(self) -> None:
+        validate_5m_timestamp(self.timestamp_utc)
+        _require_non_empty(self.entity_id, "entity_id")
+        _require_enum(self.quality, Quality, "quality")
+        for field in ("immersion_kw", "heat_kw", "outside_temp_c", "room_temp_c"):
+            object.__setattr__(self, field, _require_optional_finite(getattr(self, field), field))
+
+    @property
+    def year_month(self) -> tuple[int, int]:
+        return _epoch_year_month(self.timestamp_utc)
