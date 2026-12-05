@@ -45,3 +45,5 @@ jobs:
           if [ -d infra/forecast-data/tests ]; then
             python3 -m unittest discover -v -s infra/forecast-data/tests
           fi
+      - name: webhook-dispatch
+        run: python3 -m unittest discover -v -s infra/webhook-dispatch/tests -t infra/webhook-dispatch
