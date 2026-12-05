@@ -9,11 +9,13 @@ User docs:
     - `backup`: compact, snapshot SQLite, write SHA-256 manifest, and sync to GCS.
     - `restore`: download, verify SHA-256 + DB integrity, swap atomically, and optionally catch up.
     - `verify`: verify local SQLite integrity, Parquet readability, and DuckDB views.
+    - `serve`: run the localhost-only (`127.0.0.1:8080`) web explorer server.
 
 Maintainer docs:
     Top of the `forecast_data` DAG. Accepts optional `http`, `object_store`,
-    `clock`, `env`, `stdout`, and `stderr` overrides on `main(...)` so CLI
-    boundary tests run deterministically with hand-written fakes.
+    `clock`, `env`, `stdout`, `stderr`, and `serve_runner` overrides on
+    `main(...)` so CLI boundary tests run deterministically with hand-written
+    fakes.
 """
 from __future__ import annotations
 
@@ -23,11 +25,12 @@ import os
 import pathlib
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 from typing import TextIO
 
+from forecast_data.analytics import AnalyticsService
 from forecast_data.backup import BackupService, BackupVerificationError
 from forecast_data.boundaries.clock import Clock, SystemClock
 from forecast_data.boundaries.http import HttpClient, RequestsHttpClient
@@ -39,6 +42,7 @@ from forecast_data.sources.nz_emi_hist import EARLIEST_DISPATCH_DATE, NzEmiHisto
 from forecast_data.sources.nz_emi_live import NzEmiAuthError, NzEmiLiveClient
 from forecast_data.state import StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
+from forecast_data.web.app import ForecastHttpServer, create_server
 
 DEFAULT_DATA_DIR = "/var/lib/forecast-data"
 
@@ -71,6 +75,9 @@ def _add_maintenance_subparsers(
     rs.add_argument("--nz-days-back", type=int, default=3)
     rs.add_argument("--workers", type=int, default=2)
     sub.add_parser("verify", help="Verify local SQLite integrity, Parquet readability, and DuckDB views")
+    sv = sub.add_parser("serve", help="Run localhost-only web explorer server")
+    sv.add_argument("--host", default="127.0.0.1")
+    sv.add_argument("--port", type=int, default=8080)
 
 
 def _build_parser(default_data_dir: str, default_bucket: str) -> argparse.ArgumentParser:
@@ -179,10 +186,30 @@ def _execute_backup_cmd(
     return asdict(backup_svc.restore(args.bucket, snapshot_id=args.snapshot, catch_up=hook)), 0
 
 
+def _run_serve(
+    args: argparse.Namespace, store: DuckDbParquetStore, clk: Clock,
+    serve_runner: Callable[[ForecastHttpServer], None] | None,
+) -> tuple[dict[str, object], int]:
+    server = create_server(AnalyticsService(store, clk), host=args.host, port=args.port, quiet=serve_runner is not None)
+    host, port = server.server_address[0], server.server_address[1]
+    with server:
+        if serve_runner is not None:
+            serve_runner(server)
+        else:
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+    return {"command": "serve", "host": host, "port": port}, 0
+
+
 def _execute(
-    args: argparse.Namespace, client: HttpClient, obj_store: ObjectStore, clk: Clock, api_key: str
+    args: argparse.Namespace, client: HttpClient, obj_store: ObjectStore, clk: Clock, api_key: str,
+    serve_runner: Callable[[ForecastHttpServer], None] | None = None,
 ) -> tuple[dict[str, object], int]:
     store = DuckDbParquetStore(pathlib.Path(args.data_dir))
+    if args.command == "serve":
+        return _run_serve(args, store, clk, serve_runner)
     if args.command in ("backup", "restore", "verify"):
         return _execute_backup_cmd(args, store, obj_store, client, clk, api_key)
     nz_live = NzEmiLiveClient(client, api_key) if api_key else None
@@ -195,14 +222,10 @@ def _execute(
 
 
 def main(
-    argv: Sequence[str] | None = None,
-    *,
-    http: HttpClient | None = None,
-    object_store: ObjectStore | None = None,
-    clock: Clock | None = None,
-    env: Mapping[str, str] | None = None,
-    stdout: TextIO | None = None,
-    stderr: TextIO | None = None,
+    argv: Sequence[str] | None = None, *, http: HttpClient | None = None,
+    object_store: ObjectStore | None = None, clock: Clock | None = None,
+    env: Mapping[str, str] | None = None, stdout: TextIO | None = None,
+    stderr: TextIO | None = None, serve_runner: Callable[[ForecastHttpServer], None] | None = None,
 ) -> int:
     """Parse CLI arguments, execute the requested subcommand, and return exit code."""
     environ = os.environ if env is None else env
@@ -214,6 +237,7 @@ def main(
             args, RequestsHttpClient() if http is None else http,
             GcsCliObjectStore() if object_store is None else object_store,
             SystemClock() if clock is None else clock, environ.get("NZ_EMI_API_KEY", "").strip(),
+            serve_runner=serve_runner,
         )
     except (NzEmiAuthError, BackupVerificationError, subprocess.CalledProcessError) as exc:
         print(f"error: {exc}", file=err)

@@ -80,6 +80,22 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
   `restore` downloads into a staging directory, verifies every SHA-256 and
   SQLite/DuckDB integrity before atomically swapping the live directory, and
   invokes an optional catch-up hook.
+- `analytics` (`AnalyticsService`, `SeriesQuery`, `choose_resolution`):
+  read-only DuckDB analytical service over unified Parquet + SQLite views.
+  Provides data freshness (`get_health`), entity/hierarchy catalogs
+  (`list_entities`), native or downsampled (`auto`/`5m`/`1h`/`1d`) multi-node
+  time series with optional covariates (`get_series`), native 5-minute summary
+  statistics (`get_stats` for `24h`, `7d`, `30d`, `90d`, `1y`, `selected` with
+  `min`, `p05`, `p50`, `mean`, `std`, `p95`, `p99`, `p99.9`, `max`,
+  `peak/p50`, `completeness %`, `active_entities`), and diurnal weekday/weekend
+  bands + load duration curve + histogram (`get_profile`).
+- `web/app` (`create_server`, `ForecastHttpServer`) & `web/static/*`:
+  localhost-only (`127.0.0.1:8080`) stdlib `ThreadingHTTPServer` exposing
+  `/api/{health,entities,series,stats,profile}` and a zero-build Plotly.js
+  explorer with NZ 4-level hierarchy drilldown & multi-node overlay,
+  HeatpumpMonitor fleet/per-active-mean/fixed-cohort/system views, covariate
+  overlays, toggleable `7d p50`/`p95`/`p99.9` lines, native 5m stats table,
+  diurnal & distribution charts, and CC BY 4.0 attribution.
 - `cli` (`python3 -m forecast_data.cli`): thin CLI entrypoint:
   ```bash
   python3 -m forecast_data.cli --data-dir /var/lib/forecast-data backfill --source all --start 2020-09-10
@@ -89,6 +105,7 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
   python3 -m forecast_data.cli --data-dir /var/lib/forecast-data backup --bucket gs://<bucket>
   python3 -m forecast_data.cli --data-dir /var/lib/forecast-data restore --bucket gs://<bucket> --snapshot latest --catch-up
   python3 -m forecast_data.cli --data-dir /var/lib/forecast-data verify
+  python3 -m forecast_data.cli --data-dir /var/lib/forecast-data serve --host 127.0.0.1 --port 8080
   ```
 
 ## Maintainer Guide
@@ -103,14 +120,14 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
 - `sources/heatpump` → `models`, `boundaries/http`
 - `state` → `models` (stdlib `sqlite3` only)
 - `storage/duckdb_store` → `models`, `duckdb`
+- `analytics` → `storage/duckdb_store`, `boundaries/clock`, `models`, `duckdb`
+- `web/app` → `analytics`, `models` (stdlib `http.server` only)
 - `ingest` → `sources/*`, `storage/duckdb_store`, `state`, `boundaries/clock`, `models`
 - `backup` → `storage/duckdb_store`, `state`, `boundaries/{clock,object_store}`, `models`
-- `cli` → `ingest`, `backup`, `storage/duckdb_store`, `state`, `sources/*`, `boundaries/{clock,http,object_store}`, `models`
+- `cli` → `ingest`, `backup`, `analytics`, `web/app`, `storage/duckdb_store`, `state`, `sources/*`, `boundaries/{clock,http,object_store}`, `models`
 
-Higher layers delivered in PR 5 (`analytics`, `web/app`) import downward only
-and accept the minimal boundary protocols above so unit tests run with simple
-hand-written fakes (`forecast_data/tests/fakes.py`) and zero mocking
-frameworks.
+All layers accept minimal boundary protocols so unit tests run with simple
+hand-written fakes (`forecast_data/tests/fakes.py`) and zero mocking frameworks.
 
 ## Data Attribution (CC BY 4.0)
 - **HeatpumpMonitor.org / OpenEnergyMonitor** — licensed under CC BY 4.0.

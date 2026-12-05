@@ -5,8 +5,11 @@ import io
 import json
 import pathlib
 import tempfile
+import threading
 import unittest
 from datetime import date, datetime, timezone
+
+import requests
 
 from forecast_data.cli import main
 from forecast_data.models import Observation, Quality, Source, to_epoch_utc
@@ -151,6 +154,34 @@ class CliTest(unittest.TestCase):
         )
         self.assertEqual(code, 0, err)
         self.assertTrue(json.loads(out)["caught_up"])
+
+    def test_serve_subcommand_starts_real_server_and_rejects_bad_port(self) -> None:
+        observed: dict[str, object] = {}
+
+        def _probe_and_stop(server: object) -> None:
+            port = server.server_address[1]  # type: ignore[attr-defined]
+            t = threading.Thread(target=server.serve_forever, daemon=True)  # type: ignore[attr-defined]
+            t.start()
+            try:
+                observed["health"] = requests.get(f"http://127.0.0.1:{port}/api/health", timeout=5).json()
+                observed["index_status"] = requests.get(f"http://127.0.0.1:{port}/", timeout=5).status_code
+            finally:
+                server.shutdown()  # type: ignore[attr-defined]
+                t.join(timeout=5.0)
+
+        out, err = io.StringIO(), io.StringIO()
+        code = main(
+            ["--data-dir", str(self.data_dir), "serve", "--host", "127.0.0.1", "--port", "0"],
+            clock=self.clock, stdout=out, stderr=err, serve_runner=_probe_and_stop,
+        )
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual(observed["index_status"], 200)
+        self.assertEqual(observed["health"]["status"], "ok")  # type: ignore[index]
+        self.assertEqual(json.loads(out.getvalue())["command"], "serve")
+
+        bad_code, _out, bad_err = self._run(["serve", "--host", "127.0.0.1", "--port", "70000"])
+        self.assertEqual(bad_code, 2)
+        self.assertIn("port", bad_err.lower())
 
 
 if __name__ == "__main__":
