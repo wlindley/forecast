@@ -3,6 +3,8 @@
 User docs:
     cfg = AppConfig.parse(Path("tools/issue_agent/app.json").read_text())
     token = installation_token(cfg)   # suitable for GH_TOKEN
+    cache = TokenCache(cfg)           # thread-safe, auto-refreshes every 30 min
+    token = cache.token()
 
 Maintainer docs:
     Design §13: events from an App token trigger `pull_request` workflows
@@ -10,13 +12,15 @@ Maintainer docs:
     Python's stdlib has no RSA signer, so `openssl dgst -sha256 -sign` is
     used behind the injectable `Signer` boundary, and `urllib.request` sits
     behind `HttpPost`. `iat` is backdated 60 s for clock skew; `exp` is 9 min
-    ahead (GitHub's hard cap is 10 min).
+    ahead (GitHub's hard cap is 10 min). `TokenCache` guards refresh with a
+    lock so concurrent workers share one fresh token without racing.
 """
 from __future__ import annotations
 
 import base64
 import json
 import subprocess
+import threading
 import time
 import urllib.request
 from dataclasses import dataclass
@@ -24,12 +28,14 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 DEFAULT_KEY_PATH = Path.home() / ".config" / "forecast-agent" / "app.pem"
+DEFAULT_TOKEN_TTL_S = 1800.0
 _JWT_SKEW_S = 60
 _JWT_LIFETIME_S = 540
 _API_VERSION = "2022-11-28"
 
 Signer = Callable[[bytes, Path], bytes]
 HttpPost = Callable[[str, Mapping[str, str]], str]
+TokenMinter = Callable[["AppConfig"], str]
 
 
 @dataclass(frozen=True)
@@ -94,3 +100,34 @@ def installation_token(config: AppConfig, *, now: int | None = None,
     if not isinstance(token, str) or not token:
         raise RuntimeError(f"GitHub App token exchange returned no token: {body}")
     return token
+
+
+class TokenCache:
+    """Thread-safe cache refreshing a 1-hour installation token before expiry."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        ttl_s: float = DEFAULT_TOKEN_TTL_S,
+        mint: TokenMinter = installation_token,
+        mono: Callable[[], float] = time.monotonic,
+    ):
+        if isinstance(ttl_s, bool) or ttl_s <= 0:
+            raise ValueError("ttl_s must be positive")
+        self._config = config
+        self._ttl_s = float(ttl_s)
+        self._mint = mint
+        self._mono = mono
+        self._lock = threading.Lock()
+        self._token: str | None = None
+        self._expires_at = 0.0
+
+    def token(self) -> str:
+        with self._lock:
+            now = self._mono()
+            if self._token is None or now >= self._expires_at:
+                self._token = self._mint(self._config)
+                # Anchor expiry to pre-mint time so slow network calls never extend TTL.
+                self._expires_at = now + self._ttl_s
+            return self._token

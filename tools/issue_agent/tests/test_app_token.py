@@ -1,10 +1,14 @@
 import base64
 import json
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from issue_agent.app_token import AppConfig, build_jwt, installation_token, openssl_sign
+from issue_agent.app_token import (
+    AppConfig, TokenCache, build_jwt, installation_token, openssl_sign,
+)
 
 
 def b64url_json(segment: str) -> dict:
@@ -77,6 +81,53 @@ class InstallationTokenTest(unittest.TestCase):
         cfg = AppConfig(12, 99, Path("/k.pem"))
         with self.assertRaisesRegex(RuntimeError, "token"):
             installation_token(cfg, now=1_700_000_000, sign=lambda d, p: b"sig", post=lambda u, h: "{}")
+
+
+class TokenCacheTest(unittest.TestCase):
+    def test_reuses_before_ttl_and_refreshes_after_ttl(self):
+        now = [100.0]
+        minted = []
+
+        def fake_mint(cfg: AppConfig) -> str:
+            minted.append(cfg.installation_id)
+            return f"tok-{len(minted)}"
+
+        cache = TokenCache(AppConfig(1, 9, Path("/k.pem")), ttl_s=1800,
+                           mint=fake_mint, mono=lambda: now[0])
+        self.assertEqual(cache.token(), "tok-1")
+        now[0] = 1899.9
+        self.assertEqual(cache.token(), "tok-1")
+        now[0] = 1900.0
+        self.assertEqual(cache.token(), "tok-2")
+        self.assertEqual(minted, [9, 9])
+
+    def test_concurrent_calls_serialize_and_mint_once(self):
+        entered = threading.Event()
+        release = threading.Event()
+        mint_count = 0
+
+        def slow_mint(_cfg: AppConfig) -> str:
+            nonlocal mint_count
+            mint_count += 1
+            entered.set()
+            release.wait(timeout=2.0)
+            return f"tok-{mint_count}"
+
+        cache = TokenCache(AppConfig(1, 9, Path("/k.pem")), ttl_s=60,
+                           mint=slow_mint, mono=lambda: 10.0)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = [pool.submit(cache.token) for _ in range(4)]
+            self.assertTrue(entered.wait(timeout=2.0))
+            release.set()
+            results = [f.result(timeout=2.0) for f in futs]
+        self.assertEqual(results, ["tok-1"] * 4)
+        self.assertEqual(mint_count, 1)
+
+    def test_rejects_non_positive_or_bool_ttl(self):
+        cfg = AppConfig(1, 9, Path("/k.pem"))
+        for bad in (0, -5, True, False):
+            with self.assertRaises(ValueError):
+                TokenCache(cfg, ttl_s=bad)
 
 
 if __name__ == "__main__":
