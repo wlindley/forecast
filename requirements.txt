@@ -1,0 +1,3 @@
+# Runtime dependencies for forecast_data (used in PR 3+ storage & analytics).
+# PR 1 core models and boundaries depend only on the Python 3.12 stdlib.
+duckdb>=1.1,<2
