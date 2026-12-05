@@ -56,6 +56,31 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
   multiples, splits into 30-day half-open chunks, converts W→kW, skips invalid
   systems, and maps missing/null slots to `is_missing=True`.
 
+### Storage, ingestion & CLI (`state`, `storage`, `ingest`, `cli`)
+- `state` (`StateDb`): SQLite WAL database (`$FORECAST_DATA_DIR/state.sqlite`)
+  storing `live_observations`, `live_covariates`, `entities`, `nz_hierarchy`,
+  `checkpoints`, `reconciliation_audit`, `ingest_runs`, and `backup_history`.
+  Upserts enforce `reconciled` winning over `live`.
+- `storage/duckdb_store` (`DuckDbParquetStore`): writes zstd-compressed
+  Hive-partitioned Parquet (`parquet/{observations,covariates}/source=.../year=.../month=.../part.parquet`)
+  atomically via temp-file + `os.replace`, compacts SQLite buffer rows to
+  Parquet, exposes unified DuckDB views (`v_observations`, `v_covariates`,
+  `v_entities`, `v_nz_hierarchy`), and queries NZ 4-level rollups (excluding
+  embedded `EN`/`NP` nodes from parent sums) and HPM fleet/mean/fixed-cohort
+  aggregates.
+- `ingest` (`IngestService`): resumable checkpointed `backfill_nz` and
+  `backfill_heatpump` (`--workers 2`), live `poll_nz_live` (15m cursor overlap)
+  and `poll_heatpump` (30m lookback), and daily `reconcile` (refreshes catalogs,
+  logs live-vs-CSV parity deltas to `reconciliation_audit`, and compacts rows
+  older than the 48h buffer to Parquet).
+- `cli` (`python3 -m forecast_data.cli`): thin CLI entrypoint:
+  ```bash
+  python3 -m forecast_data.cli --data-dir /var/lib/forecast-data backfill --source all --start 2020-09-10
+  python3 -m forecast_data.cli --data-dir /var/lib/forecast-data poll --source nz_emi
+  python3 -m forecast_data.cli --data-dir /var/lib/forecast-data poll --source heatpump --workers 2
+  python3 -m forecast_data.cli --data-dir /var/lib/forecast-data reconcile
+  ```
+
 ## Maintainer Guide
 
 ### Strict one-way DAG
@@ -66,11 +91,15 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
 - `sources/nz_emi_common` → `models`
 - `sources/{nz_emi_hist,nz_emi_live}` → `sources/nz_emi_common`, `models`, `boundaries/http`
 - `sources/heatpump` → `models`, `boundaries/http`
+- `state` → `models` (stdlib `sqlite3` only)
+- `storage/duckdb_store` → `models`, `duckdb`
+- `ingest` → `sources/*`, `storage/duckdb_store`, `state`, `boundaries/clock`, `models`
+- `cli` → `ingest`, `storage/duckdb_store`, `state`, `sources/*`, `boundaries/{clock,http}`, `models`
 
-Higher layers delivered in subsequent PRs (`sources/*`, `state`, `storage`,
-`ingest`, `backup`, `analytics`, `web`, `cli`) import downward only and accept
-the minimal boundary protocols above so unit tests run with simple hand-written
-fakes (`forecast_data/tests/fakes.py`) and zero mocking frameworks.
+Higher layers delivered in PRs 4–5 (`backup`, `analytics`, `web/app`) import
+downward only and accept the minimal boundary protocols above so unit tests run
+with simple hand-written fakes (`forecast_data/tests/fakes.py`) and zero
+mocking frameworks.
 
 ## Data Attribution (CC BY 4.0)
 - **HeatpumpMonitor.org / OpenEnergyMonitor** — licensed under CC BY 4.0.
