@@ -14,12 +14,16 @@ Maintainer docs:
 """
 from __future__ import annotations
 
+import json
 import pathlib
 import sqlite3
 from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import date
 
 from forecast_data.models import (
-    HeatpumpCovariate, NzCovariate, Observation, Quality, Source,
+    Entity, HeatpumpCovariate, Island, NzCovariate, NzHierarchyRow,
+    Observation, Quality, ReconciliationType, Source,
 )
 
 _SCHEMA_SQL = """
@@ -97,6 +101,83 @@ ON CONFLICT (source, entity_id, timestamp_utc) DO UPDATE SET
 WHERE live_covariates.quality != 'reconciled' OR excluded.quality = 'reconciled'
 """
 
+_UPSERT_ENTITY_SQL = """
+INSERT INTO entities (source, entity_id, name, metadata_json, first_seen_utc, last_seen_utc)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (source, entity_id) DO UPDATE SET
+    name = excluded.name,
+    metadata_json = CASE WHEN excluded.metadata_json = '{}' THEN entities.metadata_json ELSE excluded.metadata_json END,
+    first_seen_utc = CASE
+        WHEN entities.first_seen_utc IS NULL THEN excluded.first_seen_utc
+        WHEN excluded.first_seen_utc IS NULL THEN entities.first_seen_utc
+        ELSE MIN(entities.first_seen_utc, excluded.first_seen_utc) END,
+    last_seen_utc = CASE
+        WHEN entities.last_seen_utc IS NULL THEN excluded.last_seen_utc
+        WHEN excluded.last_seen_utc IS NULL THEN entities.last_seen_utc
+        ELSE MAX(entities.last_seen_utc, excluded.last_seen_utc) END
+"""
+
+
+@dataclass(frozen=True)
+class Checkpoint:
+    source: Source
+    scope: str
+    cursor_key: str
+    status: str
+    updated_utc: int
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class ReconciliationAudit:
+    trading_date: date
+    reconciled_utc: int
+    matched_slots: int
+    missing_live_slots: int
+    max_abs_diff_kw: float | None
+    mean_abs_diff_kw: float | None
+
+
+@dataclass(frozen=True)
+class IngestRun:
+    run_id: int
+    command: str
+    source: str
+    started_utc: int
+    finished_utc: int | None
+    status: str
+    rows_written: int
+    detail: str
+
+
+@dataclass(frozen=True)
+class BackupRecord:
+    snapshot_id: str
+    created_utc: int
+    bucket_uri: str
+    file_count: int
+    total_bytes: int
+    manifest_sha256: str
+
+
+def _row_to_entity(row: tuple[object, ...]) -> Entity:
+    meta = tuple(sorted((str(k), str(v)) for k, v in json.loads(str(row[3])).items()))
+    return Entity(
+        Source(str(row[0])), str(row[1]), str(row[2]), meta,
+        first_seen_utc=None if row[4] is None else int(row[4]),
+        last_seen_utc=None if row[5] is None else int(row[5]),
+    )
+
+
+def _row_to_hierarchy(row: tuple[object, ...]) -> NzHierarchyRow:
+    return NzHierarchyRow(
+        poc=str(row[0]), network=str(row[1]), island=Island(str(row[2])),
+        region=str(row[3]), reconciliation_type=ReconciliationType(str(row[4])),
+        start_date=date.fromisoformat(str(row[5])),
+        end_date=None if row[6] is None else date.fromisoformat(str(row[6])),
+        embedded_under_poc=None if row[7] is None else str(row[7]),
+    )
+
 
 class StateDb:
     """SQLite WAL state store for live observations, dimensions, and metadata."""
@@ -120,6 +201,10 @@ class StateDb:
 
     def __exit__(self, *_: object) -> None:
         self.close()
+
+    def _write(self, sql: str, params: tuple[object, ...]) -> int:
+        with self._con:
+            return int(self._con.execute(sql, params).lastrowid)
 
     def _executemany(self, sql: str, params: list[tuple[object, ...]]) -> int:
         if not params:
@@ -165,3 +250,115 @@ class StateDb:
             )
             for c in rows
         ])
+
+    def upsert_entities(self, rows: Iterable[Entity]) -> int:
+        return self._executemany(_UPSERT_ENTITY_SQL, [
+            (
+                e.source.value, e.entity_id, e.name, json.dumps(e.metadata_dict, sort_keys=True),
+                e.first_seen_utc, e.last_seen_utc,
+            )
+            for e in rows
+        ])
+
+    def list_entities(self, source: Source | None = None) -> tuple[Entity, ...]:
+        sql = "SELECT source, entity_id, name, metadata_json, first_seen_utc, last_seen_utc FROM entities"
+        args: tuple[object, ...] = (source.value,) if source is not None else ()
+        if source is not None:
+            sql += " WHERE source = ?"
+        return tuple(_row_to_entity(r) for r in self._con.execute(f"{sql} ORDER BY source, entity_id", args).fetchall())
+
+    def replace_nz_hierarchy(self, rows: Iterable[NzHierarchyRow]) -> int:
+        params = [
+            (
+                r.poc, r.network, r.island.value, r.region, r.reconciliation_type.value,
+                r.start_date.isoformat(), None if r.end_date is None else r.end_date.isoformat(),
+                r.embedded_under_poc, int(r.include_in_parent_rollup),
+            )
+            for r in rows
+        ]
+        with self._con:
+            self._con.execute("DELETE FROM nz_hierarchy")
+            self._con.executemany("INSERT OR REPLACE INTO nz_hierarchy VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", params)
+        return len(params)
+
+    def list_nz_hierarchy(self) -> tuple[NzHierarchyRow, ...]:
+        rows = self._con.execute(
+            "SELECT poc, network, island, region, reconciliation_type, start_date, end_date, "
+            "embedded_under_poc FROM nz_hierarchy ORDER BY poc, start_date, network"
+        ).fetchall()
+        return tuple(_row_to_hierarchy(r) for r in rows)
+
+    def set_checkpoint(
+        self, source: Source, scope: str, cursor_key: str, status: str, updated_utc: int, detail: str = ""
+    ) -> None:
+        self._write(
+            "INSERT OR REPLACE INTO checkpoints VALUES (?, ?, ?, ?, ?, ?)",
+            (source.value, scope, cursor_key, status, updated_utc, detail),
+        )
+
+    def get_checkpoint(self, source: Source, scope: str, cursor_key: str) -> Checkpoint | None:
+        row = self._con.execute(
+            "SELECT source, scope, cursor_key, status, updated_utc, detail FROM checkpoints "
+            "WHERE source = ? AND scope = ? AND cursor_key = ?",
+            (source.value, scope, cursor_key),
+        ).fetchone()
+        return None if row is None else Checkpoint(Source(row[0]), row[1], row[2], row[3], int(row[4]), row[5])
+
+    def list_completed_keys(self, source: Source, scope: str) -> frozenset[str]:
+        rows = self._con.execute(
+            "SELECT cursor_key FROM checkpoints WHERE source = ? AND scope = ? AND status = 'done'",
+            (source.value, scope),
+        ).fetchall()
+        return frozenset(str(r[0]) for r in rows)
+
+    def record_reconciliation_audit(self, audit: ReconciliationAudit) -> None:
+        self._write(
+            "INSERT OR REPLACE INTO reconciliation_audit VALUES (?, ?, ?, ?, ?, ?)",
+            (audit.trading_date.isoformat(), audit.reconciled_utc, audit.matched_slots,
+             audit.missing_live_slots, audit.max_abs_diff_kw, audit.mean_abs_diff_kw),
+        )
+
+    def list_reconciliation_audits(self) -> tuple[ReconciliationAudit, ...]:
+        rows = self._con.execute(
+            "SELECT trading_date, reconciled_utc, matched_slots, missing_live_slots, "
+            "max_abs_diff_kw, mean_abs_diff_kw FROM reconciliation_audit ORDER BY trading_date"
+        ).fetchall()
+        return tuple(
+            ReconciliationAudit(date.fromisoformat(r[0]), int(r[1]), int(r[2]), int(r[3]), r[4], r[5])
+            for r in rows
+        )
+
+    def start_ingest_run(self, command: str, source: str, started_utc: int) -> int:
+        return self._write(
+            "INSERT INTO ingest_runs (command, source, started_utc, status) VALUES (?, ?, ?, 'running')",
+            (command, source, started_utc),
+        )
+
+    def finish_ingest_run(
+        self, run_id: int, finished_utc: int, status: str, rows_written: int, detail: str = ""
+    ) -> None:
+        self._write(
+            "UPDATE ingest_runs SET finished_utc = ?, status = ?, rows_written = ?, detail = ? WHERE run_id = ?",
+            (finished_utc, status, rows_written, detail, run_id),
+        )
+
+    def list_ingest_runs(self) -> tuple[IngestRun, ...]:
+        rows = self._con.execute(
+            "SELECT run_id, command, source, started_utc, finished_utc, status, rows_written, detail "
+            "FROM ingest_runs ORDER BY run_id"
+        ).fetchall()
+        return tuple(IngestRun(int(r[0]), r[1], r[2], int(r[3]), r[4], r[5], int(r[6]), r[7]) for r in rows)
+
+    def record_backup(self, record: BackupRecord) -> None:
+        self._write(
+            "INSERT OR REPLACE INTO backup_history VALUES (?, ?, ?, ?, ?, ?)",
+            (record.snapshot_id, record.created_utc, record.bucket_uri,
+             record.file_count, record.total_bytes, record.manifest_sha256),
+        )
+
+    def list_backups(self) -> tuple[BackupRecord, ...]:
+        rows = self._con.execute(
+            "SELECT snapshot_id, created_utc, bucket_uri, file_count, total_bytes, manifest_sha256 "
+            "FROM backup_history ORDER BY created_utc"
+        ).fetchall()
+        return tuple(BackupRecord(r[0], int(r[1]), r[2], int(r[3]), int(r[4]), r[5]) for r in rows)
