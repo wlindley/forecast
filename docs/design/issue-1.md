@@ -692,8 +692,8 @@ Stdlib-only unit tests with hand-written fakes (no mocking frameworks):
 
 ### 14.6 One-time setup & deploy commands (you, after the implementation PR merges)
 1. **GitHub App (`forecast-agent`):** add **Actions: Read and write** (accept
-   the updated permissions on the installation), and under **Private keys**
-   generate a second `.pem` key for Cloud Run.
+   the updated permissions on the installation), and under **Credentials → Key
+   pairs** generate a second `.pem` key for Cloud Run.
 2. **GCP secrets & SA** (laptop):
    ```bash
    PROJECT=agents-wlindley; REGION=us-west1
@@ -736,5 +736,5 @@ Stdlib-only unit tests with hand-written fakes (no mocking frameworks):
 ### 14.7 Approved decisions
 1. **Second private key** on `forecast-agent` for Cloud Run (leaves
    `agents-vm`'s key untouched, independent revocation).
-2. **Keep `schedule: '*/30 * * * *'`** in `issue-agent.yml` as a $0 fallback
-   until the webhook is verified on real PR reviews.
+2. **Keep `schedule: '*/30 * * * *'`** in `issue-agent.yml` as a permanent $0
+   backup (owner confirmed).

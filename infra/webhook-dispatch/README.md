@@ -11,7 +11,7 @@ for PR reviews and inline review comments, verifies `X-Hub-Signature-256` and
 1. Open App settings → **Permissions & events** → set **Actions: Read and write**
    (keep **Workflows**, **Administration**, and **Secrets** at **No access**),
    then accept the updated permissions on the repo installation.
-2. Under **General → Private keys**, generate a **second private key** `.pem`
+2. Under **Credentials → Key pairs**, generate a **second private key** `.pem`
    for Cloud Run (leaves `agents-vm`'s key untouched; independently revocable).
 
 ### 2. GCP secrets and least-privilege service account
@@ -36,7 +36,9 @@ done
 ```
 
 ### 3. Deploy Cloud Run function
+Pull `main` first so `infra/webhook-dispatch/` is present locally:
 ```bash
+git checkout main && git pull
 gcloud functions deploy webhook-dispatch --gen2 --project=$PROJECT --region=$REGION \
   --runtime=python312 --source=infra/webhook-dispatch --entry-point=webhook_dispatch \
   --trigger-http --allow-unauthenticated --service-account=$SA \
@@ -55,14 +57,6 @@ gcloud functions describe webhook-dispatch --gen2 --project=$PROJECT --region=$R
 3. Under **Advanced → Recent Deliveries**, confirm the `ping` delivery returned
    `200 pong`, then clear `WEBHOOK_SECRET` from your shell (`unset WEBHOOK_SECRET`).
 
-### 5. Optional: add this test suite to CI
-The App has no `Workflows` permission, so add these two lines to
-`.github/workflows/tests.yml` under `unit-tests`:
-```yaml
-      - name: webhook-dispatch
-        run: python3 -m unittest discover -v -s infra/webhook-dispatch/tests -t infra/webhook-dispatch
-```
-
 ## Verify & troubleshoot
 ```bash
 gcloud functions logs read webhook-dispatch --gen2 --project=agents-wlindley --region=us-west1 --limit=20
@@ -79,7 +73,7 @@ gcloud functions logs read webhook-dispatch --gen2 --project=agents-wlindley --r
   - `github_dispatch.py`: App JWT (`cryptography` imported lazily) + REST calls.
   - `handler.py`: HTTP method/size guards, `Settings.from_env`, `Dispatcher` Protocol.
   - `main.py`: thin `functions_framework.http` entry point.
-- **Tests (stdlib-only):**
+- **Tests (stdlib-only, also run by `.github/workflows/tests.yml`):**
   `python3 -m unittest discover -v -s infra/webhook-dispatch/tests -t infra/webhook-dispatch`
 - **Cost & security:** `--allow-unauthenticated` is gated by constant-time HMAC
   before JSON parsing; `webhook-dispatch` SA has zero project-level roles;
