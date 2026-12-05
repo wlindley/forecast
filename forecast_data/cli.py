@@ -1,4 +1,4 @@
-"""Thin CLI entrypoint for `forecast_data` ingestion and compaction commands.
+"""Thin CLI entrypoint for `forecast_data` ingestion, compaction, and backup commands.
 
 User docs:
     Run `python3 -m forecast_data.cli [--data-dir PATH] <subcommand> ...`:
@@ -6,11 +6,14 @@ User docs:
     - `poll`: live 5m NZ EMI RTD (`NZ_EMI_API_KEY`) and/or HeatpumpMonitor poll.
     - `reconcile`: refresh catalogs, reconcile recent NZ CSVs, and compact to Parquet.
     - `compact`: manually compact `state.sqlite` buffer rows into monthly Parquet.
+    - `backup`: compact, snapshot SQLite, write SHA-256 manifest, and sync to GCS.
+    - `restore`: download, verify SHA-256 + DB integrity, swap atomically, and optionally catch up.
+    - `verify`: verify local SQLite integrity, Parquet readability, and DuckDB views.
 
 Maintainer docs:
-    Top of the `forecast_data` DAG. Accepts optional `http`, `clock`, `env`,
-    `stdout`, and `stderr` overrides on `main(...)` so CLI boundary tests run
-    deterministically with hand-written fakes.
+    Top of the `forecast_data` DAG. Accepts optional `http`, `object_store`,
+    `clock`, `env`, `stdout`, and `stderr` overrides on `main(...)` so CLI
+    boundary tests run deterministically with hand-written fakes.
 """
 from __future__ import annotations
 
@@ -18,14 +21,17 @@ import argparse
 import json
 import os
 import pathlib
+import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 from typing import TextIO
 
+from forecast_data.backup import BackupService, BackupVerificationError
 from forecast_data.boundaries.clock import Clock, SystemClock
 from forecast_data.boundaries.http import HttpClient, RequestsHttpClient
+from forecast_data.boundaries.object_store import GcsCliObjectStore, ObjectStore
 from forecast_data.ingest import IngestService
 from forecast_data.models import align_5m_floor, to_epoch_utc
 from forecast_data.sources.heatpump import HeatpumpClient
@@ -44,7 +50,9 @@ def _parse_iso_date(value: str) -> date:
         raise argparse.ArgumentTypeError(f"Expected YYYY-MM-DD date, got {value!r}") from exc
 
 
-def _add_maintenance_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+def _add_maintenance_subparsers(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser], default_bucket: str
+) -> None:
     rc = sub.add_parser("reconcile", help="Refresh catalogs, reconcile NZ CSVs, and compact to Parquet")
     rc.add_argument("--nz-days-back", type=int, default=3)
     rc.add_argument("--buffer-hours", type=int, default=48)
@@ -52,9 +60,20 @@ def _add_maintenance_subparsers(sub: argparse._SubParsersAction[argparse.Argumen
     cp = sub.add_parser("compact", help="Compact SQLite buffer rows into Parquet")
     cp.add_argument("--older-than-hours", type=int, default=48)
     cp.add_argument("--only-reconciled", action="store_true")
+    bk = sub.add_parser("backup", help="Snapshot SQLite + Parquet with SHA-256 manifest and sync to GCS")
+    bk.add_argument("--bucket", default=default_bucket, help="GCS URI (default: $FORECAST_BACKUP_BUCKET)")
+    bk.add_argument("--buffer-hours", type=int, default=48)
+    bk.add_argument("--no-compact", action="store_true")
+    rs = sub.add_parser("restore", help="Download, verify SHA-256 + DB integrity, and atomically restore")
+    rs.add_argument("--bucket", default=default_bucket, help="GCS URI (default: $FORECAST_BACKUP_BUCKET)")
+    rs.add_argument("--snapshot", default="latest")
+    rs.add_argument("--catch-up", action="store_true")
+    rs.add_argument("--nz-days-back", type=int, default=3)
+    rs.add_argument("--workers", type=int, default=2)
+    sub.add_parser("verify", help="Verify local SQLite integrity, Parquet readability, and DuckDB views")
 
 
-def _build_parser(default_data_dir: str) -> argparse.ArgumentParser:
+def _build_parser(default_data_dir: str, default_bucket: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="forecast_data", description="Electrical load data pipeline CLI")
     parser.add_argument("--data-dir", default=default_data_dir, help="Data directory (default: $FORECAST_DATA_DIR)")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -73,7 +92,7 @@ def _build_parser(default_data_dir: str) -> argparse.ArgumentParser:
     pl.add_argument("--active-within-days", type=int, default=14)
     pl.add_argument("--workers", type=int, default=2)
     pl.add_argument("--system-id", action="append", default=None)
-    _add_maintenance_subparsers(sub)
+    _add_maintenance_subparsers(sub, default_bucket)
     return parser
 
 
@@ -129,9 +148,44 @@ def _dispatch(
     return asdict(comp), 0
 
 
-def _execute(args: argparse.Namespace, client: HttpClient, clk: Clock, api_key: str) -> tuple[dict[str, object], int]:
+def _run_restore_catch_up(
+    store: DuckDbParquetStore, client: HttpClient, clk: Clock, api_key: str, args: argparse.Namespace
+) -> None:
     nz_live = NzEmiLiveClient(client, api_key) if api_key else None
+    with StateDb(store.state_db_path) as state:
+        svc = IngestService(
+            state, store, clk,
+            nz_hist=NzEmiHistoricalClient(client), nz_live=nz_live, heatpump=HeatpumpClient(client),
+        )
+        svc.reconcile(nz_days_back=args.nz_days_back, refresh_catalogs=False)
+        svc.poll_heatpump(workers=args.workers)
+        if nz_live is not None:
+            svc.poll_nz_live()
+
+
+def _execute_backup_cmd(
+    args: argparse.Namespace, store: DuckDbParquetStore, obj_store: ObjectStore,
+    client: HttpClient, clk: Clock, api_key: str,
+) -> tuple[dict[str, object], int]:
+    backup_svc = BackupService(store, obj_store, clk)
+    if args.command == "verify":
+        return asdict(backup_svc.verify()), 0
+    if not args.bucket:
+        raise ValueError("--bucket or FORECAST_BACKUP_BUCKET is required")
+    if args.command == "backup":
+        res = backup_svc.backup(args.bucket, compact=not args.no_compact, buffer_hours=args.buffer_hours)
+        return asdict(res), 0
+    hook = (lambda: _run_restore_catch_up(store, client, clk, api_key, args)) if args.catch_up else None
+    return asdict(backup_svc.restore(args.bucket, snapshot_id=args.snapshot, catch_up=hook)), 0
+
+
+def _execute(
+    args: argparse.Namespace, client: HttpClient, obj_store: ObjectStore, clk: Clock, api_key: str
+) -> tuple[dict[str, object], int]:
     store = DuckDbParquetStore(pathlib.Path(args.data_dir))
+    if args.command in ("backup", "restore", "verify"):
+        return _execute_backup_cmd(args, store, obj_store, client, clk, api_key)
+    nz_live = NzEmiLiveClient(client, api_key) if api_key else None
     with StateDb(store.state_db_path) as state:
         svc = IngestService(
             state, store, clk,
@@ -144,6 +198,7 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     http: HttpClient | None = None,
+    object_store: ObjectStore | None = None,
     clock: Clock | None = None,
     env: Mapping[str, str] | None = None,
     stdout: TextIO | None = None,
@@ -152,15 +207,15 @@ def main(
     """Parse CLI arguments, execute the requested subcommand, and return exit code."""
     environ = os.environ if env is None else env
     out, err = (sys.stdout if stdout is None else stdout), (sys.stderr if stderr is None else stderr)
-    args = _build_parser(environ.get("FORECAST_DATA_DIR", DEFAULT_DATA_DIR)).parse_args(
-        list(argv) if argv is not None else None
-    )
+    parser = _build_parser(environ.get("FORECAST_DATA_DIR", DEFAULT_DATA_DIR), environ.get("FORECAST_BACKUP_BUCKET", ""))
+    args = parser.parse_args(list(argv) if argv is not None else None)
     try:
         payload, code = _execute(
             args, RequestsHttpClient() if http is None else http,
+            GcsCliObjectStore() if object_store is None else object_store,
             SystemClock() if clock is None else clock, environ.get("NZ_EMI_API_KEY", "").strip(),
         )
-    except NzEmiAuthError as exc:
+    except (NzEmiAuthError, BackupVerificationError, subprocess.CalledProcessError) as exc:
         print(f"error: {exc}", file=err)
         return 1
     except ValueError as exc:
