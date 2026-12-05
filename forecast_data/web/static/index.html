@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Electrical Load Explorer</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script defer src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+  <script defer src="/static/charts.js"></script>
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Electrical Load Explorer</h1>
+      <p class="subtitle">5-minute UTC unified DuckDB/Parquet + SQLite WAL explorer</p>
+    </div>
+    <div id="freshness-bar" class="freshness-bar" aria-live="polite">
+      <span class="pill">Loading data freshness…</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="card controls" aria-label="Query controls">
+      <div class="control-row">
+        <label>Source
+          <select id="source-select">
+            <option value="nz_emi">NZ EMI (5m RTD GXP)</option>
+            <option value="heatpump">HeatpumpMonitor.org</option>
+          </select>
+        </label>
+
+        <label id="nz-level-wrap">NZ Hierarchy Level
+          <select id="nz-level-select">
+            <option value="nz_total">NZ Total</option>
+            <option value="island">Island (NI / SI)</option>
+            <option value="region">Region</option>
+            <option value="network">Network / Utility</option>
+            <option value="gxp">GXP / POC</option>
+          </select>
+        </label>
+
+        <label id="hpm-mode-wrap" class="hidden">Heatpump Mode
+          <select id="hpm-mode-select">
+            <option value="fleet_total">Fleet Total</option>
+            <option value="per_active_mean">Per-Active-Site Mean</option>
+            <option value="fixed_cohort">Fixed Cohort</option>
+            <option value="entity">Individual System</option>
+          </select>
+        </label>
+
+        <label id="cohort-wrap" class="hidden">Cohort Before (UTC)
+          <select id="cohort-select"></select>
+        </label>
+
+        <label>Covariate Overlay
+          <select id="covariate-select"><option value="">None</option></select>
+        </label>
+
+        <label>Resolution
+          <select id="resolution-select">
+            <option value="auto">Auto</option>
+            <option value="5m">5m (native)</option>
+            <option value="1h">1h</option>
+            <option value="1d">1d</option>
+          </select>
+        </label>
+      </div>
+
+      <div id="node-picker-wrap" class="control-row hidden">
+        <label class="grow">Filter Nodes / Systems
+          <input id="node-filter" type="search" placeholder="Type to filter…">
+        </label>
+        <label class="grow">Select One or More (Ctrl/Cmd-click for overlay; first drives stats)
+          <select id="node-select" multiple size="4"></select>
+        </label>
+      </div>
+
+      <div class="control-row">
+        <div class="preset-group" role="group" aria-label="Range presets">
+          <button type="button" data-range="24h">24h</button>
+          <button type="button" data-range="7d" class="active">7d</button>
+          <button type="button" data-range="30d">30d</button>
+          <button type="button" data-range="90d">90d</button>
+          <button type="button" data-range="1y">1y</button>
+          <button type="button" data-range="all">All</button>
+        </div>
+        <label>Start (UTC ISO)
+          <input id="start-input" type="text" placeholder="YYYY-MM-DDTHH:MMZ">
+        </label>
+        <label>End (UTC ISO)
+          <input id="end-input" type="text" placeholder="YYYY-MM-DDTHH:MMZ">
+        </label>
+        <button id="apply-btn" type="button" class="primary">Apply</button>
+        <div class="overlay-toggles">
+          <label class="inline"><input id="ov-p50" type="checkbox" checked> 7d p50</label>
+          <label class="inline"><input id="ov-p95" type="checkbox" checked> 7d p95</label>
+          <label class="inline"><input id="ov-p999" type="checkbox" checked> 7d p99.9</label>
+        </div>
+      </div>
+      <div id="status-banner" class="status-banner hidden" role="status"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2 id="series-title">Electrical Load Time Series</h2>
+        <span id="series-meta" class="meta"></span>
+      </div>
+      <div id="series-chart" class="chart-tall"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Native 5-Minute Summary Statistics</h2>
+        <span id="stats-meta" class="meta">Always computed on native 5m slots; missing slots excluded from quantiles &amp; counted in completeness %.</span>
+      </div>
+      <div class="table-wrap">
+        <table id="stats-table">
+          <thead>
+            <tr>
+              <th>Window</th><th>Min (kW)</th><th>p05</th><th>p50</th><th>Mean</th><th>Std</th>
+              <th>p95</th><th>p99</th><th>p99.9</th><th>Max (kW)</th><th>Peak/p50</th>
+              <th>Completeness %</th><th>Active Entities</th>
+            </tr>
+          </thead>
+          <tbody id="stats-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="grid-two">
+      <div class="card">
+        <div class="card-head">
+          <h2>Diurnal Profile (p05 / p50 / p95)</h2>
+          <span id="diurnal-meta" class="meta">Weekday vs Weekend</span>
+        </div>
+        <div id="diurnal-chart" class="chart-med"></div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>Load Distribution</h2>
+          <div class="tab-group">
+            <button type="button" id="tab-duration" class="active">Duration Curve</button>
+            <button type="button" id="tab-histogram">Histogram</button>
+          </div>
+        </div>
+        <div id="dist-chart" class="chart-med"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Data Attribution (CC BY 4.0): <strong>HeatpumpMonitor.org / OpenEnergyMonitor</strong> &amp; <strong>New Zealand Electricity Authority (EMI)</strong>.</span>
+    <a href="/api/health" target="_blank" rel="noopener">API Health JSON</a>
+  </footer>
+</body>
+</html>
