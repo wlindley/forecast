@@ -4,16 +4,21 @@ User docs:
     Build `Thread`s (an issue or PR plus its entries: body, comments, reviews)
     and a `Trust` (the owner plus any agent bot logins), then call
     `pending(threads, trust)` to get the threads whose latest trusted entry is
-    an owner request, in processing order. `Trust(owner)` alone keeps the
+    an owner request, in processing order. `Thread.unanswered_requests(trust)`
+    returns the trailing owner entries since the latest agent reply (used to
+    acknowledge seen items with reactions). `Trust(owner)` alone keeps the
     legacy behaviour, where the agent posts as the owner.
 
 Maintainer docs:
     Trusted entries are the owner's, plus entries by `agent_logins` that carry
     the hidden `MARKER`. Everyone else is ignored entirely: this is the trust
     boundary that keeps third parties from steering the agent. A thread is
-    pending iff its last trusted entry is by the owner and is unmarked; the
-    marker check also covers the legacy agent, which posts as the owner.
-    Unmarked bot entries are ignored so only deliberate agent replies count.
+    pending iff `unanswered_requests(trust)` is non-empty, which holds iff its
+    last trusted entry is by the owner and unmarked (the marker check also
+    covers the legacy agent, which posts as the owner). Unmarked bot entries
+    are ignored so only deliberate agent replies count. `Entry.kind` and
+    `Entry.source_id` carry reaction-target identity while keeping GitHub URLs
+    out of the domain layer; invalid combinations raise `ValueError`.
 """
 from __future__ import annotations
 
@@ -30,11 +35,35 @@ class Kind(Enum):
     PULL_REQUEST = "pr"
 
 
+class EntryKind(Enum):
+    """Where an entry came from in GitHub, so adapters can target reactions."""
+    ISSUE_BODY = "issue_body"
+    ISSUE_COMMENT = "issue_comment"
+    REVIEW_COMMENT = "review_comment"
+    REVIEW = "review"
+
+
+_COMMENT_KINDS = frozenset({EntryKind.ISSUE_COMMENT, EntryKind.REVIEW_COMMENT})
+
+
 @dataclass(frozen=True)
 class Entry:
     author: str
     body: str
     created_at: datetime
+    kind: EntryKind | None = None
+    source_id: int | None = None
+
+    def __post_init__(self):
+        needs_id = self.kind in _COMMENT_KINDS
+        # bool subclasses int in Python; reject it explicitly.
+        valid_id = (isinstance(self.source_id, int)
+                    and not isinstance(self.source_id, bool)
+                    and self.source_id > 0)
+        if needs_id and not valid_id:
+            raise ValueError(f"{self.kind.value} entry requires a positive int source_id")
+        if not needs_id and self.source_id is not None:
+            raise ValueError("source_id is only valid for comment entries")
 
     def is_agent_reply(self, marker: str = MARKER) -> bool:
         return marker in self.body
@@ -75,9 +104,17 @@ class Thread:
         trusted = (e for e in self.entries if trust.admits(e))
         return tuple(sorted(trusted, key=lambda e: e.created_at))
 
+    def unanswered_requests(self, trust: Trust) -> tuple[Entry, ...]:
+        """Trailing owner requests since the latest agent reply, oldest first."""
+        requests: list[Entry] = []
+        for entry in reversed(self.trusted_entries(trust)):
+            if not trust.is_request(entry):
+                break
+            requests.append(entry)
+        return tuple(reversed(requests))
+
     def needs_response(self, trust: Trust) -> bool:
-        trusted = self.trusted_entries(trust)
-        return bool(trusted) and trust.is_request(trusted[-1])
+        return bool(self.unanswered_requests(trust))
 
 
 def pending(threads: Iterable[Thread], trust: Trust) -> list[Thread]:
