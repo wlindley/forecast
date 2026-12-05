@@ -333,3 +333,83 @@ def _query_cohort_size(con: duckdb.DuckDBPyConnection, query: SeriesQuery) -> in
     ).fetchone()
     return 0 if row is None else int(row[0])
 
+class AnalyticsService:
+    """Read-only analytical query service backed by unified DuckDB views."""
+
+    def __init__(self, store: DuckDbParquetStore, clock: Clock) -> None:
+        self._store = store
+        self._clock = clock
+
+    def get_health(self) -> HealthSummary:
+        """Return per-source data freshness, row counts, and entity counts."""
+        now_utc = to_epoch_utc(self._clock.now_utc())
+        with self._store.open_query_connection() as con:
+            obs_map = {
+                str(r[0]): (r[1], r[2], int(r[3]))
+                for r in con.execute(
+                    "SELECT source, MIN(timestamp_utc), MAX(timestamp_utc), COUNT(*) "
+                    "FROM v_observations WHERE NOT is_missing GROUP BY source"
+                ).fetchall()
+            }
+            ent_map = {
+                str(r[0]): int(r[1])
+                for r in con.execute("SELECT source, COUNT(*) FROM v_entities GROUP BY source").fetchall()
+            }
+        sources: dict[str, SourceFreshness] = {}
+        for src in (Source.NZ_EMI.value, Source.HEATPUMP.value):
+            earliest, latest, count = obs_map.get(src, (None, None, 0))
+            lag = None if latest is None else max(0, now_utc - int(latest))
+            sources[src] = SourceFreshness(
+                src, None if earliest is None else int(earliest), None if latest is None else int(latest),
+                lag, count, ent_map.get(src, 0),
+            )
+        return HealthSummary(status="ok", now_utc=now_utc, sources=sources)
+
+    def list_entities(self, source: Source) -> EntityCatalog:
+        """Return hierarchy/mode options, available covariates, and catalog entities."""
+        with self._store.open_query_connection() as con:
+            ent_rows = con.execute(
+                "SELECT entity_id, name, metadata_json, first_seen_utc, last_seen_utc "
+                "FROM v_entities WHERE source = ? ORDER BY entity_id",
+                [source.value],
+            ).fetchall()
+            islands, regions, networks = (), (), ()
+            if source == Source.NZ_EMI:
+                islands = tuple(str(r[0]) for r in con.execute("SELECT DISTINCT island FROM v_nz_hierarchy ORDER BY 1").fetchall())
+                regions = tuple(str(r[0]) for r in con.execute("SELECT DISTINCT region FROM v_nz_hierarchy ORDER BY 1").fetchall())
+                networks = tuple(str(r[0]) for r in con.execute("SELECT DISTINCT network FROM v_nz_hierarchy ORDER BY 1").fetchall())
+        entities = tuple(
+            EntityItem(
+                str(r[0]), str(r[1]), None if r[3] is None else int(r[3]), None if r[4] is None else int(r[4]),
+                json.loads(str(r[2])) if r[2] else {},
+            )
+            for r in ent_rows
+        )
+        if source == Source.NZ_EMI:
+            return EntityCatalog(source.value, NZ_LEVELS, (), NZ_COVARIATES, islands, regions, networks, (), entities)
+        return EntityCatalog(source.value, (), HPM_MODES, HPM_COVARIATES, (), (), (), COHORT_PRESETS, entities)
+
+    def get_series(self, query: SeriesQuery) -> SeriesResponse:
+        """Query native or downsampled load time series (with optional covariate)."""
+        base_sql, params = _base_5m_cte(query, query.start_utc, query.end_utc)
+        bucket_s = query.bucket_seconds
+        if query.covariate is not None:
+            cov_sql, cov_params = _covariate_cte(query)
+            params.extend(cov_params)
+            cte = f"WITH base AS ({base_sql}), cov AS ({cov_sql}) "
+            join_sql, cov_col = "LEFT JOIN cov c ON b.timestamp_utc = c.timestamp_utc AND b.group_key = c.group_key ", "AVG(c.cov_val)"
+        else:
+            cte, join_sql, cov_col = f"WITH base AS ({base_sql}) ", "", "CAST(NULL AS DOUBLE)"
+        sql = (
+            f"{cte}SELECT b.group_key, (b.timestamp_utc // {bucket_s}) * {bucket_s} AS ts, "
+            f"AVG(b.load_kw), MIN(b.load_kw), MAX(b.load_kw), AVG(b.active_entities), {cov_col} "
+            f"FROM base b {join_sql}GROUP BY b.group_key, ts ORDER BY b.group_key, ts"
+        )
+        with self._store.open_query_connection() as con:
+            cohort_size = _query_cohort_size(con, query)
+            rows = con.execute(sql, params).fetchall()
+        grouped: dict[str, list[SeriesPoint]] = defaultdict(list)
+        for r in rows:
+            grouped[str(r[0])].append(SeriesPoint(int(r[1]), r[2], r[3], r[4], float(r[5] or 0.0), r[6]))
+        series = tuple(NamedSeries(k, tuple(pts), cohort_size) for k, pts in grouped.items())
+        return SeriesResponse(query.source.value, query.start_utc, query.end_utc, query.resolved_resolution, query.covariate, series)
