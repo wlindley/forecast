@@ -2,15 +2,19 @@ import unittest
 from datetime import datetime, timezone
 
 from issue_agent.prompt import worker_prompt
-from issue_agent.thread import MARKER, Entry, Kind, Thread, Trust
+from issue_agent.thread import MARKER, CodeLocation, Entry, EntryKind, Kind, Thread, Trust
 
 OWNER = "wlindley"
 BOT = "forecast-agent[bot]"
 TRUST = Trust(OWNER, {BOT})
 
 
+def at(minute):
+    return datetime(2026, 1, 1, 0, minute, tzinfo=timezone.utc)
+
+
 def entry(author, body, minute):
-    return Entry(author, body, datetime(2026, 1, 1, 0, minute, tzinfo=timezone.utc))
+    return Entry(author, body, at(minute))
 
 
 def make_thread(*entries, kind=Kind.ISSUE, number=7, title="Add widget"):
@@ -53,6 +57,27 @@ class WorkerPromptTest(unittest.TestCase):
         text = worker_prompt(t, TRUST)
         self.assertIn("Fix {transcript}", text)
         self.assertIn("use {foo} and {url}", text)
+
+    def test_includes_code_location_for_inline_review_comments(self):
+        inline = Entry(
+            OWNER, "rename var", at(1),
+            kind=EntryKind.REVIEW_COMMENT, source_id=10,
+            location=CodeLocation("src/core.py", 42),
+        )
+        ranged = Entry(
+            OWNER, "extract helper", at(2),
+            kind=EntryKind.REVIEW_COMMENT, source_id=11,
+            location=CodeLocation("src/{url}.py", 20, 15, outdated=True),
+        )
+        plain = entry(OWNER, "general note", 3)
+        t = make_thread(inline, ranged, plain, kind=Kind.PULL_REQUEST)
+        text = worker_prompt(t, TRUST)
+        self.assertIn("### wlindley (2026-01-01T00:01:00+00:00) — `src/core.py:42`\nrename var", text)
+        self.assertIn(
+            "### wlindley (2026-01-01T00:02:00+00:00) — `src/{url}.py:15-20 (outdated)`\nextract helper",
+            text,
+        )
+        self.assertIn("### wlindley (2026-01-01T00:03:00+00:00)\ngeneral note", text)
 
 
 if __name__ == "__main__":

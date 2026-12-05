@@ -9,8 +9,10 @@ Maintainer docs:
     through the harness. The template lives in `worker_prompt.md` beside this
     module so the self-hosted runner doesn't depend on a user's `~/GEMINI.md`.
     `format_map` is avoided on user-supplied text by substituting placeholders
-    in a single pass over the template, preventing `{...}` in issue bodies from
-    being interpreted as format specifiers.
+    in a single pass over the template, preventing `{...}` in issue bodies,
+    titles, or file paths from being interpreted as format specifiers. Inline
+    PR review comments include their `CodeLocation.display` on the entry
+    heading so the worker sees which file and lines each comment refers to.
 """
 from __future__ import annotations
 
@@ -25,7 +27,8 @@ _PLACEHOLDER = re.compile(r"\{(kind|number|title|url|owner|transcript)\}")
 
 def _format_entry(entry: Entry) -> str:
     when = entry.created_at.isoformat()
-    return f"### {entry.author} ({when})\n{entry.body}"
+    where = f" — `{entry.location.display}`" if entry.location is not None else ""
+    return f"### {entry.author} ({when}){where}\n{entry.body}"
 
 
 def _transcript(thread: Thread, trust: Trust) -> str:
