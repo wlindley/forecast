@@ -17,9 +17,15 @@ Maintainer docs:
 """
 from __future__ import annotations
 
+import json
+from collections import defaultdict
 from dataclasses import dataclass
 
-from forecast_data.models import Source, validate_5m_timestamp
+import duckdb
+
+from forecast_data.boundaries.clock import Clock
+from forecast_data.models import INTERVAL_SECONDS, Source, to_epoch_utc, validate_5m_timestamp
+from forecast_data.storage.duckdb_store import DuckDbParquetStore
 
 RESOLUTION_SECONDS: dict[str, int] = {"5m": 300, "1h": 3600, "1d": 86400}
 AUTO_5M_MAX_SPAN = 14 * 86400
@@ -170,3 +176,160 @@ class SeriesResponse:
     resolution: str
     covariate: str | None
     series: tuple[NamedSeries, ...]
+
+
+_NZ_LEVEL_EXPR: dict[str, str] = {
+    "nz_total": "'NZ'", "island": "h.island", "region": "h.region", "network": "h.network",
+}
+_NZ_HIER_JOIN = (
+    "JOIN v_nz_hierarchy h ON o.entity_id = h.poc "
+    "AND CAST((to_timestamp(o.timestamp_utc) AT TIME ZONE 'Pacific/Auckland') AS DATE) >= CAST(h.start_date AS DATE) "
+    "AND (h.end_date IS NULL OR CAST((to_timestamp(o.timestamp_utc) AT TIME ZONE 'Pacific/Auckland') AS DATE) <= CAST(h.end_date AS DATE))"
+)
+
+
+def _in_placeholders(keys: tuple[str, ...]) -> str:
+    return ", ".join("?" for _ in keys)
+
+
+def _nz_base_cte(level: str, keys: tuple[str, ...], start_utc: int, end_utc: int) -> tuple[str, list[object]]:
+    params: list[object] = [start_utc, end_utc]
+    if level == "gxp":
+        key_sql = f"AND entity_id IN ({_in_placeholders(keys)}) " if keys else ""
+        params.extend(keys)
+        sql = (
+            "SELECT timestamp_utc, entity_id AS group_key, "
+            "SUM(load_kw) FILTER (WHERE NOT is_missing) AS load_kw, "
+            "COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) AS active_entities "
+            f"FROM v_observations WHERE source = 'nz_emi' AND timestamp_utc >= ? AND timestamp_utc < ? {key_sql}"
+            "GROUP BY timestamp_utc, entity_id"
+        )
+        return sql, params
+    grp = _NZ_LEVEL_EXPR[level]
+    key_sql = f"WHERE group_key IN ({_in_placeholders(keys)}) " if (keys and level != "nz_total") else ""
+    if keys and level != "nz_total":
+        params.extend(keys)
+    sql = (
+        f"SELECT timestamp_utc, group_key, SUM(load_kw) FILTER (WHERE NOT is_missing) AS load_kw, "
+        "COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) AS active_entities FROM ("
+        f"SELECT o.timestamp_utc, o.entity_id, o.load_kw, o.is_missing, {grp} AS group_key "
+        f"FROM v_observations o {_NZ_HIER_JOIN} "
+        "WHERE o.source = 'nz_emi' AND o.timestamp_utc >= ? AND o.timestamp_utc < ? AND h.include_in_parent_rollup = 1 "
+        "QUALIFY row_number() OVER (PARTITION BY o.timestamp_utc, o.entity_id ORDER BY h.start_date DESC, h.network ASC) = 1"
+        f") {key_sql}GROUP BY timestamp_utc, group_key"
+    )
+    return sql, params
+
+
+def _hpm_base_cte(
+    mode: str, keys: tuple[str, ...], cohort_before_utc: int | None, start_utc: int, end_utc: int
+) -> tuple[str, list[object]]:
+    params: list[object] = [start_utc, end_utc]
+    if mode == "entity":
+        params.extend(keys)
+        sql = (
+            "SELECT timestamp_utc, entity_id AS group_key, "
+            "SUM(load_kw) FILTER (WHERE NOT is_missing) AS load_kw, "
+            "COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) AS active_entities "
+            f"FROM v_observations WHERE source = 'heatpump' AND timestamp_utc >= ? AND timestamp_utc < ? "
+            f"AND entity_id IN ({_in_placeholders(keys)}) GROUP BY timestamp_utc, entity_id"
+        )
+        return sql, params
+    if mode == "fixed_cohort":
+        assert cohort_before_utc is not None
+        params.append(cohort_before_utc)
+        sql = (
+            "SELECT o.timestamp_utc, 'fixed_cohort' AS group_key, "
+            "SUM(o.load_kw) FILTER (WHERE NOT o.is_missing) AS load_kw, "
+            "COUNT(DISTINCT o.entity_id) FILTER (WHERE NOT o.is_missing) AS active_entities "
+            "FROM v_observations o JOIN v_entities e ON o.source = e.source AND o.entity_id = e.entity_id "
+            "WHERE o.source = 'heatpump' AND o.timestamp_utc >= ? AND o.timestamp_utc < ? "
+            "AND e.first_seen_utc IS NOT NULL AND e.first_seen_utc < ? GROUP BY o.timestamp_utc"
+        )
+        return sql, params
+    agg = "AVG(load_kw)" if mode == "per_active_mean" else "SUM(load_kw)"
+    sql = (
+        f"SELECT timestamp_utc, '{mode}' AS group_key, {agg} FILTER (WHERE NOT is_missing) AS load_kw, "
+        "COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) AS active_entities "
+        "FROM v_observations WHERE source = 'heatpump' AND timestamp_utc >= ? AND timestamp_utc < ? "
+        "GROUP BY timestamp_utc"
+    )
+    return sql, params
+
+
+def _base_5m_cte(
+    query: SeriesQuery, start_utc: int, end_utc: int, *, keys_override: tuple[str, ...] | None = None
+) -> tuple[str, list[object]]:
+    keys = query.keys if keys_override is None else keys_override
+    if query.source == Source.NZ_EMI:
+        return _nz_base_cte(query.level, keys, start_utc, end_utc)
+    return _hpm_base_cte(query.mode, keys, query.cohort_before_utc, start_utc, end_utc)
+
+
+def _nz_covariate_cte(query: SeriesQuery, col: str) -> tuple[str, list[object]]:
+    params: list[object] = [query.start_utc, query.end_utc]
+    agg = "SUM" if col == "generation_kw" else "AVG"
+    if query.level == "gxp":
+        key_sql = f"AND entity_id IN ({_in_placeholders(query.keys)}) " if query.keys else ""
+        params.extend(query.keys)
+        return (
+            f"SELECT timestamp_utc, entity_id AS group_key, {agg}({col}) AS cov_val "
+            f"FROM v_covariates WHERE source = 'nz_emi' AND timestamp_utc >= ? AND timestamp_utc < ? {key_sql}"
+            "GROUP BY timestamp_utc, entity_id"
+        ), params
+    grp = _NZ_LEVEL_EXPR[query.level]
+    key_sql = f"WHERE group_key IN ({_in_placeholders(query.keys)}) " if (query.keys and query.level != "nz_total") else ""
+    if query.keys and query.level != "nz_total":
+        params.extend(query.keys)
+    return (
+        f"SELECT timestamp_utc, group_key, {agg}({col}) AS cov_val FROM ("
+        f"SELECT o.timestamp_utc, o.entity_id, o.{col}, {grp} AS group_key "
+        f"FROM v_covariates o {_NZ_HIER_JOIN} "
+        "WHERE o.source = 'nz_emi' AND o.timestamp_utc >= ? AND o.timestamp_utc < ? AND h.include_in_parent_rollup = 1 "
+        "QUALIFY row_number() OVER (PARTITION BY o.timestamp_utc, o.entity_id ORDER BY h.start_date DESC, h.network ASC) = 1"
+        f") {key_sql}GROUP BY timestamp_utc, group_key"
+    ), params
+
+
+def _hpm_covariate_cte(query: SeriesQuery, col: str) -> tuple[str, list[object]]:
+    params: list[object] = [query.start_utc, query.end_utc]
+    agg = "SUM" if (col in ("immersion_kw", "heat_kw") and query.mode in ("fleet_total", "fixed_cohort")) else "AVG"
+    if query.mode == "entity":
+        params.extend(query.keys)
+        return (
+            f"SELECT timestamp_utc, entity_id AS group_key, {agg}({col}) AS cov_val FROM v_covariates "
+            f"WHERE source = 'heatpump' AND timestamp_utc >= ? AND timestamp_utc < ? "
+            f"AND entity_id IN ({_in_placeholders(query.keys)}) GROUP BY timestamp_utc, entity_id"
+        ), params
+    if query.mode == "fixed_cohort":
+        assert query.cohort_before_utc is not None
+        params.append(query.cohort_before_utc)
+        return (
+            f"SELECT o.timestamp_utc, 'fixed_cohort' AS group_key, {agg}(o.{col}) AS cov_val "
+            "FROM v_covariates o JOIN v_entities e ON o.source = e.source AND o.entity_id = e.entity_id "
+            "WHERE o.source = 'heatpump' AND o.timestamp_utc >= ? AND o.timestamp_utc < ? "
+            "AND e.first_seen_utc IS NOT NULL AND e.first_seen_utc < ? GROUP BY o.timestamp_utc"
+        ), params
+    return (
+        f"SELECT timestamp_utc, '{query.mode}' AS group_key, {agg}({col}) AS cov_val FROM v_covariates "
+        "WHERE source = 'heatpump' AND timestamp_utc >= ? AND timestamp_utc < ? GROUP BY timestamp_utc"
+    ), params
+
+
+def _covariate_cte(query: SeriesQuery) -> tuple[str, list[object]]:
+    assert query.covariate is not None
+    if query.source == Source.NZ_EMI:
+        return _nz_covariate_cte(query, query.covariate)
+    return _hpm_covariate_cte(query, query.covariate)
+
+
+def _query_cohort_size(con: duckdb.DuckDBPyConnection, query: SeriesQuery) -> int | None:
+    if query.source != Source.HEATPUMP or query.mode != "fixed_cohort":
+        return None
+    row = con.execute(
+        "SELECT COUNT(*) FROM v_entities WHERE source = 'heatpump' "
+        "AND first_seen_utc IS NOT NULL AND first_seen_utc < ?",
+        [query.cohort_before_utc],
+    ).fetchone()
+    return 0 if row is None else int(row[0])
+
