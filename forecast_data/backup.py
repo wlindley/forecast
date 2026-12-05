@@ -170,3 +170,155 @@ class BackupManifest:
             raise BackupVerificationError(f"Malformed backup manifest: {exc}") from exc
 
 
+@dataclass(frozen=True)
+class BackupResult:
+    snapshot_id: str
+    created_utc: int
+    bucket_uri: str
+    file_count: int
+    total_bytes: int
+    manifest_sha256: str
+    compacted_observations: int
+    compacted_covariates: int
+
+
+@dataclass(frozen=True)
+class VerifyResult:
+    sqlite_ok: bool
+    parquet_files: int
+    observation_rows: int
+    entity_count: int
+
+
+@dataclass(frozen=True)
+class RestoreResult:
+    snapshot_id: str
+    bucket_uri: str
+    files_restored: int
+    total_bytes: int
+    manifest_sha256: str
+    observation_rows: int
+    entity_count: int
+    caught_up: bool
+
+
+def _sqlite_online_backup(src_path: pathlib.Path, dst_path: pathlib.Path) -> None:
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(src_path, timeout=30.0) as src_con:
+        with sqlite3.connect(dst_path) as dst_con:
+            src_con.backup(dst_con)
+
+
+def _verify_sqlite(db_path: pathlib.Path) -> None:
+    if not db_path.is_file():
+        raise BackupVerificationError(f"Missing state.sqlite at {db_path}")
+    try:
+        with sqlite3.connect(db_path, timeout=30.0) as con:
+            integrity = con.execute("PRAGMA integrity_check").fetchone()
+            if not integrity or integrity[0] != "ok":
+                raise BackupVerificationError(f"SQLite integrity_check failed: {integrity!r}")
+            tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    except sqlite3.DatabaseError as exc:
+        raise BackupVerificationError(f"Unreadable SQLite database: {exc}") from exc
+    missing = _REQUIRED_TABLES - tables
+    if missing:
+        raise BackupVerificationError(f"SQLite missing required tables: {sorted(missing)}")
+
+
+def _verify_parquet_dir(parquet_dir: pathlib.Path) -> int:
+    files = sorted(parquet_dir.rglob("*.parquet")) if parquet_dir.is_dir() else []
+    try:
+        with duckdb.connect(":memory:") as con:
+            for path in files:
+                quoted = str(path).replace("'", "''")
+                con.execute(f"SELECT COUNT(*) FROM read_parquet('{quoted}')").fetchone()
+    except duckdb.Error as exc:
+        raise BackupVerificationError(f"Unreadable Parquet file: {exc}") from exc
+    return len(files)
+
+
+def _build_manifest_entries(data_dir: pathlib.Path, staged_db: pathlib.Path) -> tuple[ManifestEntry, ...]:
+    db_sha, db_size = sha256_file(staged_db)
+    entries = [ManifestEntry("state.sqlite", db_size, db_sha)]
+    parquet_dir = data_dir / "parquet"
+    if parquet_dir.is_dir():
+        for path in sorted(parquet_dir.rglob("*.parquet")):
+            rel = path.relative_to(data_dir).as_posix()
+            sha, size = sha256_file(path)
+            entries.append(ManifestEntry(rel, size, sha))
+    return tuple(entries)
+
+
+class BackupService:
+    """Orchestrates incremental GCS backups, SHA-256 verification, and atomic restore."""
+
+    def __init__(self, store: DuckDbParquetStore, object_store: ObjectStore, clock: Clock) -> None:
+        self._store = store
+        self._object_store = object_store
+        self._clock = clock
+
+    def _compact_if_requested(self, compact: bool, buffer_hours: int) -> CompactionSummary:
+        if not compact or not self._store.state_db_path.is_file():
+            return CompactionSummary(0, 0, 0)
+        cutoff = None if buffer_hours <= 0 else align_5m_floor(self._clock.now_utc()) - buffer_hours * 3600
+        return self._store.compact_from_sqlite(cutoff_utc=cutoff, prune_sqlite=True)
+
+    def _upload_snapshot(
+        self, base_uri: str, snapshot_id: str, stage_dir: pathlib.Path, has_parquet: bool
+    ) -> None:
+        if has_parquet:
+            self._object_store.rsync(self._store.data_dir / "parquet", f"{base_uri}/parquet", delete_unmatched=False)
+        snap_uri = f"{base_uri}/snapshots/{snapshot_id}"
+        self._object_store.cp(stage_dir / "state.sqlite", f"{snap_uri}/state.sqlite")
+        self._object_store.cp(stage_dir / "manifest.json", f"{snap_uri}/manifest.json")
+        self._object_store.cp(stage_dir / "latest.json", f"{base_uri}/latest.json")
+
+    def _stage_snapshot(self, snapshot_id: str, created_utc: int, stage_dir: pathlib.Path) -> tuple[BackupManifest, str]:
+        _sqlite_online_backup(self._store.state_db_path, stage_dir / "state.sqlite")
+        entries = _build_manifest_entries(self._store.data_dir, stage_dir / "state.sqlite")
+        manifest = BackupManifest(1, snapshot_id, created_utc, entries)
+        manifest_bytes = manifest.to_json_bytes()
+        (stage_dir / "manifest.json").write_bytes(manifest_bytes)
+        (stage_dir / "latest.json").write_bytes(
+            (json.dumps({"snapshot_id": snapshot_id}, sort_keys=True) + "\n").encode("utf-8")
+        )
+        return manifest, hashlib.sha256(manifest_bytes).hexdigest()
+
+    def backup(self, bucket_uri: str, *, compact: bool = True, buffer_hours: int = 48) -> BackupResult:
+        """Compact, snapshot SQLite, write SHA-256 manifest, and upload to GCS."""
+        base_uri = validate_bucket_uri(bucket_uri)
+        if buffer_hours < 0:
+            raise ValueError(f"buffer_hours must be >= 0, got {buffer_hours!r}")
+        now = self._clock.now_utc()
+        snapshot_id, created_utc = now.strftime("%Y%m%dT%H%M%SZ"), to_epoch_utc(now)
+        comp = self._compact_if_requested(compact, buffer_hours)
+        with StateDb(self._store.state_db_path):
+            pass
+        stage_dir = self._store.data_dir / f".backup-stage-{uuid.uuid4().hex}"
+        try:
+            manifest, manifest_sha = self._stage_snapshot(snapshot_id, created_utc, stage_dir)
+            self._upload_snapshot(base_uri, snapshot_id, stage_dir, bool(manifest.parquet_paths))
+        finally:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+        with StateDb(self._store.state_db_path) as db:
+            db.record_backup(BackupRecord(snapshot_id, created_utc, base_uri, manifest.file_count, manifest.total_bytes, manifest_sha))
+        return BackupResult(
+            snapshot_id, created_utc, base_uri, manifest.file_count, manifest.total_bytes,
+            manifest_sha, comp.observations_compacted, comp.covariates_compacted,
+        )
+
+    def verify(self, data_dir: pathlib.Path | None = None) -> VerifyResult:
+        """Verify SQLite integrity, Parquet readability, and unified DuckDB views."""
+        target = self._store.data_dir if data_dir is None else pathlib.Path(data_dir)
+        _verify_sqlite(target / "state.sqlite")
+        pq_count = _verify_parquet_dir(target / "parquet")
+        try:
+            with DuckDbParquetStore(target).open_query_connection() as con:
+                # Reference NOT NULL columns: DuckDB's sqlite_scanner maps bare COUNT(*) to ROWID,
+                # which fails on SQLite WITHOUT ROWID tables (`entities`, `live_observations`).
+                obs_rows = int(con.execute("SELECT COUNT(timestamp_utc) FROM v_observations").fetchone()[0])
+                entity_count = int(con.execute("SELECT COUNT(entity_id) FROM v_entities").fetchone()[0])
+        except duckdb.Error as exc:
+            raise BackupVerificationError(f"Unified DuckDB view query failed: {exc}") from exc
+        return VerifyResult(True, pq_count, obs_rows, entity_count)
+
