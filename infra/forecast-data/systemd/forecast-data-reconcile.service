@@ -1,0 +1,19 @@
+[Unit]
+Description=Daily catalog refresh, NZ EMI CSV reconciliation, and Parquet compaction
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=forecast-data
+Group=forecast-data
+WorkingDirectory=/opt/forecast-data/app
+EnvironmentFile=/etc/forecast-data/config.env
+EnvironmentFile=-/etc/forecast-data/env
+ExecStart=/opt/forecast-data/venv/bin/python -m forecast_data.cli reconcile --nz-days-back 3 --buffer-hours 48
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/forecast-data
+UMask=0027
