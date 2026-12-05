@@ -10,6 +10,11 @@ Maintainer docs:
     pure and testable without mocking frameworks.
 """
 from forecast_data.boundaries.clock import Clock, SystemClock
-from forecast_data.boundaries.http import HttpClient, HttpError, HttpResponse, RetryPolicy
+from forecast_data.boundaries.http import (
+    HttpClient, HttpError, HttpResponse, RetryPolicy, UrllibHttpClient,
+)
 
-__all__ = ["Clock", "HttpClient", "HttpError", "HttpResponse", "RetryPolicy", "SystemClock"]
+__all__ = [
+    "Clock", "HttpClient", "HttpError", "HttpResponse",
+    "RetryPolicy", "SystemClock", "UrllibHttpClient",
+]
