@@ -1,0 +1,11 @@
+[Unit]
+Description=Run HeatpumpMonitor live poller every 15 minutes
+
+[Timer]
+OnCalendar=*:0/15
+RandomizedDelaySec=30s
+Persistent=false
+Unit=forecast-data-poll-heatpump.service
+
+[Install]
+WantedBy=timers.target

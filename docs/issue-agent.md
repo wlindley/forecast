@@ -4,11 +4,13 @@ An agent that turns GitHub issues on `wlindley/forecast` into a conversation:
 it asks clarifying questions, posts plans for review, and implements approved
 features as PRs.
 
-## How it runs (event-driven, primary)
+## How it runs
 
 ```mermaid
 flowchart LR
-  E["GitHub event (issues / issue_comment / 30m schedule / dispatch)"] --> WF["issue-agent.yml (if sender == wlindley)"]
+  E["GitHub event (issues / issue_comment / 30m schedule backup)"] --> WF["issue-agent.yml (if sender == wlindley)"]
+  PR["PR review / inline comment"] --> WH["Cloud Run webhook-dispatch (HMAC + owner check)"]
+  WH -- "workflow_dispatch (main)" --> WF
   WF --> R["self-hosted runner on agents-vm (forecast-agent)"]
   R --> D["dispatch.py (worker pool + active re-poll) + app_token.py"]
   D --> GS["github_source.py -> thread.py"]
@@ -20,13 +22,23 @@ flowchart LR
 
 - **Workflow:** `.github/workflows/issue-agent.yml` runs on the self-hosted
   runner (`[self-hosted, forecast-agent]`) on `agents-vm` (design:
-  [`docs/design/issue-1.md`](design/issue-1.md)).
+  [`docs/design/issue-1.md`](design/issue-1.md)). Job-scoped `concurrency`
+  (`group: issue-agent`) serializes runs without letting skipped bot or
+  third-party events evict a queued owner run.
+- **PR review wakeup (`infra/webhook-dispatch/`):** `pull_request_review*`
+  triggers are omitted from `issue-agent.yml` so fork PRs can never run on
+  `agents-vm`. Instead, the `forecast-agent` App sends review webhooks to a
+  Cloud Run function that verifies `X-Hub-Signature-256` and
+  `sender == wlindley`, then dispatches `issue-agent.yml` on `main`. The
+  30-minute `schedule` trigger stays as a $0 backup.
 - **Identity:** mints a 1-hour installation token for the `forecast-agent`
   GitHub App (`tools/issue_agent/app.json` + private key at
   `~forecast-agent/.config/forecast-agent/app.pem` on the VM). `TokenCache`
   refreshes the token every 30 min and passes `GH_TOKEN` per subprocess
   without mutating `os.environ`. Bot PRs trigger the required `unit-tests` CI
-  check, and you can approve them without bypassing the `main` ruleset.
+  check, and `wlindley` can approve them without bypassing the `main` ruleset.
+  Changes to `.github/workflows/` always require `wlindley`, because the App
+  intentionally has no `Workflows` permission.
 - **Parallelism & workspace isolation:** `dispatch.py` runs up to
   `--max-workers` threads concurrently (default `2`, leaving RAM headroom on
   `e2-medium`). Each worker runs in an ephemeral local git clone
@@ -46,7 +58,7 @@ flowchart LR
   Logging by the Ops Agent.
 - **Modules (`tools/issue_agent/`, Python stdlib only):**
   - `thread.py` — pure pending rules (`Trust`, `pending`, `unanswered_requests`).
-  - `github_source.py` — `gh` I/O, paginated REST comments/reviews, and 👀 (`eyes`) acknowledgements.
+  - `github_source.py` — `gh` I/O, paginated REST comments/reviews (with inline file/line locations), and 👀 (`eyes`) acknowledgements.
   - `agy_runner.py` — `agy` subprocess boundary (`AgentRunner` protocol).
   - `model_policy.py` + `models.json` — model chains, quota classifier, `FallbackRunner`.
   - `prompt.py` + `worker_prompt.md` — worker prompt with pre-filtered trusted transcript.
@@ -70,15 +82,3 @@ flowchart LR
    the hidden marker `<!-- forecast-agent -->`.
 4. A thread is pending when its latest trusted entry is an unmarked `wlindley`
    entry.
-
-## Fallback harness (Antigravity conversation subagents)
-
-Kept as a fallback until the event-driven runner is verified on real threads
-(design §3.5 steps 4–5):
-- `tools/issue_agent/wait_for_work.sh` polls `github_source.py` every 5 minutes.
-- Runs inside an Antigravity conversation and stops when that VM pauses.
-  Restart by asking the conversation agent to "restart the issue agent per
-  `docs/issue-agent.md`".
-- Workflow changes (`.github/workflows/`) always require `wlindley` or this
-  fallback harness, because the `forecast-agent` App intentionally has no
-  `Workflows` permission.

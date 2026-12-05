@@ -1,0 +1,167 @@
+"""Boundary tests for `forecast_data.backup` using `FakeObjectStore` and `FakeClock`."""
+from __future__ import annotations
+
+import json
+import pathlib
+import tempfile
+import unittest
+from datetime import datetime, timezone
+
+from forecast_data.backup import (
+    BackupManifest,
+    BackupService,
+    BackupVerificationError,
+    validate_bucket_uri,
+    validate_snapshot_id,
+)
+from forecast_data.models import Entity, Observation, Quality, Source, to_epoch_utc
+from forecast_data.state import StateDb
+from forecast_data.storage.duckdb_store import DuckDbParquetStore
+from forecast_data.tests.fakes import FakeClock, FakeObjectStore
+
+_BUCKET = "gs://test-forecast-bucket"
+
+
+def _seed_store(data_dir: pathlib.Path, *, load_kw: float = 42.5) -> None:
+    ts_old = to_epoch_utc(datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc))
+    ts_live = to_epoch_utc(datetime(2026, 12, 5, 2, 0, tzinfo=timezone.utc))
+    with StateDb(data_dir / "state.sqlite") as db:
+        db.upsert_entities([Entity(Source.NZ_EMI, "OTA2201", "Otahuhu", (("island", "NI"),), ts_old, ts_live)])
+        db.upsert_observations([
+            Observation(ts_old, Source.NZ_EMI, "OTA2201", load_kw, False, Quality.RECONCILED),
+            Observation(ts_live, Source.NZ_EMI, "OTA2201", load_kw + 1.0, False, Quality.LIVE),
+        ])
+
+
+class BackupValidationTest(unittest.TestCase):
+    def test_validate_bucket_uri_and_snapshot_id(self) -> None:
+        self.assertEqual(validate_bucket_uri("gs://my-bucket-1/"), "gs://my-bucket-1")
+        self.assertEqual(validate_bucket_uri("gs://my-bucket/prod/v1/"), "gs://my-bucket/prod/v1")
+        for bad in ("", "s3://bucket", "gs://", "gs://Bad_Bucket", "gs://ok/../escape", "gs://ok/a b"):
+            with self.assertRaises(ValueError):
+                validate_bucket_uri(bad)
+        self.assertEqual(validate_snapshot_id("latest"), "latest")
+        self.assertEqual(validate_snapshot_id("20261205T030000Z"), "20261205T030000Z")
+        for bad_id in ("", "../bad", "a/b", "bad id"):
+            with self.assertRaises(ValueError):
+                validate_snapshot_id(bad_id)
+
+
+class BackupServiceTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self._tmp.name)
+        self.src_dir = self.root / "src_data"
+        self.dst_dir = self.root / "dst_data"
+        self.clock = FakeClock(datetime(2026, 12, 5, 3, 30, 0, tzinfo=timezone.utc))
+        self.obj = FakeObjectStore()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _service(self, data_dir: pathlib.Path) -> BackupService:
+        return BackupService(DuckDbParquetStore(data_dir), self.obj, self.clock)
+
+    def test_backup_compacts_writes_manifest_syncs_and_records_history(self) -> None:
+        _seed_store(self.src_dir)
+        res = self._service(self.src_dir).backup(_BUCKET, compact=True, buffer_hours=48)
+        self.assertEqual(res.snapshot_id, "20261205T033000Z")
+        self.assertEqual(res.compacted_observations, 1)
+        self.assertEqual(res.file_count, 2)
+        self.assertIn(f"{_BUCKET}/latest.json", self.obj.objects)
+        manifest_key = f"{_BUCKET}/snapshots/{res.snapshot_id}/manifest.json"
+        self.assertIn(manifest_key, self.obj.objects)
+        manifest = BackupManifest.from_json_bytes(self.obj.objects[manifest_key])
+        self.assertEqual(manifest.file_count, 2)
+        self.assertEqual({e.rel_path for e in manifest.files}, {
+            "state.sqlite",
+            "parquet/observations/source=nz_emi/year=2026/month=11/part.parquet",
+        })
+        with StateDb(self.src_dir / "state.sqlite") as db:
+            history = db.list_backups()
+            self.assertEqual(len(history), 1)
+            self.assertEqual(history[0].manifest_sha256, res.manifest_sha256)
+
+    def test_restore_latest_verifies_swaps_and_runs_catch_up_hook(self) -> None:
+        _seed_store(self.src_dir, load_kw=55.0)
+        bkp = self._service(self.src_dir).backup(_BUCKET)
+        called: list[str] = []
+        restored = self._service(self.dst_dir).restore(_BUCKET, catch_up=lambda: called.append("ran"))
+        self.assertEqual(restored.snapshot_id, bkp.snapshot_id)
+        self.assertEqual(restored.files_restored, 2)
+        self.assertEqual(restored.observation_rows, 2)
+        self.assertEqual(restored.entity_count, 1)
+        self.assertTrue(restored.caught_up)
+        self.assertEqual(called, ["ran"])
+        with DuckDbParquetStore(self.dst_dir).open_query_connection() as con:
+            loads = [r[0] for r in con.execute("SELECT load_kw FROM v_observations ORDER BY timestamp_utc").fetchall()]
+        self.assertEqual(loads, [55.0, 56.0])
+
+    def test_restore_falls_back_to_ls_and_prunes_extra_remote_parquet(self) -> None:
+        _seed_store(self.src_dir)
+        bkp = self._service(self.src_dir).backup(_BUCKET)
+        del self.obj.objects[f"{_BUCKET}/latest.json"]
+        extra_key = f"{_BUCKET}/parquet/observations/source=nz_emi/year=2027/month=01/part.parquet"
+        self.obj.objects[extra_key] = b"not-in-manifest"
+        restored = self._service(self.dst_dir).restore(_BUCKET, snapshot_id="latest")
+        self.assertEqual(restored.snapshot_id, bkp.snapshot_id)
+        self.assertFalse((self.dst_dir / "parquet/observations/source=nz_emi/year=2027/month=01/part.parquet").exists())
+
+    def test_restore_rejects_corrupted_parquet_without_touching_live_dir(self) -> None:
+        _seed_store(self.src_dir, load_kw=10.0)
+        self._service(self.src_dir).backup(_BUCKET)
+        _seed_store(self.dst_dir, load_kw=99.0)
+        pq_key = f"{_BUCKET}/parquet/observations/source=nz_emi/year=2026/month=11/part.parquet"
+        self.obj.objects[pq_key] = self.obj.objects[pq_key] + b"corrupt"
+        with self.assertRaises(BackupVerificationError):
+            self._service(self.dst_dir).restore(_BUCKET)
+        with DuckDbParquetStore(self.dst_dir).open_query_connection() as con:
+            loads = [r[0] for r in con.execute("SELECT load_kw FROM v_observations ORDER BY timestamp_utc").fetchall()]
+        self.assertEqual(loads, [99.0, 100.0])
+        self.assertEqual([p.name for p in self.dst_dir.glob(".restore-*")], [])
+
+    def test_restore_rejects_corrupted_sqlite_and_path_traversal_manifest(self) -> None:
+        _seed_store(self.src_dir)
+        bkp = self._service(self.src_dir).backup(_BUCKET)
+        db_key = f"{_BUCKET}/snapshots/{bkp.snapshot_id}/state.sqlite"
+        saved_db = self.obj.objects[db_key]
+        self.obj.objects[db_key] = b"tampered-bytes"
+        with self.assertRaises(BackupVerificationError):
+            self._service(self.dst_dir).restore(_BUCKET, snapshot_id=bkp.snapshot_id)
+        self.obj.objects[db_key] = saved_db
+        bad_manifest = json.dumps({
+            "schema_version": 1, "snapshot_id": bkp.snapshot_id, "created_utc": bkp.created_utc,
+            "files": [{"rel_path": "../escape.txt", "size_bytes": 1, "sha256": "0" * 64}],
+        }).encode("utf-8")
+        self.obj.objects[f"{_BUCKET}/snapshots/{bkp.snapshot_id}/manifest.json"] = bad_manifest
+        with self.assertRaises(BackupVerificationError):
+            self._service(self.dst_dir).restore(_BUCKET, snapshot_id=bkp.snapshot_id)
+
+    def test_restore_empty_bucket_raises_verification_error(self) -> None:
+        with self.assertRaises(BackupVerificationError):
+            self._service(self.dst_dir).restore(_BUCKET)
+
+    def test_verify_detects_missing_or_corrupt_files(self) -> None:
+        svc = self._service(self.src_dir)
+        with self.assertRaises(BackupVerificationError):
+            svc.verify()
+        _seed_store(self.src_dir)
+        with self.assertRaises(ValueError):
+            svc.backup(_BUCKET, buffer_hours=-1)
+        svc.backup(_BUCKET, compact=False)
+        svc.backup(_BUCKET, compact=True)
+        ok = svc.verify()
+        self.assertTrue(ok.sqlite_ok)
+        self.assertEqual(ok.parquet_files, 1)
+        self.assertEqual(ok.observation_rows, 2)
+        pq = self.src_dir / "parquet/observations/source=nz_emi/year=2026/month=11/part.parquet"
+        pq.write_bytes(b"not-a-parquet-file")
+        with self.assertRaises(BackupVerificationError):
+            svc.verify()
+        (self.src_dir / "state.sqlite").write_bytes(b"corrupt-sqlite")
+        with self.assertRaises(BackupVerificationError):
+            svc.verify()
+
+
+if __name__ == "__main__":
+    unittest.main()

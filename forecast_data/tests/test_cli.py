@@ -12,7 +12,7 @@ from forecast_data.cli import main
 from forecast_data.models import Observation, Quality, Source, to_epoch_utc
 from forecast_data.sources.nz_emi_hist import DEFAULT_NSP_DIR_URL, dispatch_csv_url
 from forecast_data.state import StateDb
-from forecast_data.tests.fakes import FakeClock, FakeHttpClient, make_http_error
+from forecast_data.tests.fakes import FakeClock, FakeHttpClient, FakeObjectStore, make_http_error
 
 _NSP_HTML = b'<a href="20261204_NetworkSupplyPointsTable.csv">nsp</a>'
 _NSP_CSV = (
@@ -36,11 +36,21 @@ class CliTest(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def _run(self, argv: list[str], *, http: FakeHttpClient | None = None, env: dict[str, str] | None = None) -> tuple[int, str, str]:
+    def _run(
+        self,
+        argv: list[str],
+        *,
+        http: FakeHttpClient | None = None,
+        object_store: FakeObjectStore | None = None,
+        env: dict[str, str] | None = None,
+        data_dir: pathlib.Path | None = None,
+    ) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         code = main(
-            ["--data-dir", str(self.data_dir), *argv],
-            http=http or FakeHttpClient(), clock=self.clock, env=env or {}, stdout=out, stderr=err,
+            ["--data-dir", str(data_dir or self.data_dir), *argv],
+            http=http or FakeHttpClient(),
+            object_store=object_store or FakeObjectStore(),
+            clock=self.clock, env=env or {}, stdout=out, stderr=err,
         )
         return code, out.getvalue(), err.getvalue()
 
@@ -89,6 +99,58 @@ class CliTest(unittest.TestCase):
         code, _out, err = self._run(["backfill", "--source", "nz_emi", "--start", "2026-12-05", "--end", "2026-12-01"])
         self.assertEqual(code, 2)
         self.assertTrue(err)
+
+    def test_backup_verify_and_restore_subcommands_round_trip(self) -> None:
+        ts_old = to_epoch_utc(datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc))
+        with StateDb(self.data_dir / "state.sqlite") as db:
+            db.upsert_observations([Observation(ts_old, Source.NZ_EMI, "OTA2201", 75.0, False, Quality.RECONCILED)])
+        obj = FakeObjectStore()
+        code, out, err = self._run(["backup"], object_store=obj, env={"FORECAST_BACKUP_BUCKET": "gs://cli-bucket"})
+        self.assertEqual(code, 0, err)
+        bkp = json.loads(out)
+        self.assertEqual(bkp["file_count"], 2)
+
+        code, out, err = self._run(["verify"], object_store=obj)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(json.loads(out)["sqlite_ok"])
+
+        restored_dir = self.data_dir / "restored"
+        code, out, err = self._run(
+            ["restore", "--bucket", "gs://cli-bucket", "--snapshot", "latest"],
+            object_store=obj, data_dir=restored_dir,
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["observation_rows"], 1)
+
+    def test_backup_missing_bucket_and_corrupt_restore_exit_codes(self) -> None:
+        code, _out, err = self._run(["backup"])
+        self.assertEqual(code, 2)
+        self.assertIn("bucket", err.lower())
+        code, _out, err = self._run(["restore", "--bucket", "gs://empty-bucket"])
+        self.assertEqual(code, 1)
+        self.assertIn("No snapshots", err)
+
+    def test_restore_with_catch_up_runs_ingest_after_swap(self) -> None:
+        ts_old = to_epoch_utc(datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc))
+        with StateDb(self.data_dir / "state.sqlite") as db:
+            db.upsert_observations([Observation(ts_old, Source.NZ_EMI, "OTA2201", 75.0, False, Quality.RECONCILED)])
+        obj = FakeObjectStore()
+        self.assertEqual(self._run(["backup", "--bucket", "gs://cli-bucket"], object_store=obj)[0], 0)
+
+        def handler(url: str, _hdrs: object) -> bytes:
+            if url.endswith("/system/list/public.json"):
+                return json.dumps([{"id": 5, "location": "York", "last_updated": to_epoch_utc(self.clock.now_utc())}]).encode()
+            if "timeseries/data" in url:
+                return json.dumps({"heatpump_elec": [[to_epoch_utc(self.clock.now_utc()) - 300, 1200.0]]}).encode()
+            raise make_http_error(404, url)
+
+        restored_dir = self.data_dir / "restored_catchup"
+        code, out, err = self._run(
+            ["restore", "--bucket", "gs://cli-bucket", "--catch-up", "--nz-days-back", "0", "--workers", "1"],
+            http=FakeHttpClient(handler=handler), object_store=obj, data_dir=restored_dir,
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue(json.loads(out)["caught_up"])
 
 
 if __name__ == "__main__":
