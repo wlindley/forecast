@@ -4,7 +4,8 @@ User docs:
     python3 -m issue_agent.dispatch [--repo OWNER/REPO] [--owner LOGIN]
         [--agent-login BOT ...] [--app-config PATH] [--key-path PATH]
         [--models PATH] [--log-dir DIR] [--cwd DIR]
-    Fetches pending threads oldest-first, runs one agent session per thread
+    Fetches pending threads oldest-first, acknowledges their unanswered owner
+    entries with an `eyes` reaction, runs one agent session per thread
     through the model fallback chain, writes full raw output to private JSON
     files in `--log-dir`, and prints a public-safe summary to stdout. Exits 0
     iff every pending thread succeeded (or none were pending).
@@ -13,7 +14,9 @@ Maintainer docs:
     Design §3.3, §5.3, §5.4, §13: public Actions logs on a public repo must
     never contain raw `agy` stdout/stderr, so `dispatch` splits output into
     private JSON run files (shipped to Cloud Logging by the Ops Agent) and
-    short public summary lines. A failing thread never stops later threads.
+    short public summary lines. Every pending thread is acknowledged upfront
+    (best-effort, so a failed reaction never blocks replying) before the
+    slower agent runs begin. A failing thread never stops later threads.
     When `--app-config` is supplied, a 1-hour GitHub App installation token
     is minted into `GH_TOKEN` before polling or running `agy`.
 """
@@ -41,6 +44,7 @@ DEFAULT_LOG_DIR = Path.home() / "logs" / "agent-runs"
 
 class ThreadSource(Protocol):
     def pending(self) -> list[Thread]: ...
+    def acknowledge(self, thread: Thread) -> None: ...
 
 
 def _utc_now() -> datetime:
@@ -76,6 +80,15 @@ def _summary_line(thread: Thread, result: RunResult, duration_s: float) -> str:
             f"model={model} {duration_s:.1f}s {tokens} tokens")
 
 
+def _acknowledge(source: ThreadSource, thread: Thread, out: TextIO) -> None:
+    try:
+        source.acknowledge(thread)
+    except Exception as exc:
+        # Best-effort and public-safe: log only the exception type, never raw stderr.
+        print(f"dispatch: warn: acknowledge {thread.kind.value} #{thread.number} "
+              f"failed ({type(exc).__name__})", file=out)
+
+
 def dispatch(
     source: ThreadSource,
     runner: AgentRunner,
@@ -91,6 +104,8 @@ def dispatch(
     if not threads:
         print("dispatch: 0 pending threads", file=out)
         return 0
+    for thread in threads:
+        _acknowledge(source, thread, out)
     failed = False
     for thread in threads:
         start = mono()

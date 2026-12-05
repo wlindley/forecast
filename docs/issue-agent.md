@@ -32,13 +32,13 @@ flowchart LR
   `~forecast-agent/logs/agent-runs/*.json` and shipped privately to Cloud
   Logging by the Ops Agent.
 - **Modules (`tools/issue_agent/`, Python stdlib only):**
-  - `thread.py` — pure pending rules (`Trust`, `pending`).
-  - `github_source.py` — `gh` I/O + paginated REST comments/reviews.
+  - `thread.py` — pure pending rules (`Trust`, `pending`, `unanswered_requests`).
+  - `github_source.py` — `gh` I/O, paginated REST comments/reviews, and 👀 (`eyes`) acknowledgements.
   - `agy_runner.py` — `agy` subprocess boundary (`AgentRunner` protocol).
   - `model_policy.py` + `models.json` — model chains, quota classifier, `FallbackRunner`.
   - `prompt.py` + `worker_prompt.md` — worker prompt with pre-filtered trusted transcript.
   - `app_token.py` + `app.json` — RS256 App JWT (`openssl`) → installation token.
-  - `dispatch.py` — orchestrates pending threads sequentially, oldest first.
+  - `dispatch.py` — acknowledges pending threads with 👀 upfront, then runs them sequentially, oldest first.
   - `smoke.py` — run by `.github/workflows/agy-smoke.yml` (manual) to verify all models.
 - **Tests:** `python3 -m unittest discover -s tools/issue_agent/tests -t tools`
 - **CI:** `.github/workflows/tests.yml` runs every test suite on GitHub-hosted

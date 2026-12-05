@@ -18,9 +18,12 @@ def raw(number, body, author=None):
             "createdAt": "2026-01-01T00:00:00Z"}
 
 
-def rest(body, minute, login=OWNER, when="created_at"):
+def rest(body, minute, login=OWNER, when="created_at", comment_id=None):
     """A comment/review as the REST API returns it."""
-    return {"user": {"login": login}, "body": body, when: f"2026-01-01T00:{minute:02d}:00Z"}
+    item = {"user": {"login": login}, "body": body, when: f"2026-01-01T00:{minute:02d}:00Z"}
+    if comment_id is not None:
+        item["id"] = comment_id
+    return item
 
 
 def review(body, minute, login=OWNER):
@@ -41,6 +44,8 @@ class FakeGh:
     def __call__(self, args):
         self.calls.append(args)
         if args[0] == "api":
+            if "--method" in args:
+                return "{}"
             return json.dumps(self.pages.get(args[-1].split("?")[0], [[]]))
         return json.dumps(list(self.issues if args[0] == "issue" else self.prs))
 
@@ -133,6 +138,59 @@ class AgentLoginTest(unittest.TestCase):
     def test_marked_bot_reply_last_is_not_pending(self):
         api = {f"repos/{REPO}/issues/2/comments": [rest(f"{MARKER} q?", 1, login=BOT)]}
         self.assertEqual(source({BOT}, issues=[raw(2, "add X")], api=api).pending(), [])
+
+
+class AcknowledgeTest(unittest.TestCase):
+    def _post_calls(self, fake):
+        return [c for c in fake.calls if "--method" in c]
+
+    def test_new_issue_gets_eyes_on_issue(self):
+        fake = FakeGh(issues=[raw(2, "add X")])
+        src = GitHubSource(REPO, OWNER, fake, agent_logins={BOT})
+        [t] = src.pending()
+        src.acknowledge(t)
+        self.assertEqual(self._post_calls(fake), [
+            ["api", "--method", "POST", f"repos/{REPO}/issues/2/reactions", "-f", "content=eyes"],
+        ])
+
+    def test_unanswered_issue_comments_get_eyes_and_untrusted_are_skipped(self):
+        api = {f"repos/{REPO}/issues/2/comments": [
+            rest(f"{MARKER} q?", 1, login=BOT, comment_id=100),
+            rest("first", 2, comment_id=101),
+            rest("intruder", 3, login="eve", comment_id=999),
+            rest("second", 4, comment_id=102),
+        ]}
+        fake = FakeGh(issues=[raw(2, "add X")], api=api)
+        src = GitHubSource(REPO, OWNER, fake, agent_logins={BOT})
+        [t] = src.pending()
+        src.acknowledge(t)
+        self.assertEqual(self._post_calls(fake), [
+            ["api", "--method", "POST", f"repos/{REPO}/issues/comments/101/reactions", "-f", "content=eyes"],
+            ["api", "--method", "POST", f"repos/{REPO}/issues/comments/102/reactions", "-f", "content=eyes"],
+        ])
+
+    def test_pr_inline_review_comment_gets_eyes_on_pulls_endpoint(self):
+        api = {f"repos/{REPO}/pulls/4/comments": [rest("nit", 5, comment_id=202)]}
+        fake = FakeGh(prs=[raw(4, f"{MARKER} PR", GH_BOT)], api=api)
+        src = GitHubSource(REPO, OWNER, fake, agent_logins={BOT})
+        [t] = src.pending()
+        src.acknowledge(t)
+        self.assertEqual(self._post_calls(fake), [
+            ["api", "--method", "POST", f"repos/{REPO}/pulls/comments/202/reactions", "-f", "content=eyes"],
+        ])
+
+    def test_pr_review_and_idless_comment_and_answered_thread_make_no_post(self):
+        api = {
+            f"repos/{REPO}/pulls/4/reviews": [review("looks good", 5)],
+            f"repos/{REPO}/issues/5/comments": [rest("no id", 2)],
+            f"repos/{REPO}/issues/6/comments": [rest(f"{MARKER} done", 1, login=BOT, comment_id=300)],
+        }
+        fake = FakeGh(issues=[raw(5, f"{MARKER} old"), raw(6, "done")],
+                      prs=[raw(4, f"{MARKER} PR", GH_BOT)], api=api)
+        src = GitHubSource(REPO, OWNER, fake, agent_logins={BOT})
+        for t in [*src.issues(), *src.pull_requests()]:
+            src.acknowledge(t)
+        self.assertEqual(self._post_calls(fake), [])
 
 
 class MainTest(unittest.TestCase):

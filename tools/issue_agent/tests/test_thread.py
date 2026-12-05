@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timezone
 
-from issue_agent.thread import MARKER, Entry, Kind, Thread, Trust, pending
+from issue_agent.thread import MARKER, Entry, EntryKind, Kind, Thread, Trust, pending
 
 OWNER, BOT = "wlindley", "forecast-agent[bot]"
 LEGACY = Trust(OWNER)
@@ -80,6 +80,49 @@ class TrustTest(unittest.TestCase):
 
     def test_agent_logins_accepts_any_iterable_of_logins(self):
         self.assertEqual(Trust(OWNER, [BOT]).agent_logins, frozenset({BOT}))
+
+
+class EntryValidationTest(unittest.TestCase):
+    TS = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
+
+    def test_comment_kinds_accept_positive_source_id(self):
+        for kind in (EntryKind.ISSUE_COMMENT, EntryKind.REVIEW_COMMENT):
+            e = Entry(OWNER, "hi", self.TS, kind=kind, source_id=42)
+            self.assertEqual((e.kind, e.source_id), (kind, 42))
+
+    def test_comment_kinds_reject_missing_or_invalid_source_id(self):
+        for kind in (EntryKind.ISSUE_COMMENT, EntryKind.REVIEW_COMMENT):
+            for bad in (None, 0, -1, True):
+                with self.subTest(kind=kind, bad=bad):
+                    with self.assertRaises(ValueError):
+                        Entry(OWNER, "hi", self.TS, kind=kind, source_id=bad)
+
+    def test_non_comment_kinds_reject_source_id(self):
+        for kind in (None, EntryKind.ISSUE_BODY, EntryKind.REVIEW):
+            with self.subTest(kind=kind):
+                Entry(OWNER, "hi", self.TS, kind=kind)
+                with self.assertRaises(ValueError):
+                    Entry(OWNER, "hi", self.TS, kind=kind, source_id=1)
+
+
+class UnansweredRequestsTest(unittest.TestCase):
+    def test_empty_when_latest_trusted_entry_is_agent_reply(self):
+        t = thread(entry(OWNER, "add X", 0), entry(BOT, f"{MARKER} ok", 1))
+        self.assertEqual(t.unanswered_requests(WITH_BOT), ())
+
+    def test_returns_all_trailing_owner_requests_in_time_order(self):
+        body = entry(OWNER, "add X", 0)
+        reply = entry(BOT, f"{MARKER} q?", 1)
+        follow2 = entry(OWNER, "second", 4)
+        eve = entry("eve", "noise", 3)
+        follow1 = entry(OWNER, "first", 2)
+        unmarked_bot = entry(BOT, "status", 3)
+        t = thread(follow2, eve, body, unmarked_bot, reply, follow1)
+        self.assertEqual(t.unanswered_requests(WITH_BOT), (follow1, follow2))
+
+    def test_includes_issue_body_and_follow_up_before_first_reply(self):
+        body, extra = entry(OWNER, "add X", 0), entry(OWNER, "also Y", 1)
+        self.assertEqual(thread(body, extra).unanswered_requests(WITH_BOT), (body, extra))
 
 
 class PendingTest(unittest.TestCase):
