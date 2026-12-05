@@ -1,22 +1,27 @@
-"""HeatpumpMonitor.org (OpenEnergyMonitor / Emoncms) catalog and timeseries parsers.
+"""HeatpumpMonitor.org (OpenEnergyMonitor / Emoncms) catalog and timeseries client.
 
 User docs:
-    Use `chunk_utc_range`, `parse_catalog`, `parse_available_feeds`, and
-    `parse_timeseries` to parse public HeatpumpMonitor JSON responses into
-    canonical 5-minute UTC models.
+    Use `HeatpumpClient(http)` to list public systems (`fetch_catalog`),
+    discover per-system feeds (`fetch_available_feeds`), and fetch 5-minute
+    UTC-aligned load and covariate timeseries (`fetch_timeseries`) in 30-day
+    chunks. Pure helpers (`chunk_utc_range`, `parse_catalog`,
+    `parse_available_feeds`, `parse_timeseries`) run without HTTP I/O.
 
 Maintainer docs:
-    Depends only on `forecast_data.models` (plus stdlib). Emoncms anchors
-    `/timeseries/data?interval=300&average=1` buckets to `start` and treats
-    `end` inclusively, so callers align `[start, end)` to 300s multiples and
-    `parse_timeseries` filters strictly to half-open `start <= ts < end`.
+    Depends only on `forecast_data.models` and `forecast_data.boundaries.http`.
+    Emoncms anchors `/timeseries/data?interval=300&average=1` buckets to `start`
+    and treats `end` inclusively, so requests align `[start, end)` to 300s
+    multiples and `parse_timeseries` filters strictly to `start <= ts < end`.
 """
 from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from urllib.parse import urlencode
+
+from forecast_data.boundaries.http import HttpClient
 
 from forecast_data.models import (
     INTERVAL_SECONDS, Entity, HeatpumpCovariate, Observation, Quality, Source,
@@ -193,3 +198,53 @@ def parse_timeseries(
                 out_t, room_t, quality,
             ))
     return HeatpumpBatch(tuple(obs), tuple(covs))
+
+
+class HeatpumpClient:
+    """Unauthenticated HTTP client for HeatpumpMonitor.org public endpoints."""
+
+    def __init__(
+        self,
+        http: HttpClient,
+        *,
+        base_url: str = DEFAULT_BASE_URL,
+        chunk_days: int = DEFAULT_CHUNK_DAYS,
+        timeout_s: float = 30.0,
+    ) -> None:
+        self._http, self._base_url = http, base_url.rstrip("/")
+        self._chunk_days = _validate_chunk_days(chunk_days)
+        self._timeout_s = timeout_s
+
+    def fetch_catalog(self) -> tuple[Entity, ...]:
+        return parse_catalog(self._http.get(f"{self._base_url}/system/list/public.json", timeout_s=self._timeout_s))
+
+    def fetch_available_feeds(self, system_id: str) -> HeatpumpSystemFeeds | None:
+        url = f"{self._base_url}/timeseries/available?{urlencode({'id': str(system_id).strip()})}"
+        return parse_available_feeds(str(system_id), self._http.get(url, timeout_s=self._timeout_s))
+
+    def fetch_timeseries(
+        self,
+        system_id: str,
+        start_utc: int,
+        end_utc: int,
+        *,
+        feeds: Sequence[str] = REQUESTED_FEEDS,
+        quality: Quality = Quality.RECONCILED,
+    ) -> HeatpumpBatch:
+        """Fetch aligned 5m timeseries in `chunk_days` windows across `[start, end)`."""
+        if not feeds:
+            return HeatpumpBatch((), ())
+        obs: list[Observation] = []
+        covs: list[HeatpumpCovariate] = []
+        feed_param = ",".join(feeds)
+        for chunk_start, chunk_end in chunk_utc_range(start_utc, end_utc, chunk_days=self._chunk_days):
+            query = urlencode({
+                "id": str(system_id).strip(), "feeds": feed_param,
+                "start": chunk_start, "end": chunk_end,
+                "interval": INTERVAL_SECONDS, "average": 1, "timeformat": "unix",
+            })
+            raw = self._http.get(f"{self._base_url}/timeseries/data?{query}", timeout_s=self._timeout_s)
+            part = parse_timeseries(str(system_id), raw, start_utc=chunk_start, end_utc=chunk_end, quality=quality)
+            obs.extend(part.observations)
+            covs.extend(part.covariates)
+        return HeatpumpBatch(tuple(obs), tuple(covs))
