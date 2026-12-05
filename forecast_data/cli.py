@@ -222,15 +222,10 @@ def _execute(
 
 
 def main(
-    argv: Sequence[str] | None = None,
-    *,
-    http: HttpClient | None = None,
-    object_store: ObjectStore | None = None,
-    clock: Clock | None = None,
-    env: Mapping[str, str] | None = None,
-    stdout: TextIO | None = None,
-    stderr: TextIO | None = None,
-    serve_runner: Callable[[ForecastHttpServer], None] | None = None,
+    argv: Sequence[str] | None = None, *, http: HttpClient | None = None,
+    object_store: ObjectStore | None = None, clock: Clock | None = None,
+    env: Mapping[str, str] | None = None, stdout: TextIO | None = None,
+    stderr: TextIO | None = None, serve_runner: Callable[[ForecastHttpServer], None] | None = None,
 ) -> int:
     """Parse CLI arguments, execute the requested subcommand, and return exit code."""
     environ = os.environ if env is None else env

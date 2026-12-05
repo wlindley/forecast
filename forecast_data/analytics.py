@@ -296,36 +296,31 @@ def _hpm_base_cte(
     mode: str, keys: tuple[str, ...], cohort_before_utc: int | None, start_utc: int, end_utc: int
 ) -> tuple[str, list[object]]:
     params: list[object] = [start_utc, end_utc]
+    where = "WHERE source = 'heatpump' AND timestamp_utc >= ? AND timestamp_utc < ? "
     if mode == "entity":
         params.extend(keys)
-        sql = (
-            "SELECT timestamp_utc, entity_id AS group_key, "
-            "SUM(load_kw) FILTER (WHERE NOT is_missing) AS load_kw, "
+        return (
+            "SELECT timestamp_utc, entity_id AS group_key, SUM(load_kw) FILTER (WHERE NOT is_missing) AS load_kw, "
             "COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) AS active_entities "
-            f"FROM v_observations WHERE source = 'heatpump' AND timestamp_utc >= ? AND timestamp_utc < ? "
-            f"AND entity_id IN ({_in_placeholders(keys)}) GROUP BY timestamp_utc, entity_id"
-        )
-        return sql, params
+            f"FROM v_observations {where}AND entity_id IN ({_in_placeholders(keys)}) GROUP BY timestamp_utc, entity_id"
+        ), params
     if mode == "fixed_cohort":
         assert cohort_before_utc is not None
         params.append(cohort_before_utc)
-        sql = (
+        return (
             "SELECT o.timestamp_utc, 'fixed_cohort' AS group_key, "
             "SUM(o.load_kw) FILTER (WHERE NOT o.is_missing) AS load_kw, "
             "COUNT(DISTINCT o.entity_id) FILTER (WHERE NOT o.is_missing) AS active_entities "
             "FROM v_observations o JOIN v_entities e ON o.source = e.source AND o.entity_id = e.entity_id "
             "WHERE o.source = 'heatpump' AND o.timestamp_utc >= ? AND o.timestamp_utc < ? "
             "AND e.first_seen_utc IS NOT NULL AND e.first_seen_utc < ? GROUP BY o.timestamp_utc"
-        )
-        return sql, params
+        ), params
     agg = "AVG(load_kw)" if mode == "per_active_mean" else "SUM(load_kw)"
-    sql = (
+    return (
         f"SELECT timestamp_utc, '{mode}' AS group_key, {agg} FILTER (WHERE NOT is_missing) AS load_kw, "
-        "COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) AS active_entities "
-        "FROM v_observations WHERE source = 'heatpump' AND timestamp_utc >= ? AND timestamp_utc < ? "
-        "GROUP BY timestamp_utc"
-    )
-    return sql, params
+        f"COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) AS active_entities "
+        f"FROM v_observations {where}GROUP BY timestamp_utc"
+    ), params
 
 
 def _base_5m_cte(
@@ -492,22 +487,7 @@ class AnalyticsService:
         windows = [(lbl, max(0, anchor - span), anchor) for lbl, span in STATS_WINDOWS] + [
             ("selected", query.start_utc, query.end_utc)
         ]
-        keys_ov = _single_key_override(query, series_key)
-        base_sql, params = _base_5m_cte(
-            query, min(w[1] for w in windows), max(w[2] for w in windows), keys_override=keys_ov,
-        )
-        unions: list[str] = []
-        for idx, (lbl, w_start, w_end) in enumerate(windows):
-            unions.append(
-                f"SELECT {idx} AS ord, ? AS win, ? AS ws, ? AS we, COUNT(load_kw), MIN(load_kw), "
-                "quantile_cont(load_kw, 0.05), quantile_cont(load_kw, 0.50), AVG(load_kw), "
-                "stddev_pop(load_kw), quantile_cont(load_kw, 0.95), quantile_cont(load_kw, 0.99), "
-                "quantile_cont(load_kw, 0.999), MAX(load_kw), "
-                "COALESCE(AVG(active_entities) FILTER (WHERE load_kw IS NOT NULL), 0.0) "
-                "FROM base WHERE timestamp_utc >= ? AND timestamp_utc < ?"
-            )
-            params.extend([lbl, w_start, w_end, w_start, w_end])
-        sql = f"WITH base AS ({base_sql}) SELECT * FROM ({' UNION ALL '.join(unions)}) ORDER BY ord"
+        sql, params = _build_stats_sql(query, series_key, windows)
         with self._store.open_query_connection() as con:
             raw = con.execute(sql, params).fetchall()
         rows = tuple(
@@ -537,6 +517,27 @@ class AnalyticsService:
             query.source.value, series_key, query.start_utc, query.end_utc, tz,
             weekday, weekend, duration, histogram,
         )
+
+
+def _build_stats_sql(
+    query: SeriesQuery, series_key: str, windows: list[tuple[str, int, int]]
+) -> tuple[str, list[object]]:
+    base_sql, params = _base_5m_cte(
+        query, min(w[1] for w in windows), max(w[2] for w in windows),
+        keys_override=_single_key_override(query, series_key),
+    )
+    unions: list[str] = []
+    for idx, (lbl, w_start, w_end) in enumerate(windows):
+        unions.append(
+            f"SELECT {idx} AS ord, ? AS win, ? AS ws, ? AS we, COUNT(load_kw), MIN(load_kw), "
+            "quantile_cont(load_kw, 0.05), quantile_cont(load_kw, 0.50), AVG(load_kw), "
+            "stddev_pop(load_kw), quantile_cont(load_kw, 0.95), quantile_cont(load_kw, 0.99), "
+            "quantile_cont(load_kw, 0.999), MAX(load_kw), "
+            "COALESCE(AVG(active_entities) FILTER (WHERE load_kw IS NOT NULL), 0.0) "
+            "FROM base WHERE timestamp_utc >= ? AND timestamp_utc < ?"
+        )
+        params.extend([lbl, w_start, w_end, w_start, w_end])
+    return f"WITH base AS ({base_sql}) SELECT * FROM ({' UNION ALL '.join(unions)}) ORDER BY ord", params
 
 
 def _single_key_override(query: SeriesQuery, series_key: str) -> tuple[str, ...]:
