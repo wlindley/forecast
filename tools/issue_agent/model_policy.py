@@ -15,11 +15,13 @@ Maintainer docs:
     trying the next model; anything else (auth, unknown slug, timeout) would
     fail the same way on every model. Markers come from the real error
     captured on the VM (design §10.2). `FallbackRunner` wraps any
-    `AgentRunner` and remembers exhausted models across calls in one run.
+    `AgentRunner` and remembers exhausted models across calls in one run
+    (guarded by a lock for concurrent workers without serializing runs).
 """
 from __future__ import annotations
 
 import json
+import threading
 from dataclasses import dataclass, replace
 
 from issue_agent.agy_runner import AgentRunner, RunResult
@@ -69,13 +71,23 @@ class FallbackRunner:
         self._inner = inner
         self._chain = chain
         self._exhausted: set[str | None] = set()
+        self._lock = threading.Lock()
+
+    def _is_exhausted(self, candidate: str | None) -> bool:
+        with self._lock:
+            return candidate in self._exhausted
+
+    def _mark_exhausted(self, candidate: str | None) -> None:
+        with self._lock:
+            self._exhausted.add(candidate)
 
     def run(self, prompt: str, cwd: str, model: str | None = None) -> RunResult:
         for candidate in self._chain:
-            if candidate in self._exhausted:
+            if self._is_exhausted(candidate):
                 continue
+            # Never hold _lock across inner.run so sibling worker threads run concurrently.
             result = replace(self._inner.run(prompt, cwd, candidate), model=candidate)
             if result.ok or not is_quota_error(result):
                 return result
-            self._exhausted.add(candidate)
+            self._mark_exhausted(candidate)
         return RunResult(False, "all models out of quota")

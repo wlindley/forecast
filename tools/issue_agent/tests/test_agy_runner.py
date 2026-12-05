@@ -1,8 +1,10 @@
 import json
+import os
 import subprocess
+import sys
 import unittest
 
-from issue_agent.agy_runner import AgyRunner, RunResult
+from issue_agent.agy_runner import AgyRunner, RunResult, make_subprocess_exec
 
 
 class FakeExec:
@@ -72,6 +74,29 @@ class AgyRunnerTest(unittest.TestCase):
 class RunResultTest(unittest.TestCase):
     def test_defaults_are_empty(self):
         self.assertEqual(RunResult(True), RunResult(True, "", {}, ""))
+
+
+class MakeSubprocessExecTest(unittest.TestCase):
+    def test_injects_fresh_env_per_call_without_mutating_os_environ(self):
+        seen = []
+        tokens = iter(["tok-1", "tok-2"])
+
+        def fake_run(argv, cwd, timeout, *, env=None):
+            seen.append((argv, cwd, timeout, env))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        exec_ = make_subprocess_exec(lambda: {"GH_TOKEN": next(tokens)}, run=fake_run)
+        exec_(["agy"], "/w", 10)
+        exec_(["agy"], "/w", 10)
+        self.assertEqual([c[3]["GH_TOKEN"] for c in seen], ["tok-1", "tok-2"])
+
+    def test_real_subprocess_exec_passes_env_to_child(self):
+        key = "_ISSUE_AGENT_ENV_TEST"
+        self.assertNotIn(key, os.environ)
+        exec_ = make_subprocess_exec(lambda: {**os.environ, key: "fresh-val"})
+        done = exec_([sys.executable, "-c", f"import os; print(os.environ[{key!r}])"], ".", 10)
+        self.assertEqual(done.stdout.strip(), "fresh-val")
+        self.assertNotIn(key, os.environ)
 
 
 if __name__ == "__main__":

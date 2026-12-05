@@ -1,4 +1,6 @@
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from issue_agent.agy_runner import RunResult
@@ -100,6 +102,30 @@ class FallbackRunnerTest(unittest.TestCase):
         fb.run("p1", "/w")
         fb.run("p2", "/w")
         self.assertEqual(inner.calls, [("p1", "/w", None), ("p1", "/w", "opus"), ("p2", "/w", "opus")])
+
+    def test_concurrent_runs_execute_in_parallel_and_share_exhaustion(self):
+        barrier = threading.Barrier(2, timeout=2.0)
+        lock = threading.Lock()
+        calls = []
+
+        class ConcurrentRunner:
+            def run(self, prompt, cwd, model=None):
+                with lock:
+                    calls.append((prompt, model))
+                if model is None:
+                    barrier.wait()
+                    return RunResult(False, QUOTA_ERROR)
+                return RunResult(True)
+
+        fb = FallbackRunner(ConcurrentRunner(), (None, "opus"))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            r1 = pool.submit(fb.run, "p1", "/w1")
+            r2 = pool.submit(fb.run, "p2", "/w2")
+            self.assertEqual((r1.result().model, r2.result().model), ("opus", "opus"))
+        # Subsequent call skips None immediately (no barrier hit).
+        r3 = fb.run("p3", "/w3")
+        self.assertEqual((r3.ok, r3.model), (True, "opus"))
+        self.assertEqual([m for p, m in calls if p == "p3"], ["opus"])
 
 
 if __name__ == "__main__":

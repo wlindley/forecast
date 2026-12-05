@@ -10,7 +10,8 @@ Maintainer docs:
     `AgentRunner` is the protocol higher layers (smoke, model_policy,
     dispatch) depend on, so they can be tested with a hand-written fake.
     `AgyRunner` itself only depends on an injectable `exec_` callable, the
-    sole subprocess seam. A run is ok only if agy exits 0 *and* its JSON
+    sole subprocess seam (`make_subprocess_exec` binds a per-call env factory
+    so parallel workers inject fresh tokens without mutating `os.environ`). A run is ok only if agy exits 0 *and* its JSON
     envelope says SUCCESS. Every failure becomes a not-ok `RunResult`
     instead of an exception, so one bad run never aborts a batch.
     `output` keeps raw stdout+stderr: the quota classifier and the private
@@ -24,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Mapping, Protocol
 
 Exec = Callable[[list[str], str, float], subprocess.CompletedProcess]
+EnvFactory = Callable[[], Mapping[str, str]]
 
 # Grace on top of agy's own --print-timeout so agy can report its timeout itself.
 _KILL_GRACE_S = 30
@@ -42,8 +44,25 @@ class AgentRunner(Protocol):
     def run(self, prompt: str, cwd: str, model: str | None = None) -> RunResult: ...
 
 
-def subprocess_exec(argv: list[str], cwd: str, timeout: float) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, cwd=cwd, timeout=timeout, capture_output=True, text=True)
+def subprocess_exec(
+    argv: list[str],
+    cwd: str,
+    timeout: float,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, cwd=cwd, timeout=timeout, env=env, capture_output=True, text=True)
+
+
+def make_subprocess_exec(
+    env_factory: EnvFactory,
+    *,
+    run: Callable[..., subprocess.CompletedProcess] = subprocess_exec,
+) -> Exec:
+    """Return an `Exec` injecting a fresh environment mapping on every call."""
+    def _exec(argv: list[str], cwd: str, timeout: float) -> subprocess.CompletedProcess:
+        return run(argv, cwd, timeout, env=env_factory())
+    return _exec
 
 
 class AgyRunner:
