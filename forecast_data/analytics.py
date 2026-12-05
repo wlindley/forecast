@@ -178,6 +178,77 @@ class SeriesResponse:
     series: tuple[NamedSeries, ...]
 
 
+@dataclass(frozen=True)
+class StatsRow:
+    window: str
+    start_utc: int
+    end_utc: int
+    expected_slots: int
+    valid_slots: int
+    min_kw: float | None
+    p05_kw: float | None
+    p50_kw: float | None
+    mean_kw: float | None
+    std_kw: float | None
+    p95_kw: float | None
+    p99_kw: float | None
+    p999_kw: float | None
+    max_kw: float | None
+    active_entities: float
+
+    @property
+    def completeness_pct(self) -> float:
+        return 0.0 if self.expected_slots <= 0 else min(100.0, 100.0 * self.valid_slots / self.expected_slots)
+
+    @property
+    def peak_to_p50(self) -> float | None:
+        return None if (self.max_kw is None or self.p50_kw is None or self.p50_kw <= 0) else self.max_kw / self.p50_kw
+
+
+@dataclass(frozen=True)
+class StatsResponse:
+    source: str
+    series_key: str
+    anchor_utc: int
+    rows: tuple[StatsRow, ...]
+
+
+@dataclass(frozen=True)
+class DiurnalBin:
+    hour: int
+    count: int
+    p05_kw: float | None
+    p50_kw: float | None
+    p95_kw: float | None
+    mean_kw: float | None
+
+
+@dataclass(frozen=True)
+class DurationPoint:
+    exceedance_pct: float
+    load_kw: float
+
+
+@dataclass(frozen=True)
+class HistogramBin:
+    bin_start_kw: float
+    bin_end_kw: float
+    count: int
+
+
+@dataclass(frozen=True)
+class ProfileResponse:
+    source: str
+    series_key: str
+    start_utc: int
+    end_utc: int
+    timezone: str
+    weekday: tuple[DiurnalBin, ...]
+    weekend: tuple[DiurnalBin, ...]
+    duration_curve: tuple[DurationPoint, ...]
+    histogram: tuple[HistogramBin, ...]
+
+
 _NZ_LEVEL_EXPR: dict[str, str] = {
     "nz_total": "'NZ'", "island": "h.island", "region": "h.region", "network": "h.network",
 }
@@ -413,3 +484,111 @@ class AnalyticsService:
             grouped[str(r[0])].append(SeriesPoint(int(r[1]), r[2], r[3], r[4], float(r[5] or 0.0), r[6]))
         series = tuple(NamedSeries(k, tuple(pts), cohort_size) for k, pts in grouped.items())
         return SeriesResponse(query.source.value, query.start_utc, query.end_utc, query.resolved_resolution, query.covariate, series)
+
+    def get_stats(self, query: SeriesQuery, *, anchor_utc: int | None = None) -> StatsResponse:
+        """Compute exact native 5-minute summary stats across trailing and selected windows."""
+        series_key = query.single_series_key
+        anchor = query.end_utc if anchor_utc is None else validate_5m_timestamp(anchor_utc)
+        windows = [(lbl, max(0, anchor - span), anchor) for lbl, span in STATS_WINDOWS] + [
+            ("selected", query.start_utc, query.end_utc)
+        ]
+        keys_ov = _single_key_override(query, series_key)
+        base_sql, params = _base_5m_cte(
+            query, min(w[1] for w in windows), max(w[2] for w in windows), keys_override=keys_ov,
+        )
+        unions: list[str] = []
+        for idx, (lbl, w_start, w_end) in enumerate(windows):
+            unions.append(
+                f"SELECT {idx} AS ord, ? AS win, ? AS ws, ? AS we, COUNT(load_kw), MIN(load_kw), "
+                "quantile_cont(load_kw, 0.05), quantile_cont(load_kw, 0.50), AVG(load_kw), "
+                "stddev_pop(load_kw), quantile_cont(load_kw, 0.95), quantile_cont(load_kw, 0.99), "
+                "quantile_cont(load_kw, 0.999), MAX(load_kw), "
+                "COALESCE(AVG(active_entities) FILTER (WHERE load_kw IS NOT NULL), 0.0) "
+                "FROM base WHERE timestamp_utc >= ? AND timestamp_utc < ?"
+            )
+            params.extend([lbl, w_start, w_end, w_start, w_end])
+        sql = f"WITH base AS ({base_sql}) SELECT * FROM ({' UNION ALL '.join(unions)}) ORDER BY ord"
+        with self._store.open_query_connection() as con:
+            raw = con.execute(sql, params).fetchall()
+        rows = tuple(
+            StatsRow(
+                str(r[1]), int(r[2]), int(r[3]), max(1, (int(r[3]) - int(r[2])) // INTERVAL_SECONDS),
+                int(r[4]), r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13], float(r[14] or 0.0),
+            )
+            for r in raw
+        )
+        return StatsResponse(query.source.value, series_key, anchor, rows)
+
+    def get_profile(self, query: SeriesQuery, *, bins: int = 30) -> ProfileResponse:
+        """Compute native 5-minute diurnal bands, load duration curve, and histogram."""
+        if bins < 1 or bins > 200:
+            raise ValueError(f"bins must be in 1..200, got {bins!r}")
+        series_key = query.single_series_key
+        tz = "Pacific/Auckland" if query.source == Source.NZ_EMI else "UTC"
+        base_sql, params = _base_5m_cte(
+            query, query.start_utc, query.end_utc, keys_override=_single_key_override(query, series_key),
+        )
+        with self._store.open_query_connection() as con:
+            con.execute(f"CREATE TEMP TABLE _prof_base AS ({base_sql})", params)
+            weekday, weekend = _query_diurnal(con, tz)
+            duration = _query_duration_curve(con)
+            histogram = _query_histogram(con, bins)
+        return ProfileResponse(
+            query.source.value, series_key, query.start_utc, query.end_utc, tz,
+            weekday, weekend, duration, histogram,
+        )
+
+
+def _single_key_override(query: SeriesQuery, series_key: str) -> tuple[str, ...]:
+    if (query.source == Source.NZ_EMI and query.level != "nz_total") or (
+        query.source == Source.HEATPUMP and query.mode == "entity"
+    ):
+        return (series_key,)
+    return ()
+
+
+def _query_diurnal(con: duckdb.DuckDBPyConnection, tz: str) -> tuple[tuple[DiurnalBin, ...], tuple[DiurnalBin, ...]]:
+    rows = con.execute(
+        "WITH v AS (SELECT load_kw, "
+        f"EXTRACT(HOUR FROM (to_timestamp(timestamp_utc) AT TIME ZONE '{tz}'))::INTEGER AS hr, "
+        f"CASE WHEN EXTRACT(ISODOW FROM (to_timestamp(timestamp_utc) AT TIME ZONE '{tz}')) <= 5 "
+        "THEN 'weekday' ELSE 'weekend' END AS dt FROM _prof_base WHERE load_kw IS NOT NULL) "
+        "SELECT dt, hr, COUNT(*), quantile_cont(load_kw, 0.05), quantile_cont(load_kw, 0.50), "
+        "quantile_cont(load_kw, 0.95), AVG(load_kw) FROM v GROUP BY dt, hr"
+    ).fetchall()
+    buckets: dict[str, dict[int, DiurnalBin]] = {"weekday": {}, "weekend": {}}
+    for r in rows:
+        buckets[str(r[0])][int(r[1])] = DiurnalBin(int(r[1]), int(r[2]), r[3], r[4], r[5], r[6])
+    return (
+        tuple(buckets["weekday"].get(h, DiurnalBin(h, 0, None, None, None, None)) for h in range(24)),
+        tuple(buckets["weekend"].get(h, DiurnalBin(h, 0, None, None, None, None)) for h in range(24)),
+    )
+
+
+def _query_duration_curve(con: duckdb.DuckDBPyConnection) -> tuple[DurationPoint, ...]:
+    probs = [round(1.0 - p / 100.0, 2) for p in range(101)]
+    row = con.execute(
+        f"SELECT quantile_cont(load_kw, {probs}) FROM _prof_base WHERE load_kw IS NOT NULL"
+    ).fetchone()
+    if row is None or row[0] is None:
+        return ()
+    return tuple(DurationPoint(float(pct), float(val)) for pct, val in enumerate(row[0]))
+
+
+def _query_histogram(con: duckdb.DuckDBPyConnection, bins: int) -> tuple[HistogramBin, ...]:
+    bounds = con.execute(
+        "SELECT MIN(load_kw), MAX(load_kw), COUNT(*) FROM _prof_base WHERE load_kw IS NOT NULL"
+    ).fetchone()
+    if bounds is None or int(bounds[2]) == 0:
+        return ()
+    lo, hi, cnt = float(bounds[0]), float(bounds[1]), int(bounds[2])
+    if hi <= lo:
+        return (HistogramBin(lo, hi, cnt),)
+    width = (hi - lo) / bins
+    raw = con.execute(
+        "SELECT GREATEST(0, LEAST(FLOOR((load_kw - ?) / ?)::INTEGER, ? - 1)) AS b, COUNT(*) "
+        "FROM _prof_base WHERE load_kw IS NOT NULL GROUP BY b",
+        [lo, width, bins],
+    ).fetchall()
+    counts = {int(r[0]): int(r[1]) for r in raw}
+    return tuple(HistogramBin(lo + i * width, lo + (i + 1) * width, counts.get(i, 0)) for i in range(bins))
