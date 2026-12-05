@@ -44,11 +44,20 @@ def _parse_iso_date(value: str) -> date:
         raise argparse.ArgumentTypeError(f"Expected YYYY-MM-DD date, got {value!r}") from exc
 
 
+def _add_maintenance_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    rc = sub.add_parser("reconcile", help="Refresh catalogs, reconcile NZ CSVs, and compact to Parquet")
+    rc.add_argument("--nz-days-back", type=int, default=3)
+    rc.add_argument("--buffer-hours", type=int, default=48)
+    rc.add_argument("--no-refresh-catalogs", action="store_true")
+    cp = sub.add_parser("compact", help="Compact SQLite buffer rows into Parquet")
+    cp.add_argument("--older-than-hours", type=int, default=48)
+    cp.add_argument("--only-reconciled", action="store_true")
+
+
 def _build_parser(default_data_dir: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="forecast_data", description="Electrical load data pipeline CLI")
     parser.add_argument("--data-dir", default=default_data_dir, help="Data directory (default: $FORECAST_DATA_DIR)")
     sub = parser.add_subparsers(dest="command", required=True)
-
     bf = sub.add_parser("backfill", help="Resumable historical backfill")
     bf.add_argument("--source", choices=("nz_emi", "heatpump", "all"), default="all")
     bf.add_argument("--start", type=_parse_iso_date, default=EARLIEST_DISPATCH_DATE)
@@ -57,7 +66,6 @@ def _build_parser(default_data_dir: str) -> argparse.ArgumentParser:
     bf.add_argument("--system-id", action="append", default=None)
     bf.add_argument("--fail-fast", action="store_true")
     bf.add_argument("--no-compact", action="store_true")
-
     pl = sub.add_parser("poll", help="Live poll for recent observations")
     pl.add_argument("--source", choices=("nz_emi", "heatpump", "all"), default="all")
     pl.add_argument("--overlap-minutes", type=int, default=15)
@@ -65,15 +73,7 @@ def _build_parser(default_data_dir: str) -> argparse.ArgumentParser:
     pl.add_argument("--active-within-days", type=int, default=14)
     pl.add_argument("--workers", type=int, default=2)
     pl.add_argument("--system-id", action="append", default=None)
-
-    rc = sub.add_parser("reconcile", help="Refresh catalogs, reconcile NZ CSVs, and compact to Parquet")
-    rc.add_argument("--nz-days-back", type=int, default=3)
-    rc.add_argument("--buffer-hours", type=int, default=48)
-    rc.add_argument("--no-refresh-catalogs", action="store_true")
-
-    cp = sub.add_parser("compact", help="Compact SQLite buffer rows into Parquet")
-    cp.add_argument("--older-than-hours", type=int, default=48)
-    cp.add_argument("--only-reconciled", action="store_true")
+    _add_maintenance_subparsers(sub)
     return parser
 
 
@@ -129,6 +129,17 @@ def _dispatch(
     return asdict(comp), 0
 
 
+def _execute(args: argparse.Namespace, client: HttpClient, clk: Clock, api_key: str) -> tuple[dict[str, object], int]:
+    nz_live = NzEmiLiveClient(client, api_key) if api_key else None
+    store = DuckDbParquetStore(pathlib.Path(args.data_dir))
+    with StateDb(store.state_db_path) as state:
+        svc = IngestService(
+            state, store, clk,
+            nz_hist=NzEmiHistoricalClient(client), nz_live=nz_live, heatpump=HeatpumpClient(client),
+        )
+        return _dispatch(args, svc, store, clk)
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -140,23 +151,15 @@ def main(
 ) -> int:
     """Parse CLI arguments, execute the requested subcommand, and return exit code."""
     environ = os.environ if env is None else env
-    out = sys.stdout if stdout is None else stdout
-    err = sys.stderr if stderr is None else stderr
-    parser = _build_parser(environ.get("FORECAST_DATA_DIR", DEFAULT_DATA_DIR))
-    args = parser.parse_args(list(argv) if argv is not None else None)
-    clk = SystemClock() if clock is None else clock
-    client = RequestsHttpClient() if http is None else http
-    api_key = environ.get("NZ_EMI_API_KEY", "").strip()
-    nz_live = NzEmiLiveClient(client, api_key) if api_key else None
-    data_dir = pathlib.Path(args.data_dir)
-    store = DuckDbParquetStore(data_dir)
+    out, err = (sys.stdout if stdout is None else stdout), (sys.stderr if stderr is None else stderr)
+    args = _build_parser(environ.get("FORECAST_DATA_DIR", DEFAULT_DATA_DIR)).parse_args(
+        list(argv) if argv is not None else None
+    )
     try:
-        with StateDb(store.state_db_path) as state:
-            svc = IngestService(
-                state, store, clk,
-                nz_hist=NzEmiHistoricalClient(client), nz_live=nz_live, heatpump=HeatpumpClient(client),
-            )
-            payload, code = _dispatch(args, svc, store, clk)
+        payload, code = _execute(
+            args, RequestsHttpClient() if http is None else http,
+            SystemClock() if clock is None else clock, environ.get("NZ_EMI_API_KEY", "").strip(),
+        )
     except NzEmiAuthError as exc:
         print(f"error: {exc}", file=err)
         return 1

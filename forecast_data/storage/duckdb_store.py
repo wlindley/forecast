@@ -139,6 +139,27 @@ def _csv_col_spec(columns: Sequence[tuple[str, str]]) -> str:
     return "{" + ", ".join(f"'{name}': '{dtype}'" for name, dtype in columns) + "}"
 
 
+def _build_merge_copy_sql(
+    target: pathlib.Path, csv_path: pathlib.Path, tmp_parquet: pathlib.Path, columns: Sequence[tuple[str, str]]
+) -> str:
+    col_names = ", ".join(name for name, _ in columns)
+    incoming = (
+        f"SELECT {col_names}, 1 AS _prio FROM read_csv('{_qpath(csv_path)}', "
+        f"header=false, columns={_csv_col_spec(columns)})"
+    )
+    if target.is_file():
+        combined = f"SELECT {col_names}, 0 AS _prio FROM read_parquet('{_qpath(target)}') UNION ALL {incoming}"
+    else:
+        combined = incoming
+    return (
+        f"COPY (SELECT {col_names} FROM ({combined}) "
+        "QUALIFY row_number() OVER (PARTITION BY entity_id, timestamp_utc "
+        "ORDER BY CASE WHEN quality = 'reconciled' THEN 1 ELSE 0 END DESC, _prio DESC) = 1 "
+        "ORDER BY entity_id, timestamp_utc) "
+        f"TO '{_qpath(tmp_parquet)}' (FORMAT PARQUET, COMPRESSION ZSTD)"
+    )
+
+
 def _write_partition_atomic(
     target: pathlib.Path,
     columns: Sequence[tuple[str, str]],
@@ -146,31 +167,13 @@ def _write_partition_atomic(
 ) -> None:
     """Merge `rows` with existing Parquet at `target` and swap atomically."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    col_names = ", ".join(name for name, _ in columns)
     tmp_parquet = target.parent / f".part.{os.getpid()}.{uuid.uuid4().hex}.parquet.tmp"
     try:
         with tempfile.TemporaryDirectory(dir=target.parent) as stage_dir:
             csv_path = pathlib.Path(stage_dir) / "incoming.csv"
             with csv_path.open("w", newline="", encoding="utf-8") as fh:
                 csv.writer(fh).writerows(rows)
-            incoming = (
-                f"SELECT {col_names}, 1 AS _prio FROM read_csv('{_qpath(csv_path)}', "
-                f"header=false, columns={_csv_col_spec(columns)})"
-            )
-            if target.is_file():
-                combined = (
-                    f"SELECT {col_names}, 0 AS _prio FROM read_parquet('{_qpath(target)}') "
-                    f"UNION ALL {incoming}"
-                )
-            else:
-                combined = incoming
-            sql = (
-                f"COPY (SELECT {col_names} FROM ({combined}) "
-                "QUALIFY row_number() OVER (PARTITION BY entity_id, timestamp_utc "
-                "ORDER BY CASE WHEN quality = 'reconciled' THEN 1 ELSE 0 END DESC, _prio DESC) = 1 "
-                "ORDER BY entity_id, timestamp_utc) "
-                f"TO '{_qpath(tmp_parquet)}' (FORMAT PARQUET, COMPRESSION ZSTD)"
-            )
+            sql = _build_merge_copy_sql(target, csv_path, tmp_parquet, columns)
             with duckdb.connect(":memory:") as con:
                 con.execute(sql)
         os.replace(tmp_parquet, target)
@@ -373,6 +376,24 @@ class DuckDbParquetStore:
             rows = con.execute(sql, params).fetchall()
         return tuple(NzRollupPoint(int(r[0]), str(r[1]), r[2], int(r[3])) for r in rows)
 
+    def _query_fixed_cohort(
+        self, con: duckdb.DuckDBPyConnection, start_utc: int, end_utc: int, cohort_before_utc: int
+    ) -> tuple[HeatpumpAggregatePoint, ...]:
+        cohort_size = int(con.execute(
+            "SELECT COUNT(*) FROM v_entities WHERE source = 'heatpump' "
+            "AND first_seen_utc IS NOT NULL AND first_seen_utc < ?", [cohort_before_utc],
+        ).fetchone()[0])
+        rows = con.execute(
+            "SELECT o.timestamp_utc, SUM(o.load_kw) FILTER (WHERE NOT o.is_missing), "
+            "COUNT(DISTINCT o.entity_id) FILTER (WHERE NOT o.is_missing) "
+            "FROM v_observations o JOIN v_entities e ON o.source = e.source AND o.entity_id = e.entity_id "
+            "WHERE o.source = 'heatpump' AND o.timestamp_utc >= ? AND o.timestamp_utc < ? "
+            "AND e.first_seen_utc IS NOT NULL AND e.first_seen_utc < ? "
+            "GROUP BY o.timestamp_utc ORDER BY o.timestamp_utc",
+            [start_utc, end_utc, cohort_before_utc],
+        ).fetchall()
+        return tuple(HeatpumpAggregatePoint(int(r[0]), r[1], int(r[2]), cohort_size) for r in rows)
+
     def query_heatpump_aggregate(
         self, mode: str, start_utc: int, end_utc: int, *, cohort_before_utc: int | None = None
     ) -> tuple[HeatpumpAggregatePoint, ...]:
@@ -384,20 +405,8 @@ class DuckDbParquetStore:
         agg = "AVG(o.load_kw)" if mode == "per_active_mean" else "SUM(o.load_kw)"
         with self.open_query_connection() as con:
             if mode == "fixed_cohort":
-                cohort_size = int(con.execute(
-                    "SELECT COUNT(*) FROM v_entities WHERE source = 'heatpump' "
-                    "AND first_seen_utc IS NOT NULL AND first_seen_utc < ?", [cohort_before_utc],
-                ).fetchone()[0])
-                rows = con.execute(
-                    f"SELECT o.timestamp_utc, {agg} FILTER (WHERE NOT o.is_missing), "
-                    "COUNT(DISTINCT o.entity_id) FILTER (WHERE NOT o.is_missing) "
-                    "FROM v_observations o JOIN v_entities e ON o.source = e.source AND o.entity_id = e.entity_id "
-                    "WHERE o.source = 'heatpump' AND o.timestamp_utc >= ? AND o.timestamp_utc < ? "
-                    "AND e.first_seen_utc IS NOT NULL AND e.first_seen_utc < ? "
-                    "GROUP BY o.timestamp_utc ORDER BY o.timestamp_utc",
-                    [start_utc, end_utc, cohort_before_utc],
-                ).fetchall()
-                return tuple(HeatpumpAggregatePoint(int(r[0]), r[1], int(r[2]), cohort_size) for r in rows)
+                assert cohort_before_utc is not None
+                return self._query_fixed_cohort(con, start_utc, end_utc, cohort_before_utc)
             rows = con.execute(
                 f"SELECT o.timestamp_utc, {agg} FILTER (WHERE NOT o.is_missing), "
                 "COUNT(DISTINCT o.entity_id) FILTER (WHERE NOT o.is_missing) "
