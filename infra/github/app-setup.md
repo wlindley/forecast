@@ -18,7 +18,7 @@ Go to **GitHub → Settings → Developer settings → GitHub Apps → New GitHu
 - Note the **App ID** shown at the top of the settings page.
 
 ## 2. Generate a private key
-- On the App's settings page, scroll to **Private keys** → **Generate a private key**.
+- On the App's settings page, open **Credentials → Key pairs** → **Generate a private key**.
 - A `.pem` file downloads to your laptop. Keep it private; never commit it.
 
 ## 3. Install the App on `wlindley/forecast` only
