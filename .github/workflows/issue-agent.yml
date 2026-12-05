@@ -18,16 +18,17 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: issue-agent
-  cancel-in-progress: false
-
 jobs:
   respond:
     if: >-
       github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch' ||
       github.event.sender.login == 'wlindley'
+    # Job-level concurrency is evaluated after `if:`, so skipped bot or third-party
+    # events cannot evict a queued owner run from the single pending slot.
+    concurrency:
+      group: issue-agent
+      cancel-in-progress: false
     runs-on: [self-hosted, forecast-agent]
     timeout-minutes: 120
     steps:

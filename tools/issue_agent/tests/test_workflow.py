@@ -23,6 +23,12 @@ class IssueAgentWorkflowTest(unittest.TestCase):
         self.assertIn("group: issue-agent", self.text)
         self.assertIn("cancel-in-progress: false", self.text)
 
+    def test_concurrency_is_job_scoped(self):
+        # Workflow-level concurrency runs before job-level `if:`, letting skipped
+        # bot/third-party events evict a queued owner run from the 1-slot queue.
+        self.assertIsNone(re.search(r"^concurrency:", self.text, re.MULTILINE))
+        self.assertIsNotNone(re.search(r"^    concurrency:", self.text, re.MULTILINE))
+
     def test_uses_app_token_not_persisted_github_token(self):
         self.assertIn("persist-credentials: false", self.text)
         self.assertIn("--app-config tools/issue_agent/app.json", self.text)
