@@ -249,6 +249,62 @@ def _build_manifest_entries(data_dir: pathlib.Path, staged_db: pathlib.Path) -> 
     return tuple(entries)
 
 
+def _verify_staged_checksums(stage_dir: pathlib.Path, manifest: BackupManifest) -> None:
+    if not any(e.rel_path == "state.sqlite" for e in manifest.files):
+        raise BackupVerificationError("Manifest is missing required state.sqlite entry")
+    for entry in manifest.files:
+        target = stage_dir / entry.rel_path
+        if not target.is_file():
+            raise BackupVerificationError(f"Missing restored file: {entry.rel_path}")
+        actual_sha, actual_size = sha256_file(target)
+        if actual_size != entry.size_bytes or actual_sha != entry.sha256:
+            raise BackupVerificationError(
+                f"Checksum mismatch for {entry.rel_path}: expected {entry.sha256} ({entry.size_bytes}B), "
+                f"got {actual_sha} ({actual_size}B)"
+            )
+
+
+def _prune_unlisted_parquet(stage_dir: pathlib.Path, expected_paths: frozenset[str]) -> None:
+    parquet_dir = stage_dir / "parquet"
+    if not parquet_dir.is_dir():
+        return
+    for path in sorted(parquet_dir.rglob("*"), reverse=True):
+        if path.is_file() and path.relative_to(stage_dir).as_posix() not in expected_paths:
+            path.unlink()
+        elif path.is_dir() and not any(path.iterdir()):
+            path.rmdir()
+
+
+def _rollback_swap(live_dir: pathlib.Path, old_dir: pathlib.Path) -> None:
+    if (old_dir / "parquet").exists() and not (live_dir / "parquet").exists():
+        os.replace(old_dir / "parquet", live_dir / "parquet")
+    if (old_dir / "state.sqlite").exists() and not (live_dir / "state.sqlite").exists():
+        os.replace(old_dir / "state.sqlite", live_dir / "state.sqlite")
+
+
+def _swap_into_live_dir(stage_dir: pathlib.Path, live_dir: pathlib.Path, *, has_parquet: bool) -> None:
+    old_dir = live_dir / f".restore-old-{uuid.uuid4().hex}"
+    old_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        live_pq = live_dir / "parquet"
+        if live_pq.exists():
+            os.replace(live_pq, old_dir / "parquet")
+        if has_parquet:
+            os.replace(stage_dir / "parquet", live_pq)
+        live_db = live_dir / "state.sqlite"
+        if live_db.exists():
+            os.replace(live_db, old_dir / "state.sqlite")
+        # Drop old WAL/SHM sidecars so SQLite never replays stale frames onto the restored DB.
+        for suffix in ("-wal", "-shm"):
+            (live_dir / f"state.sqlite{suffix}").unlink(missing_ok=True)
+        os.replace(stage_dir / "state.sqlite", live_db)
+    except Exception:
+        _rollback_swap(live_dir, old_dir)
+        raise
+    else:
+        shutil.rmtree(old_dir, ignore_errors=True)
+
+
 class BackupService:
     """Orchestrates incremental GCS backups, SHA-256 verification, and atomic restore."""
 
@@ -322,3 +378,61 @@ class BackupService:
             raise BackupVerificationError(f"Unified DuckDB view query failed: {exc}") from exc
         return VerifyResult(True, pq_count, obs_rows, entity_count)
 
+    def _resolve_snapshot_id(self, base_uri: str, snapshot_id: str, stage_dir: pathlib.Path) -> str:
+        if snapshot_id != "latest":
+            return validate_snapshot_id(snapshot_id)
+        latest_path = stage_dir / "latest.json"
+        try:
+            self._object_store.cp(f"{base_uri}/latest.json", latest_path)
+            data = json.loads(latest_path.read_text(encoding="utf-8"))
+            return validate_snapshot_id(str(data["snapshot_id"]))
+        except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError, ValueError):
+            entries = self._object_store.ls(f"{base_uri}/snapshots/")
+            names = sorted(e.rstrip("/").rsplit("/", 1)[-1] for e in entries if e.rstrip("/"))
+            if not names:
+                raise BackupVerificationError(f"No snapshots found in {base_uri}")
+            return validate_snapshot_id(names[-1])
+
+    def _download_and_verify_stage(self, base_uri: str, snapshot_id: str, stage_dir: pathlib.Path) -> tuple[BackupManifest, str]:
+        snap_uri = f"{base_uri}/snapshots/{snapshot_id}"
+        manifest_path = stage_dir / "manifest.json"
+        try:
+            self._object_store.cp(f"{snap_uri}/manifest.json", manifest_path)
+            manifest_bytes = manifest_path.read_bytes()
+            manifest = BackupManifest.from_json_bytes(manifest_bytes)
+            self._object_store.cp(f"{snap_uri}/state.sqlite", stage_dir / "state.sqlite")
+            if manifest.parquet_paths:
+                self._object_store.rsync(f"{base_uri}/parquet", stage_dir / "parquet", delete_unmatched=True)
+                _prune_unlisted_parquet(stage_dir, manifest.parquet_paths)
+        except subprocess.CalledProcessError as exc:
+            raise BackupVerificationError(f"Failed downloading snapshot {snapshot_id!r}: {exc.stderr or exc}") from exc
+        _verify_staged_checksums(stage_dir, manifest)
+        self.verify(stage_dir)
+        return manifest, hashlib.sha256(manifest_bytes).hexdigest()
+
+    def restore(
+        self,
+        bucket_uri: str,
+        *,
+        snapshot_id: str = "latest",
+        catch_up: Callable[[], object] | None = None,
+    ) -> RestoreResult:
+        """Download, verify SHA-256 + DB integrity in staging, swap atomically, and optionally catch up."""
+        base_uri = validate_bucket_uri(bucket_uri)
+        validate_snapshot_id(snapshot_id)
+        self._store.data_dir.mkdir(parents=True, exist_ok=True)
+        stage_dir = self._store.data_dir / f".restore-stage-{uuid.uuid4().hex}"
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            resolved = self._resolve_snapshot_id(base_uri, snapshot_id, stage_dir)
+            manifest, manifest_sha = self._download_and_verify_stage(base_uri, resolved, stage_dir)
+            _swap_into_live_dir(stage_dir, self._store.data_dir, has_parquet=bool(manifest.parquet_paths))
+        finally:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+        verified = self.verify(self._store.data_dir)
+        if catch_up is not None:
+            catch_up()
+        return RestoreResult(
+            resolved, base_uri, manifest.file_count, manifest.total_bytes, manifest_sha,
+            verified.observation_rows, verified.entity_count, caught_up=catch_up is not None,
+        )
