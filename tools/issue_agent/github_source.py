@@ -20,8 +20,10 @@ Maintainer docs:
     same REST form. Each entry records its `EntryKind` (and REST comment id)
     so `acknowledge(thread)` can post idempotent `eyes` reactions to the exact
     issue or comment endpoint; top-level PR reviews have no reactions API and
-    are skipped. All GitHub I/O lives here, behind the injectable `run`
-    callable, keeping `thread` pure.
+    are skipped. Inline PR review comments also parse `path` and `line` (falling
+    back to `original_line` as outdated) into `CodeLocation` so the worker
+    prompt tells the agent where each comment points. All GitHub I/O lives
+    here, behind the injectable `run` callable, keeping `thread` pure.
 """
 from __future__ import annotations
 
@@ -31,7 +33,9 @@ import subprocess
 from datetime import datetime
 from typing import Callable, Iterable
 
-from issue_agent.thread import MARKER, Entry, EntryKind, Kind, Thread, Trust, pending
+from issue_agent.thread import (
+    MARKER, CodeLocation, Entry, EntryKind, Kind, Thread, Trust, pending,
+)
 
 SEEN_REACTION = "eyes"
 
@@ -48,6 +52,27 @@ def _login(author: dict) -> str:
     return login.removeprefix("app/") + "[bot]" if author.get("is_bot") else login
 
 
+def _pos_int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _location(raw: dict) -> CodeLocation | None:
+    path = raw.get("path")
+    if not isinstance(path, str) or not path.strip():
+        return None
+    line = _pos_int(raw.get("line"))
+    if line is not None:
+        start = _pos_int(raw.get("start_line"))
+        return CodeLocation(path, line, start if start is not None and start <= line else None)
+    # Outdated diff comments have line=None and carry original_line instead.
+    orig = _pos_int(raw.get("original_line"))
+    if orig is not None:
+        start = _pos_int(raw.get("original_start_line"))
+        return CodeLocation(path, orig, start if start is not None and start <= orig else None,
+                            outdated=True)
+    return CodeLocation(path)
+
+
 def _entry(raw: dict, kind: EntryKind | None = None) -> Entry:
     when = raw.get("createdAt") or raw.get("submitted_at") or raw.get("created_at")
     author = raw.get("author") or raw.get("user") or {}
@@ -55,9 +80,10 @@ def _entry(raw: dict, kind: EntryKind | None = None) -> Entry:
     source_id = raw.get("id") if needs_id else None
     if needs_id and source_id is None:
         kind = None
+    location = _location(raw) if kind is EntryKind.REVIEW_COMMENT else None
     return Entry(_login(author), raw.get("body") or "",
                  datetime.fromisoformat(when.replace("Z", "+00:00")),
-                 kind=kind, source_id=source_id)
+                 kind=kind, source_id=source_id, location=location)
 
 
 def _reaction_path(repo: str, thread: Thread, entry: Entry) -> str | None:

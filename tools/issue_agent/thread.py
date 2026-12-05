@@ -16,9 +16,11 @@ Maintainer docs:
     pending iff `unanswered_requests(trust)` is non-empty, which holds iff its
     last trusted entry is by the owner and unmarked (the marker check also
     covers the legacy agent, which posts as the owner). Unmarked bot entries
-    are ignored so only deliberate agent replies count. `Entry.kind` and
-    `Entry.source_id` carry reaction-target identity while keeping GitHub URLs
-    out of the domain layer; invalid combinations raise `ValueError`.
+    are ignored so only deliberate agent replies count. `Entry.kind`,
+    `Entry.source_id`, and `Entry.location` (`CodeLocation`) carry
+    reaction-target identity and inline-review file/line metadata while
+    keeping GitHub URLs out of the domain layer; invalid combinations raise
+    `ValueError`.
 """
 from __future__ import annotations
 
@@ -47,6 +49,43 @@ class EntryKind(Enum):
         return self in (EntryKind.ISSUE_COMMENT, EntryKind.REVIEW_COMMENT)
 
 
+def _is_positive_int(value: object) -> bool:
+    # bool subclasses int in Python; reject it explicitly.
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+@dataclass(frozen=True)
+class CodeLocation:
+    """File path and optional line or range for an inline PR review comment."""
+    path: str
+    line: int | None = None
+    start_line: int | None = None
+    outdated: bool = False
+
+    def __post_init__(self):
+        if not isinstance(self.path, str) or not self.path.strip():
+            raise ValueError("location path must be a non-empty string")
+        if self.line is not None and not _is_positive_int(self.line):
+            raise ValueError("location line must be a positive int")
+        if self.start_line is not None:
+            if not _is_positive_int(self.start_line):
+                raise ValueError("location start_line must be a positive int")
+            if self.line is None or self.start_line > self.line:
+                raise ValueError("location start_line requires line >= start_line")
+        if not isinstance(self.outdated, bool):
+            raise ValueError("location outdated must be a bool")
+
+    @property
+    def display(self) -> str:
+        loc = self.path
+        if self.line is not None:
+            if self.start_line is not None and self.start_line < self.line:
+                loc = f"{self.path}:{self.start_line}-{self.line}"
+            else:
+                loc = f"{self.path}:{self.line}"
+        return f"{loc} (outdated)" if self.outdated else loc
+
+
 @dataclass(frozen=True)
 class Entry:
     author: str
@@ -54,17 +93,16 @@ class Entry:
     created_at: datetime
     kind: EntryKind | None = None
     source_id: int | None = None
+    location: CodeLocation | None = None
 
     def __post_init__(self):
         needs_id = self.kind is not None and self.kind.needs_source_id
-        # bool subclasses int in Python; reject it explicitly.
-        valid_id = (isinstance(self.source_id, int)
-                    and not isinstance(self.source_id, bool)
-                    and self.source_id > 0)
-        if needs_id and not valid_id:
+        if needs_id and not _is_positive_int(self.source_id):
             raise ValueError(f"{self.kind.value} entry requires a positive int source_id")
         if not needs_id and self.source_id is not None:
             raise ValueError("source_id is only valid for comment entries")
+        if self.location is not None and self.kind is not EntryKind.REVIEW_COMMENT:
+            raise ValueError("location is only valid for review_comment entries")
 
     def is_agent_reply(self, marker: str = MARKER) -> bool:
         return marker in self.body

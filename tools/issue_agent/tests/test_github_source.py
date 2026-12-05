@@ -4,7 +4,7 @@ import unittest
 from contextlib import redirect_stdout
 
 from issue_agent.github_source import GitHubSource, main
-from issue_agent.thread import MARKER, Kind
+from issue_agent.thread import MARKER, CodeLocation, Kind
 
 OWNER, REPO, BOT = "wlindley", "wlindley/forecast", "forecast-agent[bot]"
 # How `gh ... list --json author` shows an App: `app/<slug>` plus is_bot.
@@ -104,6 +104,25 @@ class GitHubSourceTest(unittest.TestCase):
         api = {f"repos/{REPO}/pulls/4/comments": [rest("nit", 5)]}
         found = source(prs=[raw(4, f"{MARKER} PR")], api=api).pending()
         self.assertEqual([t.number for t in found], [4])
+
+    def test_pr_inline_review_comments_capture_file_line_range_and_outdated(self):
+        single = rest("rename", 1, comment_id=10) | {"path": "src/a.py", "line": 42}
+        multi = rest("extract", 2, comment_id=11) | {"path": "src/b.py", "start_line": 10, "line": 14}
+        outdated = rest("old", 3, comment_id=12) | {
+            "path": "src/c.py", "line": None, "original_start_line": 5, "original_line": 8,
+        }
+        file_only = rest("whole file", 4, comment_id=13) | {"path": "README.md", "line": None}
+        bad_range = rest("bad start", 5, comment_id=14) | {"path": "src/d.py", "start_line": 99, "line": 10}
+        api = {f"repos/{REPO}/pulls/4/comments": [single, multi, outdated, file_only, bad_range]}
+        [t] = source({BOT}, prs=[raw(4, f"{MARKER} PR", GH_BOT)], api=api).pending()
+        locs = [e.location for e in t.entries[1:]]
+        self.assertEqual(locs, [
+            CodeLocation("src/a.py", 42),
+            CodeLocation("src/b.py", 14, 10),
+            CodeLocation("src/c.py", 8, 5, outdated=True),
+            CodeLocation("README.md"),
+            CodeLocation("src/d.py", 10),
+        ])
 
     def test_agent_pr_with_owner_conversation_comment_is_pending(self):
         api = {f"repos/{REPO}/issues/4/comments": [rest("also do Y", 5)]}

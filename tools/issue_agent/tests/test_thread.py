@@ -1,7 +1,9 @@
 import unittest
 from datetime import datetime, timezone
 
-from issue_agent.thread import MARKER, Entry, EntryKind, Kind, Thread, Trust, pending
+from issue_agent.thread import (
+    MARKER, CodeLocation, Entry, EntryKind, Kind, Thread, Trust, pending,
+)
 
 OWNER, BOT = "wlindley", "forecast-agent[bot]"
 LEGACY = Trust(OWNER)
@@ -103,6 +105,53 @@ class EntryValidationTest(unittest.TestCase):
                 Entry(OWNER, "hi", self.TS, kind=kind)
                 with self.assertRaises(ValueError):
                     Entry(OWNER, "hi", self.TS, kind=kind, source_id=1)
+
+    def test_review_comment_accepts_location(self):
+        loc = CodeLocation("src/app.py", 42)
+        e = Entry(OWNER, "nit", self.TS, kind=EntryKind.REVIEW_COMMENT, source_id=7, location=loc)
+        self.assertEqual(e.location, loc)
+
+    def test_non_review_comment_kinds_reject_location(self):
+        loc = CodeLocation("src/app.py", 42)
+        for kind, sid in (
+            (None, None),
+            (EntryKind.ISSUE_BODY, None),
+            (EntryKind.ISSUE_COMMENT, 7),
+            (EntryKind.REVIEW, None),
+        ):
+            with self.subTest(kind=kind):
+                with self.assertRaises(ValueError):
+                    Entry(OWNER, "hi", self.TS, kind=kind, source_id=sid, location=loc)
+
+
+class CodeLocationTest(unittest.TestCase):
+    def test_display_formats_path_line_range_and_outdated(self):
+        self.assertEqual(CodeLocation("a.py").display, "a.py")
+        self.assertEqual(CodeLocation("a.py", 12).display, "a.py:12")
+        self.assertEqual(CodeLocation("a.py", 12, 12).display, "a.py:12")
+        self.assertEqual(CodeLocation("a.py", 15, 10).display, "a.py:10-15")
+        self.assertEqual(CodeLocation("a.py", 12, outdated=True).display, "a.py:12 (outdated)")
+        self.assertEqual(
+            CodeLocation("a.py", 15, 10, outdated=True).display, "a.py:10-15 (outdated)"
+        )
+        self.assertEqual(CodeLocation("a.py", outdated=True).display, "a.py (outdated)")
+
+    def test_rejects_invalid_path_lines_and_range(self):
+        for kwargs in (
+            {"path": ""},
+            {"path": "   "},
+            {"path": "a.py", "line": 0},
+            {"path": "a.py", "line": -3},
+            {"path": "a.py", "line": True},
+            {"path": "a.py", "start_line": 5},
+            {"path": "a.py", "line": 5, "start_line": 0},
+            {"path": "a.py", "line": 5, "start_line": True},
+            {"path": "a.py", "line": 5, "start_line": 6},
+            {"path": "a.py", "outdated": "yes"},
+        ):
+            with self.subTest(**kwargs):
+                with self.assertRaises(ValueError):
+                    CodeLocation(**kwargs)
 
 
 class UnansweredRequestsTest(unittest.TestCase):
