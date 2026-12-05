@@ -594,7 +594,7 @@ PRs. Events made with an App installation token do start workflows.
 - After cutover the PRs are authored by `forecast-agent[bot]`, so you can
   approve them and the 1-approval rule applies without bypassing.
 
-## 14. Instant PR review pickup via GitHub App webhook → Cloud Run (rev 8, pending approval)
+## 14. Instant PR review pickup via GitHub App webhook → Cloud Run (rev 8, approved)
 
 ### 14.1 Why
 - `.github/workflows/issue-agent.yml` omits `pull_request_review*` triggers so
@@ -733,9 +733,8 @@ Stdlib-only unit tests with hand-written fakes (no mocking frameworks):
    `.github/workflows/tests.yml` needs a 2-line edit from you (the App has no
    `Workflows` permission).
 
-### 14.7 Questions for approval (recommended answer in **bold**)
-1. Generate a **second private key** on `forecast-agent` for Cloud Run (leaves
-   `agents-vm`'s key untouched, independent revocation), or copy the VM's key?
-   **Second private key.**
-2. Keep `schedule: '*/30 * * * *'` in `issue-agent.yml` as a $0 fallback until
-   the webhook is verified on real PR reviews? **Yes.**
+### 14.7 Approved decisions
+1. **Second private key** on `forecast-agent` for Cloud Run (leaves
+   `agents-vm`'s key untouched, independent revocation).
+2. **Keep `schedule: '*/30 * * * *'`** in `issue-agent.yml` as a $0 fallback
+   until the webhook is verified on real PR reviews.
