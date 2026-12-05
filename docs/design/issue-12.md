@@ -90,9 +90,9 @@ Strict one-way DAG under `forecast_data/` (plus `infra/forecast-data/`):
 ## 6. Owner Actions (`wlindley`)
 
 1. **Now (manual approval lag, NZ business hours)**: Request free **NZ EMI Live API key** at https://emi.developer.azure-api.net/signup → **Products** → **`Wholesale market prices`** → submit request (e.g. `forecast-rtd`). Save Primary key once approved and upload to `/etc/forecast-data/env` (mode 600). *(Historical NZ CSVs and HeatpumpMonitor need no setup.)*
-2. **Before backup rollout (laptop)**: Create private GCS bucket `gs://<project>-forecast-data` (`us-west1`, uniform access) and grant `agents-vm@<project>.iam.gserviceaccount.com` `roles/storage.objectAdmin` **on that bucket only**.
+2. **Before backup rollout (laptop)**: Set `PROJECT_ID=$(gcloud config get-value project)` and `BUCKET="gs://${PROJECT_ID}-forecast-data"` (`us-west1`, uniform access) and grant `agents-vm@${PROJECT_ID}.iam.gserviceaccount.com` `roles/storage.objectAdmin` **on that bucket only**.
 3. **After PR 1 (CI)**: Add `pip install -r requirements.txt` + `forecast_data/tests` & `infra/forecast-data/tests` to `.github/workflows/tests.yml` (agent cannot edit workflows).
-4. **After PR 4/5 (VM over IAP SSH)**: `git pull && sudo bash infra/forecast-data/setup.sh gs://<bucket>`, verify `/etc/forecast-data/env` (mode 600), and browse via `gcloud compute ssh agents-vm --zone=us-west1-c --tunnel-through-iap -- -L 8080:127.0.0.1:8080` → `http://localhost:8080`.
+4. **After PR 4/5 (VM over IAP SSH as your default OS Login user)**: Update `/tmp/forecast` (`git pull`), set `BUCKET="gs://$(gcloud config get-value project)-forecast-data"`, run `sudo bash /tmp/forecast/infra/forecast-data/setup.sh "$BUCKET"`, verify `/etc/forecast-data/env` (mode 600), and browse via `gcloud compute ssh agents-vm --zone="$ZONE" --tunnel-through-iap -- -L 8080:127.0.0.1:8080` → `http://localhost:8080`.
 
 ## 7. Approved Decisions (2026-12-05)
 
