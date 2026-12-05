@@ -79,6 +79,58 @@ class CompactionSummary:
     partitions_written: int
 
 
+@dataclass(frozen=True)
+class NzRollupPoint:
+    timestamp_utc: int
+    group_key: str
+    load_kw: float | None
+    active_pocs: int
+
+
+@dataclass(frozen=True)
+class HeatpumpAggregatePoint:
+    timestamp_utc: int
+    load_kw: float | None
+    active_entities: int
+    cohort_size: int | None = None
+
+
+_NZ_LEVEL_EXPR = {
+    "nz_total": "'NZ'",
+    "island": "h.island",
+    "region": "h.region",
+    "network": "h.network",
+}
+
+
+def _nz_rollup_sql(level: str, has_key: bool) -> str:
+    if level == "gxp":
+        key_filter = "AND entity_id = ? " if has_key else ""
+        return (
+            "SELECT timestamp_utc, entity_id AS group_key, "
+            "SUM(load_kw) FILTER (WHERE NOT is_missing) AS load_kw, "
+            "COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) AS active_pocs "
+            f"FROM v_observations WHERE source = 'nz_emi' AND timestamp_utc >= ? AND timestamp_utc < ? {key_filter}"
+            "GROUP BY timestamp_utc, entity_id ORDER BY timestamp_utc, entity_id"
+        )
+    if level not in _NZ_LEVEL_EXPR:
+        raise ValueError(f"Unsupported NZ rollup level: {level!r}")
+    grp = _NZ_LEVEL_EXPR[level]
+    key_filter = "WHERE group_key = ? " if has_key else ""
+    # Effective-dated Pacific/Auckland join excluding EN/NP embedded nodes from parent rollups.
+    return (
+        f"WITH matched AS (SELECT o.timestamp_utc, o.entity_id, o.load_kw, o.is_missing, {grp} AS group_key "
+        "FROM v_observations o JOIN v_nz_hierarchy h ON o.entity_id = h.poc "
+        "AND CAST((to_timestamp(o.timestamp_utc) AT TIME ZONE 'Pacific/Auckland') AS DATE) >= CAST(h.start_date AS DATE) "
+        "AND (h.end_date IS NULL OR CAST((to_timestamp(o.timestamp_utc) AT TIME ZONE 'Pacific/Auckland') AS DATE) <= CAST(h.end_date AS DATE)) "
+        "WHERE o.source = 'nz_emi' AND o.timestamp_utc >= ? AND o.timestamp_utc < ? AND h.include_in_parent_rollup = 1 "
+        "QUALIFY row_number() OVER (PARTITION BY o.timestamp_utc, o.entity_id ORDER BY h.start_date DESC, h.network ASC) = 1) "
+        f"SELECT timestamp_utc, group_key, SUM(load_kw) FILTER (WHERE NOT is_missing), "
+        f"COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) FROM matched {key_filter}"
+        "GROUP BY timestamp_utc, group_key ORDER BY timestamp_utc, group_key"
+    )
+
+
 def _qpath(path: pathlib.Path | str) -> str:
     return str(path).replace("'", "''")
 
@@ -310,3 +362,46 @@ class DuckDbParquetStore:
         con.execute(f"CREATE VIEW v_observations AS {obs_sql}")
         con.execute(f"CREATE VIEW v_covariates AS {cov_sql}")
         return con
+
+    def query_nz_rollup(
+        self, level: str, start_utc: int, end_utc: int, *, group_key: str | None = None
+    ) -> tuple[NzRollupPoint, ...]:
+        """Aggregate NZ EMI load at `nz_total|island|region|network|gxp` over `[start, end)`."""
+        sql = _nz_rollup_sql(level, group_key is not None)
+        params: list[object] = [start_utc, end_utc] + ([group_key] if group_key is not None else [])
+        with self.open_query_connection() as con:
+            rows = con.execute(sql, params).fetchall()
+        return tuple(NzRollupPoint(int(r[0]), str(r[1]), r[2], int(r[3])) for r in rows)
+
+    def query_heatpump_aggregate(
+        self, mode: str, start_utc: int, end_utc: int, *, cohort_before_utc: int | None = None
+    ) -> tuple[HeatpumpAggregatePoint, ...]:
+        """Compute HPM `fleet_total`, `per_active_mean`, or `fixed_cohort` series."""
+        if mode not in ("fleet_total", "per_active_mean", "fixed_cohort"):
+            raise ValueError(f"Unsupported heatpump aggregate mode: {mode!r}")
+        if mode == "fixed_cohort" and cohort_before_utc is None:
+            raise ValueError("cohort_before_utc is required for fixed_cohort mode")
+        agg = "AVG(o.load_kw)" if mode == "per_active_mean" else "SUM(o.load_kw)"
+        with self.open_query_connection() as con:
+            if mode == "fixed_cohort":
+                cohort_size = int(con.execute(
+                    "SELECT COUNT(*) FROM v_entities WHERE source = 'heatpump' "
+                    "AND first_seen_utc IS NOT NULL AND first_seen_utc < ?", [cohort_before_utc],
+                ).fetchone()[0])
+                rows = con.execute(
+                    f"SELECT o.timestamp_utc, {agg} FILTER (WHERE NOT o.is_missing), "
+                    "COUNT(DISTINCT o.entity_id) FILTER (WHERE NOT o.is_missing) "
+                    "FROM v_observations o JOIN v_entities e ON o.source = e.source AND o.entity_id = e.entity_id "
+                    "WHERE o.source = 'heatpump' AND o.timestamp_utc >= ? AND o.timestamp_utc < ? "
+                    "AND e.first_seen_utc IS NOT NULL AND e.first_seen_utc < ? "
+                    "GROUP BY o.timestamp_utc ORDER BY o.timestamp_utc",
+                    [start_utc, end_utc, cohort_before_utc],
+                ).fetchall()
+                return tuple(HeatpumpAggregatePoint(int(r[0]), r[1], int(r[2]), cohort_size) for r in rows)
+            rows = con.execute(
+                f"SELECT o.timestamp_utc, {agg} FILTER (WHERE NOT o.is_missing), "
+                "COUNT(DISTINCT o.entity_id) FILTER (WHERE NOT o.is_missing) "
+                "FROM v_observations o WHERE o.source = 'heatpump' AND o.timestamp_utc >= ? AND o.timestamp_utc < ? "
+                "GROUP BY o.timestamp_utc ORDER BY o.timestamp_utc", [start_utc, end_utc],
+            ).fetchall()
+        return tuple(HeatpumpAggregatePoint(int(r[0]), r[1], int(r[2])) for r in rows)
