@@ -93,6 +93,27 @@ class NzEmiHistoricalParserTest(unittest.TestCase):
         ])
         batch = parse_dispatch_csv(csv_text, trading_date=date(2026, 12, 4))
         self.assertEqual((batch.observations, batch.covariates), ((), ()))
+        self.assertEqual(parse_dispatch_csv("", trading_date=date(2026, 12, 4)).observations, ())
+        self.assertEqual(parse_dispatch_csv(DISPATCH_HEADER).observations, ())
+
+    def test_parse_dispatch_csv_reordered_minimal_cols_spring_dst_and_missing_required(self):
+        # Spring-forward DST day (276 slots) with reordered columns, optional cols omitted, and padded flags.
+        csv_text = "\n".join([
+            "PointOfConnectionCode,CaseTypeCode,IntervalDateTime,LoadMegawatts,IsDeadFlag,TradingDate",
+            " OTA2201 , rtd , 2026-09-27T01:55:00+12:00 , 12.5 , y , 2026-09-27 ",
+            " OTA2201 , RTD , 2026-09-27T03:00:00+13:00 , 10.0 , n , 2026-09-27 ",
+            "SHORT_ROW",
+        ])
+        batch = parse_dispatch_csv(csv_text)
+        self.assertEqual((batch.trading_date, len(batch.observations)), (date(2026, 9, 27), 276))
+        present = {o.timestamp_utc: o.load_kw for o in batch.observations if not o.is_missing}
+        t_before = to_epoch_utc(datetime(2026, 9, 26, 13, 55, tzinfo=timezone.utc))
+        t_after = to_epoch_utc(datetime(2026, 9, 26, 14, 0, tzinfo=timezone.utc))
+        self.assertEqual(present, {t_before: 12500.0, t_after: 10000.0})
+        self.assertEqual([(c.timestamp_utc, c.name, c.value) for c in batch.covariates], [(t_before, "is_dead", 1.0)])
+
+        with self.assertRaises(KeyError):
+            parse_dispatch_csv("CaseTypeCode,PointOfConnectionCode\nRTD,OTA2201\n")
 
     def test_parse_nsp_csv_handles_all_types_effective_dates_and_empty_region(self):
         csv_text = "\n".join([
