@@ -1,16 +1,42 @@
-"""Upstream data source parsers and HTTP clients.
+"""Pluggable upstream data source protocol, adapters, and registry.
 
 User docs:
-    Import source clients and pure parsers from:
-    - `forecast_data.sources.nz_emi_common` (shared NZ EMI RTD batch & accumulator)
-    - `forecast_data.sources.nz_emi_hist` (NZ EMI daily RTD CSVs + NSP table)
-    - `forecast_data.sources.nz_emi_live` (NZ EMI live 5m RTD JSON API)
-    - `forecast_data.sources.heatpump` (HeatpumpMonitor.org catalog & timeseries)
+    Import the source contract from `forecast_data.sources.base`, the default
+    registry from `forecast_data.sources.registry`, or individual adapters and
+    pure parsers from `nz_emi`, `nz_emi_{common,hist,live}`, and `heatpump`.
 
 Maintainer docs:
-    `nz_emi_common` depends only on `forecast_data.models`. Source client modules
-    sit directly above `forecast_data.models`, `forecast_data.boundaries.http`,
-    and (for NZ EMI) `nz_emi_common` in the strict one-way DAG. Pure parsing
-    functions are kept decoupled from `HttpClient` so both parsers and clients
-    are directly testable with hand-written fakes.
+    Strict one-way DAG: `base` -> `models`; `nz_emi_common` -> `models`;
+    `nz_emi_{hist,live}` -> `nz_emi_common`, `base`, `models`, `boundaries/http`;
+    `nz_emi` -> `nz_emi_*`, `base`, `models`; `heatpump` -> `base`, `models`,
+    `boundaries/http`; `registry` -> `nz_emi`, `heatpump`, `base`, `models`.
 """
+from forecast_data.sources.base import (
+    BackfillPlan,
+    BackfillUnit,
+    DataSource,
+    PollBatch,
+    PollContext,
+    ReconcileUnit,
+    SourceAuthError,
+)
+from forecast_data.sources.registry import (
+    SourceRegistry,
+    create_default_sources,
+    default_registry,
+    default_source_specs,
+)
+
+__all__ = [
+    "BackfillPlan",
+    "BackfillUnit",
+    "DataSource",
+    "PollBatch",
+    "PollContext",
+    "ReconcileUnit",
+    "SourceAuthError",
+    "SourceRegistry",
+    "create_default_sources",
+    "default_registry",
+    "default_source_specs",
+]

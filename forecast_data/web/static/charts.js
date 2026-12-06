@@ -13,14 +13,6 @@
     xaxis: { gridcolor: "#1e293b", zerolinecolor: "#334155" },
     yaxis: { gridcolor: "#1e293b", zerolinecolor: "#334155" },
   };
-  const COV_LABELS = {
-    generation_kw: "Generation (kW)",
-    price_nzd_per_mwh: "Price (NZD/MWh)",
-    immersion_kw: "Immersion (kW)",
-    heat_kw: "Heat Output (kW)",
-    outside_temp_c: "Outside Temp (°C)",
-    room_temp_c: "Room Temp (°C)",
-  };
 
   function ensurePlotly(el) {
     if (typeof global.Plotly === "undefined") {
@@ -86,7 +78,7 @@
       if (seriesResp.covariate && idx === 0) {
         traces.push({
           x: xs, y: s.points.map((p) => p.covariate), type: "scatter", mode: "lines",
-          name: COV_LABELS[seriesResp.covariate] || seriesResp.covariate,
+          name: seriesResp.covariate_label || seriesResp.covariate,
           yaxis: "y2", line: { color: "#fb923c", width: 1.4, dash: "dot" },
         });
       }
@@ -101,7 +93,7 @@
     };
     if (seriesResp && seriesResp.covariate) {
       layout.yaxis2 = {
-        title: COV_LABELS[seriesResp.covariate] || seriesResp.covariate,
+        title: seriesResp.covariate_label || seriesResp.covariate,
         overlaying: "y", side: "right", showgrid: false,
       };
     }

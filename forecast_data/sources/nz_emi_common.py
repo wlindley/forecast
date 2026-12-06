@@ -1,36 +1,100 @@
-"""Shared NZ EMI RTD aggregation, canonical batch type, and parsing helpers.
+"""Shared NZ EMI RTD aggregation, hierarchy types, canonical batch, and parsing helpers.
 
 User docs:
-    Import `NZ_TZ`, `NzDispatchBatch`, `NzRtdAccumulator`, `decode_utf8_text`,
+    Import `NZ_SOURCE_ID`, `NZ_TZ`, `Island`, `ReconciliationType`,
+    `NzHierarchyRow`, `NzDispatchBatch`, `NzRtdAccumulator`, `decode_utf8_text`,
     and `parse_optional_float` when building or consuming NZ EMI historical
     and live RTD parsers. Both `nz_emi_hist` and `nz_emi_live` return
-    `NzDispatchBatch`.
+    `NzDispatchBatch` carrying uniform `Observation` and tall `Covariate` rows.
 
 Maintainer docs:
     Leaf helper inside `forecast_data.sources` depending only on stdlib and
-    `forecast_data.models` (no HTTP dependency). Keeping multi-unit POC summing
-    in one accumulator guarantees historical reconciliation (`Quality.RECONCILED`)
-    and live polling (`Quality.LIVE`) compute identical per-`(ts, poc)` totals.
+    `forecast_data.models` (no HTTP dependency). Multi-unit POC summing stays
+    in `NzRtdAccumulator` so historical (`Quality.RECONCILED`) and live
+    (`Quality.LIVE`) parsers emit identical per-`(ts, poc)` totals and sparse
+    boolean flags (`is_dead=1.0`, `is_disconnected=1.0` when true).
 """
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
+from enum import Enum
 from zoneinfo import ZoneInfo
 
 from forecast_data.models import (
-    NzCovariate, Observation, Quality, Source, mw_to_kw, validate_5m_timestamp,
+    Covariate, Observation, Quality, mw_to_kw, validate_5m_timestamp,
 )
 
+NZ_SOURCE_ID = "nz_emi"
 NZ_TZ = ZoneInfo("Pacific/Auckland")
+
+
+class ReconciliationType(str, Enum):
+    """NZ EMI NSP classification: grid (GN/GD/GG) vs embedded (EN/NP)."""
+    GN = "GN"
+    GD = "GD"
+    GG = "GG"
+    EN = "EN"
+    NP = "NP"
+
+
+class Island(str, Enum):
+    NI = "NI"
+    SI = "SI"
+
+
+@dataclass(frozen=True)
+class NzHierarchyRow:
+    """Effective-dated NZ EMI Network Supply Point hierarchy mapping."""
+    poc: str
+    network: str
+    island: Island
+    region: str
+    reconciliation_type: ReconciliationType
+    start_date: date
+    end_date: date | None = None
+    embedded_under_poc: str | None = None
+
+    def __post_init__(self) -> None:
+        for field in ("poc", "network", "region"):
+            val = getattr(self, field)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(f"{field} must be a non-empty string, got {val!r}")
+        if not isinstance(self.island, Island):
+            raise ValueError(f"island must be Island, got {self.island!r}")
+        if not isinstance(self.reconciliation_type, ReconciliationType):
+            raise ValueError(f"reconciliation_type must be ReconciliationType, got {self.reconciliation_type!r}")
+        if not isinstance(self.start_date, date) or isinstance(self.start_date, datetime):
+            raise ValueError(f"start_date must be date, got {self.start_date!r}")
+        if self.end_date is not None:
+            if not isinstance(self.end_date, date) or isinstance(self.end_date, datetime):
+                raise ValueError(f"end_date must be date or None, got {self.end_date!r}")
+            if self.end_date < self.start_date:
+                raise ValueError("end_date must be >= start_date")
+
+    @property
+    def is_embedded(self) -> bool:
+        return (
+            self.reconciliation_type in (ReconciliationType.EN, ReconciliationType.NP)
+            or self.embedded_under_poc is not None
+        )
+
+    @property
+    def include_in_parent_rollup(self) -> bool:
+        # Embedded networks (EN/NP) are already metered inside their parent GXP;
+        # excluding them from parent rollups prevents double-counting.
+        return not self.is_embedded
+
+    def is_active_on(self, day: date) -> bool:
+        return self.start_date <= day and (self.end_date is None or day <= self.end_date)
 
 
 @dataclass(frozen=True)
 class NzDispatchBatch:
-    """Canonical NZ EMI observations and covariates from historical or live RTD."""
+    """Canonical NZ EMI observations and tall covariates from historical or live RTD."""
     observations: tuple[Observation, ...]
-    covariates: tuple[NzCovariate, ...]
+    covariates: tuple[Covariate, ...]
     trading_date: date | None = None
 
 
@@ -60,6 +124,19 @@ def parse_optional_float(value: object) -> float | None:
     if isinstance(value, (int, float)):
         return float(value)
     raise ValueError(f"Expected numeric value, got {type(value).__name__}")
+
+
+def _emit_poc_covariates(
+    ts: int, poc: str, acc: _PocIntervalAccum, quality: Quality, out: list[Covariate]
+) -> None:
+    if acc.gen_kw is not None:
+        out.append(Covariate(ts, NZ_SOURCE_ID, poc, "generation_kw", acc.gen_kw, quality))
+    if acc.price is not None:
+        out.append(Covariate(ts, NZ_SOURCE_ID, poc, "price_nzd_per_mwh", acc.price, quality))
+    if acc.is_dead:
+        out.append(Covariate(ts, NZ_SOURCE_ID, poc, "is_dead", 1.0, quality))
+    if acc.is_disconnected:
+        out.append(Covariate(ts, NZ_SOURCE_ID, poc, "is_disconnected", 1.0, quality))
 
 
 class NzRtdAccumulator:
@@ -104,15 +181,15 @@ class NzRtdAccumulator:
     ) -> NzDispatchBatch:
         """Materialize sorted observations/covariates, optionally filling skipped slots as missing."""
         obs: list[Observation] = []
-        covs: list[NzCovariate] = []
+        covs: list[Covariate] = []
         for (ts, poc), acc in self._buckets.items():
-            obs.append(Observation(ts, Source.NZ_EMI, poc, acc.load_kw, acc.load_kw is None, quality))
-            covs.append(NzCovariate(ts, poc, acc.gen_kw, acc.price, acc.is_dead, acc.is_disconnected, quality))
+            obs.append(Observation(ts, NZ_SOURCE_ID, poc, acc.load_kw, acc.load_kw is None, quality))
+            _emit_poc_covariates(ts, poc, acc, quality, covs)
         if self._pocs:
             for ts in expected_timestamps:
                 for poc in self._pocs:
                     if (ts, poc) not in self._buckets:
-                        obs.append(Observation(ts, Source.NZ_EMI, poc, None, True, quality))
+                        obs.append(Observation(ts, NZ_SOURCE_ID, poc, None, True, quality))
         obs.sort(key=lambda o: (o.timestamp_utc, o.entity_id))
-        covs.sort(key=lambda c: (c.timestamp_utc, c.entity_id))
+        covs.sort(key=lambda c: (c.timestamp_utc, c.entity_id, c.name))
         return NzDispatchBatch(tuple(obs), tuple(covs), trading_date=trading_date)

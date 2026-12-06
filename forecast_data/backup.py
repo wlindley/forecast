@@ -38,14 +38,17 @@ import duckdb
 
 from forecast_data.boundaries.clock import Clock
 from forecast_data.boundaries.object_store import ObjectStore
-from forecast_data.models import align_5m_floor, to_epoch_utc
+from forecast_data.models import SCHEMA_VERSION, SchemaVersionError, align_5m_floor, to_epoch_utc
 from forecast_data.state import BackupRecord, StateDb
 from forecast_data.storage.duckdb_store import CompactionSummary, DuckDbParquetStore
 
 _BUCKET_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$")
 _SNAPSHOT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_REQUIRED_TABLES = frozenset({"live_observations", "entities", "checkpoints", "backup_history"})
+_REQUIRED_TABLES = frozenset({
+    "schema_meta", "live_observations", "live_covariates", "entities",
+    "entity_hierarchy", "checkpoints", "reconciliation_audit", "backup_history",
+})
 
 
 class BackupVerificationError(ValueError):
@@ -223,6 +226,13 @@ def _verify_sqlite(db_path: pathlib.Path) -> None:
     missing = _REQUIRED_TABLES - tables
     if missing:
         raise BackupVerificationError(f"SQLite missing required tables: {sorted(missing)}")
+    with sqlite3.connect(db_path, timeout=30.0) as con:
+        ver_row = con.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
+    found = None if ver_row is None else str(ver_row[0])
+    if found != str(SCHEMA_VERSION):
+        raise BackupVerificationError(
+            f"Unsupported state.sqlite schema_version: found {found!r}, expected {str(SCHEMA_VERSION)!r}"
+        )
 
 
 def _verify_parquet_dir(parquet_dir: pathlib.Path) -> int:
@@ -373,8 +383,9 @@ class BackupService:
                 # Reference NOT NULL columns: DuckDB's sqlite_scanner maps bare COUNT(*) to ROWID,
                 # which fails on SQLite WITHOUT ROWID tables (`entities`, `live_observations`).
                 obs_rows = int(con.execute("SELECT COUNT(timestamp_utc) FROM v_observations").fetchone()[0])
+                con.execute("SELECT COUNT(timestamp_utc) FROM v_covariates").fetchone()
                 entity_count = int(con.execute("SELECT COUNT(entity_id) FROM v_entities").fetchone()[0])
-        except duckdb.Error as exc:
+        except (duckdb.Error, SchemaVersionError) as exc:
             raise BackupVerificationError(f"Unified DuckDB view query failed: {exc}") from exc
         return VerifyResult(True, pq_count, obs_rows, entity_count)
 
