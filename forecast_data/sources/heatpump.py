@@ -81,7 +81,7 @@ HEATPUMP_SPEC = SourceSpec(
     supports_fleet_modes=True,
     supports_live=True,
     supports_reconcile=False,
-    default_workers=2,
+    default_workers=4,
     attribution="HeatpumpMonitor.org / OpenEnergyMonitor",
 )
 _CATALOG_META_KEYS = (

@@ -3,7 +3,8 @@
 User docs:
     Construct `DuckDbParquetStore(data_dir)` to atomically write monthly
     zstd-compressed Parquet partitions (`write_observations`,
-    `write_covariates`), compact rows from `state.sqlite`
+    `write_covariates`, or `open_backfill_writer` for direct disk-staged
+    monthly backfill flushes), compact rows from `state.sqlite`
     (`compact_from_sqlite`), open unified in-memory DuckDB views
     (`open_query_connection`), and query source-agnostic hierarchy rollups
     (`query_hierarchy_rollup`) or fleet aggregates (`query_fleet_aggregate`).
@@ -154,6 +155,23 @@ def _month_bounds_utc(year: int, month: int) -> tuple[int, int]:
     return start, end
 
 
+class _MonthLookup:
+    """Fast UTC `timestamp_utc -> (year, month)` resolver via cached month bounds."""
+
+    def __init__(self) -> None:
+        self._start = 0
+        self._end = 0
+        self._ym = (1970, 1)
+
+    def resolve(self, timestamp_utc: int) -> tuple[int, int]:
+        if self._start <= timestamp_utc < self._end:
+            return self._ym
+        dt = datetime.fromtimestamp(timestamp_utc, tz=timezone.utc)
+        self._ym = (dt.year, dt.month)
+        self._start, self._end = _month_bounds_utc(dt.year, dt.month)
+        return self._ym
+
+
 def _validate_tz(tz: str) -> str:
     try:
         ZoneInfo(tz)
@@ -212,25 +230,22 @@ def _build_merge_copy_sql(
     )
 
 
-def _write_partition_atomic(
-    target: pathlib.Path, columns: Sequence[tuple[str, str]], rows: list[tuple[object, ...]],
+def _merge_csv_into_parquet(
+    csv_path: pathlib.Path, target: pathlib.Path, columns: Sequence[tuple[str, str]],
     *, dedupe_cols: str, order_cols: str, memory_limit_mb: int, threads: int,
 ) -> None:
-    """Merge `rows` with existing Parquet at `target` and swap atomically."""
+    """Atomically merge a staged headerless CSV into a monthly zstd Parquet partition."""
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_parquet = target.parent / f".part.{os.getpid()}.{uuid.uuid4().hex}.parquet.tmp"
     expected_names = tuple(name for name, _ in columns)
     col_names = ", ".join(expected_names)
+    incoming = (
+        f"SELECT {col_names}, 1 AS _prio FROM read_csv('{_qpath(csv_path)}', "
+        f"header=false, columns={_csv_col_spec(columns)})"
+    )
+    sql = _build_merge_copy_sql(target, incoming, tmp_parquet, columns, dedupe_cols, order_cols)
     try:
         with tempfile.TemporaryDirectory(dir=target.parent) as stage_dir:
-            csv_path = pathlib.Path(stage_dir) / "incoming.csv"
-            with csv_path.open("w", newline="", encoding="utf-8") as fh:
-                csv.writer(fh).writerows(rows)
-            incoming = (
-                f"SELECT {col_names}, 1 AS _prio FROM read_csv('{_qpath(csv_path)}', "
-                f"header=false, columns={_csv_col_spec(columns)})"
-            )
-            sql = _build_merge_copy_sql(target, incoming, tmp_parquet, columns, dedupe_cols, order_cols)
             with duckdb.connect(":memory:") as con:
                 _configure_duckdb(con, memory_limit_mb=memory_limit_mb, threads=threads, temp_dir=pathlib.Path(stage_dir))
                 if target.is_file():
@@ -240,6 +255,22 @@ def _write_partition_atomic(
     except Exception:
         tmp_parquet.unlink(missing_ok=True)
         raise
+
+
+def _write_partition_atomic(
+    target: pathlib.Path, columns: Sequence[tuple[str, str]], rows: list[tuple[object, ...]],
+    *, dedupe_cols: str, order_cols: str, memory_limit_mb: int, threads: int,
+) -> None:
+    """Merge `rows` with existing Parquet at `target` and swap atomically."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as stage_dir:
+        csv_path = pathlib.Path(stage_dir) / "incoming.csv"
+        with csv_path.open("w", newline="", encoding="utf-8") as fh:
+            csv.writer(fh).writerows(rows)
+        _merge_csv_into_parquet(
+            csv_path, target, columns, dedupe_cols=dedupe_cols, order_cols=order_cols,
+            memory_limit_mb=memory_limit_mb, threads=threads,
+        )
 
 
 def _sqlite_filter_clause(cutoff_utc: int | None, only_reconciled: bool) -> tuple[str, list[object]]:
@@ -332,6 +363,97 @@ def _hierarchy_rollup_sql(level: str, tz_sql: str, has_key: bool) -> str:
     )
 
 
+class ParquetBackfillWriter:
+    """Disk-backed monthly staging writer that flushes directly to zstd Parquet."""
+
+    def __init__(self, store: DuckDbParquetStore) -> None:
+        self._store = store
+        self._month = _MonthLookup()
+        parquet_root = store.data_dir / "parquet"
+        parquet_root.mkdir(parents=True, exist_ok=True)
+        # Keep staging on the data disk rather than /tmp (which may be a small tmpfs).
+        self._tmp_dir = tempfile.TemporaryDirectory(prefix=".backfill_stage_", dir=parquet_root)
+        self._stage_root = pathlib.Path(self._tmp_dir.name)
+        self._obs_files: dict[tuple[str, int, int], tuple[pathlib.Path, int]] = {}
+        self._cov_files: dict[tuple[str, int, int], tuple[pathlib.Path, int]] = {}
+
+    @property
+    def staged_rows(self) -> int:
+        return sum(c for _, c in self._obs_files.values()) + sum(c for _, c in self._cov_files.values())
+
+    @property
+    def staged_months(self) -> frozenset[tuple[str, int, int]]:
+        return frozenset(self._obs_files.keys() | self._cov_files.keys())
+
+    def _append_grouped(
+        self, prefix: str, files: dict[tuple[str, int, int], tuple[pathlib.Path, int]],
+        grouped: dict[tuple[str, int, int], list[tuple[object, ...]]],
+    ) -> None:
+        for (source, year, month), batch in grouped.items():
+            key = (validate_source_id(source), year, month)
+            csv_path = self._stage_root / f"{prefix}_{key[0]}_{year:04d}_{month:02d}.csv"
+            with csv_path.open("a", newline="", encoding="utf-8") as fh:
+                csv.writer(fh).writerows(batch)
+            prev = files[key][1] if key in files else 0
+            files[key] = (csv_path, prev + len(batch))
+
+    def stage_batch(
+        self, observations: Iterable[Observation], covariates: Iterable[Covariate] = ()
+    ) -> frozenset[tuple[str, int, int]]:
+        """Append one batch's rows to per-month temp CSVs; return touched `(source, y, m)` keys."""
+        obs_grouped: dict[tuple[str, int, int], list[tuple[object, ...]]] = defaultdict(list)
+        for o in observations:
+            y, m = self._month.resolve(o.timestamp_utc)
+            obs_grouped[(o.source, y, m)].append((o.timestamp_utc, o.entity_id, o.load_kw, o.is_missing, o.quality.value))
+        cov_grouped: dict[tuple[str, int, int], list[tuple[object, ...]]] = defaultdict(list)
+        for c in covariates:
+            y, m = self._month.resolve(c.timestamp_utc)
+            cov_grouped[(c.source, y, m)].append((c.timestamp_utc, c.entity_id, c.name, c.value, c.quality.value))
+        self._append_grouped("obs", self._obs_files, obs_grouped)
+        self._append_grouped("cov", self._cov_files, cov_grouped)
+        return frozenset(obs_grouped.keys() | cov_grouped.keys())
+
+    def _flush_dataset_month(
+        self, spec: _DatasetCompactSpec,
+        files: dict[tuple[str, int, int], tuple[pathlib.Path, int]], key: tuple[str, int, int],
+    ) -> bool:
+        entry = files.get(key)
+        if entry is None:
+            return False
+        csv_path, _ = entry
+        source, year, month = key
+        _merge_csv_into_parquet(
+            csv_path, self._store.partition_path(spec.dataset, source, year, month), spec.columns,
+            dedupe_cols=spec.dedupe_cols, order_cols=spec.order_cols,
+            memory_limit_mb=self._store._memory_limit_mb, threads=self._store._threads,
+        )
+        files.pop(key)
+        csv_path.unlink(missing_ok=True)
+        return True
+
+    def flush_months(self, months: Iterable[tuple[str, int, int]]) -> int:
+        """Atomically write staged CSVs for `months` to zstd Parquet and delete temp files."""
+        flushed = 0
+        for key in sorted(set(months)):
+            obs_ok = self._flush_dataset_month(_OBS_COMPACT_SPEC, self._obs_files, key)
+            cov_ok = self._flush_dataset_month(_COV_COMPACT_SPEC, self._cov_files, key)
+            if obs_ok or cov_ok:
+                flushed += 1
+        return flushed
+
+    def flush_all(self) -> int:
+        return self.flush_months(self.staged_months)
+
+    def close(self) -> None:
+        self._tmp_dir.cleanup()
+
+    def __enter__(self) -> ParquetBackfillWriter:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
 class DuckDbParquetStore:
     """Manages Hive-partitioned Parquet files and unified DuckDB analytical views."""
 
@@ -367,10 +489,15 @@ class DuckDbParquetStore:
             written += len(batch)
         return written
 
+    def open_backfill_writer(self) -> ParquetBackfillWriter:
+        """Open a disk-backed writer that flushes monthly backfill partitions straight to Parquet."""
+        return ParquetBackfillWriter(self)
+
     def write_observations(self, rows: Iterable[Observation]) -> int:
+        months = _MonthLookup()
         grouped: dict[tuple[str, int, int], list[tuple[object, ...]]] = defaultdict(list)
         for o in rows:
-            y, m = o.year_month
+            y, m = months.resolve(o.timestamp_utc)
             grouped[(o.source, y, m)].append((o.timestamp_utc, o.entity_id, o.load_kw, o.is_missing, o.quality.value))
         return self._write_grouped(
             "observations", _OBS_COLS, grouped,
@@ -378,9 +505,10 @@ class DuckDbParquetStore:
         )
 
     def write_covariates(self, rows: Iterable[Covariate]) -> int:
+        months = _MonthLookup()
         grouped: dict[tuple[str, int, int], list[tuple[object, ...]]] = defaultdict(list)
         for c in rows:
-            y, m = c.year_month
+            y, m = months.resolve(c.timestamp_utc)
             grouped[(c.source, y, m)].append((c.timestamp_utc, c.entity_id, c.name, c.value, c.quality.value))
         return self._write_grouped(
             "covariates", _COV_COLS, grouped,

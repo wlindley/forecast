@@ -1,7 +1,8 @@
 import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 
 import requests
 from urllib3.util.retry import Retry
@@ -118,3 +119,49 @@ class RequestsHttpClientTest(unittest.TestCase):
         with RequestsHttpClient(retry=_fast_retry(total=0)) as client:
             with self.assertRaises(requests.RequestException):
                 client.get(f"{slow.base_url}/slow", timeout_s=0.03)
+
+    def test_thread_local_sessions_pool_sizing_and_concurrent_gets(self) -> None:
+        with self.assertRaises(ValueError):
+            RequestsHttpClient(pool_connections=0)
+        with self.assertRaises(ValueError):
+            RequestsHttpClient(pool_maxsize=False)  # type: ignore[arg-type]
+
+        class _EchoHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                body = self.path.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _EchoHandler)
+        thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close(), thread.join(timeout=2.0)))
+        base_url = f"http://127.0.0.1:{srv.server_port}"
+
+        barrier = threading.Barrier(4)
+
+        def _worker(idx: int) -> tuple[bytes, int, int, int, int]:
+            barrier.wait(timeout=5.0)
+            body = client.get(f"{base_url}/item/{idx}")
+            s1 = client.current_session
+            s2 = client.current_session
+            adapter = s1.get_adapter("https://example.com")
+            return body, id(s1), id(s2), adapter._pool_connections, adapter._pool_maxsize
+
+        with RequestsHttpClient(pool_connections=12, pool_maxsize=20) as client:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(pool.map(_worker, range(4)))
+            self.assertEqual(len(results), 4)
+            self.assertEqual([r[0] for r in results], [f"/item/{i}".encode() for i in range(4)])
+            self.assertTrue(all(r[1] == r[2] for r in results))
+            self.assertEqual(len({r[1] for r in results}), 4)
+            self.assertTrue(all((r[3], r[4]) == (12, 20) for r in results))
+            before_close = client.current_session
+        # Closing clears tracked thread-local sessions so a fresh session is built if reused.
+        self.assertIsNot(client.current_session, before_close)
+        client.close()

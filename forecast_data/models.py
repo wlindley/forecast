@@ -28,6 +28,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 INTERVAL_SECONDS = 300
 SCHEMA_VERSION = 2
 _SLUG_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+# Cache already-validated slugs so hot-path Observation/Covariate construction skips regex matching.
+_VALID_SLUGS: set[str] = set()
 RESERVED_LEVELS = frozenset({"entity", "fleet_total", "per_active_mean", "fixed_cohort"})
 
 
@@ -47,7 +49,9 @@ class RollupAgg(str, Enum):
 
 
 def _require_non_neg_int(value: object, name: str) -> int:
-    # bool subclasses int in Python; reject it explicitly.
+    # Fast-path exact int (excludes bool, which subclasses int).
+    if type(value) is int and value >= 0:
+        return value
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"{name} must be a non-negative int, got {value!r}")
     return value
@@ -60,6 +64,10 @@ def _require_pos_int(value: object, name: str) -> int:
 
 
 def _require_finite_float(value: object, name: str) -> float:
+    if type(value) is float:
+        if math.isfinite(value):
+            return value
+        raise ValueError(f"{name} must be finite, got {value!r}")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a finite number, got {value!r}")
     result = float(value)
@@ -87,8 +95,12 @@ def _require_date(value: object, name: str) -> date:
 
 def validate_identifier(value: object, name: str = "identifier") -> str:
     """Validate a lowercase alphanumeric/underscore slug (`^[a-z][a-z0-9_]{0,63}$`)."""
+    if type(value) is str and value in _VALID_SLUGS:
+        return value
     if not isinstance(value, str) or not _SLUG_RE.match(value):
         raise ValueError(f"{name} must match ^[a-z][a-z0-9_]{{0,63}}$, got {value!r}")
+    if type(value) is str and len(_VALID_SLUGS) < 1024:
+        _VALID_SLUGS.add(value)
     return value
 
 
@@ -158,7 +170,7 @@ def _epoch_year_month(timestamp_utc: int) -> tuple[int, int]:
     return (dt.year, dt.month)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Observation:
     """Single canonical 5-minute UTC load observation (kW, signed)."""
     timestamp_utc: int
@@ -189,7 +201,7 @@ class Observation:
         return _epoch_year_month(self.timestamp_utc)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Covariate:
     """Single tall-format numeric covariate observation for any data source."""
     timestamp_utc: int

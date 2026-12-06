@@ -239,6 +239,46 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             "is_missing": "BOOLEAN", "quality": "VARCHAR",
         })
 
+    def test_backfill_writer_stages_flushes_by_month_and_merges_idempotently(self) -> None:
+        # Seed existing live row in Dec 2026 so we verify reconciled beats live on direct flush.
+        self.store.write_observations([Observation(TS_DEC, "nz_emi", "OTA2201", 50.0, False, Quality.LIVE)])
+        with self.store.open_backfill_writer() as writer:
+            m1 = writer.stage_batch(
+                [Observation(TS_NOV, "nz_emi", "OTA2201", 90.0, False, Quality.RECONCILED)],
+                [Covariate(TS_NOV, "nz_emi", "OTA2201", "generation_kw", 10.0, Quality.RECONCILED)],
+            )
+            m2 = writer.stage_batch(
+                [
+                    Observation(TS_DEC, "nz_emi", "OTA2201", 105.0, False, Quality.RECONCILED),
+                    Observation(TS_DEC2, "nz_emi", "OTA2201", None, True, Quality.RECONCILED),
+                ],
+                [Covariate(TS_DEC, "nz_emi", "OTA2201", "generation_kw", 15.0, Quality.RECONCILED)],
+            )
+            self.assertEqual(m1, frozenset({("nz_emi", 2026, 11)}))
+            self.assertEqual(m2, frozenset({("nz_emi", 2026, 12)}))
+            self.assertEqual(writer.staged_rows, 5)
+            self.assertEqual(writer.flush_months([("nz_emi", 2026, 11)]), 1)
+            self.assertEqual(writer.staged_months, frozenset({("nz_emi", 2026, 12)}))
+            self.assertEqual(writer.staged_rows, 3)
+            self.assertTrue(self.store.partition_path("observations", "nz_emi", 2026, 11).is_file())
+            self.assertEqual(writer.flush_all(), 1)
+            self.assertEqual((writer.staged_rows, writer.staged_months), (0, frozenset()))
+
+        self.assertEqual(list((self.data_dir / "parquet").glob(".backfill_stage_*")), [])
+        with self.store.open_query_connection() as con:
+            obs = con.execute(
+                "SELECT timestamp_utc, load_kw, is_missing, quality FROM v_observations ORDER BY timestamp_utc"
+            ).fetchall()
+            cov = con.execute(
+                "SELECT timestamp_utc, name, value FROM v_covariates ORDER BY timestamp_utc"
+            ).fetchall()
+        self.assertEqual(obs, [
+            (TS_NOV, 90.0, False, "reconciled"),
+            (TS_DEC, 105.0, False, "reconciled"),
+            (TS_DEC2, None, True, "reconciled"),
+        ])
+        self.assertEqual(cov, [(TS_NOV, "generation_kw", 10.0), (TS_DEC, "generation_kw", 15.0)])
+
 
 if __name__ == "__main__":
     unittest.main()

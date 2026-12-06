@@ -84,6 +84,7 @@ class RecordsAndSpecsTest(unittest.TestCase):
 
     def test_observation_and_covariate_validation(self) -> None:
         obs = Observation(self.TS, "nz_emi", "ARI1102", -3800.0, False, Quality.RECONCILED)
+        self.assertFalse(hasattr(obs, "__dict__"))
         self.assertEqual((obs.year_month, obs.timestamp_dt), ((2026, 1), datetime(2026, 1, 1, 0, 5, tzinfo=timezone.utc)))
         missing = Observation(self.TS, "heatpump", "42", None, True, Quality.LIVE)
         self.assertTrue(missing.is_missing and missing.load_kw is None)
@@ -100,6 +101,7 @@ class RecordsAndSpecsTest(unittest.TestCase):
                 Observation(*args)  # type: ignore[arg-type]
 
         cov = Covariate(self.TS, "nz_emi", "ARI1102", "generation_kw", 500.0, Quality.RECONCILED)
+        self.assertFalse(hasattr(cov, "__dict__"))
         self.assertEqual((cov.year_month, cov.timestamp_dt.year), ((2026, 1), 2026))
         for args in [
             (self.TS + 5, "nz_emi", "ARI1102", "generation_kw", 1.0, Quality.LIVE),

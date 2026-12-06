@@ -98,7 +98,7 @@ class NzDispatchBatch:
     trading_date: date | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class _PocIntervalAccum:
     load_kw: float | None = None
     gen_kw: float | None = None
