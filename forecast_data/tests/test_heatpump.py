@@ -2,8 +2,9 @@ import json
 import unittest
 from urllib.parse import parse_qs, urlparse
 
-from forecast_data.models import INTERVAL_SECONDS, Quality, Source
+from forecast_data.models import INTERVAL_SECONDS, Quality
 from forecast_data.sources.heatpump import (
+    HEATPUMP_SOURCE_ID,
     HeatpumpClient,
     chunk_utc_range,
     parse_available_feeds,
@@ -49,7 +50,7 @@ class HeatpumpParserTest(unittest.TestCase):
         ]).encode("utf-8")
         entities = parse_catalog(raw)
         self.assertEqual(len(entities), 2)
-        self.assertEqual((entities[0].source, entities[0].entity_id, entities[0].name), (Source.HEATPUMP, "1", "Selby, Yorkshire"))
+        self.assertEqual((entities[0].source, entities[0].entity_id, entities[0].name), (HEATPUMP_SOURCE_ID, "1", "Selby, Yorkshire"))
         self.assertEqual(entities[0].last_seen_utc, 1764892800)
         self.assertEqual(entities[0].metadata_dict["hp_output"], "11.2")
         self.assertEqual(entities[0].metadata_dict["hp_manufacturer"], "Mitsubishi")
@@ -90,14 +91,13 @@ class HeatpumpParserTest(unittest.TestCase):
         self.assertTrue(batch.observations[1].is_missing and batch.observations[1].load_kw is None)
         self.assertTrue(batch.observations[2].is_missing and batch.observations[2].load_kw is None)
 
-        cov_by_ts = {c.timestamp_utc: c for c in batch.covariates}
-        self.assertEqual(set(cov_by_ts), {t0, t0 + 300, t0 + 600})
-        self.assertAlmostEqual(cov_by_ts[t0].immersion_kw, 3.0)
-        self.assertAlmostEqual(cov_by_ts[t0].heat_kw, 4.8)
-        self.assertAlmostEqual(cov_by_ts[t0].outside_temp_c, 6.5)
-        self.assertIsNone(cov_by_ts[t0].room_temp_c)
-        self.assertAlmostEqual(cov_by_ts[t0 + 300].outside_temp_c, 6.0)
-        self.assertAlmostEqual(cov_by_ts[t0 + 600].heat_kw, 0.0)
+        cov_map = {(c.timestamp_utc, c.name): c.value for c in batch.covariates}
+        self.assertAlmostEqual(cov_map[(t0, "immersion_kw")], 3.0)
+        self.assertAlmostEqual(cov_map[(t0, "heat_kw")], 4.8)
+        self.assertAlmostEqual(cov_map[(t0, "outside_temp_c")], 6.5)
+        self.assertNotIn((t0, "room_temp_c"), cov_map)
+        self.assertAlmostEqual(cov_map[(t0 + 300, "outside_temp_c")], 6.0)
+        self.assertAlmostEqual(cov_map[(t0 + 600, "heat_kw")], 0.0)
         self.assertEqual(parse_timeseries("1", '{"success":false}', start_utc=t0, end_utc=t0 + 300).observations, ())
         with self.assertRaises(ValueError):
             parse_catalog('{"not": "a list"}')

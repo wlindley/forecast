@@ -1,7 +1,8 @@
 import unittest
 from datetime import date, datetime, timezone
 
-from forecast_data.models import Island, Quality, ReconciliationType, Source, to_epoch_utc
+from forecast_data.models import Quality, to_epoch_utc
+from forecast_data.sources.nz_emi_common import NZ_SOURCE_ID, Island, ReconciliationType
 from forecast_data.sources.nz_emi_hist import (
     NzEmiHistoricalClient,
     dispatch_csv_url,
@@ -55,19 +56,20 @@ class NzEmiHistoricalParserTest(unittest.TestCase):
         self.assertAlmostEqual(obs_by_key[(t0, "ARI1102")].load_kw, 7461.0)
         self.assertAlmostEqual(obs_by_key[(t0, "ABY0111")].load_kw, -3800.0)
         self.assertEqual(obs_by_key[(t0, "ARI1102")].quality, Quality.RECONCILED)
-        self.assertEqual(obs_by_key[(t0, "ARI1102")].source, Source.NZ_EMI)
+        self.assertEqual(obs_by_key[(t0, "ARI1102")].source, NZ_SOURCE_ID)
 
         # Skipped RTD slots are materialized as explicit missing observations.
         missing_ari = [o for o in batch.observations if o.entity_id == "ARI1102" and o.is_missing]
         self.assertEqual(len(missing_ari), 287)
         self.assertTrue(all(o.load_kw is None for o in missing_ari))
 
-        cov_by_key = {(c.timestamp_utc, c.entity_id): c for c in batch.covariates}
-        ari_cov = cov_by_key[(t0, "ARI1102")]
-        self.assertAlmostEqual(ari_cov.generation_kw, 20000.0)
-        self.assertAlmostEqual(ari_cov.price_nzd_per_mwh, 20.41)
-        self.assertEqual((ari_cov.is_dead, ari_cov.is_disconnected), (True, False))
-        self.assertEqual((cov_by_key[(t0, "ABY0111")].is_dead, cov_by_key[(t0, "ABY0111")].is_disconnected), (False, True))
+        cov_map = {(c.timestamp_utc, c.entity_id, c.name): c.value for c in batch.covariates}
+        self.assertAlmostEqual(cov_map[(t0, "ARI1102", "generation_kw")], 20000.0)
+        self.assertAlmostEqual(cov_map[(t0, "ARI1102", "price_nzd_per_mwh")], 20.41)
+        self.assertEqual(cov_map[(t0, "ARI1102", "is_dead")], 1.0)
+        self.assertNotIn((t0, "ARI1102", "is_disconnected"), cov_map)
+        self.assertEqual(cov_map[(t0, "ABY0111", "is_disconnected")], 1.0)
+        self.assertNotIn((t0, "ABY0111", "is_dead"), cov_map)
 
     def test_parse_dispatch_csv_preserves_both_fallback_dst_offsets(self):
         csv_text = "\n".join([
