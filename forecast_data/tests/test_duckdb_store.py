@@ -206,6 +206,39 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             self.assertIn("256.0", str(con.execute("SELECT current_setting('memory_limit')").fetchone()[0]))
             self.assertTrue(str(con.execute("SELECT current_setting('temp_directory')").fetchone()[0]))
 
+    def test_streaming_compaction_mid_month_and_reconciled_only_preserves_schema(self) -> None:
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_observations([
+                Observation(TS_NOV, "nz_emi", "OTA2201", None, True, Quality.RECONCILED),
+                Observation(TS_DEC, "nz_emi", "OTA2201", 111.0, False, Quality.RECONCILED),
+                Observation(TS_DEC2, "nz_emi", "OTA2201", 222.0, False, Quality.LIVE),
+            ])
+            db.upsert_covariates([
+                Covariate(TS_DEC, "nz_emi", "OTA2201", "generation_kw", 15.0, Quality.RECONCILED),
+                Covariate(TS_DEC2, "nz_emi", "OTA2201", "generation_kw", 25.0, Quality.LIVE),
+            ])
+
+        summary = self.store.compact_from_sqlite(only_reconciled=True, prune_sqlite=True)
+        self.assertEqual((summary.observations_compacted, summary.covariates_compacted, summary.partitions_written), (2, 1, 2))
+        with StateDb(self.store.state_db_path) as db:
+            remaining = db.fetch_live_observations("nz_emi", TS_NOV, TS_DEC2 + 300)
+            remaining_cov = db.fetch_live_covariates("nz_emi", TS_NOV, TS_DEC2 + 300)
+        self.assertEqual([r.timestamp_utc for r in remaining], [TS_DEC2])
+        self.assertEqual([r.timestamp_utc for r in remaining_cov], [TS_DEC2])
+
+        nov_part = self.store.partition_path("observations", "nz_emi", 2026, 11)
+        with duckdb.connect(":memory:") as con:
+            types = {
+                str(r[0]): str(r[1])
+                for r in con.execute(
+                    f"DESCRIBE SELECT * FROM read_parquet('{nov_part}', hive_partitioning=false)"
+                ).fetchall()
+            }
+        self.assertEqual(types, {
+            "timestamp_utc": "BIGINT", "entity_id": "VARCHAR", "load_kw": "DOUBLE",
+            "is_missing": "BOOLEAN", "quality": "VARCHAR",
+        })
+
 
 if __name__ == "__main__":
     unittest.main()
