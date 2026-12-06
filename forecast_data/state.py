@@ -355,6 +355,12 @@ class StateDb:
             (validate_source_id(source), scope, cursor_key, status, updated_utc, detail),
         )
 
+    def set_checkpoints(self, rows: Iterable[tuple[str, str, str, str, int, str]]) -> int:
+        return self._executemany(
+            "INSERT OR REPLACE INTO checkpoints VALUES (?, ?, ?, ?, ?, ?)",
+            [(validate_source_id(src), scope, key, status, ts, detail) for src, scope, key, status, ts, detail in rows],
+        )
+
     def get_checkpoint(self, source: str, scope: str, cursor_key: str) -> Checkpoint | None:
         row = self._con.execute(
             "SELECT source, scope, cursor_key, status, updated_utc, detail FROM checkpoints "

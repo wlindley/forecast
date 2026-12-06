@@ -138,6 +138,11 @@ class StateDbTest(unittest.TestCase):
 
     def test_empty_upserts_and_context_manager(self) -> None:
         self.assertEqual((self.db.upsert_observations([]), self.db.upsert_covariates([]), self.db.upsert_entities([])), (0, 0, 0))
+        self.assertEqual(self.db.set_checkpoints([
+            ("nz_emi", "backfill_day", "2026-12-01", "done", 1000, ""),
+            ("nz_emi", "backfill_day", "2026-12-02", "done", 1005, "ok"),
+        ]), 2)
+        self.assertEqual(self.db.list_completed_keys("nz_emi", "backfill_day"), frozenset({"2026-12-01", "2026-12-02"}))
         with StateDb(self.db_path) as second:
             self.assertIsNone(second.get_checkpoint("heatpump", "missing", "k"))
 
