@@ -162,16 +162,9 @@ class IngestService:
         return ok, failed, rows
 
     def backfill(
-        self,
-        source_id: str,
-        start_date: date,
-        end_date: date,
-        *,
-        entity_ids: Sequence[str] | None = None,
-        workers: int | None = None,
-        refresh_catalog: bool = True,
-        compact: bool = True,
-        fail_fast: bool = False,
+        self, source_id: str, start_date: date, end_date: date, *,
+        entity_ids: Sequence[str] | None = None, workers: int | None = None,
+        refresh_catalog: bool = True, compact: bool = True, fail_fast: bool = False,
     ) -> IngestSummary:
         """Idempotently backfill a source over `[start_date, end_date]` with checkpoint resume."""
         src = self.get_source(source_id)
@@ -181,30 +174,38 @@ class IngestService:
         run_id = self._state.start_ingest_run("backfill", source_id, self._now_epoch())
         if refresh_catalog:
             self.refresh_catalog(source_id)
-        known = self._state.list_entities(source_id)
         plan = src.plan_backfill(
-            start_date, end_date, entity_ids=entity_ids, workers=eff_workers, known_entities=known,
+            start_date, end_date, entity_ids=entity_ids, workers=eff_workers,
+            known_entities=self._state.list_entities(source_id),
         )
         self._state.upsert_entities(plan.entities)
         done = self._state.list_completed_keys(source_id, plan.checkpoint_scope)
         pending = [u for u in plan.units if u.cursor_key not in done]
-        skipped = len(plan.units) - len(pending)
         ok, run_failed, rows = self._run_backfill_units(
             src, plan.checkpoint_scope, pending, eff_workers, run_id, fail_fast,
         )
         if compact and ok > 0:
             self._store.compact_from_sqlite(only_reconciled=True, prune_sqlite=True)
-        return self._finish_summary(run_id, source_id, "backfill", ok, skipped, plan.failed_count + run_failed, rows)
+        return self._finish_summary(
+            run_id, source_id, "backfill", ok, len(plan.units) - len(pending), plan.failed_count + run_failed, rows,
+        )
+
+    def _build_poll_context(
+        self, source_id: str, now: int, overlap_minutes: int, lookback_minutes: int,
+        active_within_days: int, workers: int, entity_ids: Sequence[str] | None,
+    ) -> PollContext:
+        cp = self._state.get_checkpoint(source_id, "poll_cursor", "latest")
+        return PollContext(
+            now_utc=now, cursor=None if cp is None else cp.detail,
+            known_entities=self._state.list_entities(source_id),
+            overlap_minutes=overlap_minutes, lookback_minutes=lookback_minutes,
+            active_within_days=active_within_days, workers=workers,
+            entity_ids=None if entity_ids is None else tuple(entity_ids),
+        )
 
     def poll(
-        self,
-        source_id: str,
-        *,
-        overlap_minutes: int = 15,
-        lookback_minutes: int = 30,
-        active_within_days: int = 14,
-        workers: int | None = None,
-        entity_ids: Sequence[str] | None = None,
+        self, source_id: str, *, overlap_minutes: int = 15, lookback_minutes: int = 30,
+        active_within_days: int = 14, workers: int | None = None, entity_ids: Sequence[str] | None = None,
     ) -> IngestSummary:
         """Poll recent live observations from a source implementing live updates."""
         src = self.get_source(source_id)
@@ -214,16 +215,8 @@ class IngestService:
         if eff_workers < 1:
             raise ValueError(f"workers must be >= 1, got {eff_workers!r}")
         now = self._now_epoch()
-        cp = self._state.get_checkpoint(source_id, "poll_cursor", "latest")
-        ctx = PollContext(
-            now_utc=now,
-            cursor=None if cp is None else cp.detail,
-            known_entities=self._state.list_entities(source_id),
-            overlap_minutes=overlap_minutes,
-            lookback_minutes=lookback_minutes,
-            active_within_days=active_within_days,
-            workers=eff_workers,
-            entity_ids=None if entity_ids is None else tuple(entity_ids),
+        ctx = self._build_poll_context(
+            source_id, now, overlap_minutes, lookback_minutes, active_within_days, eff_workers, entity_ids,
         )
         run_id = self._state.start_ingest_run("poll", source_id, now)
         try:
