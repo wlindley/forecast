@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -14,7 +15,7 @@ from forecast_data.backup import (
     validate_bucket_uri,
     validate_snapshot_id,
 )
-from forecast_data.models import Entity, Observation, Quality, Source, to_epoch_utc
+from forecast_data.models import Entity, Observation, Quality, to_epoch_utc
 from forecast_data.state import StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
 from forecast_data.tests.fakes import FakeClock, FakeObjectStore
@@ -26,10 +27,10 @@ def _seed_store(data_dir: pathlib.Path, *, load_kw: float = 42.5) -> None:
     ts_old = to_epoch_utc(datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc))
     ts_live = to_epoch_utc(datetime(2026, 12, 5, 2, 0, tzinfo=timezone.utc))
     with StateDb(data_dir / "state.sqlite") as db:
-        db.upsert_entities([Entity(Source.NZ_EMI, "OTA2201", "Otahuhu", (("island", "NI"),), ts_old, ts_live)])
+        db.upsert_entities([Entity("nz_emi", "OTA2201", "Otahuhu", (("island", "NI"),), ts_old, ts_live)])
         db.upsert_observations([
-            Observation(ts_old, Source.NZ_EMI, "OTA2201", load_kw, False, Quality.RECONCILED),
-            Observation(ts_live, Source.NZ_EMI, "OTA2201", load_kw + 1.0, False, Quality.LIVE),
+            Observation(ts_old, "nz_emi", "OTA2201", load_kw, False, Quality.RECONCILED),
+            Observation(ts_live, "nz_emi", "OTA2201", load_kw + 1.0, False, Quality.LIVE),
         ])
 
 
@@ -161,6 +162,19 @@ class BackupServiceTest(unittest.TestCase):
         (self.src_dir / "state.sqlite").write_bytes(b"corrupt-sqlite")
         with self.assertRaises(BackupVerificationError):
             svc.verify()
+
+    def test_verify_blocks_pre_v2_schema_restore(self) -> None:
+        v1_dir = self.root / "v1_data"
+        v1_dir.mkdir()
+        with sqlite3.connect(v1_dir / "state.sqlite") as con:
+            con.executescript(
+                "CREATE TABLE live_observations (timestamp_utc INTEGER);"
+                "CREATE TABLE entities (entity_id TEXT);"
+                "CREATE TABLE checkpoints (cursor_key TEXT);"
+                "CREATE TABLE backup_history (snapshot_id TEXT);"
+            )
+        with self.assertRaises(BackupVerificationError):
+            self._service(v1_dir).verify()
 
 
 if __name__ == "__main__":
