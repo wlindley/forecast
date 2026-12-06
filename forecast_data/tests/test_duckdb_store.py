@@ -195,6 +195,17 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.query_fleet_aggregate("heatpump", "fixed_cohort", TS_DEC, TS_DEC2)
 
+    def test_duckdb_memory_limit_threads_and_temp_directory_configuration(self) -> None:
+        with self.assertRaises(ValueError):
+            DuckDbParquetStore(self.data_dir, memory_limit_mb=32)
+        with self.assertRaises(ValueError):
+            DuckDbParquetStore(self.data_dir, threads=0)
+        bounded = DuckDbParquetStore(self.data_dir, memory_limit_mb=256, threads=1)
+        with bounded.open_query_connection() as con:
+            self.assertEqual(int(con.execute("SELECT current_setting('threads')").fetchone()[0]), 1)
+            self.assertIn("256.0", str(con.execute("SELECT current_setting('memory_limit')").fetchone()[0]))
+            self.assertTrue(str(con.execute("SELECT current_setting('temp_directory')").fetchone()[0]))
+
 
 if __name__ == "__main__":
     unittest.main()

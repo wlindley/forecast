@@ -35,6 +35,10 @@ from forecast_data.models import (
     validate_identifier, validate_source_id,
 )
 
+DEFAULT_DUCKDB_MEMORY_LIMIT_MB = 512
+DEFAULT_DUCKDB_THREADS = 2
+_MIN_DUCKDB_MEMORY_LIMIT_MB = 64
+
 _OBS_COLS = (
     ("timestamp_utc", "BIGINT"), ("entity_id", "VARCHAR"),
     ("load_kw", "DOUBLE"), ("is_missing", "BOOLEAN"), ("quality", "VARCHAR"),
@@ -92,6 +96,25 @@ class FleetAggregatePoint:
 
 def _qpath(path: pathlib.Path | str) -> str:
     return str(path).replace("'", "''")
+
+
+def _validate_duckdb_limits(memory_limit_mb: int, threads: int) -> tuple[int, int]:
+    if isinstance(memory_limit_mb, bool) or not isinstance(memory_limit_mb, int) or memory_limit_mb < _MIN_DUCKDB_MEMORY_LIMIT_MB:
+        raise ValueError(f"memory_limit_mb must be an int >= {_MIN_DUCKDB_MEMORY_LIMIT_MB}, got {memory_limit_mb!r}")
+    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+        raise ValueError(f"threads must be a positive int, got {threads!r}")
+    return memory_limit_mb, threads
+
+
+def _configure_duckdb(
+    con: duckdb.DuckDBPyConnection, *, memory_limit_mb: int, threads: int, temp_dir: pathlib.Path | None = None
+) -> None:
+    # Cap DuckDB RAM and enable disk spill so sorts/windows cannot OOM small shared VMs.
+    con.execute(f"SET memory_limit = '{memory_limit_mb}MiB'")
+    con.execute(f"SET threads = {threads}")
+    if temp_dir is not None:
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        con.execute(f"SET temp_directory = '{_qpath(temp_dir)}'")
 
 
 def _validate_tz(tz: str) -> str:
@@ -158,7 +181,7 @@ def _build_merge_copy_sql(
 
 def _write_partition_atomic(
     target: pathlib.Path, columns: Sequence[tuple[str, str]], rows: list[tuple[object, ...]],
-    *, dedupe_cols: str, order_cols: str,
+    *, dedupe_cols: str, order_cols: str, memory_limit_mb: int, threads: int,
 ) -> None:
     """Merge `rows` with existing Parquet at `target` and swap atomically."""
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -171,6 +194,7 @@ def _write_partition_atomic(
                 csv.writer(fh).writerows(rows)
             sql = _build_merge_copy_sql(target, csv_path, tmp_parquet, columns, dedupe_cols, order_cols)
             with duckdb.connect(":memory:") as con:
+                _configure_duckdb(con, memory_limit_mb=memory_limit_mb, threads=threads, temp_dir=pathlib.Path(stage_dir))
                 if target.is_file():
                     _verify_parquet_schema(con, str(target), expected_names)
                 con.execute(sql)
@@ -248,7 +272,14 @@ def _hierarchy_rollup_sql(level: str, tz_sql: str, has_key: bool) -> str:
 class DuckDbParquetStore:
     """Manages Hive-partitioned Parquet files and unified DuckDB analytical views."""
 
-    def __init__(self, data_dir: pathlib.Path | str) -> None:
+    def __init__(
+        self,
+        data_dir: pathlib.Path | str,
+        *,
+        memory_limit_mb: int = DEFAULT_DUCKDB_MEMORY_LIMIT_MB,
+        threads: int = DEFAULT_DUCKDB_THREADS,
+    ) -> None:
+        self._memory_limit_mb, self._threads = _validate_duckdb_limits(memory_limit_mb, threads)
         self.data_dir = pathlib.Path(data_dir)
         self.state_db_path = self.data_dir / "state.sqlite"
         self.observations_dir = self.data_dir / "parquet" / "observations"
@@ -268,6 +299,7 @@ class DuckDbParquetStore:
             _write_partition_atomic(
                 self.partition_path(dataset, source, year, month),
                 columns, batch, dedupe_cols=dedupe_cols, order_cols=order_cols,
+                memory_limit_mb=self._memory_limit_mb, threads=self._threads,
             )
             written += len(batch)
         return written
@@ -342,6 +374,15 @@ class DuckDbParquetStore:
             )
         return parts
 
+    def _attach_state_views(self, con: duckdb.DuckDBPyConnection, has_sqlite: bool) -> None:
+        if has_sqlite:
+            con.execute(f"ATTACH '{_qpath(self.state_db_path)}' AS state_db (TYPE SQLITE, READ_ONLY)")
+            con.execute("CREATE VIEW v_entities AS SELECT * FROM state_db.entities")
+            con.execute("CREATE VIEW v_entity_hierarchy AS SELECT * FROM state_db.entity_hierarchy")
+        else:
+            con.execute(f"CREATE VIEW v_entities AS {_EMPTY_ENTITIES_SQL}")
+            con.execute(f"CREATE VIEW v_entity_hierarchy AS {_EMPTY_HIER_SQL}")
+
     def open_query_connection(self) -> duckdb.DuckDBPyConnection:
         """Open an in-memory DuckDB connection exposing unified v2 Parquet + SQLite views."""
         has_sqlite = self.state_db_path.is_file()
@@ -349,13 +390,11 @@ class DuckDbParquetStore:
             _verify_sqlite_v2(self.state_db_path)
         con = duckdb.connect(":memory:")
         try:
-            if has_sqlite:
-                con.execute(f"ATTACH '{_qpath(self.state_db_path)}' AS state_db (TYPE SQLITE, READ_ONLY)")
-                con.execute("CREATE VIEW v_entities AS SELECT * FROM state_db.entities")
-                con.execute("CREATE VIEW v_entity_hierarchy AS SELECT * FROM state_db.entity_hierarchy")
-            else:
-                con.execute(f"CREATE VIEW v_entities AS {_EMPTY_ENTITIES_SQL}")
-                con.execute(f"CREATE VIEW v_entity_hierarchy AS {_EMPTY_HIER_SQL}")
+            _configure_duckdb(
+                con, memory_limit_mb=self._memory_limit_mb, threads=self._threads,
+                temp_dir=pathlib.Path(tempfile.gettempdir()),
+            )
+            self._attach_state_views(con, has_sqlite)
             obs_sql = _dedupe_view_sql(
                 self._obs_view_parts(has_sqlite),
                 "timestamp_utc, source, entity_id, load_kw, is_missing, quality",
