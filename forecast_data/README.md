@@ -35,10 +35,11 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
 
 ### External boundaries (`forecast_data.boundaries`)
 - `Clock` / `SystemClock`: single-method UTC wall-clock (`now_utc()`).
-- `HttpClient` / `RequestsHttpClient`: single-method `get(...) -> bytes` thin
-  wrapper over `requests.Session` + `urllib3.util.retry.Retry` (retries
-  `429`/`5xx`/transport errors with exponential backoff and `Retry-After`;
-  raises standard `requests.HTTPError` / `requests.RequestException`).
+- `HttpClient` / `RequestsHttpClient`: single-method `get(...) -> bytes`
+  thread-safe wrapper with per-thread pooled `requests.Session` +
+  `urllib3.util.retry.Retry` (retries `429`/`5xx`/transport errors with
+  exponential backoff and `Retry-After`; raises standard `requests.HTTPError` /
+  `requests.RequestException`).
 - `ObjectStore` / `GcsCliObjectStore`: thin 3-method (`rsync`, `cp`, `ls`)
   wrapper over `gcloud storage` via `subprocess.run` (propagates standard
   `subprocess.CalledProcessError`).
@@ -66,17 +67,20 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
   `live_covariates`, `entities`, `entity_hierarchy`, `checkpoints`,
   source-keyed `reconciliation_audit`, `ingest_runs`, and `backup_history`.
   Upserts enforce `reconciled` winning over `live`.
-- `storage/duckdb_store` (`DuckDbParquetStore`): writes zstd-compressed
-  Hive-partitioned Parquet (`parquet/{observations,covariates}/source=.../year=.../month=.../part.parquet`,
+- `storage/duckdb_store` (`DuckDbParquetStore`, `ParquetBackfillWriter`):
+  writes zstd-compressed Hive-partitioned Parquet
+  (`parquet/{observations,covariates}/source=.../year=.../month=.../part.parquet`,
   covariates sorted by `(name, entity_id, timestamp_utc)`) atomically via
-  temp-file + `os.replace`, compacts SQLite buffer rows to Parquet, exposes
+  temp-file + `os.replace`, supports direct disk-staged monthly backfill
+  flushes (`open_backfill_writer`) and streaming SQLite compaction, exposes
   unified DuckDB views (`v_observations`, `v_covariates`, `v_entities`,
   `v_entity_hierarchy`), and queries generic hierarchy rollups
   (`query_hierarchy_rollup`) and fleet aggregates (`query_fleet_aggregate`).
-- `ingest` (`IngestService`): source-agnostic checkpointed `backfill`, live
-  `poll`, and daily `reconcile` (refreshes catalogs, logs live-vs-historical
-  parity deltas per `(source, trading_date)`, and compacts rows older than the
-  48h buffer to Parquet).
+- `ingest` (`IngestService`): source-agnostic checkpointed `backfill` (streams
+  completed months directly to Parquet before committing checkpoints, keeping
+  `state.sqlite` small), live `poll`, and daily `reconcile` (refreshes
+  catalogs, logs live-vs-historical parity deltas per `(source, trading_date)`,
+  and compacts rows older than the 48h buffer to Parquet).
 - `backup` (`BackupService`): compacts finalized SQLite rows, snapshots
   `state.sqlite` safely via `sqlite3.Connection.backup`, writes a SHA-256
   `manifest.json` + `latest.json`, syncs Parquet incrementally to GCS via

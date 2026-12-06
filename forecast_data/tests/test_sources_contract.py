@@ -181,6 +181,7 @@ class DataSourceContractTest(unittest.TestCase):
         reg = default_registry()
         self.assertEqual(reg.source_ids, ("nz_emi", "heatpump"))
         self.assertEqual([s.source_id for s in default_source_specs()], ["nz_emi", "heatpump"])
+        self.assertEqual({s.source_id: s.default_workers for s in default_source_specs()}, {"nz_emi": 4, "heatpump": 4})
         sources = create_default_sources(FakeHttpClient(), {"NZ_EMI_API_KEY": "secret"})
         self.assertEqual(set(sources), {"nz_emi", "heatpump"})
         reg.register(SYNTH_SPEC, lambda _h, _e: SyntheticIsoSource())
