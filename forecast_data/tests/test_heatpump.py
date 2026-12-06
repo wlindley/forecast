@@ -1,11 +1,13 @@
 import json
 import unittest
+from datetime import date
 from urllib.parse import parse_qs, urlparse
 
 from forecast_data.models import INTERVAL_SECONDS, Quality
 from forecast_data.sources.heatpump import (
     HEATPUMP_SOURCE_ID,
     HeatpumpClient,
+    HeatpumpSource,
     chunk_utc_range,
     parse_available_feeds,
     parse_catalog,
@@ -133,3 +135,23 @@ class HeatpumpClientTest(unittest.TestCase):
         self.assertEqual(client.fetch_timeseries("42", t0, t0 + 300, feeds=()).observations, ())
         with self.assertRaises(ValueError):
             HeatpumpClient(http, chunk_days=0)
+
+    def test_heatpump_source_plan_backfill_orders_chunks_chronologically(self):
+        t0 = 1704067200  # 2024-01-01T00:00:00Z
+        t_end = t0 + 45 * 86400
+
+        def handler(url: str, _hdrs: dict[str, str] | None) -> bytes:
+            if url.endswith("/system/list/public.json"):
+                return json.dumps([
+                    {"id": 10, "location": "Sys10"},
+                    {"id": 2, "location": "Sys2"},
+                ]).encode()
+            if "/timeseries/available" in url:
+                return json.dumps({"feeds": {"heatpump_elec": {"start_time": t0, "end_time": t_end}}}).encode()
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        src = HeatpumpSource(HeatpumpClient(FakeHttpClient(handler=handler)))
+        plan = src.plan_backfill(date(2024, 1, 1), date(2024, 2, 20), workers=1)
+        starts = [u.payload[2] for u in plan.units]  # type: ignore[index]
+        self.assertEqual(starts, sorted(starts))
+        self.assertEqual([u.payload[0] for u in plan.units[:2]], ["2", "10"])  # type: ignore[index]
