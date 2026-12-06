@@ -1,10 +1,11 @@
-"""SQLite WAL state database for live buffers, dimensions, checkpoints, and audits.
+"""SQLite WAL state database (schema v2) for live buffers, dimensions, and audits.
 
 User docs:
     Construct `StateDb(db_path)` to open or initialize `state.sqlite` in WAL
-    mode with idempotent upserts for `live_observations`, `live_covariates`,
-    `entities`, `nz_hierarchy`, `checkpoints`, `reconciliation_audit`,
-    `ingest_runs`, and `backup_history`.
+    mode with idempotent upserts for `live_observations`, tall
+    `live_covariates`, `entities`, generalized `entity_hierarchy`,
+    `checkpoints`, source-keyed `reconciliation_audit`, `ingest_runs`, and
+    `backup_history`. Opening a pre-v2 database raises `SchemaVersionError`.
 
 Maintainer docs:
     Depends only on stdlib (`sqlite3`, `json`, `pathlib`) and
@@ -22,11 +23,21 @@ from dataclasses import dataclass
 from datetime import date
 
 from forecast_data.models import (
-    Entity, HeatpumpCovariate, Island, NzCovariate, NzHierarchyRow,
-    Observation, Quality, ReconciliationType, Source,
+    SCHEMA_VERSION,
+    Covariate,
+    Entity,
+    HierarchyEntry,
+    Observation,
+    Quality,
+    SchemaVersionError,
+    validate_source_id,
 )
 
 _SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS schema_meta (
+    key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS live_observations (
     timestamp_utc INTEGER NOT NULL, source TEXT NOT NULL, entity_id TEXT NOT NULL,
     load_kw REAL, is_missing INTEGER NOT NULL, quality TEXT NOT NULL,
@@ -36,9 +47,8 @@ CREATE INDEX IF NOT EXISTS idx_live_obs_source_ts ON live_observations (source, 
 
 CREATE TABLE IF NOT EXISTS live_covariates (
     timestamp_utc INTEGER NOT NULL, source TEXT NOT NULL, entity_id TEXT NOT NULL,
-    generation_kw REAL, price_nzd_per_mwh REAL, is_dead INTEGER, is_disconnected INTEGER,
-    immersion_kw REAL, heat_kw REAL, outside_temp_c REAL, room_temp_c REAL, quality TEXT NOT NULL,
-    PRIMARY KEY (source, entity_id, timestamp_utc)
+    name TEXT NOT NULL, value REAL NOT NULL, quality TEXT NOT NULL,
+    PRIMARY KEY (source, entity_id, timestamp_utc, name)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_live_cov_source_ts ON live_covariates (source, timestamp_utc);
 
@@ -48,12 +58,13 @@ CREATE TABLE IF NOT EXISTS entities (
     PRIMARY KEY (source, entity_id)
 ) WITHOUT ROWID;
 
-CREATE TABLE IF NOT EXISTS nz_hierarchy (
-    poc TEXT NOT NULL, network TEXT NOT NULL, island TEXT NOT NULL, region TEXT NOT NULL,
-    reconciliation_type TEXT NOT NULL, start_date TEXT NOT NULL, end_date TEXT,
-    embedded_under_poc TEXT, include_in_parent_rollup INTEGER NOT NULL,
-    PRIMARY KEY (poc, start_date, network, reconciliation_type)
-);
+CREATE TABLE IF NOT EXISTS entity_hierarchy (
+    source TEXT NOT NULL, entity_id TEXT NOT NULL, level TEXT NOT NULL,
+    group_key TEXT NOT NULL, start_date TEXT NOT NULL, end_date TEXT,
+    include_in_parent_rollup INTEGER NOT NULL,
+    PRIMARY KEY (source, entity_id, level, start_date, group_key)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_entity_hier_source_level ON entity_hierarchy (source, level, group_key);
 
 CREATE TABLE IF NOT EXISTS checkpoints (
     source TEXT NOT NULL, scope TEXT NOT NULL, cursor_key TEXT NOT NULL,
@@ -62,10 +73,11 @@ CREATE TABLE IF NOT EXISTS checkpoints (
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS reconciliation_audit (
-    trading_date TEXT NOT NULL PRIMARY KEY, reconciled_utc INTEGER NOT NULL,
+    source TEXT NOT NULL, trading_date TEXT NOT NULL, reconciled_utc INTEGER NOT NULL,
     matched_slots INTEGER NOT NULL, missing_live_slots INTEGER NOT NULL,
-    max_abs_diff_kw REAL, mean_abs_diff_kw REAL
-);
+    max_abs_diff_kw REAL, mean_abs_diff_kw REAL,
+    PRIMARY KEY (source, trading_date)
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS ingest_runs (
     run_id INTEGER PRIMARY KEY AUTOINCREMENT, command TEXT NOT NULL, source TEXT NOT NULL,
@@ -88,16 +100,10 @@ WHERE live_observations.quality != 'reconciled' OR excluded.quality = 'reconcile
 """
 
 _UPSERT_COV_SQL = """
-INSERT INTO live_covariates (
-    timestamp_utc, source, entity_id, generation_kw, price_nzd_per_mwh, is_dead, is_disconnected,
-    immersion_kw, heat_kw, outside_temp_c, room_temp_c, quality
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (source, entity_id, timestamp_utc) DO UPDATE SET
-    generation_kw = excluded.generation_kw, price_nzd_per_mwh = excluded.price_nzd_per_mwh,
-    is_dead = excluded.is_dead, is_disconnected = excluded.is_disconnected,
-    immersion_kw = excluded.immersion_kw, heat_kw = excluded.heat_kw,
-    outside_temp_c = excluded.outside_temp_c, room_temp_c = excluded.room_temp_c,
-    quality = excluded.quality
+INSERT INTO live_covariates (timestamp_utc, source, entity_id, name, value, quality)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (source, entity_id, timestamp_utc, name) DO UPDATE SET
+    value = excluded.value, quality = excluded.quality
 WHERE live_covariates.quality != 'reconciled' OR excluded.quality = 'reconciled'
 """
 
@@ -120,7 +126,7 @@ ON CONFLICT (source, entity_id) DO UPDATE SET
 
 @dataclass(frozen=True)
 class Checkpoint:
-    source: Source
+    source: str
     scope: str
     cursor_key: str
     status: str
@@ -130,12 +136,16 @@ class Checkpoint:
 
 @dataclass(frozen=True)
 class ReconciliationAudit:
+    source: str
     trading_date: date
     reconciled_utc: int
     matched_slots: int
     missing_live_slots: int
     max_abs_diff_kw: float | None
     mean_abs_diff_kw: float | None
+
+    def __post_init__(self) -> None:
+        validate_source_id(self.source)
 
 
 @dataclass(frozen=True)
@@ -163,35 +173,59 @@ class BackupRecord:
 def _row_to_entity(row: tuple[object, ...]) -> Entity:
     meta = tuple(sorted((str(k), str(v)) for k, v in json.loads(str(row[3])).items()))
     return Entity(
-        Source(str(row[0])), str(row[1]), str(row[2]), meta,
+        str(row[0]), str(row[1]), str(row[2]), meta,
         first_seen_utc=None if row[4] is None else int(row[4]),
         last_seen_utc=None if row[5] is None else int(row[5]),
     )
 
 
-def _row_to_hierarchy(row: tuple[object, ...]) -> NzHierarchyRow:
-    return NzHierarchyRow(
-        poc=str(row[0]), network=str(row[1]), island=Island(str(row[2])),
-        region=str(row[3]), reconciliation_type=ReconciliationType(str(row[4])),
-        start_date=date.fromisoformat(str(row[5])),
-        end_date=None if row[6] is None else date.fromisoformat(str(row[6])),
-        embedded_under_poc=None if row[7] is None else str(row[7]),
+def _row_to_hierarchy(row: tuple[object, ...]) -> HierarchyEntry:
+    return HierarchyEntry(
+        source=str(row[0]), entity_id=str(row[1]), level=str(row[2]), group_key=str(row[3]),
+        start_date=date.fromisoformat(str(row[4])),
+        end_date=None if row[5] is None else date.fromisoformat(str(row[5])),
+        include_in_parent_rollup=bool(row[6]),
     )
 
 
+def _check_or_init_v2(con: sqlite3.Connection, db_path: pathlib.Path) -> None:
+    tables = {
+        str(r[0]) for r in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+    }
+    if tables:
+        ver_row = (
+            con.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
+            if "schema_meta" in tables else None
+        )
+        found = None if ver_row is None else str(ver_row[0])
+        if found != str(SCHEMA_VERSION):
+            raise SchemaVersionError(
+                f"Incompatible state.sqlite schema at {db_path} (found {found or 'v1'}, expected v{SCHEMA_VERSION}). "
+                "Delete the old v1 data directory and re-run backfill."
+            )
+    con.executescript(_SCHEMA_SQL)
+    con.execute("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
+    con.commit()
+
+
 class StateDb:
-    """SQLite WAL state store for live observations, dimensions, and metadata."""
+    """SQLite WAL state store for live observations, tall covariates, dimensions, and metadata."""
 
     def __init__(self, db_path: pathlib.Path | str) -> None:
         self.path = pathlib.Path(db_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._con = sqlite3.connect(self.path, timeout=30.0)
-        # WAL avoids reader/writer lock contention between pollers and the web UI.
-        self._con.execute("PRAGMA journal_mode=WAL")
-        self._con.execute("PRAGMA synchronous=NORMAL")
-        self._con.execute("PRAGMA busy_timeout=10000")
-        self._con.executescript(_SCHEMA_SQL)
-        self._con.commit()
+        try:
+            # WAL avoids reader/writer lock contention between pollers and the web UI.
+            self._con.execute("PRAGMA journal_mode=WAL")
+            self._con.execute("PRAGMA synchronous=NORMAL")
+            self._con.execute("PRAGMA busy_timeout=10000")
+            _check_or_init_v2(self._con, self.path)
+        except Exception:
+            self._con.close()
+            raise
 
     def close(self) -> None:
         self._con.close()
@@ -215,116 +249,143 @@ class StateDb:
 
     def upsert_observations(self, rows: Iterable[Observation]) -> int:
         return self._executemany(_UPSERT_OBS_SQL, [
-            (o.timestamp_utc, o.source.value, o.entity_id, o.load_kw, int(o.is_missing), o.quality.value)
+            (o.timestamp_utc, o.source, o.entity_id, o.load_kw, int(o.is_missing), o.quality.value)
             for o in rows
         ])
 
     def fetch_live_observations(
-        self, source: Source, start_utc: int, end_utc: int, *, quality: Quality | None = None
+        self, source: str, start_utc: int, end_utc: int, *, quality: Quality | None = None
     ) -> tuple[Observation, ...]:
+        src = validate_source_id(source)
         sql = (
             "SELECT timestamp_utc, source, entity_id, load_kw, is_missing, quality "
             "FROM live_observations WHERE source = ? AND timestamp_utc >= ? AND timestamp_utc < ?"
         )
-        args: list[object] = [source.value, start_utc, end_utc]
+        args: list[object] = [src, start_utc, end_utc]
         if quality is not None:
             sql += " AND quality = ?"
             args.append(quality.value)
         rows = self._con.execute(f"{sql} ORDER BY timestamp_utc, entity_id", args).fetchall()
-        return tuple(Observation(int(r[0]), Source(r[1]), r[2], r[3], bool(r[4]), Quality(r[5])) for r in rows)
+        return tuple(Observation(int(r[0]), str(r[1]), str(r[2]), r[3], bool(r[4]), Quality(r[5])) for r in rows)
 
-    def upsert_nz_covariates(self, rows: Iterable[NzCovariate]) -> int:
+    def upsert_covariates(self, rows: Iterable[Covariate]) -> int:
         return self._executemany(_UPSERT_COV_SQL, [
-            (
-                c.timestamp_utc, Source.NZ_EMI.value, c.entity_id, c.generation_kw, c.price_nzd_per_mwh,
-                int(c.is_dead), int(c.is_disconnected), None, None, None, None, c.quality.value,
-            )
+            (c.timestamp_utc, c.source, c.entity_id, c.name, c.value, c.quality.value)
             for c in rows
         ])
 
-    def upsert_heatpump_covariates(self, rows: Iterable[HeatpumpCovariate]) -> int:
-        return self._executemany(_UPSERT_COV_SQL, [
-            (
-                c.timestamp_utc, Source.HEATPUMP.value, c.entity_id, None, None, None, None,
-                c.immersion_kw, c.heat_kw, c.outside_temp_c, c.room_temp_c, c.quality.value,
-            )
-            for c in rows
-        ])
+    def fetch_live_covariates(
+        self, source: str, start_utc: int, end_utc: int, *, name: str | None = None, quality: Quality | None = None
+    ) -> tuple[Covariate, ...]:
+        src = validate_source_id(source)
+        sql = (
+            "SELECT timestamp_utc, source, entity_id, name, value, quality "
+            "FROM live_covariates WHERE source = ? AND timestamp_utc >= ? AND timestamp_utc < ?"
+        )
+        args: list[object] = [src, start_utc, end_utc]
+        if name is not None:
+            sql += " AND name = ?"
+            args.append(name)
+        if quality is not None:
+            sql += " AND quality = ?"
+            args.append(quality.value)
+        rows = self._con.execute(f"{sql} ORDER BY timestamp_utc, entity_id, name", args).fetchall()
+        return tuple(Covariate(int(r[0]), str(r[1]), str(r[2]), str(r[3]), float(r[4]), Quality(r[5])) for r in rows)
 
     def upsert_entities(self, rows: Iterable[Entity]) -> int:
         return self._executemany(_UPSERT_ENTITY_SQL, [
             (
-                e.source.value, e.entity_id, e.name, json.dumps(e.metadata_dict, sort_keys=True),
+                e.source, e.entity_id, e.name, json.dumps(e.metadata_dict, sort_keys=True),
                 e.first_seen_utc, e.last_seen_utc,
             )
             for e in rows
         ])
 
-    def list_entities(self, source: Source | None = None) -> tuple[Entity, ...]:
+    def list_entities(self, source: str | None = None) -> tuple[Entity, ...]:
         sql = "SELECT source, entity_id, name, metadata_json, first_seen_utc, last_seen_utc FROM entities"
-        args: tuple[object, ...] = (source.value,) if source is not None else ()
+        args: tuple[object, ...] = (validate_source_id(source),) if source is not None else ()
         if source is not None:
             sql += " WHERE source = ?"
         return tuple(_row_to_entity(r) for r in self._con.execute(f"{sql} ORDER BY source, entity_id", args).fetchall())
 
-    def replace_nz_hierarchy(self, rows: Iterable[NzHierarchyRow]) -> int:
+    def replace_entity_hierarchy(self, source: str, rows: Iterable[HierarchyEntry]) -> int:
+        src = validate_source_id(source)
+        items = list(rows)
+        if any(r.source != src for r in items):
+            raise ValueError(f"All HierarchyEntry rows must belong to source {src!r}")
         params = [
             (
-                r.poc, r.network, r.island.value, r.region, r.reconciliation_type.value,
-                r.start_date.isoformat(), None if r.end_date is None else r.end_date.isoformat(),
-                r.embedded_under_poc, int(r.include_in_parent_rollup),
+                r.source, r.entity_id, r.level, r.group_key, r.start_date.isoformat(),
+                None if r.end_date is None else r.end_date.isoformat(), int(r.include_in_parent_rollup),
             )
-            for r in rows
+            for r in items
         ]
         with self._con:
-            self._con.execute("DELETE FROM nz_hierarchy")
-            self._con.executemany("INSERT OR REPLACE INTO nz_hierarchy VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", params)
+            self._con.execute("DELETE FROM entity_hierarchy WHERE source = ?", (src,))
+            self._con.executemany("INSERT OR REPLACE INTO entity_hierarchy VALUES (?, ?, ?, ?, ?, ?, ?)", params)
         return len(params)
 
-    def list_nz_hierarchy(self) -> tuple[NzHierarchyRow, ...]:
-        rows = self._con.execute(
-            "SELECT poc, network, island, region, reconciliation_type, start_date, end_date, "
-            "embedded_under_poc FROM nz_hierarchy ORDER BY poc, start_date, network"
-        ).fetchall()
+    def list_entity_hierarchy(
+        self, source: str | None = None, *, level: str | None = None
+    ) -> tuple[HierarchyEntry, ...]:
+        sql = (
+            "SELECT source, entity_id, level, group_key, start_date, end_date, include_in_parent_rollup "
+            "FROM entity_hierarchy"
+        )
+        clauses: list[str] = []
+        args: list[object] = []
+        if source is not None:
+            clauses.append("source = ?")
+            args.append(validate_source_id(source))
+        if level is not None:
+            clauses.append("level = ?")
+            args.append(level)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        rows = self._con.execute(f"{sql} ORDER BY source, entity_id, level, start_date, group_key", args).fetchall()
         return tuple(_row_to_hierarchy(r) for r in rows)
 
     def set_checkpoint(
-        self, source: Source, scope: str, cursor_key: str, status: str, updated_utc: int, detail: str = ""
+        self, source: str, scope: str, cursor_key: str, status: str, updated_utc: int, detail: str = ""
     ) -> None:
         self._write(
             "INSERT OR REPLACE INTO checkpoints VALUES (?, ?, ?, ?, ?, ?)",
-            (source.value, scope, cursor_key, status, updated_utc, detail),
+            (validate_source_id(source), scope, cursor_key, status, updated_utc, detail),
         )
 
-    def get_checkpoint(self, source: Source, scope: str, cursor_key: str) -> Checkpoint | None:
+    def get_checkpoint(self, source: str, scope: str, cursor_key: str) -> Checkpoint | None:
         row = self._con.execute(
             "SELECT source, scope, cursor_key, status, updated_utc, detail FROM checkpoints "
             "WHERE source = ? AND scope = ? AND cursor_key = ?",
-            (source.value, scope, cursor_key),
+            (validate_source_id(source), scope, cursor_key),
         ).fetchone()
-        return None if row is None else Checkpoint(Source(row[0]), row[1], row[2], row[3], int(row[4]), row[5])
+        return None if row is None else Checkpoint(str(row[0]), str(row[1]), str(row[2]), str(row[3]), int(row[4]), str(row[5]))
 
-    def list_completed_keys(self, source: Source, scope: str) -> frozenset[str]:
+    def list_completed_keys(self, source: str, scope: str) -> frozenset[str]:
         rows = self._con.execute(
             "SELECT cursor_key FROM checkpoints WHERE source = ? AND scope = ? AND status = 'done'",
-            (source.value, scope),
+            (validate_source_id(source), scope),
         ).fetchall()
         return frozenset(str(r[0]) for r in rows)
 
     def record_reconciliation_audit(self, audit: ReconciliationAudit) -> None:
         self._write(
-            "INSERT OR REPLACE INTO reconciliation_audit VALUES (?, ?, ?, ?, ?, ?)",
-            (audit.trading_date.isoformat(), audit.reconciled_utc, audit.matched_slots,
+            "INSERT OR REPLACE INTO reconciliation_audit VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (audit.source, audit.trading_date.isoformat(), audit.reconciled_utc, audit.matched_slots,
              audit.missing_live_slots, audit.max_abs_diff_kw, audit.mean_abs_diff_kw),
         )
 
-    def list_reconciliation_audits(self) -> tuple[ReconciliationAudit, ...]:
-        rows = self._con.execute(
-            "SELECT trading_date, reconciled_utc, matched_slots, missing_live_slots, "
-            "max_abs_diff_kw, mean_abs_diff_kw FROM reconciliation_audit ORDER BY trading_date"
-        ).fetchall()
+    def list_reconciliation_audits(self, source: str | None = None) -> tuple[ReconciliationAudit, ...]:
+        sql = (
+            "SELECT source, trading_date, reconciled_utc, matched_slots, missing_live_slots, "
+            "max_abs_diff_kw, mean_abs_diff_kw FROM reconciliation_audit"
+        )
+        args: tuple[object, ...] = (validate_source_id(source),) if source is not None else ()
+        if source is not None:
+            sql += " WHERE source = ?"
+        rows = self._con.execute(f"{sql} ORDER BY source, trading_date", args).fetchall()
         return tuple(
-            ReconciliationAudit(date.fromisoformat(r[0]), int(r[1]), int(r[2]), int(r[3]), r[4], r[5])
+            ReconciliationAudit(str(r[0]), date.fromisoformat(str(r[1])), int(r[2]), int(r[3]), int(r[4]), r[5], r[6])
             for r in rows
         )
 
@@ -347,7 +408,7 @@ class StateDb:
             "SELECT run_id, command, source, started_utc, finished_utc, status, rows_written, detail "
             "FROM ingest_runs ORDER BY run_id"
         ).fetchall()
-        return tuple(IngestRun(int(r[0]), r[1], r[2], int(r[3]), r[4], r[5], int(r[6]), r[7]) for r in rows)
+        return tuple(IngestRun(int(r[0]), str(r[1]), str(r[2]), int(r[3]), r[4], str(r[5]), int(r[6]), str(r[7])) for r in rows)
 
     def record_backup(self, record: BackupRecord) -> None:
         self._write(
@@ -361,4 +422,4 @@ class StateDb:
             "SELECT snapshot_id, created_utc, bucket_uri, file_count, total_bytes, manifest_sha256 "
             "FROM backup_history ORDER BY created_utc"
         ).fetchall()
-        return tuple(BackupRecord(r[0], int(r[1]), r[2], int(r[3]), int(r[4]), r[5]) for r in rows)
+        return tuple(BackupRecord(str(r[0]), int(r[1]), str(r[2]), int(r[3]), int(r[4]), str(r[5])) for r in rows)
