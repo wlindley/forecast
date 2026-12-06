@@ -24,29 +24,11 @@
     <section class="card controls" aria-label="Query controls">
       <div class="control-row">
         <label>Source
-          <select id="source-select">
-            <option value="nz_emi">NZ EMI (5m RTD GXP)</option>
-            <option value="heatpump">HeatpumpMonitor.org</option>
-          </select>
+          <select id="source-select"></select>
         </label>
 
-        <label id="nz-level-wrap">NZ Hierarchy Level
-          <select id="nz-level-select">
-            <option value="nz_total">NZ Total</option>
-            <option value="island">Island (NI / SI)</option>
-            <option value="region">Region</option>
-            <option value="network">Network / Utility</option>
-            <option value="gxp">GXP / POC</option>
-          </select>
-        </label>
-
-        <label id="hpm-mode-wrap" class="hidden">Heatpump Mode
-          <select id="hpm-mode-select">
-            <option value="fleet_total">Fleet Total</option>
-            <option value="per_active_mean">Per-Active-Site Mean</option>
-            <option value="fixed_cohort">Fixed Cohort</option>
-            <option value="entity">Individual System</option>
-          </select>
+        <label id="level-wrap">Grouping / Level
+          <select id="level-select"></select>
         </label>
 
         <label id="cohort-wrap" class="hidden">Cohort Before (UTC)
@@ -150,7 +132,7 @@
   </main>
 
   <footer class="footer">
-    <span>Data Attribution (CC BY 4.0): <strong>HeatpumpMonitor.org / OpenEnergyMonitor</strong> &amp; <strong>New Zealand Electricity Authority (EMI)</strong>.</span>
+    <span id="attribution-bar">Data Attribution (CC BY 4.0)</span>
     <a href="/api/health" target="_blank" rel="noopener">API Health JSON</a>
   </footer>
 </body>

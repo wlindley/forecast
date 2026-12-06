@@ -4,7 +4,7 @@
 
   const $ = (id) => document.getElementById(id);
   const state = {
-    range: "7d", distTab: "duration", catalog: null,
+    range: "7d", distTab: "duration", sources: [], catalog: null,
     lastSeries: null, lastStats: null, lastProfile: null, nodeOptions: [],
   };
 
@@ -74,23 +74,22 @@
     if (restored === 0 && sel.options.length > 0) sel.options[0].selected = true;
   }
 
+  function currentLevelMeta() {
+    const name = $("level-select").value;
+    return ((state.catalog && state.catalog.levels) || []).find((lv) => lv.name === name) || null;
+  }
+
   function syncControlVisibility() {
-    const isNz = $("source-select").value === "nz_emi";
-    const level = $("nz-level-select").value;
-    const mode = $("hpm-mode-select").value;
-    $("nz-level-wrap").classList.toggle("hidden", !isNz);
-    $("hpm-mode-wrap").classList.toggle("hidden", isNz);
-    $("cohort-wrap").classList.toggle("hidden", isNz || mode !== "fixed_cohort");
-    const needPicker = (isNz && level !== "nz_total") || (!isNz && mode === "entity");
+    const lvl = currentLevelMeta();
+    const needCohort = Boolean(lvl && lvl.requires_cohort);
+    const needPicker = Boolean(lvl && lvl.requires_keys);
+    $("cohort-wrap").classList.toggle("hidden", !needCohort);
     $("node-picker-wrap").classList.toggle("hidden", !needPicker);
-    if (!needPicker || !state.catalog) return;
-    if (isNz) {
-      const map = { island: state.catalog.islands, region: state.catalog.regions, network: state.catalog.networks };
-      state.nodeOptions = level === "gxp"
-        ? state.catalog.entities.map((e) => [e.entity_id, `${e.entity_id} — ${e.name}`])
-        : (map[level] || []).map((v) => [v, v]);
+    if (!needPicker || !state.catalog || !lvl) return;
+    if (lvl.name === "entity") {
+      state.nodeOptions = state.catalog.entities.map((e) => [e.entity_id, `${e.entity_id} — ${e.name}`]);
     } else {
-      state.nodeOptions = state.catalog.entities.map((e) => [e.entity_id, `#${e.entity_id} — ${e.name}`]);
+      state.nodeOptions = ((state.catalog.groups && state.catalog.groups[lvl.name]) || []).map((v) => [v, v]);
     }
     renderNodeOptions();
   }
@@ -115,14 +114,14 @@
   }
 
   function buildQueryParams() {
-    const src = $("source-select").value;
-    const params = { source: src, resolution: $("resolution-select").value, covariate: $("covariate-select").value };
-    if (src === "nz_emi") {
-      params.level = $("nz-level-select").value;
-    } else {
-      params.mode = $("hpm-mode-select").value;
-      if (params.mode === "fixed_cohort") params.cohort_before = $("cohort-select").value;
-    }
+    const lvl = currentLevelMeta();
+    const params = {
+      source: $("source-select").value,
+      level: $("level-select").value,
+      resolution: $("resolution-select").value,
+      covariate: $("covariate-select").value,
+    };
+    if (lvl && lvl.requires_cohort) params.cohort_before = $("cohort-select").value;
     if (!$("node-picker-wrap").classList.contains("hidden")) {
       const keys = Array.from($("node-select").selectedOptions).map((o) => o.value);
       if (keys.length > 0) params.keys = keys.join(",");
@@ -161,15 +160,34 @@
     }
   }
 
+  function renderAttribution(sources) {
+    const names = sources.map((s) => s.attribution).filter(Boolean);
+    $("attribution-bar").textContent = names.length
+      ? `Data Attribution (CC BY 4.0): ${names.join(" · ")}.`
+      : "Data Attribution (CC BY 4.0)";
+  }
+
+  async function loadSources() {
+    const resp = await apiGet("/api/sources");
+    state.sources = resp.sources || [];
+    const prev = $("source-select").value;
+    fillSelect($("source-select"), state.sources.map((s) => [s.source_id, s.display_name]), false);
+    if (prev && state.sources.some((s) => s.source_id === prev)) $("source-select").value = prev;
+    renderAttribution(state.sources);
+  }
+
   async function loadCatalog() {
     state.catalog = await apiGet("/api/entities", { source: $("source-select").value });
-    fillSelect($("covariate-select"), (state.catalog.covariates || []).map((c) => [c, c]), true);
+    fillSelect($("level-select"), (state.catalog.levels || []).map((lv) => [lv.name, lv.label]), false);
+    if (state.catalog.default_level) $("level-select").value = state.catalog.default_level;
+    fillSelect($("covariate-select"), (state.catalog.covariates || []).map((c) => [c.name, c.label]), true);
     fillSelect($("cohort-select"), (state.catalog.cohort_presets || []).map(([lbl, ts]) => [String(ts), `Pre-${lbl}`]), false);
     syncControlVisibility();
   }
 
   async function refreshAll() {
     try {
+      if (!state.sources.length) await loadSources();
       renderFreshness(await apiGet("/api/health"));
       await loadCatalog();
       await refreshCharts();
@@ -187,7 +205,7 @@
 
   function wireEvents() {
     $("source-select").addEventListener("change", () => loadCatalog().then(refreshCharts));
-    ["nz-level-select", "hpm-mode-select"].forEach((id) => $(id).addEventListener("change", () => { syncControlVisibility(); refreshCharts(); }));
+    $("level-select").addEventListener("change", () => { syncControlVisibility(); refreshCharts(); });
     ["cohort-select", "covariate-select", "resolution-select"].forEach((id) => $(id).addEventListener("change", refreshCharts));
     $("node-filter").addEventListener("input", renderNodeOptions);
     $("apply-btn").addEventListener("click", refreshCharts);
