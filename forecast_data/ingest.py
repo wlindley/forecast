@@ -11,26 +11,29 @@ Maintainer docs:
     `forecast_data.state`, `forecast_data.storage.duckdb_store`,
     `forecast_data.boundaries.clock`, and `requests.RequestException` — zero
     concrete source imports. Multi-worker backfill HTTP fetches run on a
-    bounded in-flight sliding window (`workers * 2`) over `ThreadPoolExecutor`
-    while SQLite writes and periodic Parquet compaction stay serialized on the
-    caller thread so memory and SQLite buffer size remain bounded.
+    bounded in-flight sliding window (`workers * 2`) yielded in submission
+    order over `ThreadPoolExecutor`. When `compact=True`, historical backfill
+    stages rows to disk per `(source, year, month)`, flushes each completed
+    month directly to zstd Parquet once, and commits `entities` + `checkpoints`
+    to `state.sqlite` immediately after each flush succeeds.
 """
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
 
 import requests
 
 from forecast_data.boundaries.clock import Clock
-from forecast_data.models import Observation, SourceBatch, align_5m_floor, to_epoch_utc
+from forecast_data.models import Entity, Observation, SourceBatch, align_5m_floor, to_epoch_utc
 from forecast_data.sources.base import BackfillUnit, DataSource, PollContext, ReconcileUnit
 from forecast_data.state import ReconciliationAudit, StateDb
-from forecast_data.storage.duckdb_store import DuckDbParquetStore
+from forecast_data.storage.duckdb_store import DuckDbParquetStore, ParquetBackfillWriter
 
-DEFAULT_COMPACT_EVERY_ROWS = 1_000_000
+DEFAULT_COMPACT_EVERY_ROWS = 10_000_000
 
 
 @dataclass(frozen=True)
@@ -88,6 +91,69 @@ def _safe_fetch_unit(source: DataSource, unit: BackfillUnit) -> tuple[BackfillUn
         return unit, source.fetch_backfill_unit(unit), None
     except requests.RequestException as exc:
         return unit, None, exc
+
+
+class _DirectBackfillCommitter:
+    """Stages backfill rows per month, flushes completed months to Parquet, then commits checkpoints."""
+
+    def __init__(
+        self, state: StateDb, writer: ParquetBackfillWriter, source_id: str, scope: str, max_staged_rows: int
+    ) -> None:
+        self._state = state
+        self._writer = writer
+        self._source_id = source_id
+        self._scope = scope
+        self._max_staged_rows = max_staged_rows
+        self._pending_units: list[tuple[str, int, set[tuple[str, int, int]]]] = []
+        self._pending_entities: list[Entity] = []
+
+    def _commit_ready(self, flushed: frozenset[tuple[str, int, int]]) -> None:
+        ready_cps: list[tuple[str, str, str, str, int, str]] = []
+        still_pending: list[tuple[str, int, set[tuple[str, int, int]]]] = []
+        for key, ts, months in self._pending_units:
+            months.difference_update(flushed)
+            if not months:
+                ready_cps.append((self._source_id, self._scope, key, "done", ts, ""))
+            else:
+                still_pending.append((key, ts, months))
+        self._pending_units = still_pending
+        if self._pending_entities and (ready_cps or not still_pending):
+            self._state.upsert_entities(self._pending_entities)
+            self._pending_entities.clear()
+        if ready_cps:
+            self._state.set_checkpoints(ready_cps)
+
+    def flush_months(self, months: Iterable[tuple[str, int, int]]) -> None:
+        target = frozenset(months)
+        if not target:
+            return
+        self._writer.flush_months(target)
+        self._commit_ready(target)
+
+    def flush_all(self) -> None:
+        self.flush_months(self._writer.staged_months)
+        if self._pending_entities:
+            self._state.upsert_entities(self._pending_entities)
+            self._pending_entities.clear()
+
+    def record(self, cursor_key: str, batch: SourceBatch, now_utc: int) -> int:
+        touched = self._writer.stage_batch(batch.observations, batch.covariates)
+        if batch.entities:
+            self._pending_entities.extend(batch.entities)
+        if not touched:
+            if self._pending_entities and not self._pending_units:
+                self._state.upsert_entities(self._pending_entities)
+                self._pending_entities.clear()
+            self._state.set_checkpoint(self._source_id, self._scope, cursor_key, "done", now_utc)
+            return len(batch.observations)
+        self._pending_units.append((cursor_key, now_utc, set(touched)))
+        min_ym = min(touched)
+        completed = [ym for ym in self._writer.staged_months if ym < min_ym]
+        if completed:
+            self.flush_months(completed)
+        if self._max_staged_rows > 0 and self._writer.staged_rows >= self._max_staged_rows:
+            self.flush_all()
+        return len(batch.observations)
 
 
 class IngestService:
@@ -150,47 +216,71 @@ class IngestService:
             for unit in units:
                 yield _safe_fetch_unit(src, unit)
             return
-        # Bound in-flight futures so fast HTTP workers cannot pile completed batches in RAM.
+        # Bound in-flight futures and yield in submission order so chronological
+        # units complete one calendar month at a time without premature flushes.
         it = iter(units)
         pool = ThreadPoolExecutor(max_workers=workers)
-        in_flight: set[Future[tuple[BackfillUnit, SourceBatch | None, Exception | None]]] = set()
+        in_flight: deque[Future[tuple[BackfillUnit, SourceBatch | None, Exception | None]]] = deque()
         try:
             for _ in range(workers * 2):
                 unit = next(it, None)
                 if unit is None:
                     break
-                in_flight.add(pool.submit(_safe_fetch_unit, src, unit))
+                in_flight.append(pool.submit(_safe_fetch_unit, src, unit))
             while in_flight:
-                done, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)
-                for fut in done:
-                    yield fut.result()
-                    unit = next(it, None)
-                    if unit is not None:
-                        in_flight.add(pool.submit(_safe_fetch_unit, src, unit))
+                res = in_flight.popleft().result()
+                unit = next(it, None)
+                if unit is not None:
+                    in_flight.append(pool.submit(_safe_fetch_unit, src, unit))
+                yield res
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
+
+    def _handle_unit_failure(
+        self, sid: str, scope: str, unit: BackfillUnit, err: Exception | None,
+        run_id: int, rows: int, fail_fast: bool, committer: _DirectBackfillCommitter | None,
+    ) -> None:
+        self._state.set_checkpoint(sid, scope, unit.cursor_key, "failed", self._now_epoch(), str(err))
+        if fail_fast and err is not None:
+            if committer is not None:
+                committer.flush_all()
+            self._state.finish_ingest_run(run_id, self._now_epoch(), "failed", rows, str(err))
+            raise err
 
     def _run_backfill_units(
         self, src: DataSource, scope: str, pending: Sequence[BackfillUnit],
         workers: int, run_id: int, fail_fast: bool, *, compact: bool, compact_every_rows: int,
     ) -> tuple[int, int, int]:
-        ok = failed = rows = buffered = 0
+        if not compact:
+            return self._run_backfill_to_sqlite(src, scope, pending, workers, run_id, fail_fast)
+        ok = failed = rows = 0
+        sid = src.spec.source_id
+        with self._store.open_backfill_writer() as writer:
+            committer = _DirectBackfillCommitter(self._state, writer, sid, scope, compact_every_rows)
+            for unit, batch, err in self._iter_unit_results(src, pending, workers):
+                if err is not None or batch is None:
+                    failed += 1
+                    self._handle_unit_failure(sid, scope, unit, err, run_id, rows, fail_fast, committer)
+                    continue
+                rows += committer.record(unit.cursor_key, batch, self._now_epoch())
+                ok += 1
+            committer.flush_all()
+        return ok, failed, rows
+
+    def _run_backfill_to_sqlite(
+        self, src: DataSource, scope: str, pending: Sequence[BackfillUnit],
+        workers: int, run_id: int, fail_fast: bool,
+    ) -> tuple[int, int, int]:
+        ok = failed = rows = 0
         sid = src.spec.source_id
         for unit, batch, err in self._iter_unit_results(src, pending, workers):
             if err is not None or batch is None:
-                self._state.set_checkpoint(sid, scope, unit.cursor_key, "failed", self._now_epoch(), str(err))
                 failed += 1
-                if fail_fast and err is not None:
-                    self._state.finish_ingest_run(run_id, self._now_epoch(), "failed", rows, str(err))
-                    raise err
+                self._handle_unit_failure(sid, scope, unit, err, run_id, rows, fail_fast, None)
                 continue
             rows += self._persist_batch(batch)
             self._state.set_checkpoint(sid, scope, unit.cursor_key, "done", self._now_epoch())
             ok += 1
-            buffered += len(batch.observations) + len(batch.covariates)
-            if compact and compact_every_rows > 0 and buffered >= compact_every_rows:
-                self._store.compact_from_sqlite(only_reconciled=True, prune_sqlite=True)
-                buffered = 0
         return ok, failed, rows
 
     def backfill(

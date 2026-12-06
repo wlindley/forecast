@@ -254,7 +254,62 @@ class IngestServiceTest(unittest.TestCase):
         self.assertLessEqual(len(src.fetched_units), 5)
         remaining = list(it)
         self.assertEqual(len(remaining) + 1, len(plan.units))
-        self.assertEqual(len({u.cursor_key for u, _, _ in [first, *remaining]}), len(plan.units))
+        self.assertEqual([u.cursor_key for u, _, _ in [first, *remaining]], [u.cursor_key for u in plan.units])
+
+    def test_direct_backfill_flushes_by_month_bypasses_sqlite_and_crash_resumes(self) -> None:
+        oct_part = self.store.partition_path("observations", "grid_sim", 2026, 10)
+        nov_part = self.store.partition_path("observations", "grid_sim", 2026, 11)
+        snapshots: dict[str, tuple[bool, bool, int, frozenset[str]]] = {}
+        crash_once = {"armed": True}
+
+        class _StraddleSource(_FakeSource):
+            def fetch_backfill_unit(self, unit: BackfillUnit) -> SourceBatch:
+                with self._lock:
+                    self.fetched_units.append(unit.cursor_key)
+                snapshots[unit.cursor_key] = (
+                    oct_part.is_file(),
+                    nov_part.is_file(),
+                    len(state_ref.fetch_live_observations("grid_sim", 0, 2_000_000_000)),
+                    state_ref.list_completed_keys("grid_sim", "backfill_day"),
+                )
+                if unit.cursor_key == "2026-11-03" and crash_once["armed"]:
+                    crash_once["armed"] = False
+                    raise RuntimeError("simulated mid-month crash")
+                day: date = unit.payload  # type: ignore[assignment]
+                ts = to_epoch_utc(datetime(day.year, day.month, day.day, tzinfo=timezone.utc))
+                obs = [Observation(ts, "grid_sim", "N1", 100.0 + day.day, False, Quality.RECONCILED)]
+                if day == date(2026, 11, 1):
+                    # Straddle Oct 31 23:00Z + Nov 1 00:00Z like NZ EMI UTC+13 trading days.
+                    obs.insert(0, Observation(ts - 3600, "grid_sim", "N1", 99.0, False, Quality.RECONCILED))
+                return SourceBatch(tuple(obs), (Covariate(ts, "grid_sim", "N1", "wind_kw", 25.0, Quality.RECONCILED),))
+
+        state_ref = self.state
+        src = _StraddleSource()
+        svc = IngestService(self.state, self.store, self.clock, {"grid_sim": src})
+        with self.assertRaises(RuntimeError):
+            svc.backfill("grid_sim", date(2026, 10, 30), date(2026, 11, 3), workers=1)
+
+        # Before 2026-11-02: Oct not flushed yet, SQLite live buffer untouched.
+        self.assertEqual(snapshots["2026-11-01"], (False, False, 0, frozenset()))
+        self.assertEqual(snapshots["2026-11-02"], (False, False, 0, frozenset()))
+        # Once 2026-11-02 completes, Oct flushes & commits Oct-only units, while straddling Nov 1 waits for Nov flush.
+        self.assertEqual(snapshots["2026-11-03"], (True, False, 0, frozenset({"2026-10-30", "2026-10-31"})))
+        self.assertEqual(self.state.list_completed_keys("grid_sim", "backfill_day"), frozenset({"2026-10-30", "2026-10-31"}))
+
+        # Resume skips Oct units and finishes Nov cleanly with zero rows ever staged in SQLite.
+        src.fetched_units.clear()
+        resumed = svc.backfill("grid_sim", date(2026, 10, 30), date(2026, 11, 3), workers=1, refresh_catalog=False)
+        self.assertEqual((resumed.succeeded_items, resumed.skipped_items, resumed.failed_items), (3, 2, 0))
+        self.assertEqual(src.fetched_units, ["2026-11-01", "2026-11-02", "2026-11-03"])
+        self.assertEqual(self.state.fetch_live_observations("grid_sim", 0, 2_000_000_000), ())
+        with self.store.open_query_connection() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM v_observations WHERE source = 'grid_sim'").fetchone()[0], 6)
+
+        # compact=False keeps rows staged in SQLite without writing Parquet.
+        svc_noc = IngestService(self.state, self.store, self.clock, {"grid_sim": _FakeSource()})
+        svc_noc.backfill("grid_sim", date(2026, 12, 1), date(2026, 12, 1), workers=1, compact=False, refresh_catalog=False)
+        self.assertEqual(len(self.state.fetch_live_observations("grid_sim", 0, 2_000_000_000)), 1)
+        self.assertFalse(self.store.partition_path("observations", "grid_sim", 2026, 12).is_file())
 
 
 if __name__ == "__main__":
