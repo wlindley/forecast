@@ -1,6 +1,6 @@
 # Issue #26: Pluggable Data Source Refactor & Uniform Schema (v2)
 
-Status: **draft — awaiting approval**
+Status: **implemented — PR open**
 
 ## 1. Summary & Recommendations
 
