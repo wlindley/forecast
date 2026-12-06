@@ -1,11 +1,15 @@
 import unittest
 from datetime import date, datetime, timezone
 
-from forecast_data.models import Quality, Source, to_epoch_utc
+from forecast_data.models import Quality, to_epoch_utc
 from forecast_data.sources.nz_emi_common import (
+    NZ_SOURCE_ID,
     NZ_TZ,
+    Island,
     NzDispatchBatch,
+    NzHierarchyRow,
     NzRtdAccumulator,
+    ReconciliationType,
     decode_utf8_text,
     parse_optional_float,
 )
@@ -51,13 +55,25 @@ class NzEmiCommonTest(unittest.TestCase):
         self.assertAlmostEqual(obs_by_key[(t0, "ABY0111")].load_kw, -3800.0)
         self.assertTrue(obs_by_key[(t1, "ABY0111")].is_missing)
         self.assertTrue(obs_by_key[(t1, "ARI1102")].is_missing)
-        self.assertTrue(all(o.source == Source.NZ_EMI and o.quality == Quality.RECONCILED for o in batch.observations))
+        self.assertTrue(all(o.source == NZ_SOURCE_ID and o.quality == Quality.RECONCILED for o in batch.observations))
 
-        cov_by_key = {(c.timestamp_utc, c.entity_id): c for c in batch.covariates}
-        self.assertAlmostEqual(cov_by_key[(t0, "ARI1102")].generation_kw, 20000.0)
-        self.assertAlmostEqual(cov_by_key[(t0, "ARI1102")].price_nzd_per_mwh, 20.41)
-        self.assertEqual((cov_by_key[(t0, "ARI1102")].is_dead, cov_by_key[(t0, "ARI1102")].is_disconnected), (True, False))
-        self.assertEqual((cov_by_key[(t0, "ABY0111")].is_dead, cov_by_key[(t0, "ABY0111")].is_disconnected), (False, True))
+        cov_map = {(c.timestamp_utc, c.entity_id, c.name): c.value for c in batch.covariates}
+        self.assertAlmostEqual(cov_map[(t0, "ARI1102", "generation_kw")], 20000.0)
+        self.assertAlmostEqual(cov_map[(t0, "ARI1102", "price_nzd_per_mwh")], 20.41)
+        self.assertEqual(cov_map[(t0, "ARI1102", "is_dead")], 1.0)
+        self.assertNotIn((t0, "ARI1102", "is_disconnected"), cov_map)
+        self.assertEqual(cov_map[(t0, "ABY0111", "is_disconnected")], 1.0)
+        self.assertNotIn((t0, "ABY0111", "is_dead"), cov_map)
+        self.assertNotIn((t1, "ABY0111", "generation_kw"), cov_map)
+
+    def test_nz_hierarchy_row_rollup_inclusion_and_validation(self):
+        gn = NzHierarchyRow("OTA2201", "VECT", Island.NI, "Auckland", ReconciliationType.GN, date(2020, 1, 1), date(2025, 12, 31))
+        en = NzHierarchyRow("EMB0011", "TENC", Island.NI, "Auckland", ReconciliationType.EN, date(2021, 5, 1), embedded_under_poc="OTA2201")
+        self.assertEqual((gn.is_embedded, gn.include_in_parent_rollup), (False, True))
+        self.assertEqual((en.is_embedded, en.include_in_parent_rollup), (True, False))
+        self.assertTrue(gn.is_active_on(date(2020, 1, 1)) and not gn.is_active_on(date(2026, 1, 1)))
+        with self.assertRaises(ValueError):
+            NzHierarchyRow("OTA2201", "VECT", Island.NI, "Auckland", ReconciliationType.GN, date(2025, 1, 2), date(2025, 1, 1))
 
     def test_empty_accumulator_and_unaligned_timestamp(self):
         t0 = to_epoch_utc(datetime(2026, 12, 3, 11, 0, tzinfo=timezone.utc))

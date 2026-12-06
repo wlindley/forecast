@@ -27,6 +27,7 @@ from forecast_data.boundaries.http import HttpClient
 from forecast_data.models import (
     Quality, align_5m_ceil, align_5m_floor, to_epoch_utc, validate_5m_timestamp,
 )
+from forecast_data.sources.base import SourceAuthError
 from forecast_data.sources.nz_emi_common import (
     NZ_TZ, NzDispatchBatch, NzRtdAccumulator, decode_utf8_text,
     parse_optional_float,
@@ -38,7 +39,7 @@ API_KEY_HEADER = "Ocp-Apim-Subscription-Key"
 _DST_QUERY_PAD = timedelta(hours=1)
 
 
-class NzEmiAuthError(RuntimeError):
+class NzEmiAuthError(SourceAuthError):
     """Raised on missing API key or HTTP 401/403 from the NZ EMI live API."""
 
 

@@ -12,8 +12,12 @@ from datetime import date, datetime, timezone
 import requests
 
 from forecast_data.cli import main
-from forecast_data.models import Observation, Quality, Source, to_epoch_utc
+from forecast_data.models import (
+    CatalogBatch, Entity, Observation, Quality, SourceBatch, SourceSpec, to_epoch_utc,
+)
+from forecast_data.sources.base import BackfillPlan, BackfillUnit, PollBatch, PollContext, ReconcileUnit
 from forecast_data.sources.nz_emi_hist import DEFAULT_NSP_DIR_URL, dispatch_csv_url
+from forecast_data.sources.registry import SourceRegistry, default_registry
 from forecast_data.state import StateDb
 from forecast_data.tests.fakes import FakeClock, FakeHttpClient, FakeObjectStore, make_http_error
 
@@ -46,6 +50,7 @@ class CliTest(unittest.TestCase):
         http: FakeHttpClient | None = None,
         object_store: FakeObjectStore | None = None,
         env: dict[str, str] | None = None,
+        registry: SourceRegistry | None = None,
         data_dir: pathlib.Path | None = None,
     ) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -53,7 +58,7 @@ class CliTest(unittest.TestCase):
             ["--data-dir", str(data_dir or self.data_dir), *argv],
             http=http or FakeHttpClient(),
             object_store=object_store or FakeObjectStore(),
-            clock=self.clock, env=env or {}, stdout=out, stderr=err,
+            clock=self.clock, env=env or {}, registry=registry, stdout=out, stderr=err,
         )
         return code, out.getvalue(), err.getvalue()
 
@@ -77,7 +82,7 @@ class CliTest(unittest.TestCase):
     def test_poll_heatpump_and_reconcile_and_compact_subcommands(self) -> None:
         ts_old = to_epoch_utc(datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc))
         with StateDb(self.data_dir / "state.sqlite") as db:
-            db.upsert_observations([Observation(ts_old, Source.NZ_EMI, "OTA2201", 100.0, False, Quality.RECONCILED)])
+            db.upsert_observations([Observation(ts_old, "nz_emi", "OTA2201", 100.0, False, Quality.RECONCILED)])
 
         def handler(url: str, _hdrs: object) -> bytes:
             if url.endswith("/system/list/public.json"):
@@ -106,7 +111,7 @@ class CliTest(unittest.TestCase):
     def test_backup_verify_and_restore_subcommands_round_trip(self) -> None:
         ts_old = to_epoch_utc(datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc))
         with StateDb(self.data_dir / "state.sqlite") as db:
-            db.upsert_observations([Observation(ts_old, Source.NZ_EMI, "OTA2201", 75.0, False, Quality.RECONCILED)])
+            db.upsert_observations([Observation(ts_old, "nz_emi", "OTA2201", 75.0, False, Quality.RECONCILED)])
         obj = FakeObjectStore()
         code, out, err = self._run(["backup"], object_store=obj, env={"FORECAST_BACKUP_BUCKET": "gs://cli-bucket"})
         self.assertEqual(code, 0, err)
@@ -136,7 +141,7 @@ class CliTest(unittest.TestCase):
     def test_restore_with_catch_up_runs_ingest_after_swap(self) -> None:
         ts_old = to_epoch_utc(datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc))
         with StateDb(self.data_dir / "state.sqlite") as db:
-            db.upsert_observations([Observation(ts_old, Source.NZ_EMI, "OTA2201", 75.0, False, Quality.RECONCILED)])
+            db.upsert_observations([Observation(ts_old, "nz_emi", "OTA2201", 75.0, False, Quality.RECONCILED)])
         obj = FakeObjectStore()
         self.assertEqual(self._run(["backup", "--bucket", "gs://cli-bucket"], object_store=obj)[0], 0)
 
@@ -182,6 +187,42 @@ class CliTest(unittest.TestCase):
         bad_code, _out, bad_err = self._run(["serve", "--host", "127.0.0.1", "--port", "70000"])
         self.assertEqual(bad_code, 2)
         self.assertIn("port", bad_err.lower())
+
+    def test_custom_registry_third_source_dispatches_via_cli(self) -> None:
+        ts = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))
+        spec = SourceSpec("caiso_sim", "CAISO Sim", "UTC", date(2026, 12, 1), supports_live=True)
+
+        class _SimSource:
+            @property
+            def spec(self) -> SourceSpec:
+                return spec
+
+            def fetch_catalog(self) -> CatalogBatch:
+                return CatalogBatch((Entity("caiso_sim", "S1", "Site 1"),))
+
+            def plan_backfill(self, start_date: date, end_date: date, **_kw: object) -> BackfillPlan:
+                return BackfillPlan("day", (BackfillUnit(start_date.isoformat(), start_date),))
+
+            def fetch_backfill_unit(self, unit: BackfillUnit) -> SourceBatch:
+                return SourceBatch((Observation(ts, "caiso_sim", "S1", 42.0, False, Quality.RECONCILED),))
+
+            def fetch_live(self, ctx: PollContext) -> PollBatch:
+                return PollBatch(SourceBatch((Observation(ts, "caiso_sim", "S1", 43.0, False, Quality.LIVE),)))
+
+            def plan_reconcile(self, now_utc: datetime, days_back: int) -> tuple[ReconcileUnit, ...]:
+                return ()
+
+            def fetch_reconcile_unit(self, unit: ReconcileUnit) -> SourceBatch | None:
+                return None
+
+        reg = default_registry()
+        reg.register(spec, lambda _h, _e: _SimSource())
+        code, out, err = self._run(
+            ["backfill", "--source", "caiso_sim", "--start", "2026-12-01", "--end", "2026-12-01", "--system-id", "S1"],
+            registry=reg,
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["results"][0]["source"], "caiso_sim")
 
 
 if __name__ == "__main__":

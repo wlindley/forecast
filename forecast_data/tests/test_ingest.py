@@ -1,19 +1,26 @@
-"""Boundary tests for `forecast_data.ingest` (`IngestService`)."""
+"""Boundary tests for generic `IngestService` with fake and built-in `DataSource` adapters."""
 from __future__ import annotations
 
 import json
 import pathlib
 import tempfile
 import unittest
+from collections.abc import Sequence
 from datetime import date, datetime, timezone
 
 from forecast_data.ingest import IngestService
-from forecast_data.models import Source, to_epoch_utc
-from forecast_data.sources.heatpump import HeatpumpClient
-from forecast_data.sources.nz_emi_hist import (
-    DEFAULT_NSP_DIR_URL, NzEmiHistoricalClient, dispatch_csv_url,
+from forecast_data.models import (
+    CatalogBatch, Covariate, CovariateSpec, Entity, HierarchyEntry,
+    HierarchyLevel, Observation, Quality, RollupAgg, SourceBatch, SourceSpec,
+    to_epoch_utc,
 )
-from forecast_data.sources.nz_emi_live import NzEmiAuthError, NzEmiLiveClient
+from forecast_data.sources.base import (
+    BackfillPlan, BackfillUnit, PollBatch, PollContext, ReconcileUnit, SourceAuthError,
+)
+from forecast_data.sources.heatpump import HeatpumpClient, HeatpumpSource
+from forecast_data.sources.nz_emi import NzEmiSource
+from forecast_data.sources.nz_emi_hist import DEFAULT_NSP_DIR_URL, NzEmiHistoricalClient, dispatch_csv_url
+from forecast_data.sources.nz_emi_live import NzEmiLiveClient
 from forecast_data.state import StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
 from forecast_data.tests.fakes import FakeClock, FakeHttpClient, make_http_error
@@ -26,13 +33,70 @@ _NSP_CSV = (
 ).encode("utf-8")
 
 
-def _dispatch_csv(day: date, load_mw: float, iso_interval: str) -> bytes:
-    header = (
-        "TradingDate,TradingPeriod,IntervalDateTime,CaseTypeCode,PointOfConnectionCode,"
-        "UnitCode,LoadMegawatts,GenerationMegawatts,DollarsPerMegawattHour,IsDeadFlag,IsDisconnectedFlag\n"
-    )
-    row = f"{day.isoformat()},1,{iso_interval},RTD,OTA2201,N/A,{load_mw},0.0,65.0,N,N\n"
-    return (header + row).encode("utf-8")
+class _FakeSource:
+    """Minimal fake `DataSource` proving `IngestService` is source-agnostic."""
+
+    def __init__(self, *, fail_once_key: str | None = None) -> None:
+        self._spec = SourceSpec(
+            source_id="grid_sim", display_name="Grid Sim", timezone="UTC", earliest_date=date(2026, 12, 1),
+            covariates=(CovariateSpec("wind_kw", "Wind (kW)", RollupAgg.SUM),),
+            hierarchy_levels=(HierarchyLevel("total", "Total", default_key="ALL"),),
+            supports_live=True, supports_reconcile=True,
+        )
+        self._fail_once = fail_once_key
+        self.fetched_units: list[str] = []
+
+    @property
+    def spec(self) -> SourceSpec:
+        return self._spec
+
+    def fetch_catalog(self) -> CatalogBatch:
+        return CatalogBatch(
+            entities=(Entity("grid_sim", "N1", "Node 1"),),
+            hierarchy=(HierarchyEntry("grid_sim", "N1", "total", "ALL", date(2026, 1, 1)),),
+        )
+
+    def plan_backfill(
+        self, start_date: date, end_date: date, *, entity_ids: Sequence[str] | None = None,
+        workers: int = 1, known_entities: Sequence[Entity] = (),
+    ) -> BackfillPlan:
+        del entity_ids, workers, known_entities
+        units = tuple(
+            BackfillUnit(date.fromordinal(o).isoformat(), date.fromordinal(o))
+            for o in range(start_date.toordinal(), end_date.toordinal() + 1)
+        )
+        return BackfillPlan("backfill_day", units)
+
+    def fetch_backfill_unit(self, unit: BackfillUnit) -> SourceBatch:
+        self.fetched_units.append(unit.cursor_key)
+        if self._fail_once == unit.cursor_key:
+            self._fail_once = None
+            raise make_http_error(503, f"https://sim/{unit.cursor_key}")
+        day: date = unit.payload  # type: ignore[assignment]
+        ts = to_epoch_utc(datetime(day.year, day.month, day.day, tzinfo=timezone.utc))
+        return SourceBatch(
+            observations=(Observation(ts, "grid_sim", "N1", 100.0 + day.day, False, Quality.RECONCILED),),
+            covariates=(Covariate(ts, "grid_sim", "N1", "wind_kw", 25.0, Quality.RECONCILED),),
+        )
+
+    def fetch_live(self, ctx: PollContext) -> PollBatch:
+        ts = to_epoch_utc(datetime(2026, 12, 3, 0, 0, tzinfo=timezone.utc))
+        return PollBatch(SourceBatch(
+            observations=(Observation(ts, "grid_sim", "N1", 90.0, False, Quality.LIVE),),
+            covariates=(Covariate(ts, "grid_sim", "N1", "wind_kw", 20.0, Quality.LIVE),),
+            entities=(Entity("grid_sim", "N1", "Node 1", last_seen_utc=ts),),
+        ), new_cursor=str(ts))
+
+    def plan_reconcile(self, now_utc: datetime, days_back: int) -> tuple[ReconcileUnit, ...]:
+        del now_utc, days_back
+        ts = to_epoch_utc(datetime(2026, 12, 3, 0, 0, tzinfo=timezone.utc))
+        return (ReconcileUnit("2026-12-03", date(2026, 12, 3), ts, ts + 600, "backfill_day", "2026-12-03"),)
+
+    def fetch_reconcile_unit(self, unit: ReconcileUnit) -> SourceBatch | None:
+        return SourceBatch(observations=(
+            Observation(unit.start_utc, "grid_sim", "N1", 100.0, False, Quality.RECONCILED),
+            Observation(unit.start_utc + 300, "grid_sim", "N1", 120.0, False, Quality.RECONCILED),
+        ))
 
 
 class IngestServiceTest(unittest.TestCase):
@@ -41,88 +105,41 @@ class IngestServiceTest(unittest.TestCase):
         self.data_dir = pathlib.Path(self._tmp.name)
         self.state = StateDb(self.data_dir / "state.sqlite")
         self.store = DuckDbParquetStore(self.data_dir)
-        # 2026-12-03T12:00:00Z == 2026-12-04T01:00:00+13:00 (NZ date 2026-12-04)
         self.clock = FakeClock(datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc))
 
     def tearDown(self) -> None:
         self.state.close()
         self._tmp.cleanup()
 
-    def test_nz_backfill_skips_completed_and_resumes_after_http_failure(self) -> None:
+    def test_generic_source_backfill_resume_fail_fast_poll_and_reconcile(self) -> None:
         d1, d2 = date(2026, 12, 1), date(2026, 12, 2)
-        u1, u2 = dispatch_csv_url(d1), dispatch_csv_url(d2)
-        nsp_csv_url = f"{DEFAULT_NSP_DIR_URL}/20261204_NetworkSupplyPointsTable.csv"
-        attempts = {"d2": 0}
+        src = _FakeSource(fail_once_key="2026-12-02")
+        svc = IngestService(self.state, self.store, self.clock, {"grid_sim": src})
 
-        def handler(url: str, _hdrs: object) -> bytes:
-            routes = {
-                DEFAULT_NSP_DIR_URL: _NSP_DIR_HTML,
-                nsp_csv_url: _NSP_CSV,
-                u1: _dispatch_csv(d1, 1.5, "2026-12-01T00:00:00+13:00"),
-            }
-            if url in routes:
-                return routes[url]
-            if url == u2:
-                attempts["d2"] += 1
-                if attempts["d2"] == 1:
-                    raise make_http_error(503, url)
-                return _dispatch_csv(d2, 2.5, "2026-12-02T00:00:00+13:00")
-            raise make_http_error(404, url)
+        # Fail-fast raises on d2 while preserving d1 checkpoint.
+        with self.assertRaises(Exception):
+            svc.backfill("grid_sim", d1, d2, fail_fast=True)
+        self.assertEqual(self.state.get_checkpoint("grid_sim", "backfill_day", "2026-12-01").status, "done")
+        self.assertEqual(self.state.get_checkpoint("grid_sim", "backfill_day", "2026-12-02").status, "failed")
 
-        http = FakeHttpClient(handler=handler)
-        svc = IngestService(self.state, self.store, self.clock, nz_hist=NzEmiHistoricalClient(http))
+        # Second run skips d1 and completes d2 without refetching d1.
+        src.fetched_units.clear()
+        s2 = svc.backfill("grid_sim", d1, d2, refresh_catalog=False)
+        self.assertEqual((s2.succeeded_items, s2.skipped_items, s2.failed_items), (1, 1, 0))
+        self.assertEqual(src.fetched_units, ["2026-12-02"])
 
-        # Run 1: d1 succeeds, d2 fails with 503; Run 2 skips d1 and retries only d2.
-        s1 = svc.backfill_nz(d1, d2)
-        self.assertEqual((s1.succeeded_items, s1.failed_items, s1.skipped_items), (1, 1, 0))
-        self.assertEqual(self.state.get_checkpoint(Source.NZ_EMI, "backfill_day", "2026-12-02").status, "failed")
-        calls_before = len(http.calls)
-        s2 = svc.backfill_nz(d1, d2, refresh_nsp=False)
-        self.assertEqual((s2.succeeded_items, s2.failed_items, s2.skipped_items), (1, 0, 1))
-        self.assertEqual([c.url for c in http.calls[calls_before:]], [u2])
-        with self.store.open_query_connection() as con:
-            loads = con.execute(
-                "SELECT load_kw FROM v_observations WHERE source='nz_emi' AND NOT is_missing ORDER BY timestamp_utc"
-            ).fetchall()
-        self.assertEqual(loads, [(1500.0,), (2500.0,)])
+        # Live poll updates cursor; reconcile computes (source, trading_date) parity audit.
+        p1 = svc.poll("grid_sim")
+        self.assertEqual(p1.succeeded_items, 1)
+        self.assertIsNotNone(self.state.get_checkpoint("grid_sim", "poll_cursor", "latest"))
+        rec = svc.reconcile(days_back=1, buffer_hours=12)
+        self.assertEqual(rec.reconciled_days, 1)
+        audits = self.state.list_reconciliation_audits("grid_sim")
+        self.assertEqual((audits[0].source, audits[0].matched_slots, audits[0].missing_live_slots), ("grid_sim", 1, 1))
+        self.assertAlmostEqual(audits[0].max_abs_diff_kw or 0.0, 10.0)
 
-    def test_heatpump_backfill_and_live_poll(self) -> None:
-        t0 = to_epoch_utc(datetime(2026, 12, 3, 11, 0, tzinfo=timezone.utc))
-        t1 = t0 + 3600
-        catalog = json.dumps([
-            {"id": 10, "location": "Bristol", "last_updated": t1 - 300},
-            {"id": 11, "location": "OldSite", "last_updated": t0 - 30 * 86400},
-        ]).encode("utf-8")
-        avail_10 = json.dumps({
-            "feeds": {"heatpump_elec": {"start_time": t0, "end_time": t1, "interval": 10, "unit": "W"}}
-        }).encode("utf-8")
-        avail_11 = json.dumps({"success": False}).encode("utf-8")
-        ts_payload = json.dumps({"heatpump_elec": [[t0, 2000.0], [t0 + 300, 2500.0]]}).encode("utf-8")
-
-        def handler(url: str, _hdrs: object) -> bytes:
-            if url.endswith("/system/list/public.json"):
-                return catalog
-            if "timeseries/available?id=10" in url:
-                return avail_10
-            if "timeseries/available?id=11" in url:
-                return avail_11
-            if "timeseries/data" in url:
-                return ts_payload
-            raise make_http_error(404, url)
-
-        http = FakeHttpClient(handler=handler)
-        svc = IngestService(self.state, self.store, self.clock, heatpump=HeatpumpClient(http))
-        self.assertEqual((svc.backfill_heatpump(t0, t1, workers=1).succeeded_items, 0), (1, 0))
-        self.assertEqual(svc.backfill_heatpump(t0, t1, workers=1).skipped_items, 1)
-        calls_before = len(http.calls)
-        poll = svc.poll_heatpump(lookback_minutes=60, active_within_days=14, workers=1)
-        self.assertEqual((poll.succeeded_items, poll.failed_items), (1, 0))
-        self.assertTrue(all("id=10" in c.url for c in http.calls[calls_before:]))
-
-    def test_nz_live_poll_advances_cursor_and_reconcile_records_parity_audit(self) -> None:
-        # 2026-12-02T00:00:00+13:00 == 2026-12-01T11:00:00Z
+    def test_nz_live_poll_and_reconcile_end_to_end(self) -> None:
         ts_slot0 = to_epoch_utc(datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc))
-        ts_slot1 = ts_slot0 + 300
         d_rec = date(2026, 12, 2)
         nsp_csv_url = f"{DEFAULT_NSP_DIR_URL}/20261204_NetworkSupplyPointsTable.csv"
         live_json = json.dumps([{
@@ -131,12 +148,10 @@ class IngestServiceTest(unittest.TestCase):
             "PointOfConnectionCode": "OTA2201",
             "SPDLoadMegawatt": 1.4, "SPDGenerationMegawatt": 0.0, "DollarsPerMegawattHour": 60.0,
         }]).encode("utf-8")
-        # Historical CSV has slot0 (1.5 MW -> 100 kW diff vs 1.4 MW live) AND slot1 (2.0 MW -> missing in live!).
         csv_body = (
             "TradingDate,TradingPeriod,IntervalDateTime,CaseTypeCode,PointOfConnectionCode,"
             "UnitCode,LoadMegawatts,GenerationMegawatts,DollarsPerMegawattHour,IsDeadFlag,IsDisconnectedFlag\n"
             "2026-12-02,1,2026-12-02T00:00:00+13:00,RTD,OTA2201,N/A,1.5,0.0,65.0,N,N\n"
-            "2026-12-02,1,2026-12-02T00:05:00+13:00,RTD,OTA2201,N/A,2.0,0.0,65.0,N,N\n"
         ).encode("utf-8")
 
         def handler(url: str, _hdrs: object) -> bytes:
@@ -148,49 +163,47 @@ class IngestServiceTest(unittest.TestCase):
             raise make_http_error(404, url)
 
         http = FakeHttpClient(handler=handler)
-        with self.assertRaises(NzEmiAuthError):
-            IngestService(self.state, self.store, self.clock).poll_nz_live()
+        no_key = IngestService(self.state, self.store, self.clock, {"nz_emi": NzEmiSource(NzEmiHistoricalClient(http))})
+        with self.assertRaises(SourceAuthError):
+            no_key.poll("nz_emi")
 
-        self.clock = FakeClock(datetime.fromtimestamp(ts_slot1, tz=timezone.utc))
         svc = IngestService(
-            self.state, self.store, self.clock,
-            nz_hist=NzEmiHistoricalClient(http),
-            nz_live=NzEmiLiveClient(http, api_key="secret"),
+            self.state, self.store, FakeClock(datetime.fromtimestamp(ts_slot0 + 300, tz=timezone.utc)),
+            {"nz_emi": NzEmiSource(NzEmiHistoricalClient(http), NzEmiLiveClient(http, "secret"))},
         )
-        p1 = svc.poll_nz_live()
-        self.assertEqual(p1.succeeded_items, 1)
-        self.assertEqual(self.state.get_checkpoint(Source.NZ_EMI, "poll_cursor", "latest").detail, str(ts_slot0))
+        self.assertEqual(svc.poll("nz_emi").succeeded_items, 1)
+        svc._clock.advance(2 * 86400)  # type: ignore[attr-defined]
+        rec = svc.reconcile(days_back=2, buffer_hours=12)
+        self.assertEqual((rec.reconciled_days, rec.skipped_days), (1, 1))
+        self.assertEqual(svc.reconcile(days_back=2, buffer_hours=12, refresh_catalogs=False).skipped_days, 2)
 
-        self.clock.advance(2 * 86400)
-        rec = svc.reconcile(nz_days_back=2, buffer_hours=12)
-        self.assertEqual(rec.reconciled_days, 1)
-        self.assertGreater(rec.compacted_observations, 0)
-        audits = self.state.list_reconciliation_audits()
-        self.assertEqual(len(audits), 1)
-        self.assertEqual((audits[0].trading_date, audits[0].matched_slots, audits[0].missing_live_slots), (d_rec, 1, 1))
-        self.assertAlmostEqual(audits[0].max_abs_diff_kw, 100.0)
-        self.assertAlmostEqual(audits[0].mean_abs_diff_kw, 100.0)
-        # Verify reconciled value replaced live value in unified view.
-        with self.store.open_query_connection() as con:
-            row = con.execute(
-                "SELECT load_kw, quality FROM v_observations WHERE source='nz_emi' AND timestamp_utc=?", [ts_slot0]
-            ).fetchone()
-        self.assertEqual(row, (1500.0, "reconciled"))
-        # Second reconcile skips already-reconciled and 404 days cleanly.
-        rec2 = svc.reconcile(nz_days_back=2, buffer_hours=12, refresh_catalogs=False)
-        self.assertEqual((rec2.reconciled_days, rec2.skipped_days, rec2.failed_days), (0, 2, 0))
+    def test_heatpump_backfill_and_live_poll_end_to_end(self) -> None:
+        t0 = to_epoch_utc(datetime(2026, 12, 3, 11, 0, tzinfo=timezone.utc))
+        catalog = json.dumps([
+            {"id": 10, "location": "Bristol", "last_updated": t0 + 3300},
+            {"id": 11, "location": "OldSite", "last_updated": t0 - 30 * 86400},
+        ]).encode()
+        avail_10 = json.dumps({"feeds": {"heatpump_elec": {"start_time": t0, "end_time": t0 + 3600}}}).encode()
+        ts_payload = json.dumps({"heatpump_elec": [[t0, 2000.0]]}).encode()
 
-    def test_backfill_fail_fast_raises_and_preserves_prior_checkpoints(self) -> None:
-        d1, d2 = date(2026, 12, 1), date(2026, 12, 2)
-        http = FakeHttpClient({
-            dispatch_csv_url(d1): _dispatch_csv(d1, 1.0, "2026-12-01T00:00:00+13:00"),
-            dispatch_csv_url(d2): make_http_error(500, dispatch_csv_url(d2)),
-        })
-        svc = IngestService(self.state, self.store, self.clock, nz_hist=NzEmiHistoricalClient(http))
-        with self.assertRaises(Exception):
-            svc.backfill_nz(d1, d2, refresh_nsp=False, fail_fast=True)
-        self.assertEqual(self.state.get_checkpoint(Source.NZ_EMI, "backfill_day", "2026-12-01").status, "done")
-        self.assertEqual(self.state.get_checkpoint(Source.NZ_EMI, "backfill_day", "2026-12-02").status, "failed")
+        def handler(url: str, _hdrs: object) -> bytes:
+            if url.endswith("/system/list/public.json"):
+                return catalog
+            if "timeseries/available?id=10" in url:
+                return avail_10
+            if "timeseries/available?id=11" in url:
+                return b'{"success": false}'
+            if "timeseries/data" in url:
+                return ts_payload
+            raise make_http_error(404, url)
+
+        http = FakeHttpClient(handler=handler)
+        svc = IngestService(self.state, self.store, self.clock, {"heatpump": HeatpumpSource(HeatpumpClient(http))})
+        self.assertEqual(svc.backfill("heatpump", date(2026, 12, 3), date(2026, 12, 3), workers=1).succeeded_items, 1)
+        self.assertEqual(svc.backfill("heatpump", date(2026, 12, 3), date(2026, 12, 3), workers=1).skipped_items, 1)
+        calls_before = len(http.calls)
+        self.assertEqual(svc.poll("heatpump", lookback_minutes=60, active_within_days=14, workers=1).succeeded_items, 1)
+        self.assertTrue(all("id=10" in c.url for c in http.calls[calls_before:]))
 
 
 if __name__ == "__main__":

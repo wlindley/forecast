@@ -1,21 +1,22 @@
-"""Thin CLI entrypoint for `forecast_data` ingestion, compaction, and backup commands.
+"""Thin registry-driven CLI entrypoint for `forecast_data` pipeline commands.
 
 User docs:
     Run `python3 -m forecast_data.cli [--data-dir PATH] <subcommand> ...`:
-    - `backfill`: resumable historical download for `nz_emi`, `heatpump`, or `all`.
-    - `poll`: live 5m NZ EMI RTD (`NZ_EMI_API_KEY`) and/or HeatpumpMonitor poll.
-    - `reconcile`: refresh catalogs, reconcile recent NZ CSVs, and compact to Parquet.
+    - `backfill`: resumable historical download for any registered source or `all`.
+    - `poll`: live poll for any live-capable source or `all`.
+    - `reconcile`: refresh catalogs, reconcile recent days, and compact to Parquet.
     - `compact`: manually compact `state.sqlite` buffer rows into monthly Parquet.
     - `backup`: compact, snapshot SQLite, write SHA-256 manifest, and sync to GCS.
     - `restore`: download, verify SHA-256 + DB integrity, swap atomically, and optionally catch up.
-    - `verify`: verify local SQLite integrity, Parquet readability, and DuckDB views.
+    - `verify`: verify local SQLite v2 integrity, Parquet readability, and DuckDB views.
     - `serve`: run the localhost-only (`127.0.0.1:8080`) web explorer server.
 
 Maintainer docs:
-    Top of the `forecast_data` DAG. Accepts optional `http`, `object_store`,
-    `clock`, `env`, `stdout`, `stderr`, and `serve_runner` overrides on
-    `main(...)` so CLI boundary tests run deterministically with hand-written
-    fakes.
+    Top of the `forecast_data` DAG; imports `SourceRegistry` / `default_registry`
+    instead of concrete source adapters. Preserves `--nz-days-back` and
+    `--system-id` flag aliases for backwards compatibility with existing systemd
+    units. Accepts `http`, `object_store`, `clock`, `env`, `registry`, `stdout`,
+    `stderr`, and `serve_runner` overrides on `main(...)` for deterministic tests.
 """
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 from typing import TextIO
 
 from forecast_data.analytics import AnalyticsService
@@ -36,10 +37,9 @@ from forecast_data.boundaries.clock import Clock, SystemClock
 from forecast_data.boundaries.http import HttpClient, RequestsHttpClient
 from forecast_data.boundaries.object_store import GcsCliObjectStore, ObjectStore
 from forecast_data.ingest import IngestService
-from forecast_data.models import align_5m_floor, to_epoch_utc
-from forecast_data.sources.heatpump import HeatpumpClient
-from forecast_data.sources.nz_emi_hist import EARLIEST_DISPATCH_DATE, NzEmiHistoricalClient
-from forecast_data.sources.nz_emi_live import NzEmiAuthError, NzEmiLiveClient
+from forecast_data.models import SchemaVersionError, align_5m_floor
+from forecast_data.sources.base import SourceAuthError
+from forecast_data.sources.registry import SourceRegistry, default_registry
 from forecast_data.state import StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
 from forecast_data.web.app import ForecastHttpServer, create_server
@@ -55,10 +55,13 @@ def _parse_iso_date(value: str) -> date:
 
 
 def _add_maintenance_subparsers(
-    sub: argparse._SubParsersAction[argparse.ArgumentParser], default_bucket: str
+    sub: argparse._SubParsersAction[argparse.ArgumentParser],
+    source_choices: tuple[str, ...],
+    default_bucket: str,
 ) -> None:
-    rc = sub.add_parser("reconcile", help="Refresh catalogs, reconcile NZ CSVs, and compact to Parquet")
-    rc.add_argument("--nz-days-back", type=int, default=3)
+    rc = sub.add_parser("reconcile", help="Refresh catalogs, reconcile recent days, and compact to Parquet")
+    rc.add_argument("--source", choices=source_choices, default="all")
+    rc.add_argument("--days-back", "--nz-days-back", dest="days_back", type=int, default=3)
     rc.add_argument("--buffer-hours", type=int, default=48)
     rc.add_argument("--no-refresh-catalogs", action="store_true")
     cp = sub.add_parser("compact", help="Compact SQLite buffer rows into Parquet")
@@ -72,52 +75,53 @@ def _add_maintenance_subparsers(
     rs.add_argument("--bucket", default=default_bucket, help="GCS URI (default: $FORECAST_BACKUP_BUCKET)")
     rs.add_argument("--snapshot", default="latest")
     rs.add_argument("--catch-up", action="store_true")
-    rs.add_argument("--nz-days-back", type=int, default=3)
-    rs.add_argument("--workers", type=int, default=2)
+    rs.add_argument("--days-back", "--nz-days-back", dest="days_back", type=int, default=3)
+    rs.add_argument("--workers", type=int, default=None)
     sub.add_parser("verify", help="Verify local SQLite integrity, Parquet readability, and DuckDB views")
     sv = sub.add_parser("serve", help="Run localhost-only web explorer server")
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8080)
 
 
-def _build_parser(default_data_dir: str, default_bucket: str) -> argparse.ArgumentParser:
+def _build_parser(
+    default_data_dir: str, default_bucket: str, registry: SourceRegistry
+) -> argparse.ArgumentParser:
+    source_choices = (*registry.source_ids, "all")
     parser = argparse.ArgumentParser(prog="forecast_data", description="Electrical load data pipeline CLI")
     parser.add_argument("--data-dir", default=default_data_dir, help="Data directory (default: $FORECAST_DATA_DIR)")
     sub = parser.add_subparsers(dest="command", required=True)
     bf = sub.add_parser("backfill", help="Resumable historical backfill")
-    bf.add_argument("--source", choices=("nz_emi", "heatpump", "all"), default="all")
-    bf.add_argument("--start", type=_parse_iso_date, default=EARLIEST_DISPATCH_DATE)
+    bf.add_argument("--source", choices=source_choices, default="all")
+    bf.add_argument("--start", type=_parse_iso_date, default=None)
     bf.add_argument("--end", type=_parse_iso_date, default=None)
-    bf.add_argument("--workers", type=int, default=2)
-    bf.add_argument("--system-id", action="append", default=None)
+    bf.add_argument("--workers", type=int, default=None)
+    bf.add_argument("--entity-id", "--system-id", dest="entity_ids", action="append", default=None)
     bf.add_argument("--fail-fast", action="store_true")
     bf.add_argument("--no-compact", action="store_true")
     pl = sub.add_parser("poll", help="Live poll for recent observations")
-    pl.add_argument("--source", choices=("nz_emi", "heatpump", "all"), default="all")
+    pl.add_argument("--source", choices=source_choices, default="all")
     pl.add_argument("--overlap-minutes", type=int, default=15)
     pl.add_argument("--lookback-minutes", type=int, default=30)
     pl.add_argument("--active-within-days", type=int, default=14)
-    pl.add_argument("--workers", type=int, default=2)
-    pl.add_argument("--system-id", action="append", default=None)
-    _add_maintenance_subparsers(sub, default_bucket)
+    pl.add_argument("--workers", type=int, default=None)
+    pl.add_argument("--entity-id", "--system-id", dest="entity_ids", action="append", default=None)
+    _add_maintenance_subparsers(sub, source_choices, default_bucket)
     return parser
+
+
+def _target_sources(selected: str, svc: IngestService) -> tuple[str, ...]:
+    return svc.source_ids if selected == "all" else (selected,)
 
 
 def _run_backfill(args: argparse.Namespace, svc: IngestService, clock: Clock) -> tuple[dict[str, object], int]:
     end_date = args.end or (clock.now_utc().date() - timedelta(days=1))
-    if args.start > end_date:
-        raise ValueError(f"--start ({args.start}) must be <= --end ({end_date})")
     results = []
-    if args.source in ("nz_emi", "all"):
-        results.append(asdict(svc.backfill_nz(
-            args.start, end_date, compact=not args.no_compact, fail_fast=args.fail_fast,
-        )))
-    if args.source in ("heatpump", "all"):
-        start_utc = to_epoch_utc(datetime(args.start.year, args.start.month, args.start.day, tzinfo=timezone.utc))
-        next_day = end_date + timedelta(days=1)
-        end_utc = to_epoch_utc(datetime(next_day.year, next_day.month, next_day.day, tzinfo=timezone.utc))
-        results.append(asdict(svc.backfill_heatpump(
-            start_utc, end_utc, system_ids=args.system_id, workers=args.workers,
+    for sid in _target_sources(args.source, svc):
+        start_date = args.start or svc.get_source(sid).spec.earliest_date
+        if start_date > end_date:
+            raise ValueError(f"--start ({start_date}) must be <= --end ({end_date})")
+        results.append(asdict(svc.backfill(
+            sid, start_date, end_date, entity_ids=args.entity_ids, workers=args.workers,
             compact=not args.no_compact, fail_fast=args.fail_fast,
         )))
     failed = sum(int(r["failed_items"]) for r in results)
@@ -126,12 +130,12 @@ def _run_backfill(args: argparse.Namespace, svc: IngestService, clock: Clock) ->
 
 def _run_poll(args: argparse.Namespace, svc: IngestService) -> tuple[dict[str, object], int]:
     results = []
-    if args.source in ("nz_emi", "all"):
-        results.append(asdict(svc.poll_nz_live(overlap_minutes=args.overlap_minutes)))
-    if args.source in ("heatpump", "all"):
-        results.append(asdict(svc.poll_heatpump(
-            lookback_minutes=args.lookback_minutes, active_within_days=args.active_within_days,
-            workers=args.workers, system_ids=args.system_id,
+    for sid in _target_sources(args.source, svc):
+        if args.source == "all" and not svc.get_source(sid).spec.supports_live:
+            continue
+        results.append(asdict(svc.poll(
+            sid, overlap_minutes=args.overlap_minutes, lookback_minutes=args.lookback_minutes,
+            active_within_days=args.active_within_days, workers=args.workers, entity_ids=args.entity_ids,
         )))
     failed = sum(int(r["failed_items"]) for r in results)
     return {"command": "poll", "results": results}, (0 if failed == 0 else 1)
@@ -145,9 +149,10 @@ def _dispatch(
     if args.command == "poll":
         return _run_poll(args, svc)
     if args.command == "reconcile":
+        targets = None if args.source == "all" else (args.source,)
         res = svc.reconcile(
-            nz_days_back=args.nz_days_back, buffer_hours=args.buffer_hours,
-            refresh_catalogs=not args.no_refresh_catalogs,
+            days_back=args.days_back, buffer_hours=args.buffer_hours,
+            refresh_catalogs=not args.no_refresh_catalogs, source_ids=targets,
         )
         return asdict(res), (0 if res.failed_days == 0 else 1)
     cutoff = None if args.older_than_hours <= 0 else align_5m_floor(clock.now_utc()) - args.older_than_hours * 3600
@@ -156,23 +161,26 @@ def _dispatch(
 
 
 def _run_restore_catch_up(
-    store: DuckDbParquetStore, client: HttpClient, clk: Clock, api_key: str, args: argparse.Namespace
+    store: DuckDbParquetStore, client: HttpClient, clk: Clock, environ: Mapping[str, str],
+    registry: SourceRegistry, args: argparse.Namespace,
 ) -> None:
-    nz_live = NzEmiLiveClient(client, api_key) if api_key else None
+    sources = registry.create_all(client, environ)
     with StateDb(store.state_db_path) as state:
-        svc = IngestService(
-            state, store, clk,
-            nz_hist=NzEmiHistoricalClient(client), nz_live=nz_live, heatpump=HeatpumpClient(client),
-        )
-        svc.reconcile(nz_days_back=args.nz_days_back, refresh_catalogs=False)
-        svc.poll_heatpump(workers=args.workers)
-        if nz_live is not None:
-            svc.poll_nz_live()
+        svc = IngestService(state, store, clk, sources)
+        svc.reconcile(days_back=args.days_back, refresh_catalogs=False)
+        for sid, src in sources.items():
+            if not src.spec.supports_live:
+                continue
+            try:
+                svc.poll(sid, workers=args.workers)
+            except SourceAuthError:
+                # Optional credentials (e.g. NZ_EMI_API_KEY) may be absent on catch-up hosts.
+                continue
 
 
 def _execute_backup_cmd(
     args: argparse.Namespace, store: DuckDbParquetStore, obj_store: ObjectStore,
-    client: HttpClient, clk: Clock, api_key: str,
+    client: HttpClient, clk: Clock, environ: Mapping[str, str], registry: SourceRegistry,
 ) -> tuple[dict[str, object], int]:
     backup_svc = BackupService(store, obj_store, clk)
     if args.command == "verify":
@@ -182,15 +190,19 @@ def _execute_backup_cmd(
     if args.command == "backup":
         res = backup_svc.backup(args.bucket, compact=not args.no_compact, buffer_hours=args.buffer_hours)
         return asdict(res), 0
-    hook = (lambda: _run_restore_catch_up(store, client, clk, api_key, args)) if args.catch_up else None
+    hook = (
+        (lambda: _run_restore_catch_up(store, client, clk, environ, registry, args))
+        if args.catch_up else None
+    )
     return asdict(backup_svc.restore(args.bucket, snapshot_id=args.snapshot, catch_up=hook)), 0
 
 
 def _run_serve(
-    args: argparse.Namespace, store: DuckDbParquetStore, clk: Clock,
+    args: argparse.Namespace, store: DuckDbParquetStore, clk: Clock, registry: SourceRegistry,
     serve_runner: Callable[[ForecastHttpServer], None] | None,
 ) -> tuple[dict[str, object], int]:
-    server = create_server(AnalyticsService(store, clk), host=args.host, port=args.port, quiet=serve_runner is not None)
+    analytics = AnalyticsService(store, clk, registry.specs)
+    server = create_server(analytics, host=args.host, port=args.port, quiet=serve_runner is not None)
     host, port = server.server_address[0], server.server_address[1]
     with server:
         if serve_runner is not None:
@@ -204,42 +216,42 @@ def _run_serve(
 
 
 def _execute(
-    args: argparse.Namespace, client: HttpClient, obj_store: ObjectStore, clk: Clock, api_key: str,
+    args: argparse.Namespace, client: HttpClient, obj_store: ObjectStore, clk: Clock,
+    environ: Mapping[str, str], registry: SourceRegistry,
     serve_runner: Callable[[ForecastHttpServer], None] | None = None,
 ) -> tuple[dict[str, object], int]:
     store = DuckDbParquetStore(pathlib.Path(args.data_dir))
     if args.command == "serve":
-        return _run_serve(args, store, clk, serve_runner)
+        return _run_serve(args, store, clk, registry, serve_runner)
     if args.command in ("backup", "restore", "verify"):
-        return _execute_backup_cmd(args, store, obj_store, client, clk, api_key)
-    nz_live = NzEmiLiveClient(client, api_key) if api_key else None
+        return _execute_backup_cmd(args, store, obj_store, client, clk, environ, registry)
+    sources = registry.create_all(client, environ)
     with StateDb(store.state_db_path) as state:
-        svc = IngestService(
-            state, store, clk,
-            nz_hist=NzEmiHistoricalClient(client), nz_live=nz_live, heatpump=HeatpumpClient(client),
-        )
+        svc = IngestService(state, store, clk, sources)
         return _dispatch(args, svc, store, clk)
 
 
 def main(
     argv: Sequence[str] | None = None, *, http: HttpClient | None = None,
     object_store: ObjectStore | None = None, clock: Clock | None = None,
-    env: Mapping[str, str] | None = None, stdout: TextIO | None = None,
-    stderr: TextIO | None = None, serve_runner: Callable[[ForecastHttpServer], None] | None = None,
+    env: Mapping[str, str] | None = None, registry: SourceRegistry | None = None,
+    stdout: TextIO | None = None, stderr: TextIO | None = None,
+    serve_runner: Callable[[ForecastHttpServer], None] | None = None,
 ) -> int:
     """Parse CLI arguments, execute the requested subcommand, and return exit code."""
     environ = os.environ if env is None else env
+    reg = default_registry() if registry is None else registry
     out, err = (sys.stdout if stdout is None else stdout), (sys.stderr if stderr is None else stderr)
-    parser = _build_parser(environ.get("FORECAST_DATA_DIR", DEFAULT_DATA_DIR), environ.get("FORECAST_BACKUP_BUCKET", ""))
+    parser = _build_parser(environ.get("FORECAST_DATA_DIR", DEFAULT_DATA_DIR), environ.get("FORECAST_BACKUP_BUCKET", ""), reg)
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
         payload, code = _execute(
             args, RequestsHttpClient() if http is None else http,
             GcsCliObjectStore() if object_store is None else object_store,
-            SystemClock() if clock is None else clock, environ.get("NZ_EMI_API_KEY", "").strip(),
+            SystemClock() if clock is None else clock, environ, reg,
             serve_runner=serve_runner,
         )
-    except (NzEmiAuthError, BackupVerificationError, subprocess.CalledProcessError) as exc:
+    except (SourceAuthError, SchemaVersionError, BackupVerificationError, subprocess.CalledProcessError) as exc:
         print(f"error: {exc}", file=err)
         return 1
     except ValueError as exc:

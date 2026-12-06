@@ -5,7 +5,8 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 
-from forecast_data.models import Quality, Source, to_epoch_utc
+from forecast_data.models import Quality, to_epoch_utc
+from forecast_data.sources.nz_emi_common import NZ_SOURCE_ID
 from forecast_data.sources.nz_emi_live import (
     API_KEY_HEADER,
     NzEmiAuthError,
@@ -78,10 +79,10 @@ class NzEmiLiveParserTest(unittest.TestCase):
         self.assertAlmostEqual(by_poc["ABY0111"].load_kw, -3800.0)
         self.assertTrue(by_poc["OTA2201"].is_missing)
         self.assertEqual(by_poc["ARI1102"].quality, Quality.LIVE)
-        self.assertEqual(by_poc["ARI1102"].source, Source.NZ_EMI)
-        cov_ari = {c.entity_id: c for c in batch.covariates}["ARI1102"]
-        self.assertAlmostEqual(cov_ari.generation_kw, 20000.0)
-        self.assertAlmostEqual(cov_ari.price_nzd_per_mwh, 20.41)
+        self.assertEqual(by_poc["ARI1102"].source, NZ_SOURCE_ID)
+        cov_ari = {c.name: c.value for c in batch.covariates if c.entity_id == "ARI1102"}
+        self.assertAlmostEqual(cov_ari["generation_kw"], 20000.0)
+        self.assertAlmostEqual(cov_ari["price_nzd_per_mwh"], 20.41)
 
         with self.assertRaises(ValueError):
             parse_rtd_json('{"unexpected": 1}')

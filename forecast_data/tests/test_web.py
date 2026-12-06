@@ -11,15 +11,22 @@ import requests
 
 from forecast_data.analytics import AnalyticsService
 from forecast_data.models import (
-    Entity, Island, NzCovariate, NzHierarchyRow,
-    Observation, Quality, ReconciliationType, Source, to_epoch_utc,
+    Covariate, CovariateSpec, Entity, HierarchyEntry, HierarchyLevel,
+    Observation, Quality, RollupAgg, SourceSpec, to_epoch_utc,
 )
+from forecast_data.sources.registry import default_source_specs
 from forecast_data.state import StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
 from forecast_data.tests.fakes import FakeClock
 from forecast_data.web.app import create_server
 
 T0 = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))
+SYNTH_SPEC = SourceSpec(
+    source_id="caiso_sim", display_name="CAISO Sim", timezone="America/Los_Angeles",
+    earliest_date=date(2026, 1, 1), covariates=(CovariateSpec("solar_kw", "Solar (kW)", RollupAgg.SUM),),
+    hierarchy_levels=(HierarchyLevel("total", "CAISO Total", default_key="CAISO"),),
+    attribution="CAISO Test",
+)
 
 
 class WebAppTest(unittest.TestCase):
@@ -34,8 +41,9 @@ class WebAppTest(unittest.TestCase):
         (self.root / "secret.txt").write_text("nope", encoding="utf-8")
         self._seed()
         self.clock = FakeClock(datetime(2026, 12, 2, 0, 0, tzinfo=timezone.utc))
+        self.specs = (*default_source_specs(), SYNTH_SPEC)
         self.server = create_server(
-            AnalyticsService(self.store, self.clock),
+            AnalyticsService(self.store, self.clock, self.specs),
             host="127.0.0.1", port=0, static_dir=self.static_dir, quiet=True,
         )
         self.port = self.server.server_address[1]
@@ -51,25 +59,38 @@ class WebAppTest(unittest.TestCase):
 
     def _seed(self) -> None:
         with StateDb(self.store.state_db_path) as db:
-            db.replace_nz_hierarchy([
-                NzHierarchyRow("OTA2201", "VECT", Island.NI, "Auckland", ReconciliationType.GN, date(2020, 1, 1)),
-                NzHierarchyRow("ISL0661", "ORON", Island.SI, "Canterbury", ReconciliationType.GN, date(2020, 1, 1)),
+            db.replace_entity_hierarchy("nz_emi", [
+                HierarchyEntry("nz_emi", "OTA2201", "total", "NZ", date(2020, 1, 1)),
+                HierarchyEntry("nz_emi", "OTA2201", "island", "NI", date(2020, 1, 1)),
+                HierarchyEntry("nz_emi", "ISL0661", "total", "NZ", date(2020, 1, 1)),
+                HierarchyEntry("nz_emi", "ISL0661", "island", "SI", date(2020, 1, 1)),
+            ])
+            db.replace_entity_hierarchy("caiso_sim", [
+                HierarchyEntry("caiso_sim", "PGE_1", "total", "CAISO", date(2026, 1, 1)),
             ])
             db.upsert_entities([
-                Entity(Source.NZ_EMI, "OTA2201", "Otahuhu", (("island", "NI"),), T0, T0 + 600),
-                Entity(Source.NZ_EMI, "ISL0661", "Islington", (("island", "SI"),), T0, T0 + 600),
+                Entity("nz_emi", "OTA2201", "Otahuhu", (("island", "NI"),), T0, T0 + 600),
+                Entity("nz_emi", "ISL0661", "Islington", (("island", "SI"),), T0, T0 + 600),
+                Entity("caiso_sim", "PGE_1", "PG&E Bay", (), T0, T0 + 600),
             ])
         self.store.write_observations([
-            Observation(T0, Source.NZ_EMI, "OTA2201", 100.0, False, Quality.RECONCILED),
-            Observation(T0, Source.NZ_EMI, "ISL0661", 50.0, False, Quality.RECONCILED),
-            Observation(T0 + 300, Source.NZ_EMI, "OTA2201", 200.0, False, Quality.RECONCILED),
-            Observation(T0 + 300, Source.NZ_EMI, "ISL0661", 100.0, False, Quality.RECONCILED),
+            Observation(T0, "nz_emi", "OTA2201", 100.0, False, Quality.RECONCILED),
+            Observation(T0, "nz_emi", "ISL0661", 50.0, False, Quality.RECONCILED),
+            Observation(T0 + 300, "nz_emi", "OTA2201", 200.0, False, Quality.RECONCILED),
+            Observation(T0 + 300, "nz_emi", "ISL0661", 100.0, False, Quality.RECONCILED),
+            Observation(T0, "caiso_sim", "PGE_1", 500.0, False, Quality.RECONCILED),
         ])
-        self.store.write_nz_covariates([
-            NzCovariate(T0, "OTA2201", generation_kw=12.0, price_nzd_per_mwh=60.0),
+        self.store.write_covariates([
+            Covariate(T0, "nz_emi", "OTA2201", "generation_kw", 12.0),
+            Covariate(T0, "nz_emi", "OTA2201", "price_nzd_per_mwh", 60.0),
+            Covariate(T0, "caiso_sim", "PGE_1", "solar_kw", 120.0),
         ])
 
-    def test_health_and_entities_endpoints(self) -> None:
+    def test_sources_health_and_entities_endpoints(self) -> None:
+        r_src = requests.get(f"{self.base_url}/api/sources", timeout=5)
+        self.assertEqual(r_src.status_code, 200)
+        self.assertEqual([s["source_id"] for s in r_src.json()["sources"]], ["nz_emi", "heatpump", "caiso_sim"])
+
         r_health = requests.get(f"{self.base_url}/api/health", timeout=5)
         self.assertEqual(r_health.status_code, 200)
         self.assertEqual(r_health.headers.get("X-Content-Type-Options"), "nosniff")
@@ -77,11 +98,12 @@ class WebAppTest(unittest.TestCase):
         body = r_health.json()
         self.assertEqual(body["status"], "ok")
         self.assertEqual(body["sources"]["nz_emi"]["observation_count"], 4)
+        self.assertEqual(body["sources"]["caiso_sim"]["observation_count"], 1)
 
         r_ent = requests.get(f"{self.base_url}/api/entities", params={"source": "nz_emi"}, timeout=5)
         self.assertEqual(r_ent.status_code, 200)
         ent = r_ent.json()
-        self.assertEqual(ent["islands"], ["NI", "SI"])
+        self.assertEqual(ent["groups"]["island"], ["NI", "SI"])
         self.assertEqual(len(ent["entities"]), 2)
 
     def test_series_stats_and_profile_endpoints(self) -> None:
@@ -93,23 +115,30 @@ class WebAppTest(unittest.TestCase):
         )
         self.assertEqual(r_ser.status_code, 200)
         ser = r_ser.json()
-        self.assertEqual(ser["resolution"], "5m")
+        self.assertEqual((ser["resolution"], ser["covariate_label"]), ("5m", "Price (NZD/MWh)"))
         self.assertEqual(sorted(s["key"] for s in ser["series"]), ["NI", "SI"])
 
-        r_stats = requests.get(f"{self.base_url}/api/stats", params={**common, "level": "nz_total"}, timeout=5)
+        r_stats = requests.get(f"{self.base_url}/api/stats", params={**common, "level": "total"}, timeout=5)
         self.assertEqual(r_stats.status_code, 200)
         rows = {row["window"]: row for row in r_stats.json()["rows"]}
         self.assertAlmostEqual(rows["selected"]["completeness_pct"], 100.0)
         self.assertAlmostEqual(rows["selected"]["p50_kw"], 225.0)
         self.assertAlmostEqual(rows["selected"]["peak_to_p50"], 300.0 / 225.0, places=4)
 
-        r_prof = requests.get(f"{self.base_url}/api/profile", params={**common, "level": "nz_total", "bins": "4"}, timeout=5)
+        r_prof = requests.get(f"{self.base_url}/api/profile", params={**common, "level": "total", "bins": "4"}, timeout=5)
         self.assertEqual(r_prof.status_code, 200)
         prof = r_prof.json()
-        self.assertEqual(prof["timezone"], "Pacific/Auckland")
-        self.assertEqual(len(prof["weekday"]), 24)
-        self.assertEqual(len(prof["duration_curve"]), 101)
+        self.assertEqual((prof["timezone"], len(prof["weekday"]), len(prof["duration_curve"])), ("Pacific/Auckland", 24, 101))
         self.assertEqual(sum(b["count"] for b in prof["histogram"]), 2)
+
+        # Synthetic 3rd source works through /api/series and /api/profile.
+        r_caiso = requests.get(
+            f"{self.base_url}/api/series",
+            params={"source": "caiso_sim", "start": str(T0), "end": str(T0 + 300), "covariate": "solar_kw"},
+            timeout=5,
+        )
+        self.assertEqual(r_caiso.status_code, 200)
+        self.assertEqual(r_caiso.json()["series"][0]["points"][0]["covariate"], 120.0)
 
     def test_default_range_uses_latest_data_and_bad_params_return_400(self) -> None:
         r_def = requests.get(f"{self.base_url}/api/series", params={"source": "nz_emi", "range": "24h"}, timeout=5)
@@ -138,9 +167,9 @@ class WebAppTest(unittest.TestCase):
         self.assertEqual(len(r_iso.json()["series"][0]["points"]), 2)
         self.assertEqual(requests.get(f"{self.base_url}/api/unknown", timeout=5).status_code, 404)
         with self.assertRaises(ValueError):
-            create_server(AnalyticsService(self.store, self.clock), host="", port=0)
+            create_server(AnalyticsService(self.store, self.clock, self.specs), host="", port=0)
         with self.assertRaises(ValueError):
-            create_server(AnalyticsService(self.store, self.clock), host="127.0.0.1", port=70000)
+            create_server(AnalyticsService(self.store, self.clock, self.specs), host="127.0.0.1", port=70000)
 
     def test_static_files_and_path_traversal_blocked(self) -> None:
         r_idx = requests.get(f"{self.base_url}/", timeout=5)
