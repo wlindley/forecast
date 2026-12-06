@@ -10,13 +10,15 @@ Maintainer docs:
     Depends only on `forecast_data.sources.base`, `forecast_data.models`,
     `forecast_data.state`, `forecast_data.storage.duckdb_store`,
     `forecast_data.boundaries.clock`, and `requests.RequestException` — zero
-    concrete source imports. Multi-worker backfill HTTP fetches run on a bounded
-    `ThreadPoolExecutor` while SQLite writes stay serialized on the caller thread.
+    concrete source imports. Multi-worker backfill HTTP fetches run on a
+    bounded in-flight sliding window (`workers * 2`) over `ThreadPoolExecutor`
+    while SQLite writes and periodic Parquet compaction stay serialized on the
+    caller thread so memory and SQLite buffer size remain bounded.
 """
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import date
 
@@ -27,6 +29,8 @@ from forecast_data.models import Observation, SourceBatch, align_5m_floor, to_ep
 from forecast_data.sources.base import BackfillUnit, DataSource, PollContext, ReconcileUnit
 from forecast_data.state import ReconciliationAudit, StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
+
+DEFAULT_COMPACT_EVERY_ROWS = 1_000_000
 
 
 @dataclass(frozen=True)
@@ -70,6 +74,13 @@ def _compute_parity_audit(
     max_diff = max(diffs) if diffs else None
     mean_diff = (sum(diffs) / len(diffs)) if diffs else None
     return ReconciliationAudit(source_id, trading_date, reconciled_utc, len(diffs), missing_live, max_diff, mean_diff)
+
+
+def _validate_backfill_args(workers: int, compact_every_rows: int) -> None:
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+        raise ValueError(f"workers must be >= 1, got {workers!r}")
+    if isinstance(compact_every_rows, bool) or not isinstance(compact_every_rows, int) or compact_every_rows < 0:
+        raise ValueError(f"compact_every_rows must be an int >= 0, got {compact_every_rows!r}")
 
 
 def _safe_fetch_unit(source: DataSource, unit: BackfillUnit) -> tuple[BackfillUnit, SourceBatch | None, Exception | None]:
@@ -139,14 +150,31 @@ class IngestService:
             for unit in units:
                 yield _safe_fetch_unit(src, unit)
             return
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            yield from pool.map(lambda u: _safe_fetch_unit(src, u), units)
+        # Bound in-flight futures so fast HTTP workers cannot pile completed batches in RAM.
+        it = iter(units)
+        pool = ThreadPoolExecutor(max_workers=workers)
+        in_flight: set[Future[tuple[BackfillUnit, SourceBatch | None, Exception | None]]] = set()
+        try:
+            for _ in range(workers * 2):
+                unit = next(it, None)
+                if unit is None:
+                    break
+                in_flight.add(pool.submit(_safe_fetch_unit, src, unit))
+            while in_flight:
+                done, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    yield fut.result()
+                    unit = next(it, None)
+                    if unit is not None:
+                        in_flight.add(pool.submit(_safe_fetch_unit, src, unit))
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
 
     def _run_backfill_units(
         self, src: DataSource, scope: str, pending: Sequence[BackfillUnit],
-        workers: int, run_id: int, fail_fast: bool,
+        workers: int, run_id: int, fail_fast: bool, *, compact: bool, compact_every_rows: int,
     ) -> tuple[int, int, int]:
-        ok = failed = rows = 0
+        ok = failed = rows = buffered = 0
         sid = src.spec.source_id
         for unit, batch, err in self._iter_unit_results(src, pending, workers):
             if err is not None or batch is None:
@@ -159,18 +187,22 @@ class IngestService:
             rows += self._persist_batch(batch)
             self._state.set_checkpoint(sid, scope, unit.cursor_key, "done", self._now_epoch())
             ok += 1
+            buffered += len(batch.observations) + len(batch.covariates)
+            if compact and compact_every_rows > 0 and buffered >= compact_every_rows:
+                self._store.compact_from_sqlite(only_reconciled=True, prune_sqlite=True)
+                buffered = 0
         return ok, failed, rows
 
     def backfill(
         self, source_id: str, start_date: date, end_date: date, *,
         entity_ids: Sequence[str] | None = None, workers: int | None = None,
         refresh_catalog: bool = True, compact: bool = True, fail_fast: bool = False,
+        compact_every_rows: int = DEFAULT_COMPACT_EVERY_ROWS,
     ) -> IngestSummary:
         """Idempotently backfill a source over `[start_date, end_date]` with checkpoint resume."""
         src = self.get_source(source_id)
         eff_workers = src.spec.default_workers if workers is None else workers
-        if eff_workers < 1:
-            raise ValueError(f"workers must be >= 1, got {eff_workers!r}")
+        _validate_backfill_args(eff_workers, compact_every_rows)
         run_id = self._state.start_ingest_run("backfill", source_id, self._now_epoch())
         if refresh_catalog:
             self.refresh_catalog(source_id)
@@ -183,12 +215,12 @@ class IngestService:
         pending = [u for u in plan.units if u.cursor_key not in done]
         ok, run_failed, rows = self._run_backfill_units(
             src, plan.checkpoint_scope, pending, eff_workers, run_id, fail_fast,
+            compact=compact, compact_every_rows=compact_every_rows,
         )
-        if compact and ok > 0:
+        if compact:  # Always flush reconciled rows, including stranded rows from killed runs.
             self._store.compact_from_sqlite(only_reconciled=True, prune_sqlite=True)
-        return self._finish_summary(
-            run_id, source_id, "backfill", ok, len(plan.units) - len(pending), plan.failed_count + run_failed, rows,
-        )
+        skipped = len(plan.units) - len(pending)
+        return self._finish_summary(run_id, source_id, "backfill", ok, skipped, plan.failed_count + run_failed, rows)
 
     def _build_poll_context(
         self, source_id: str, now: int, overlap_minutes: int, lookback_minutes: int,

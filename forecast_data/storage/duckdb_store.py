@@ -14,6 +14,9 @@ Maintainer docs:
     schema v2 on both `state.sqlite` (`schema_meta`) and covariate Parquet
     files (`SchemaVersionError`). Covariate partitions sort by
     `(name, entity_id, timestamp_utc)` for predicate pushdown and compression.
+    `compact_from_sqlite` streams one `(source, year, month)` partition at a
+    time directly from attached SQLite into zstd Parquet with bounded DuckDB
+    memory and disk spill so multi-year backfills stay within small-VM RAM.
 """
 from __future__ import annotations
 
@@ -26,14 +29,19 @@ import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import duckdb
 
 from forecast_data.models import (
-    SCHEMA_VERSION, Covariate, Observation, Quality, SchemaVersionError,
+    SCHEMA_VERSION, Covariate, Observation, SchemaVersionError,
     validate_identifier, validate_source_id,
 )
+
+DEFAULT_DUCKDB_MEMORY_LIMIT_MB = 512
+DEFAULT_DUCKDB_THREADS = 2
+_MIN_DUCKDB_MEMORY_LIMIT_MB = 64
 
 _OBS_COLS = (
     ("timestamp_utc", "BIGINT"), ("entity_id", "VARCHAR"),
@@ -90,8 +98,60 @@ class FleetAggregatePoint:
     cohort_size: int | None = None
 
 
+@dataclass(frozen=True)
+class _DatasetCompactSpec:
+    dataset: str
+    table: str
+    columns: tuple[tuple[str, str], ...]
+    sqlite_select_sql: str
+    dedupe_cols: str
+    order_cols: str
+
+
+_OBS_COMPACT_SPEC = _DatasetCompactSpec(
+    "observations", "live_observations", _OBS_COLS,
+    "CAST(timestamp_utc AS BIGINT) AS timestamp_utc, CAST(entity_id AS VARCHAR) AS entity_id, "
+    "CAST(load_kw AS DOUBLE) AS load_kw, CAST(is_missing != 0 AS BOOLEAN) AS is_missing, "
+    "CAST(quality AS VARCHAR) AS quality",
+    "entity_id, timestamp_utc", "entity_id, timestamp_utc",
+)
+_COV_COMPACT_SPEC = _DatasetCompactSpec(
+    "covariates", "live_covariates", _COV_COLS,
+    "CAST(timestamp_utc AS BIGINT) AS timestamp_utc, CAST(entity_id AS VARCHAR) AS entity_id, "
+    "CAST(name AS VARCHAR) AS name, CAST(value AS DOUBLE) AS value, "
+    "CAST(quality AS VARCHAR) AS quality",
+    "entity_id, timestamp_utc, name", "name, entity_id, timestamp_utc",
+)
+
+
 def _qpath(path: pathlib.Path | str) -> str:
     return str(path).replace("'", "''")
+
+
+def _validate_duckdb_limits(memory_limit_mb: int, threads: int) -> tuple[int, int]:
+    if isinstance(memory_limit_mb, bool) or not isinstance(memory_limit_mb, int) or memory_limit_mb < _MIN_DUCKDB_MEMORY_LIMIT_MB:
+        raise ValueError(f"memory_limit_mb must be an int >= {_MIN_DUCKDB_MEMORY_LIMIT_MB}, got {memory_limit_mb!r}")
+    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+        raise ValueError(f"threads must be a positive int, got {threads!r}")
+    return memory_limit_mb, threads
+
+
+def _configure_duckdb(
+    con: duckdb.DuckDBPyConnection, *, memory_limit_mb: int, threads: int, temp_dir: pathlib.Path | None = None
+) -> None:
+    # Cap DuckDB RAM and enable disk spill so sorts/windows cannot OOM small shared VMs.
+    con.execute(f"SET memory_limit = '{memory_limit_mb}MiB'")
+    con.execute(f"SET threads = {threads}")
+    if temp_dir is not None:
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        con.execute(f"SET temp_directory = '{_qpath(temp_dir)}'")
+
+
+def _month_bounds_utc(year: int, month: int) -> tuple[int, int]:
+    start = int(datetime(year, month, 1, tzinfo=timezone.utc).timestamp())
+    next_year, next_month = (year + 1, 1) if month == 12 else (year, month + 1)
+    end = int(datetime(next_year, next_month, 1, tzinfo=timezone.utc).timestamp())
+    return start, end
 
 
 def _validate_tz(tz: str) -> str:
@@ -135,18 +195,14 @@ def _csv_col_spec(columns: Sequence[tuple[str, str]]) -> str:
 
 
 def _build_merge_copy_sql(
-    target: pathlib.Path, csv_path: pathlib.Path, tmp_parquet: pathlib.Path,
+    target: pathlib.Path, incoming_sql: str, tmp_parquet: pathlib.Path,
     columns: Sequence[tuple[str, str]], dedupe_cols: str, order_cols: str,
 ) -> str:
     col_names = ", ".join(name for name, _ in columns)
-    incoming = (
-        f"SELECT {col_names}, 1 AS _prio FROM read_csv('{_qpath(csv_path)}', "
-        f"header=false, columns={_csv_col_spec(columns)})"
-    )
     if target.is_file():
-        combined = f"SELECT {col_names}, 0 AS _prio FROM read_parquet('{_qpath(target)}') UNION ALL {incoming}"
+        combined = f"SELECT {col_names}, 0 AS _prio FROM read_parquet('{_qpath(target)}') UNION ALL {incoming_sql}"
     else:
-        combined = incoming
+        combined = incoming_sql
     return (
         f"COPY (SELECT {col_names} FROM ({combined}) "
         f"QUALIFY row_number() OVER (PARTITION BY {dedupe_cols} "
@@ -158,19 +214,25 @@ def _build_merge_copy_sql(
 
 def _write_partition_atomic(
     target: pathlib.Path, columns: Sequence[tuple[str, str]], rows: list[tuple[object, ...]],
-    *, dedupe_cols: str, order_cols: str,
+    *, dedupe_cols: str, order_cols: str, memory_limit_mb: int, threads: int,
 ) -> None:
     """Merge `rows` with existing Parquet at `target` and swap atomically."""
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_parquet = target.parent / f".part.{os.getpid()}.{uuid.uuid4().hex}.parquet.tmp"
     expected_names = tuple(name for name, _ in columns)
+    col_names = ", ".join(expected_names)
     try:
         with tempfile.TemporaryDirectory(dir=target.parent) as stage_dir:
             csv_path = pathlib.Path(stage_dir) / "incoming.csv"
             with csv_path.open("w", newline="", encoding="utf-8") as fh:
                 csv.writer(fh).writerows(rows)
-            sql = _build_merge_copy_sql(target, csv_path, tmp_parquet, columns, dedupe_cols, order_cols)
+            incoming = (
+                f"SELECT {col_names}, 1 AS _prio FROM read_csv('{_qpath(csv_path)}', "
+                f"header=false, columns={_csv_col_spec(columns)})"
+            )
+            sql = _build_merge_copy_sql(target, incoming, tmp_parquet, columns, dedupe_cols, order_cols)
             with duckdb.connect(":memory:") as con:
+                _configure_duckdb(con, memory_limit_mb=memory_limit_mb, threads=threads, temp_dir=pathlib.Path(stage_dir))
                 if target.is_file():
                     _verify_parquet_schema(con, str(target), expected_names)
                 con.execute(sql)
@@ -191,22 +253,47 @@ def _sqlite_filter_clause(cutoff_utc: int | None, only_reconciled: bool) -> tupl
     return ("WHERE " + " AND ".join(clauses)) if clauses else "", args
 
 
-def _read_sqlite_buffer(
-    db_path: pathlib.Path, where_sql: str, args: list[object]
-) -> tuple[list[Observation], list[Covariate]]:
-    _verify_sqlite_v2(db_path)
+def _list_sqlite_partitions(
+    db_path: pathlib.Path, table: str, where_sql: str, args: Sequence[object]
+) -> list[tuple[str, int, int, int]]:
     with sqlite3.connect(db_path, timeout=30.0) as con:
-        obs_rows = con.execute(
-            f"SELECT timestamp_utc, source, entity_id, load_kw, is_missing, quality "
-            f"FROM live_observations {where_sql}", args,
+        rows = con.execute(
+            f"SELECT source, CAST(strftime('%Y', timestamp_utc, 'unixepoch') AS INTEGER) AS y, "
+            f"CAST(strftime('%m', timestamp_utc, 'unixepoch') AS INTEGER) AS m, COUNT(*) "
+            f"FROM {table} {where_sql} GROUP BY source, y, m ORDER BY source, y, m",
+            args,
         ).fetchall()
-        cov_rows = con.execute(
-            f"SELECT timestamp_utc, source, entity_id, name, value, quality "
-            f"FROM live_covariates {where_sql}", args,
-        ).fetchall()
-    obs = [Observation(int(r[0]), str(r[1]), str(r[2]), r[3], bool(r[4]), Quality(r[5])) for r in obs_rows]
-    covs = [Covariate(int(r[0]), str(r[1]), str(r[2]), str(r[3]), float(r[4]), Quality(r[5])) for r in cov_rows]
-    return obs, covs
+    return [(validate_source_id(str(r[0])), int(r[1]), int(r[2]), int(r[3])) for r in rows]
+
+
+def _compact_partition_from_sqlite(
+    db_path: pathlib.Path, target: pathlib.Path, spec: _DatasetCompactSpec,
+    where_part: str, params: Sequence[object], *, memory_limit_mb: int, threads: int,
+) -> None:
+    """Stream one `(source, year, month)` slice from SQLite straight to zstd Parquet."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_parquet = target.parent / f".part.{os.getpid()}.{uuid.uuid4().hex}.parquet.tmp"
+    expected_names = tuple(name for name, _ in spec.columns)
+    incoming = f"SELECT {spec.sqlite_select_sql}, 1 AS _prio FROM state_db.{spec.table} {where_part}"
+    sql = _build_merge_copy_sql(target, incoming, tmp_parquet, spec.columns, spec.dedupe_cols, spec.order_cols)
+    try:
+        with tempfile.TemporaryDirectory(dir=target.parent) as stage_dir:
+            with duckdb.connect(":memory:") as con:
+                _configure_duckdb(con, memory_limit_mb=memory_limit_mb, threads=threads, temp_dir=pathlib.Path(stage_dir))
+                if target.is_file():
+                    _verify_parquet_schema(con, str(target), expected_names)
+                con.execute(f"ATTACH '{_qpath(db_path)}' AS state_db (TYPE SQLITE, READ_ONLY)")
+                con.execute(sql, list(params))
+        os.replace(tmp_parquet, target)
+    except Exception:
+        tmp_parquet.unlink(missing_ok=True)
+        raise
+
+
+def _reclaim_sqlite_space(db_path: pathlib.Path) -> None:
+    with sqlite3.connect(db_path, timeout=30.0) as con:
+        con.execute("PRAGMA incremental_vacuum")
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
 def _dedupe_view_sql(parts: list[str], cols: str, partition_cols: str, empty_sql: str) -> str:
@@ -248,7 +335,14 @@ def _hierarchy_rollup_sql(level: str, tz_sql: str, has_key: bool) -> str:
 class DuckDbParquetStore:
     """Manages Hive-partitioned Parquet files and unified DuckDB analytical views."""
 
-    def __init__(self, data_dir: pathlib.Path | str) -> None:
+    def __init__(
+        self,
+        data_dir: pathlib.Path | str,
+        *,
+        memory_limit_mb: int = DEFAULT_DUCKDB_MEMORY_LIMIT_MB,
+        threads: int = DEFAULT_DUCKDB_THREADS,
+    ) -> None:
+        self._memory_limit_mb, self._threads = _validate_duckdb_limits(memory_limit_mb, threads)
         self.data_dir = pathlib.Path(data_dir)
         self.state_db_path = self.data_dir / "state.sqlite"
         self.observations_dir = self.data_dir / "parquet" / "observations"
@@ -268,6 +362,7 @@ class DuckDbParquetStore:
             _write_partition_atomic(
                 self.partition_path(dataset, source, year, month),
                 columns, batch, dedupe_cols=dedupe_cols, order_cols=order_cols,
+                memory_limit_mb=self._memory_limit_mb, threads=self._threads,
             )
             written += len(batch)
         return written
@@ -292,22 +387,51 @@ class DuckDbParquetStore:
             dedupe_cols="entity_id, timestamp_utc, name", order_cols="name, entity_id, timestamp_utc",
         )
 
+    def _compact_dataset_from_sqlite(
+        self, spec: _DatasetCompactSpec, where_sql: str, args: Sequence[object],
+        *, cutoff_utc: int | None, only_reconciled: bool, prune_sqlite: bool,
+    ) -> tuple[int, set[tuple[str, int, int]]]:
+        parts = _list_sqlite_partitions(self.state_db_path, spec.table, where_sql, args)
+        qual_sql = " AND quality = 'reconciled'" if only_reconciled else ""
+        where_part = f"WHERE source = ? AND timestamp_utc >= ? AND timestamp_utc < ?{qual_sql}"
+        total = 0
+        touched: set[tuple[str, int, int]] = set()
+        for source, year, month, row_count in parts:
+            m_start, m_end = _month_bounds_utc(year, month)
+            eff_end = m_end if cutoff_utc is None else min(m_end, cutoff_utc)
+            if m_start >= eff_end:
+                continue
+            params: list[object] = [source, m_start, eff_end]
+            _compact_partition_from_sqlite(
+                self.state_db_path, self.partition_path(spec.dataset, source, year, month), spec,
+                where_part, params, memory_limit_mb=self._memory_limit_mb, threads=self._threads,
+            )
+            if prune_sqlite:
+                with sqlite3.connect(self.state_db_path, timeout=30.0) as scon:
+                    scon.execute(f"DELETE FROM {spec.table} {where_part}", params)
+            total += row_count
+            touched.add((source, year, month))
+        return total, touched
+
     def compact_from_sqlite(
         self, *, cutoff_utc: int | None = None, only_reconciled: bool = False, prune_sqlite: bool = True
     ) -> CompactionSummary:
-        """Move eligible rows from `state.sqlite` into monthly Parquet partitions."""
+        """Stream eligible rows from `state.sqlite` partition-by-partition into monthly Parquet."""
         if not self.state_db_path.is_file():
             return CompactionSummary(0, 0, 0)
+        _verify_sqlite_v2(self.state_db_path)
         where_sql, args = _sqlite_filter_clause(cutoff_utc, only_reconciled)
-        obs, covs = _read_sqlite_buffer(self.state_db_path, where_sql, args)
-        partitions = {(o.source, *o.year_month) for o in obs} | {(c.source, *c.year_month) for c in covs}
-        self.write_observations(obs)
-        self.write_covariates(covs)
-        if prune_sqlite and (obs or covs):
-            with sqlite3.connect(self.state_db_path, timeout=30.0) as con:
-                con.execute(f"DELETE FROM live_observations {where_sql}", args)
-                con.execute(f"DELETE FROM live_covariates {where_sql}", args)
-        return CompactionSummary(len(obs), len(covs), len(partitions))
+        obs_count, obs_parts = self._compact_dataset_from_sqlite(
+            _OBS_COMPACT_SPEC, where_sql, args,
+            cutoff_utc=cutoff_utc, only_reconciled=only_reconciled, prune_sqlite=prune_sqlite,
+        )
+        cov_count, cov_parts = self._compact_dataset_from_sqlite(
+            _COV_COMPACT_SPEC, where_sql, args,
+            cutoff_utc=cutoff_utc, only_reconciled=only_reconciled, prune_sqlite=prune_sqlite,
+        )
+        if prune_sqlite and (obs_count or cov_count):
+            _reclaim_sqlite_space(self.state_db_path)
+        return CompactionSummary(obs_count, cov_count, len(obs_parts | cov_parts))
 
     def _obs_view_parts(self, has_sqlite: bool) -> list[str]:
         parts: list[str] = []
@@ -342,6 +466,15 @@ class DuckDbParquetStore:
             )
         return parts
 
+    def _attach_state_views(self, con: duckdb.DuckDBPyConnection, has_sqlite: bool) -> None:
+        if has_sqlite:
+            con.execute(f"ATTACH '{_qpath(self.state_db_path)}' AS state_db (TYPE SQLITE, READ_ONLY)")
+            con.execute("CREATE VIEW v_entities AS SELECT * FROM state_db.entities")
+            con.execute("CREATE VIEW v_entity_hierarchy AS SELECT * FROM state_db.entity_hierarchy")
+        else:
+            con.execute(f"CREATE VIEW v_entities AS {_EMPTY_ENTITIES_SQL}")
+            con.execute(f"CREATE VIEW v_entity_hierarchy AS {_EMPTY_HIER_SQL}")
+
     def open_query_connection(self) -> duckdb.DuckDBPyConnection:
         """Open an in-memory DuckDB connection exposing unified v2 Parquet + SQLite views."""
         has_sqlite = self.state_db_path.is_file()
@@ -349,13 +482,11 @@ class DuckDbParquetStore:
             _verify_sqlite_v2(self.state_db_path)
         con = duckdb.connect(":memory:")
         try:
-            if has_sqlite:
-                con.execute(f"ATTACH '{_qpath(self.state_db_path)}' AS state_db (TYPE SQLITE, READ_ONLY)")
-                con.execute("CREATE VIEW v_entities AS SELECT * FROM state_db.entities")
-                con.execute("CREATE VIEW v_entity_hierarchy AS SELECT * FROM state_db.entity_hierarchy")
-            else:
-                con.execute(f"CREATE VIEW v_entities AS {_EMPTY_ENTITIES_SQL}")
-                con.execute(f"CREATE VIEW v_entity_hierarchy AS {_EMPTY_HIER_SQL}")
+            _configure_duckdb(
+                con, memory_limit_mb=self._memory_limit_mb, threads=self._threads,
+                temp_dir=pathlib.Path(tempfile.gettempdir()),
+            )
+            self._attach_state_views(con, has_sqlite)
             obs_sql = _dedupe_view_sql(
                 self._obs_view_parts(has_sqlite),
                 "timestamp_utc, source, entity_id, load_kw, is_missing, quality",

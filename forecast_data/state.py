@@ -218,6 +218,8 @@ class StateDb:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._con = sqlite3.connect(self.path, timeout=30.0)
         try:
+            # Incremental auto_vacuum lets periodic compaction shrink state.sqlite on disk.
+            self._con.execute("PRAGMA auto_vacuum=INCREMENTAL")
             # WAL avoids reader/writer lock contention between pollers and the web UI.
             self._con.execute("PRAGMA journal_mode=WAL")
             self._con.execute("PRAGMA synchronous=NORMAL")

@@ -394,6 +394,8 @@ class HeatpumpSource:
                 continue
             for c_start, c_end in chunk_utc_range(eff_start, eff_end):
                 units.append(BackfillUnit(f"{sid}:{c_start}:{c_end}", (sid, feeds.requested_feeds, c_start, c_end)))
+        # Order chronologically so periodic compaction touches 1-2 monthly Parquet files per flush.
+        units.sort(key=lambda u: (u.payload[2], int(u.payload[0]) if str(u.payload[0]).isdigit() else str(u.payload[0])))  # type: ignore[index]
         return BackfillPlan("backfill_chunk", tuple(units), tuple(updated_entities), failed)
 
     def fetch_backfill_unit(self, unit: BackfillUnit) -> SourceBatch:

@@ -4,8 +4,10 @@ from __future__ import annotations
 import json
 import pathlib
 import tempfile
+import threading
+import time
 import unittest
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import date, datetime, timezone
 
 from forecast_data.ingest import IngestService
@@ -36,7 +38,12 @@ _NSP_CSV = (
 class _FakeSource:
     """Minimal fake `DataSource` proving `IngestService` is source-agnostic."""
 
-    def __init__(self, *, fail_once_key: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        fail_once_key: str | None = None,
+        on_fetch: Callable[[str], None] | None = None,
+    ) -> None:
         self._spec = SourceSpec(
             source_id="grid_sim", display_name="Grid Sim", timezone="UTC", earliest_date=date(2026, 12, 1),
             covariates=(CovariateSpec("wind_kw", "Wind (kW)", RollupAgg.SUM),),
@@ -44,6 +51,8 @@ class _FakeSource:
             supports_live=True, supports_reconcile=True,
         )
         self._fail_once = fail_once_key
+        self._on_fetch = on_fetch
+        self._lock = threading.Lock()
         self.fetched_units: list[str] = []
 
     @property
@@ -68,7 +77,10 @@ class _FakeSource:
         return BackfillPlan("backfill_day", units)
 
     def fetch_backfill_unit(self, unit: BackfillUnit) -> SourceBatch:
-        self.fetched_units.append(unit.cursor_key)
+        with self._lock:
+            self.fetched_units.append(unit.cursor_key)
+        if self._on_fetch is not None:
+            self._on_fetch(unit.cursor_key)
         if self._fail_once == unit.cursor_key:
             self._fail_once = None
             raise make_http_error(503, f"https://sim/{unit.cursor_key}")
@@ -204,6 +216,45 @@ class IngestServiceTest(unittest.TestCase):
         calls_before = len(http.calls)
         self.assertEqual(svc.poll("heatpump", lookback_minutes=60, active_within_days=14, workers=1).succeeded_items, 1)
         self.assertTrue(all("id=10" in c.url for c in http.calls[calls_before:]))
+
+    def test_backfill_compacts_periodically_and_flushes_stranded_rows_on_resume(self) -> None:
+        mid_run_parquet_exists: list[bool] = []
+        target_part = self.store.partition_path("observations", "grid_sim", 2026, 12)
+
+        def _check_mid_run(key: str) -> None:
+            if key == "2026-12-03":
+                mid_run_parquet_exists.append(target_part.is_file())
+
+        src = _FakeSource(on_fetch=_check_mid_run)
+        svc = IngestService(self.state, self.store, self.clock, {"grid_sim": src})
+        with self.assertRaises(ValueError):
+            svc.backfill("grid_sim", date(2026, 12, 1), date(2026, 12, 1), compact_every_rows=-1)
+
+        summary = svc.backfill("grid_sim", date(2026, 12, 1), date(2026, 12, 4), compact_every_rows=2)
+        self.assertEqual((summary.succeeded_items, summary.failed_items), (4, 0))
+        self.assertEqual(mid_run_parquet_exists, [True])
+        self.assertEqual(self.state.fetch_live_observations("grid_sim", 0, 2_000_000_000), ())
+
+        # Stranded reconciled row in SQLite from a previously killed run is compacted even when ok == 0.
+        stranded_ts = to_epoch_utc(datetime(2026, 11, 15, 0, 0, tzinfo=timezone.utc))
+        self.state.upsert_observations([Observation(stranded_ts, "grid_sim", "N1", 77.0, False, Quality.RECONCILED)])
+        resumed = svc.backfill("grid_sim", date(2026, 12, 1), date(2026, 12, 4), refresh_catalog=False)
+        self.assertEqual((resumed.succeeded_items, resumed.skipped_items), (0, 4))
+        self.assertEqual(self.state.fetch_live_observations("grid_sim", 0, 2_000_000_000), ())
+        self.assertTrue(self.store.partition_path("observations", "grid_sim", 2026, 11).is_file())
+
+    def test_backfill_worker_pool_bounds_in_flight_units(self) -> None:
+        src = _FakeSource()
+        svc = IngestService(self.state, self.store, self.clock, {"grid_sim": src})
+        plan = src.plan_backfill(date(2026, 12, 1), date(2026, 12, 10))
+        it = iter(svc._iter_unit_results(src, plan.units, workers=2))
+        first = next(it)
+        time.sleep(0.05)
+        # At most 1 consumed + workers*2 (4) in-flight futures may have started while consumer pauses.
+        self.assertLessEqual(len(src.fetched_units), 5)
+        remaining = list(it)
+        self.assertEqual(len(remaining) + 1, len(plan.units))
+        self.assertEqual(len({u.cursor_key for u, _, _ in [first, *remaining]}), len(plan.units))
 
 
 if __name__ == "__main__":

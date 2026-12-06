@@ -35,9 +35,10 @@ class StateDbTest(unittest.TestCase):
     def test_initializes_wal_mode_v2_schema_meta_and_expected_tables(self) -> None:
         with sqlite3.connect(self.db_path) as con:
             mode = con.execute("PRAGMA journal_mode").fetchone()[0]
+            auto_vacuum = con.execute("PRAGMA auto_vacuum").fetchone()[0]
             tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             ver = con.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()[0]
-        self.assertEqual((mode.lower(), ver), ("wal", str(SCHEMA_VERSION)))
+        self.assertEqual((mode.lower(), auto_vacuum, ver), ("wal", 2, str(SCHEMA_VERSION)))
         expected = {
             "schema_meta", "live_observations", "live_covariates", "entities",
             "entity_hierarchy", "checkpoints", "reconciliation_audit", "ingest_runs", "backup_history",
