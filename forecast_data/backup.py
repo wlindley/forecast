@@ -378,8 +378,13 @@ class BackupService:
         target = self._store.data_dir if data_dir is None else pathlib.Path(data_dir)
         _verify_sqlite(target / "state.sqlite")
         pq_count = _verify_parquet_dir(target / "parquet")
+        store = (
+            self._store
+            if data_dir is None
+            else DuckDbParquetStore(target, memory_limit_mb=self._store.memory_limit_mb, threads=self._store.threads)
+        )
         try:
-            with DuckDbParquetStore(target).open_query_connection() as con:
+            with store.open_query_connection() as con:
                 # Reference NOT NULL columns: DuckDB's sqlite_scanner maps bare COUNT(*) to ROWID,
                 # which fails on SQLite WITHOUT ROWID tables (`entities`, `live_observations`).
                 obs_rows = int(con.execute("SELECT COUNT(timestamp_utc) FROM v_observations").fetchone()[0])

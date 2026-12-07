@@ -201,9 +201,11 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             DuckDbParquetStore(self.data_dir, threads=0)
         bounded = DuckDbParquetStore(self.data_dir, memory_limit_mb=256, threads=1)
+        self.assertEqual((bounded.memory_limit_mb, bounded.threads), (256, 1))
         with bounded.open_query_connection() as con:
             self.assertEqual(int(con.execute("SELECT current_setting('threads')").fetchone()[0]), 1)
             self.assertIn("256.0", str(con.execute("SELECT current_setting('memory_limit')").fetchone()[0]))
+            self.assertFalse(bool(con.execute("SELECT current_setting('preserve_insertion_order')").fetchone()[0]))
             self.assertTrue(str(con.execute("SELECT current_setting('temp_directory')").fetchone()[0]))
 
     def test_streaming_compaction_mid_month_and_reconciled_only_preserves_schema(self) -> None:

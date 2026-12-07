@@ -140,9 +140,11 @@ def _validate_duckdb_limits(memory_limit_mb: int, threads: int) -> tuple[int, in
 def _configure_duckdb(
     con: duckdb.DuckDBPyConnection, *, memory_limit_mb: int, threads: int, temp_dir: pathlib.Path | None = None
 ) -> None:
-    # Cap DuckDB RAM and enable disk spill so sorts/windows cannot OOM small shared VMs.
+    # Cap DuckDB RAM, disable insertion-order buffering, and enable disk spill
+    # so scans/sorts/windows cannot OOM small shared VMs.
     con.execute(f"SET memory_limit = '{memory_limit_mb}MiB'")
     con.execute(f"SET threads = {threads}")
+    con.execute("SET preserve_insertion_order = false")
     if temp_dir is not None:
         temp_dir.mkdir(parents=True, exist_ok=True)
         con.execute(f"SET temp_directory = '{_qpath(temp_dir)}'")
@@ -469,6 +471,14 @@ class DuckDbParquetStore:
         self.state_db_path = self.data_dir / "state.sqlite"
         self.observations_dir = self.data_dir / "parquet" / "observations"
         self.covariates_dir = self.data_dir / "parquet" / "covariates"
+
+    @property
+    def memory_limit_mb(self) -> int:
+        return self._memory_limit_mb
+
+    @property
+    def threads(self) -> int:
+        return self._threads
 
     def partition_path(self, dataset: str, source: str, year: int, month: int) -> pathlib.Path:
         src = validate_source_id(source)
