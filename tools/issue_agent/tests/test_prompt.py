@@ -34,6 +34,7 @@ class WorkerPromptTest(unittest.TestCase):
         self.assertIn("🤖 **Agent:**", text)
         self.assertIn(MARKER, text)
         self.assertIn("exactly one", text.lower())
+        self.assertIn("quality/contract/*", text)
 
     def test_embeds_only_trusted_entries_in_chronological_order(self):
         t = make_thread(
