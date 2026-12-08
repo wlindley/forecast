@@ -1,0 +1,152 @@
+"""Thin CLI entrypoint for building, validating, and inspecting status-page data.
+
+User docs:
+    Build static data bundle (`data/manifest.json` + `data/sections/*.json`):
+        python3 -m status_page build --out-dir site/dist --history-dir /tmp/status-data
+    Validate an emitted bundle before deploy:
+        python3 -m status_page validate --out-dir site/dist
+    List registered status-page sections:
+        python3 -m status_page list-sections [--json]
+
+Maintainer docs:
+    Top-level entrypoint of the `status_page` DAG. Accepts optional `clock`,
+    `git_reader`, `registry`, `stream`, and `err_stream` injections so CLI
+    boundary tests run deterministically with hand-written fakes.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import TextIO
+
+from status_page.boundaries.clock import Clock, SystemClock
+from status_page.boundaries.git import GitReader, GitReadError, SubprocessGitReader
+from status_page.builder import BuildConfig, BuildError, SiteBuilder
+from status_page.codecs import format_iso_utc
+from status_page.history_store import FileSystemHistoryStore, HistoryStoreError
+from status_page.registry import CollectorRegistry, create_default_registry
+from status_page.validator import ValidationError, validate_bundle
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python3 -m status_page",
+        description="Build and validate static status-page JSON bundles.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    _add_build_subparser(sub)
+    _add_validate_subparser(sub)
+    _add_list_subparser(sub)
+    return parser
+
+
+def _add_build_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    p = sub.add_parser("build", help="Collect sections, update history, and emit JSON bundle.")
+    p.add_argument("--repo-dir", type=Path, default=Path("."), help="Repository checkout directory.")
+    p.add_argument("--out-dir", type=Path, required=True, help="Site output root directory.")
+    p.add_argument("--history-dir", type=Path, required=True, help="History store directory.")
+    p.add_argument("--trigger", default="manual", help="Build trigger label (push, schedule, manual).")
+    p.add_argument("--app-version", default="dev", help="Published SPA bundle version identifier.")
+    p.add_argument("--strict", action="store_true", help="Fail build if any collector raises.")
+    p.add_argument("--no-write-history", action="store_true", help="Skip persisting history changes.")
+
+
+def _add_validate_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    p = sub.add_parser("validate", help="Verify manifest.json and section SHA-256 hashes.")
+    p.add_argument("--out-dir", type=Path, required=True, help="Site output root directory.")
+
+
+def _add_list_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    p = sub.add_parser("list-sections", help="List registered status-page sections.")
+    p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON array.")
+
+
+def _run_build(
+    args: argparse.Namespace,
+    *,
+    clock: Clock,
+    git_reader: GitReader,
+    registry: CollectorRegistry,
+    out: TextIO,
+) -> int:
+    store = FileSystemHistoryStore(args.history_dir)
+    builder = SiteBuilder(registry, store, clock, git_reader)
+    config = BuildConfig(
+        repo_dir=args.repo_dir,
+        out_dir=args.out_dir,
+        trigger=args.trigger,
+        app_version=args.app_version,
+        strict=args.strict,
+        write_history=not args.no_write_history,
+    )
+    result = builder.build(config)
+    count = len(result.snapshots)
+    sha = result.manifest.git.short_sha
+    out.write(
+        f"Built {count} sections -> {result.manifest_path} "
+        f"(sha={sha}, trigger={result.manifest.trigger})\n"
+    )
+    return 0
+
+
+def _run_validate(args: argparse.Namespace, *, out: TextIO) -> int:
+    manifest = validate_bundle(args.out_dir)
+    out.write(
+        f"Valid bundle: {len(manifest.sections)} sections "
+        f"(sha={manifest.git.short_sha}, generatedAt={format_iso_utc(manifest.generated_at)})\n"
+    )
+    return 0
+
+
+def _run_list_sections(
+    args: argparse.Namespace, *, registry: CollectorRegistry, out: TextIO
+) -> int:
+    descriptors = registry.descriptors()
+    if args.as_json:
+        out.write(json.dumps([d.to_dict() for d in descriptors], indent=2) + "\n")
+        return 0
+    for desc in descriptors:
+        out.write(f"{desc.section_id}\t{desc.category.value}\t{desc.mode}\t{desc.title}\n")
+    return 0
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    clock: Clock | None = None,
+    git_reader: GitReader | None = None,
+    registry: CollectorRegistry | None = None,
+    stream: TextIO | None = None,
+    err_stream: TextIO | None = None,
+) -> int:
+    """Execute the `status_page` CLI and return a POSIX exit code."""
+    args = _build_parser().parse_args(argv)
+    out = stream or sys.stdout
+    err = err_stream or sys.stderr
+    active_registry = registry if registry is not None else create_default_registry()
+    try:
+        if args.command == "build":
+            return _run_build(
+                args,
+                clock=clock or SystemClock(),
+                git_reader=git_reader or SubprocessGitReader(),
+                registry=active_registry,
+                out=out,
+            )
+        if args.command == "validate":
+            return _run_validate(args, out=out)
+        return _run_list_sections(args, registry=active_registry, out=out)
+    except ValidationError as exc:
+        for item in exc.errors:
+            err.write(f"Validation error: {item}\n")
+        return 1
+    except (BuildError, GitReadError, HistoryStoreError, ValueError) as exc:
+        err.write(f"Error: {exc}\n")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
