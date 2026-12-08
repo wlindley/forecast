@@ -88,6 +88,7 @@ class GitCloneWorkspaceTest(unittest.TestCase):
                 root_dir = Path(clone_dir).parent
                 raise RuntimeError("worker failed")
         self.assertIsNotNone(root_dir)
+        assert root_dir is not None
         self.assertFalse(root_dir.exists())
 
     def test_cleans_up_and_raises_on_git_failure(self):

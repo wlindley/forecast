@@ -5,6 +5,7 @@ from pathlib import Path
 
 from issue_agent.agy_runner import RunResult
 from issue_agent.model_policy import FallbackRunner, ModelChains, is_quota_error
+from issue_agent.tests.fakes import ModelFakeRunner as FakeRunner
 
 QUOTA_ERROR = ("Individual quota reached. Please upgrade your subscription to increase "
                "your limits. Resets in 122h25m5s.")
@@ -61,15 +62,6 @@ class QuotaClassifierTest(unittest.TestCase):
 
     def test_success_is_not_quota(self):
         self.assertFalse(is_quota_error(RunResult(True, "", {}, "quota fine")))
-
-
-class FakeRunner:
-    def __init__(self, outcomes):
-        self._outcomes, self.calls = outcomes, []
-
-    def run(self, prompt, cwd, model=None):
-        self.calls.append((prompt, cwd, model))
-        return self._outcomes[model]
 
 
 class FallbackRunnerTest(unittest.TestCase):

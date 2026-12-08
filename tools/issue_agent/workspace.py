@@ -26,7 +26,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, ContextManager, Iterator, Mapping, Protocol
 
-EnvFactory = Callable[[], Mapping[str, str]]
+from forecast_common.validation import require_non_empty_str
+from issue_agent.agy_runner import EnvFactory
+
 GitRun = Callable[[list[str], str | None, Mapping[str, str] | None], subprocess.CompletedProcess]
 
 COPIED_CONFIG_KEYS = (
@@ -49,12 +51,6 @@ def git_run(
     return subprocess.run(["git", *argv], cwd=cwd, env=env, capture_output=True, text=True)
 
 
-def _require_non_empty(value: str, name: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} must be a non-empty string")
-    return value
-
-
 def _sanitize_id(thread_id: str) -> str:
     cleaned = _SAFE_ID.sub("-", thread_id).strip("-")
     return cleaned or "work"
@@ -64,7 +60,7 @@ class StaticWorkspace:
     """WorkspaceFactory yielding a fixed directory without cloning."""
 
     def __init__(self, cwd: str):
-        self._cwd = _require_non_empty(cwd, "cwd")
+        self._cwd = require_non_empty_str(cwd, "cwd")
 
     @contextmanager
     def open(self, thread_id: str) -> Iterator[str]:
@@ -82,7 +78,7 @@ class GitCloneWorkspace:
         env_factory: EnvFactory | None = None,
         base_dir: str | None = None,
     ):
-        self._source_cwd = _require_non_empty(source_cwd, "source_cwd")
+        self._source_cwd = require_non_empty_str(source_cwd, "source_cwd")
         self._run = run
         self._env_factory = env_factory
         self._base_dir = base_dir
