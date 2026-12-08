@@ -53,6 +53,16 @@ class RenderConfigEnvTest(unittest.TestCase):
         self.assertIn("PYTHONPATH=/opt/forecast-data/app\n", out)
         self.assertIn("/snap/bin", out)
 
+    def test_path_resolves_classic_snap_gcloud_before_snap_confine_wrapper(self):
+        out = call("render_config_env", "gs://my-bucket/", "/var/lib/forecast-data").stdout
+        env = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        entries = env["PATH"].split(":")
+        self.assertIn("/snap/google-cloud-cli/current/bin", entries)
+        self.assertIn("/snap/google-cloud-sdk/current/bin", entries)
+        self.assertLess(entries.index("/usr/bin"), entries.index("/snap/google-cloud-cli/current/bin"))
+        self.assertLess(entries.index("/snap/google-cloud-cli/current/bin"), entries.index("/snap/bin"))
+        self.assertLess(entries.index("/snap/google-cloud-sdk/current/bin"), entries.index("/snap/bin"))
+
 
 if __name__ == "__main__":
     unittest.main()

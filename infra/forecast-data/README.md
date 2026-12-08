@@ -97,7 +97,7 @@ Then open `http://localhost:8080` in your browser.
 ### 6. Inspect timers & logs (on `agents-vm`)
 ```bash
 systemctl list-timers 'forecast-data-*'
-journalctl -u 'forecast-data-*' -n 50 --no-pager
+sudo journalctl -u 'forecast-data-*' -n 50 --no-pager
 ```
 
 ## Maintainer Guide
