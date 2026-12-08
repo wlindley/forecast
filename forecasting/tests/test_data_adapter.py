@@ -6,13 +6,13 @@ import tempfile
 import unittest
 from datetime import date, datetime, timezone
 
-from forecast_data.models import Entity, HierarchyEntry, Observation, Quality, to_epoch_utc
+from forecast_data.models import Covariate, Entity, HierarchyEntry, Observation, Quality, to_epoch_utc
 from forecast_data.sources.registry import default_source_specs
 from forecast_data.state import StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
 from forecasting.base import ContextLoader
 from forecasting.data_adapter import DuckDbContextLoader
-from forecasting.models import HistoryPoint, HistorySpec, SeriesRef
+from forecasting.models import CovariatePoint, HistoryPoint, HistorySpec, SeriesRef
 
 T0 = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))
 
@@ -92,6 +92,31 @@ class DuckDbContextLoaderCoreTest(unittest.TestCase):
         coh = self.loader.load_context(SeriesRef("heatpump", "fixed_cohort", cohort_before_utc=T0), T0 + 300, HistorySpec(600))
         self.assertEqual(coh.cohort_size, 1)
         self.assertEqual(coh.target.points, (HistoryPoint(T0, 2.0, 1), HistoryPoint(T0 + 300, 3.0, 1)))
+
+    def test_covariate_rollups_sum_avg_and_zero_leakage(self) -> None:
+        self._seed_catalog()
+        self.store.write_covariates([
+            Covariate(T0, "nz_emi", "OTA2201", "generation_kw", 10.0),
+            Covariate(T0, "nz_emi", "ISL0661", "generation_kw", 5.0),
+            Covariate(T0, "nz_emi", "EMB0111", "generation_kw", 99.0),  # excluded from rollup
+            Covariate(T0, "nz_emi", "OTA2201", "price_nzd_per_mwh", 50.0),
+            Covariate(T0, "nz_emi", "ISL0661", "price_nzd_per_mwh", 70.0),
+            Covariate(T0 + 300, "nz_emi", "OTA2201", "generation_kw", 999.0),  # future leak sentinel
+            Covariate(T0, "heatpump", "HP1", "heat_kw", 6.0),
+            Covariate(T0, "heatpump", "HP2", "heat_kw", 10.0),
+        ])
+        tot = self.loader.load_context(
+            SeriesRef("nz_emi", "total"), T0, HistorySpec(300, covariates=("generation_kw", "price_nzd_per_mwh"))
+        )
+        self.assertEqual(tot.target.covariate("generation_kw"), (CovariatePoint(T0, 15.0),))
+        self.assertEqual(tot.target.covariate("price_nzd_per_mwh"), (CovariatePoint(T0, 60.0),))
+        # per_active_mean averages additive covariates so they stay on per-site scale
+        hp_mean = self.loader.load_context(
+            SeriesRef("heatpump", "per_active_mean"), T0, HistorySpec(300, covariates=("heat_kw",))
+        )
+        self.assertEqual(hp_mean.target.covariate("heat_kw"), (CovariatePoint(T0, 8.0),))
+        with self.assertRaises(ValueError):
+            self.loader.load_context(SeriesRef("nz_emi", "total"), T0, HistorySpec(300, covariates=("outside_temp_c",)))
 
 
 if __name__ == "__main__":
