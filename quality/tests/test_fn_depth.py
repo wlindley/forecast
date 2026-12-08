@@ -49,6 +49,36 @@ class FnDepthAnalyzerTest(unittest.TestCase):
         self.assertEqual(report.top_offenders[0].sloc, 33)
         self.assertNotIn("ok_30", {v.symbol for v in report.violations})
 
+    def test_pass_through_and_module_depth_ratio_pincers(self) -> None:
+        contract = LayerContract((PackageSpec("pkg", "pkg", ("pkg",), (), ("pkg",)),))
+        code = (
+            "__all__ = ['public_fn', 'Box']\n"
+            "def _helper(a: int, b: int) -> int:\n"
+            "    return a + b\n"
+            "def public_fn(a: int, b: int) -> int:\n"
+            "    return _helper(a, b)\n"
+            "def _not_passthrough(a: int) -> int:\n"
+            "    return _helper(a, 1)\n"
+            "class Box:\n"
+            "    def __init__(self, x: int) -> None:\n"
+            "        self.x = x\n"
+            "    @property\n"
+            "    def val(self) -> int:\n"
+            "        return _helper(self.x, 0)\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / "pkg" / "__init__.py", "")
+            _write(root / "pkg" / "mod.py", code)
+            report = analyze_functions_and_depth(discover_repo(root, contract))
+
+        self.assertEqual(report.pass_through_count, 1)
+        self.assertEqual(len(report.module_depths), 1)
+        metric = report.module_depths[0]
+        self.assertEqual(metric.public_symbol_count, 2)
+        self.assertGreater(metric.depth_ratio, 0.0)
+        self.assertEqual(report.median_depth_ratio, metric.depth_ratio)
+
 
 if __name__ == "__main__":
     unittest.main()
