@@ -210,6 +210,33 @@ class AnalyticsServiceTest(unittest.TestCase):
         self.assertEqual((prof.weekend[0].count, prof.weekend[0].p50_kw), (2, 50.0))
         with self.assertRaises(ValueError):
             self.svc.get_profile(SeriesQuery("nz_emi", T0, T0 + 300, level="entity", keys=("NEG1",)), bins=0)
+        with self.assertRaises(ValueError):
+            AnalyticsService(self.store, self.clock, default_source_specs(), max_concurrent_queries=0)
+        with self.assertRaises(ValueError):
+            AnalyticsService(self.store, self.clock, default_source_specs(), max_concurrent_queries=True)
+
+    def test_health_cache_invalidation_bounds_stats_windows_and_concurrency_cap(self) -> None:
+        self._seed_nz()
+        bounded = AnalyticsService(self.store, self.clock, default_source_specs(), max_concurrent_queries=2)
+        self.assertEqual(bounded.max_concurrent_queries, 2)
+        h1 = bounded.get_health()
+        self.assertEqual(h1.sources["nz_emi"].observation_count, 5)
+        self.assertEqual(bounded.get_source_bounds("nz_emi")[:2], (T0, T0 + 300))
+
+        # Cached read survives clock advance with updated lag; new write invalidates fingerprint cache.
+        self.clock.advance(600)
+        h2 = bounded.get_health()
+        self.assertEqual(h2.sources["nz_emi"].lag_seconds, (h1.sources["nz_emi"].lag_seconds or 0) + 600)
+        self.store.write_observations([Observation(T0 + 600, "nz_emi", "OTA2201", 300.0, False, Quality.RECONCILED)])
+        h3 = bounded.get_health()
+        self.assertEqual((h3.sources["nz_emi"].observation_count, h3.sources["nz_emi"].latest_utc), (6, T0 + 600))
+
+        q = SeriesQuery("nz_emi", T0, T0 + 900, level="total")
+        self.assertEqual([r.window for r in bounded.get_stats(q).rows], ["24h", "7d", "selected"])
+        self.assertEqual([r.window for r in bounded.get_stats(q, windows="all").rows], ["24h", "7d", "30d", "90d", "1y", "selected"])
+        self.assertEqual([r.window for r in bounded.get_stats(q, windows="30d").rows], ["30d", "selected"])
+        with self.assertRaises(ValueError):
+            bounded.get_stats(q, windows="bogus")
 
     def test_resolve_hierarchy_intervals_dst_precedence_and_key_filtering(self) -> None:
         # Pacific/Auckland spring-forward day 2026-09-27 is 23h: 2026-09-26T12:00Z -> 2026-09-27T11:00Z.

@@ -1,24 +1,27 @@
 """Source-agnostic analytical query engine over unified DuckDB/Parquet + SQLite views.
 
 User docs:
-    Construct `AnalyticsService(store, clock, specs)` with the active
-    `SourceSpec` definitions (e.g. from `default_source_specs()`) to list
-    source metadata (`list_sources`), query data freshness (`get_health`),
-    entity/hierarchy catalogs (`list_entities`), native or downsampled time
-    series with optional covariates (`get_series`), native 5-minute summary
-    statistics (`get_stats`), and diurnal/duration/histogram profiles
-    (`get_profile`).
+    Construct `AnalyticsService(store, clock, specs, max_concurrent_queries=None)`
+    with the active `SourceSpec` definitions (e.g. from `default_source_specs()`)
+    to list source metadata (`list_sources`), query fingerprint-cached data
+    freshness (`get_health`, `get_source_bounds`), entity/hierarchy catalogs
+    (`list_entities`), native or downsampled time series with optional
+    covariates (`get_series`), single-pass native 5-minute summary statistics
+    (`get_stats`, defaulting to `24h`/`7d`/`selected` with `windows="all"` for
+    extended windows), and diurnal/duration/histogram profiles (`get_profile`).
 
 Maintainer docs:
     Depends only on `DuckDbParquetStore`, `Clock`, `models`, `duckdb`, and
-    Python stdlib (strict one-way DAG; zero concrete source imports). Stats
-    and profile queries always operate on native 5-minute observations,
-    excluding `is_missing` rows from quantiles while counting them toward
-    completeness.
+    Python stdlib (strict one-way DAG; zero concrete source imports). Hierarchy
+    queries pre-resolve effective-dated `entity_hierarchy` rows into disjoint
+    UTC spans (`resolve_hierarchy_intervals`) loaded into temp table `_hier_map`,
+    eliminating per-row `AT TIME ZONE` and `QUALIFY` window sorts. Optional
+    `max_concurrent_queries` caps concurrent DuckDB executions via a semaphore.
 """
 from __future__ import annotations
 
-import json
+import contextlib
+import threading
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -38,14 +41,34 @@ from forecast_data.models import (
     validate_5m_timestamp,
     validate_source_id,
 )
-from forecast_data.storage.duckdb_store import DuckDbParquetStore
+from forecast_data.storage.duckdb_store import DuckDbParquetStore, SourceFreshnessStats
 
 RESOLUTION_SECONDS: dict[str, int] = {"5m": 300, "1h": 3600, "1d": 86400}
 AUTO_5M_MAX_SPAN = 14 * 86400
 AUTO_1H_MAX_SPAN = 90 * 86400
-STATS_WINDOWS: tuple[tuple[str, int], ...] = (
+DEFAULT_STATS_WINDOWS: tuple[tuple[str, int], ...] = (("24h", 86400), ("7d", 7 * 86400))
+EXTENDED_STATS_WINDOWS: tuple[tuple[str, int], ...] = (
     ("24h", 86400), ("7d", 7 * 86400), ("30d", 30 * 86400), ("90d", 90 * 86400), ("1y", 365 * 86400),
 )
+STATS_WINDOWS: tuple[tuple[str, int], ...] = EXTENDED_STATS_WINDOWS
+_STATS_WINDOW_MAP: dict[str, int] = dict(EXTENDED_STATS_WINDOWS)
+
+
+def resolve_stats_windows(windows: str | Sequence[str] | None = None) -> tuple[tuple[str, int], ...]:
+    """Resolve `default|all|comma-list|sequence` into ordered `(label, span_seconds)` pairs."""
+    if windows is None or windows == "default":
+        return DEFAULT_STATS_WINDOWS
+    if windows == "all":
+        return EXTENDED_STATS_WINDOWS
+    raw = [p.strip() for p in windows.split(",") if p.strip()] if isinstance(windows, str) else [str(p).strip() for p in windows if str(p).strip()]
+    if not raw:
+        raise ValueError("windows must specify at least one window name")
+    out: list[tuple[str, int]] = []
+    for name in dict.fromkeys(raw):
+        if name not in _STATS_WINDOW_MAP:
+            raise ValueError(f"Unsupported stats window: {name!r}")
+        out.append((name, _STATS_WINDOW_MAP[name]))
+    return tuple(out)
 FLEET_MODES: tuple[str, ...] = ("fleet_total", "per_active_mean", "fixed_cohort")
 FLEET_MODE_LABELS: dict[str, str] = {
     "fleet_total": "Fleet Total",
@@ -563,11 +586,26 @@ def _query_cohort_size(con: duckdb.DuckDBPyConnection, resolved: _ResolvedQuery)
 class AnalyticsService:
     """Read-only analytical query service driven by registered `SourceSpec` metadata."""
 
-    def __init__(self, store: DuckDbParquetStore, clock: Clock, specs: Sequence[SourceSpec]) -> None:
+    def __init__(
+        self,
+        store: DuckDbParquetStore,
+        clock: Clock,
+        specs: Sequence[SourceSpec],
+        *,
+        max_concurrent_queries: int | None = None,
+    ) -> None:
         if not specs:
             raise ValueError("At least one SourceSpec is required")
+        if max_concurrent_queries is not None and (
+            isinstance(max_concurrent_queries, bool) or not isinstance(max_concurrent_queries, int) or max_concurrent_queries < 1
+        ):
+            raise ValueError(f"max_concurrent_queries must be a positive int, got {max_concurrent_queries!r}")
         self._store = store
         self._clock = clock
+        self._max_concurrent_queries = max_concurrent_queries
+        self._query_sem = threading.Semaphore(max_concurrent_queries) if max_concurrent_queries is not None else None
+        self._freshness_lock = threading.Lock()
+        self._freshness_cache: tuple[tuple[tuple[str, int, int], ...], dict[str, SourceFreshnessStats]] | None = None
         self._specs: dict[str, SourceSpec] = {}
         for spec in specs:
             if spec.source_id in self._specs:
@@ -577,6 +615,13 @@ class AnalyticsService:
     @property
     def source_specs(self) -> tuple[SourceSpec, ...]:
         return tuple(self._specs.values())
+
+    @property
+    def max_concurrent_queries(self) -> int | None:
+        return self._max_concurrent_queries
+
+    def _query_slot(self) -> contextlib.AbstractContextManager[object]:
+        return self._query_sem if self._query_sem is not None else contextlib.nullcontext()
 
     def get_spec(self, source: str) -> SourceSpec:
         if source not in self._specs:
@@ -602,58 +647,56 @@ class AnalyticsService:
             raise ValueError("At least one entity key is required for entity level")
         return _ResolvedQuery(spec, query, level, cov_spec)
 
+    def _get_cached_freshness(self) -> dict[str, SourceFreshnessStats]:
+        fp = self._store.fingerprint_observation_store()
+        with self._freshness_lock:
+            if self._freshness_cache is not None and self._freshness_cache[0] == fp:
+                return self._freshness_cache[1]
+        with self._query_slot():
+            fresh = self._store.inspect_source_freshness(tuple(self._specs))
+        with self._freshness_lock:
+            self._freshness_cache = (fp, fresh)
+        return fresh
+
+    def get_source_bounds(self, source: str) -> tuple[int | None, int | None, int]:
+        """Return cached `(earliest_utc, latest_utc, now_utc)` for `source` without scanning Parquet."""
+        spec = self.get_spec(source)
+        now_utc = to_epoch_utc(self._clock.now_utc())
+        stats = self._get_cached_freshness().get(spec.source_id)
+        if stats is None:
+            return None, None, now_utc
+        return stats.earliest_utc, stats.latest_utc, now_utc
+
     def get_health(self) -> HealthSummary:
         """Return per-source data freshness, row counts, and entity counts."""
         now_utc = to_epoch_utc(self._clock.now_utc())
-        with self._store.open_query_connection() as con:
-            obs_map = {
-                str(r[0]): (r[1], r[2], int(r[3]))
-                for r in con.execute(
-                    "SELECT source, MIN(timestamp_utc), MAX(timestamp_utc), COUNT(timestamp_utc) "
-                    "FROM v_observations WHERE NOT is_missing GROUP BY source"
-                ).fetchall()
-            }
-            ent_map = {
-                str(r[0]): int(r[1])
-                for r in con.execute("SELECT source, COUNT(entity_id) FROM v_entities GROUP BY source").fetchall()
-            }
+        fresh_map = self._get_cached_freshness()
         sources: dict[str, SourceFreshness] = {}
         for sid in self._specs:
-            earliest, latest, count = obs_map.get(sid, (None, None, 0))
-            lag = None if latest is None else max(0, now_utc - int(latest))
+            st = fresh_map.get(sid)
+            earliest, latest = (None, None) if st is None else (st.earliest_utc, st.latest_utc)
+            lag = None if latest is None else max(0, now_utc - latest)
             sources[sid] = SourceFreshness(
-                sid, None if earliest is None else int(earliest), None if latest is None else int(latest),
-                lag, count, ent_map.get(sid, 0),
+                sid, earliest, latest, lag, 0 if st is None else st.observation_count, 0 if st is None else st.entity_count
             )
         return HealthSummary(status="ok", now_utc=now_utc, sources=sources)
 
     def list_entities(self, source: str) -> EntityCatalog:
         """Return grouping levels, available covariates, hierarchy groups, and catalog entities."""
         spec = self.get_spec(source)
-        with self._store.open_query_connection() as con:
-            ent_rows = con.execute(
-                "SELECT entity_id, name, metadata_json, first_seen_utc, last_seen_utc "
-                "FROM v_entities WHERE source = ? ORDER BY entity_id", [spec.source_id],
-            ).fetchall()
-            hier_rows = con.execute(
-                "SELECT DISTINCT level, group_key FROM v_entity_hierarchy WHERE source = ? ORDER BY level, group_key",
-                [spec.source_id],
-            ).fetchall() if spec.hierarchy_levels else []
         entities = tuple(
-            EntityItem(
-                str(r[0]), str(r[1]), None if r[3] is None else int(r[3]), None if r[4] is None else int(r[4]),
-                json.loads(str(r[2])) if r[2] else {},
-            )
-            for r in ent_rows
+            EntityItem(e.entity_id, e.name, e.first_seen_utc, e.last_seen_utc, e.metadata_dict)
+            for e in self._store.read_entities(spec.source_id)
         )
-        groups_map: dict[str, list[str]] = {h.name: [] for h in spec.hierarchy_levels}
-        for lvl, gkey in hier_rows:
-            if str(lvl) in groups_map:
-                groups_map[str(lvl)].append(str(gkey))
+        groups_map: dict[str, set[str]] = {h.name: set() for h in spec.hierarchy_levels}
+        if spec.hierarchy_levels:
+            for entry in self._store.read_entity_hierarchy(spec.source_id):
+                if entry.level in groups_map:
+                    groups_map[entry.level].add(entry.group_key)
         return EntityCatalog(
             source=spec.source_id, display_name=spec.display_name, timezone=spec.timezone,
             default_level=spec.default_level, levels=_spec_levels(spec), covariates=_spec_covariates(spec),
-            groups={k: tuple(v) for k, v in groups_map.items()},
+            groups={k: tuple(sorted(v)) for k, v in groups_map.items()},
             cohort_presets=COHORT_PRESETS if spec.supports_fleet_modes else (), entities=entities,
         )
 
@@ -661,7 +704,7 @@ class AnalyticsService:
         """Query native or downsampled load time series (with optional covariate)."""
         resolved = self._resolve_query(query)
         bucket_s = query.bucket_seconds
-        with self._store.open_query_connection(
+        with self._query_slot(), self._store.open_query_connection(
             source=query.source, start_utc=query.start_utc, end_utc=query.end_utc,
             include_covariates=resolved.covariate_spec is not None,
         ) as con:
@@ -691,21 +734,27 @@ class AnalyticsService:
             query.covariate, cov_label, series,
         )
 
-    def get_stats(self, query: SeriesQuery, *, anchor_utc: int | None = None) -> StatsResponse:
+    def get_stats(
+        self, query: SeriesQuery, *, anchor_utc: int | None = None, windows: str | Sequence[str] | None = None
+    ) -> StatsResponse:
         """Compute exact native 5-minute summary stats across trailing and selected windows."""
         resolved = self._resolve_query(query)
         series_key = resolved.single_series_key()
         anchor = query.end_utc if anchor_utc is None else validate_5m_timestamp(anchor_utc)
-        windows = [(lbl, max(0, anchor - span), anchor) for lbl, span in STATS_WINDOWS] + [
+        win_defs = resolve_stats_windows(windows)
+        win_ranges = [(lbl, max(0, anchor - span), anchor) for lbl, span in win_defs] + [
             ("selected", query.start_utc, query.end_utc)
         ]
-        min_start, max_end = min(w[1] for w in windows), max(w[2] for w in windows)
+        min_start, max_end = min(w[1] for w in win_ranges), max(w[2] for w in win_ranges)
         key_override = resolved.single_key_override(series_key)
-        with self._store.open_query_connection(
+        with self._query_slot(), self._store.open_query_connection(
             source=query.source, start_utc=min_start, end_utc=max_end, include_covariates=False
         ) as con:
             spans = _maybe_prepare_hier_map(con, self._store, resolved, key_override, min_start, max_end)
-            sql, params = _build_stats_sql(resolved, series_key, windows, hier_spans=spans)
+            base_sql, base_params = _base_5m_cte(resolved, min_start, max_end, keys_override=key_override, hier_spans=spans)
+            # Materialize `_stats_base` once so multi-window UNION ALL avoids re-scanning Parquet.
+            con.execute(f"CREATE TEMP TABLE _stats_base AS ({base_sql})", base_params)
+            sql, params = _build_stats_union_sql(win_ranges)
             raw = con.execute(sql, params).fetchall()
         rows = tuple(
             StatsRow(
@@ -724,7 +773,7 @@ class AnalyticsService:
         series_key = resolved.single_series_key()
         tz = resolved.spec.timezone
         key_override = resolved.single_key_override(series_key)
-        with self._store.open_query_connection(
+        with self._query_slot(), self._store.open_query_connection(
             source=query.source, start_utc=query.start_utc, end_utc=query.end_utc, include_covariates=False
         ) as con:
             spans = _maybe_prepare_hier_map(con, self._store, resolved, key_override, query.start_utc, query.end_utc)
@@ -741,15 +790,9 @@ class AnalyticsService:
         )
 
 
-def _build_stats_sql(
-    resolved: _ResolvedQuery, series_key: str, windows: list[tuple[str, int, int]],
-    *, hier_spans: Sequence[ResolvedHierarchySpan] = (),
-) -> tuple[str, list[object]]:
-    base_sql, params = _base_5m_cte(
-        resolved, min(w[1] for w in windows), max(w[2] for w in windows),
-        keys_override=resolved.single_key_override(series_key), hier_spans=hier_spans,
-    )
+def _build_stats_union_sql(windows: list[tuple[str, int, int]]) -> tuple[str, list[object]]:
     unions: list[str] = []
+    params: list[object] = []
     for idx, (lbl, w_start, w_end) in enumerate(windows):
         unions.append(
             f"SELECT {idx} AS ord, ? AS win, ? AS ws, ? AS we, COUNT(load_kw), MIN(load_kw), "
@@ -757,10 +800,10 @@ def _build_stats_sql(
             "stddev_pop(load_kw), quantile_cont(load_kw, 0.95), quantile_cont(load_kw, 0.99), "
             "quantile_cont(load_kw, 0.999), MAX(load_kw), "
             "COALESCE(AVG(active_entities) FILTER (WHERE load_kw IS NOT NULL), 0.0) "
-            "FROM base WHERE timestamp_utc >= ? AND timestamp_utc < ?"
+            "FROM _stats_base WHERE timestamp_utc >= ? AND timestamp_utc < ?"
         )
         params.extend([lbl, w_start, w_end, w_start, w_end])
-    return f"WITH base AS ({base_sql}) SELECT * FROM ({' UNION ALL '.join(unions)}) ORDER BY ord", params
+    return f"SELECT * FROM ({' UNION ALL '.join(unions)}) ORDER BY ord", params
 
 
 def _query_diurnal(con: duckdb.DuckDBPyConnection, tz: str) -> tuple[tuple[DiurnalBin, ...], tuple[DiurnalBin, ...]]:
