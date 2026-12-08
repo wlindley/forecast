@@ -16,13 +16,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import pathlib
 import shutil
 import tempfile
 from collections.abc import Iterable
 from operator import attrgetter
 
+from forecast_common.files import swap_directory_atomic
 from forecast_data.models import validate_5m_timestamp
 from forecasting.base import CodecLookup, Forecaster, ForecasterStore, LoadedForecaster
 from forecasting.models import ArtifactManifest, ArtifactProvenance, SeriesRef, validate_artifact_id
@@ -133,20 +133,9 @@ class InMemoryForecasterStore(ForecasterStore):
 
 
 def _swap_artifact_dir(stage_dir: pathlib.Path, target_dir: pathlib.Path, *, overwrite: bool) -> None:
-    if not target_dir.exists():
-        os.rename(stage_dir, target_dir)
-        return
-    if not overwrite:
+    if target_dir.exists() and not overwrite:
         raise FileExistsError(f"Artifact already exists: {target_dir.name!r}")
-    backup_dir = pathlib.Path(tempfile.mkdtemp(prefix=".backup-", dir=target_dir.parent))
-    backup_dir.rmdir()
-    os.rename(target_dir, backup_dir)
-    try:
-        os.rename(stage_dir, target_dir)
-    except Exception:
-        os.rename(backup_dir, target_dir)
-        raise
-    shutil.rmtree(backup_dir, ignore_errors=True)
+    swap_directory_atomic(stage_dir, target_dir, backup_prefix=".backup-")
 
 
 class LocalForecasterStore(ForecasterStore):
