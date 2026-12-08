@@ -446,6 +446,27 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         self.assertEqual(isl_h, (HierarchyEntry("nz_emi", "OTA2201", "island", "NI", date(2020, 1, 1), date(2026, 12, 31), False),))
         self.assertNotEqual(self.store.fingerprint_observation_store(), fp0)
 
+    def test_fingerprint_ignores_empty_reader_wal_and_tracks_nonempty_wal(self) -> None:
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_entities([Entity("nz_emi", "OTA2201", "Otahuhu")])
+        fp_idle = self.store.fingerprint_observation_store()
+        wal_path = self.store.data_dir / "state.sqlite-wal"
+        self.assertFalse(wal_path.exists())
+        con = sqlite3.connect(self.store.state_db_path, timeout=30.0)
+        try:
+            con.execute("SELECT COUNT(*) FROM entities").fetchall()
+            self.assertTrue(wal_path.is_file())
+            self.assertEqual(wal_path.stat().st_size, 0)
+            self.assertEqual(self.store.fingerprint_observation_store(), fp_idle)
+        finally:
+            con.close()
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_entities([Entity("nz_emi", "ISL0661", "Islington")])
+            self.assertGreater(wal_path.stat().st_size, 0)
+            fp_wal = self.store.fingerprint_observation_store()
+            self.assertNotEqual(fp_wal, fp_idle)
+        self.assertNotEqual(self.store.fingerprint_observation_store(), fp_wal)
+
     def test_inspect_source_freshness_matches_exact_counts_across_parquet_missing_and_overlap(self) -> None:
         self.assertEqual(self.store.inspect_source_freshness(), {})
         ts_oct = to_epoch_utc(datetime(2026, 10, 15, 0, 0, tzinfo=timezone.utc))

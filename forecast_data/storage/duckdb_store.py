@@ -981,12 +981,17 @@ class DuckDbParquetStore:
 
     def fingerprint_observation_store(self) -> tuple[tuple[str, int, int], ...]:
         """Return a fast `(path, mtime_ns, size)` fingerprint of observation Parquet + SQLite files."""
-        candidates = [self.state_db_path, self.data_dir / "state.sqlite-wal", *self._glob_partitions(self.observations_dir, None)]
+        wal_path = self.data_dir / "state.sqlite-wal"
+        candidates = [self.state_db_path, wal_path, *self._glob_partitions(self.observations_dir, None)]
         entries: list[tuple[str, int, int]] = []
         for path in candidates:
             try:
                 st = path.stat()
             except FileNotFoundError:
+                continue
+            # SQLite creates a 0-byte `-wal` file while any reader is open and removes it on close;
+            # an empty WAL contains zero frames and must not trigger spurious cache invalidations.
+            if path == wal_path and st.st_size == 0:
                 continue
             entries.append((str(path), st.st_mtime_ns, st.st_size))
         return tuple(entries)
