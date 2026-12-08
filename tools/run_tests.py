@@ -38,6 +38,7 @@ IGNORED_DIRS: frozenset[str] = frozenset(
 REQUIRED_SUITES: frozenset[str] = frozenset(
     {
         "forecast_data/tests",
+        "forecasting/tests",
         "infra/agents-vm/tests",
         "infra/budget-guard/tests",
         "infra/deploy/tests",

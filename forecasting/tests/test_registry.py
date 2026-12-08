@@ -1,0 +1,121 @@
+"""Boundary tests for `forecasting.registry` (`ForecasterRegistry` and `default_registry`)."""
+from __future__ import annotations
+
+import pathlib
+import tempfile
+import unittest
+
+import forecasting
+from forecasting.artifact_store import InMemoryForecasterStore, LocalForecasterStore
+from forecasting.base import CodecLookup, Forecaster, TrainableForecaster
+from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
+from forecasting.models import ArtifactProvenance, ForecastContext, ForecasterSpec, HistorySpec, SeriesRef
+from forecasting.registry import ForecasterRegistry, default_registry
+
+T0 = 1_764_547_200
+
+
+class _StubTrainable(TrainableForecaster):
+    _spec = ForecasterSpec("stub_trainable", "1", HistorySpec(300))
+    _train_history = HistorySpec(3600)
+
+    @property
+    def spec(self) -> ForecasterSpec:
+        return self._spec
+
+    @property
+    def train_history(self) -> HistorySpec:
+        return self._train_history
+
+    def fit(self, training_context: ForecastContext, *, horizon_seconds: int, target_quantile: float = 0.999) -> Forecaster:
+        del training_context, horizon_seconds, target_quantile
+        return PersistenceForecaster(0)
+
+
+def _make_stub_trainable(_params: object) -> TrainableForecaster:
+    return _StubTrainable()
+
+
+def _make_persistence(_params: object) -> Forecaster:
+    return PersistenceForecaster()
+
+
+class ForecasterRegistryTest(unittest.TestCase):
+    def test_default_registry_creates_persistence_and_resolves_codec(self) -> None:
+        reg = default_registry()
+        self.assertIsInstance(reg, CodecLookup)
+        self.assertEqual(reg.names, ("persistence",))
+        self.assertEqual(reg.trainable_names, ())
+        self.assertEqual(reg.codec_keys, (("persistence", "1"),))
+        self.assertEqual(reg.get_spec("persistence").name, "persistence")
+
+        model = reg.create("persistence", {"max_staleness_seconds": 600})
+        self.assertIsInstance(model, PersistenceForecaster)
+        assert isinstance(model, PersistenceForecaster)
+        self.assertEqual(model.max_staleness_seconds, 600)
+        with self.assertRaises(ValueError):
+            reg.create("persistence", {"unknown_param": 1})
+
+        # Registry directly satisfies CodecLookup for ForecasterStore!
+        store = InMemoryForecasterStore(reg)
+        ref = SeriesRef("nz_emi", "network", "VECTOR")
+        store.save(model, ArtifactProvenance("reg-1", ref, T0, 3600, 0.999, T0))
+        reloaded = store.load("reg-1").forecaster
+        assert isinstance(reloaded, PersistenceForecaster)
+        self.assertEqual(reloaded.max_staleness_seconds, 600)
+
+    def test_separate_direct_and_trainable_namespaces_and_strict_return_checks(self) -> None:
+        reg = ForecasterRegistry()
+        spec = ForecasterSpec("stub_trainable", "1", HistorySpec(300))
+        reg.register_trainable(spec, _make_stub_trainable)
+        self.assertEqual(reg.trainable_names, ("stub_trainable",))
+        self.assertEqual(reg.get_trainable_spec("stub_trainable"), spec)
+        tr = reg.create_trainable("stub_trainable")
+        self.assertIsInstance(tr, TrainableForecaster)
+        self.assertNotIsInstance(tr, Forecaster)
+
+        with self.assertRaises(ValueError):
+            reg.register_trainable(spec, _make_stub_trainable)
+        with self.assertRaises(KeyError):
+            reg.create("stub_trainable")
+        with self.assertRaises(KeyError):
+            reg.create_trainable("missing")
+        with self.assertRaises(KeyError):
+            reg.get_codec("missing", "1")
+
+        reg.register(ForecasterSpec("bad_direct", "1", HistorySpec(300)), _make_stub_trainable)  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            reg.create("bad_direct")
+        reg.register_trainable(ForecasterSpec("bad_trainable", "1", HistorySpec(300)), _make_persistence)  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            reg.create_trainable("bad_trainable")
+        codec = PersistenceCodec()
+        reg.register_codec(codec)
+        with self.assertRaises(ValueError):
+            reg.register_codec(codec)
+
+    def test_public_exports_and_end_to_end_loader_predict_persist(self) -> None:
+        for symbol in forecasting.__all__:
+            self.assertTrue(hasattr(forecasting, symbol), symbol)
+        ref = SeriesRef("nz_emi", "network", "VECTOR")
+        loader = forecasting.InMemoryContextLoader((
+            forecasting.InMemorySeriesData(
+                ref, "Pacific/Auckland",
+                points=(forecasting.HistoryPoint(T0, 123.0, 2), forecasting.HistoryPoint(T0 + 300, None, 0)),
+            ),
+        ))
+        reg = forecasting.default_registry()
+        model = reg.create("persistence")
+        ctx = loader.load_context(ref, as_of_utc=T0 + 300, history_spec=model.spec.history)
+        req = forecasting.ForecastRequest(origin_utc=T0 + 300, horizon_seconds=3600)
+        fc1 = model.predict(ctx, req)
+        assert fc1 is not None and fc1.predicted_kw == 123.0
+        with tempfile.TemporaryDirectory() as tmp:
+            store = LocalForecasterStore(pathlib.Path(tmp), reg)
+            store.save(model, ArtifactProvenance("e2e-1", ref, T0 + 300, 3600, 0.999, T0 + 301))
+            fc2 = store.load("e2e-1").forecaster.predict(ctx, req)
+        self.assertEqual(fc2, fc1)
+
+
+if __name__ == "__main__":
+    unittest.main()
