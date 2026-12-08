@@ -1,10 +1,10 @@
 # Issue #31: Forecast Interface, Point-in-Time Data Adapter & Persistence Baseline
 
-Status: **draft (rev 2) — awaiting owner approval**
+Status: **draft (rev 3) — awaiting owner approval (test runner shipped first in PR #35)**
 
 ## 1. Summary & Confirmed Design Decisions
 
-Define a minimal, extensible forecasting contract in a new top-level `forecasting/` package (strict one-way dependency `forecasting -> forecast_data`) supporting arbitrary electrical load series across any source's hierarchy, variable history lengths without lookahead leakage, configurable forward horizons, and capacity-planning quantiles (default `0.999`). Issue #31 delivers the core interfaces (`Forecaster`, `TrainableForecaster`, `ContextLoader`), both `DuckDbContextLoader` and `InMemoryContextLoader`, model registry, and trivial persistence baseline; objective functions, walk-forward backtesting, real-time scheduling, and additional models will follow in dedicated issues.
+Define a minimal, extensible forecasting contract in a new top-level `forecasting/` package (strict one-way dependency `forecasting -> forecast_data`) supporting arbitrary electrical load series across any source's hierarchy, variable history lengths without lookahead leakage, configurable forward horizons, capacity-planning quantiles (default `0.999`), and durable persistence for fitted `Forecaster` artifacts. Issue #31 delivers the core interfaces (`Forecaster`, `TrainableForecaster`, `ContextLoader`, `ForecasterCodec`, `ForecasterStore`), both `DuckDbContextLoader` and `InMemoryContextLoader`, both `LocalForecasterStore` and `InMemoryForecasterStore`, split model registry, and trivial persistence baseline; objective functions, walk-forward backtesting, real-time scheduling, and additional models will follow in dedicated issues.
 
 | Decision | Confirmed Choice | Rationale |
 |---|---|---|
@@ -13,18 +13,20 @@ Define a minimal, extensible forecasting contract in a new top-level `forecastin
 | **Data provider abstraction** | `ContextLoader` protocol in `forecasting.base`, implemented by `DuckDbContextLoader` and `InMemoryContextLoader` | Decouples runners/backtests/tests from DuckDB so tests can run purely in memory and future data providers (cached backtest windows, remote APIs, alternative stores) drop in cleanly. |
 | **Hierarchy & extensibility** | Generic `SeriesRef(source, level, key, cohort_before_utc)` validated against `SourceSpec`, with optional child leaf-entity histories via `HistorySpec.include_children` | Works for `nz_emi` (`network`, `entity`, `region`, `island`, `total`), `heatpump` (`fixed_cohort`, `fleet_total`, `per_active_mean`, `entity`), and any future dataset with zero interface changes. |
 | **Missingness & abstention** | Raw 5m points (`load_kw: float \| None`, `active_entities: int`, no silent forward-fill in loaders); `predict()` returns `Forecast \| None` | Forecasters see true staleness/dropouts and **may return a non-`None` `Forecast`** despite partial missingness (e.g., 15m poll lag or dropped ticks), returning `None` only when they truly cannot emit a defensible prediction. |
-| **Lifecycle** | Separate `Forecaster` (`spec` + `predict`) and `TrainableForecaster` (`spec` + `train_history` + `fit(...) -> Forecaster`) protocols | Makes "unfitted model passed to `predict()`" impossible at the type level (Interface Segregation); stateless models implement only `Forecaster`, trainable blueprints return a fitted `Forecaster`, and hybrid models can implement both. |
+| **Lifecycle & registry** | Separate `Forecaster` and `TrainableForecaster` protocols; `ForecasterRegistry.create(...) -> Forecaster` and `create_trainable(...) -> TrainableForecaster` | Makes "unfitted model passed to `predict()`" impossible at the type level and keeps caller return types narrow and unambiguous. |
+| **Fitted model persistence** | Orthogonal `ForecasterCodec` (versioned bytes, no pickle) + `ForecasterStore` (`LocalForecasterStore` + `InMemoryForecasterStore`) with JSON `ArtifactManifest` & SHA-256 verification | Supports tiny JSON weights through large binary ML boosters (LightGBM/ONNX/safetensors), keeps storage backends swappable (local disk, in-memory, future GCS), and stamps `trained_as_of_utc` to prevent loading future-trained models in backtests. |
 | **Package layout** | New top-level `forecasting/` package (`forecasting -> forecast_data`, never reverse) | Keeps `forecast_data` focused on ingestion/storage/exploration and isolates modeling cleanly. |
 
 ## 2. Architecture & Strict One-Way Module DAG
 
-Core models (like `PersistenceForecaster` and all future forecasters) and `InMemoryContextLoader` depend **only** on `forecasting.models` and `forecasting.base` — never on DuckDB, SQLite, or concrete `forecast_data` sources.
+Core models (like `PersistenceForecaster` and all future forecasters), `InMemoryContextLoader`, and `artifact_store` depend **only** on `forecasting.models` and `forecasting.base` — never on DuckDB, SQLite, or concrete `forecast_data` sources.
 
 ```mermaid
 flowchart TD
   INIT["forecasting/__init__.py"] --> REG["forecasting/registry.py"]
   INIT --> ADP["forecasting/data_adapter.py"]
   INIT --> MEM["forecasting/in_memory_loader.py"]
+  INIT --> ART["forecasting/artifact_store.py"]
   INIT --> BASE["forecasting/base.py"]
   INIT --> MOD["forecasting/models.py"]
   REG --> PERS["forecasting/baselines/persistence.py"]
@@ -34,6 +36,8 @@ flowchart TD
   PERS --> MOD
   MEM --> BASE
   MEM --> MOD
+  ART --> BASE
+  ART --> MOD
   BASE --> MOD
   ADP --> BASE
   ADP --> MOD
@@ -125,6 +129,13 @@ class HistorySpec:
   - Derived properties: `target_utc -> origin_utc + horizon_seconds`, `metadata_dict -> dict[str, str]`.
 - **`ForecasterSpec(name: str, version: str, history: HistorySpec, description: str = "")`**
   - Immutable declarative metadata for any forecaster (paralleling `SourceSpec`).
+- **`ArtifactProvenance(artifact_id: str, series: SeriesRef, trained_as_of_utc: int, horizon_seconds: int, target_quantile: float, created_utc: int, tags: tuple[tuple[str, str], ...] = ())`**
+  - Caller-supplied training provenance for persisting a fitted `Forecaster`.
+  - Validates `artifact_id` (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`, rejecting path separators and `..`), aligned 5m `trained_as_of_utc`, positive aligned `horizon_seconds`, `target_quantile` in `(0.0, 1.0)`, non-negative `created_utc`, and unique string tag keys.
+- **`ArtifactManifest(artifact_id, model_name, model_version, format_version, series, trained_as_of_utc, horizon_seconds, target_quantile, history, created_utc, payload_sha256, payload_bytes, tags=())`**
+  - Store-managed, self-describing JSON manifest combining `ArtifactProvenance` with `forecaster.spec`, `codec.format_version`, and SHA-256 payload digest (single source of truth). Provides `to_dict()` and `from_dict(...)` for pure-JSON round-tripping.
+- **`LoadedForecaster(forecaster: Forecaster, manifest: ArtifactManifest)`**
+  - Immutable result returned by `ForecasterStore.load(artifact_id)`.
 
 ### `forecasting/base.py` (Protocols & Shared Guards)
 
@@ -225,6 +236,64 @@ class ContextLoader(Protocol):
     ) -> HistoryPoint | None:
         """Load the realized 5-minute observation at `target_utc`, or `None` if absent."""
         ...
+
+
+@runtime_checkable
+class ForecasterCodec(Protocol):
+    """Versioned byte serializer/deserializer for one `(model_name, model_version)`."""
+
+    @property
+    def model_name(self) -> str: ...
+    @property
+    def model_version(self) -> str: ...
+    @property
+    def format_version(self) -> str: ...
+
+    def serialize(self, forecaster: Forecaster) -> bytes:
+        """Encode `forecaster` state to explicit bytes (JSON/binary; never pickle)."""
+        ...
+
+    def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> Forecaster:
+        """Reconstruct an immutable `Forecaster` from `payload` and `manifest`."""
+        ...
+
+
+@runtime_checkable
+class ForecasterStore(Protocol):
+    """Durable or in-memory persistence boundary for fitted `Forecaster` artifacts."""
+
+    def save(
+        self,
+        forecaster: Forecaster,
+        provenance: ArtifactProvenance,
+        *,
+        overwrite: bool = False,
+    ) -> ArtifactManifest:
+        """Persist `forecaster` + manifest atomically and return its `ArtifactManifest`."""
+        ...
+
+    def load(self, artifact_id: str) -> LoadedForecaster:
+        """Verify SHA-256 integrity, deserialize `Forecaster`, and return `LoadedForecaster`."""
+        ...
+
+    def get_manifest(self, artifact_id: str) -> ArtifactManifest:
+        """Load `ArtifactManifest` metadata without deserializing payload bytes."""
+        ...
+
+    def list_manifests(
+        self,
+        *,
+        series: SeriesRef | None = None,
+        model_name: str | None = None,
+        horizon_seconds: int | None = None,
+        trained_as_of_max_utc: int | None = None,
+    ) -> tuple[ArtifactManifest, ...]:
+        """List stored artifacts matching filters (supports `trained_as_of_max_utc` anti-leakage)."""
+        ...
+
+    def delete(self, artifact_id: str) -> None:
+        """Remove an artifact by `artifact_id` (raises `KeyError` if absent)."""
+        ...
 ```
 
 Plus two shared input-validation helpers in `forecasting/base.py`:
@@ -253,45 +322,49 @@ Pure-Python `ContextLoader` implementation with zero DuckDB/SQLite dependencies:
 - Enforces the exact same windowing (`start_utc <= ts <= as_of_utc`), raw `None` preservation, covariate validation, child lookback capping, `resolve_series`, `list_series`, and `load_actual` semantics as `DuckDbContextLoader`.
 - Immediately usable in fast unit tests and reusable later as an in-memory sliding-window provider for walk-forward backtests.
 
+### `forecasting/artifact_store.py` (`LocalForecasterStore` & `InMemoryForecasterStore`)
+
+Both implement `ForecasterStore` and depend only on `forecasting.models` and `forecasting.base` (plus stdlib `hashlib`, `json`, `os`, `pathlib`, `shutil`, `tempfile`), taking a codec resolver (`CodecLookup`, satisfied directly by `ForecasterRegistry`):
+
+- **`LocalForecasterStore(root_dir: Path, codecs: CodecLookup)`**:
+  - Stores each artifact in `<root_dir>/<artifact_id>/` as `manifest.json` + `payload.bin`.
+  - Atomic writes: writes payload + manifest into a sibling staging directory and swaps atomically via `os.replace` / atomic move (rejects duplicate `artifact_id` unless `overwrite=True`).
+  - Integrity & contract verification on `load()`: validates `payload_bytes`, verifies SHA-256 digest before calling `codec.deserialize(payload, manifest)`, checks `codec.format_version == manifest.format_version`, and verifies the deserialized `forecaster.spec` matches `(manifest.model_name, manifest.model_version, manifest.history)`.
+- **`InMemoryForecasterStore(codecs: CodecLookup)`**:
+  - Pure-Python in-memory implementation enforcing the exact same overwrite, SHA-256, filter (`trained_as_of_max_utc`), and round-trip semantics for fast unit tests and backtests.
+
 ### `forecasting/baselines/persistence.py` & `forecasting/registry.py`
 
-- **`PersistenceForecaster(max_staleness_seconds: int = 3600)`**:
+- **`PersistenceForecaster(max_staleness_seconds: int = 3600)`** + **`PersistenceCodec`**:
   - Declares `ForecasterSpec(name="persistence", version="1", history=HistorySpec(lookback_seconds=max_staleness_seconds + INTERVAL_SECONDS), ...)`. Adding `INTERVAL_SECONDS` ensures `max_staleness_seconds=0` fetches `[origin_utc]` (1 slot) and any reading at exact staleness `== max_staleness_seconds` is included in the window.
   - Returns the latest non-missing `load_kw` within `max_staleness_seconds` of `request.origin_utc` (surviving minor missingness/poll lag), recording `source_timestamp_utc` and `staleness_seconds` in `Forecast.metadata`.
   - Returns `None` only when no non-missing reading exists within the staleness window.
+  - Ships with `PersistenceCodec` (explicit JSON codec for `{"max_staleness_seconds": ...}`) registered in `default_registry()` as a working persistence reference.
 - **`ForecasterRegistry`** & **`default_registry()`**:
-  - Mirrors `SourceRegistry` (`register`, `names`, `specs`, `get_spec`, `create(name, params=None) -> Forecaster | TrainableForecaster`), pre-registering `"persistence"`.
+  - **Explicitly separates direct `Forecaster` factories from `TrainableForecaster` factories** (narrow return types, runtime protocol assertions):
+    - Direct forecasters: `register(spec, factory)`, `names`, `specs`, `get_spec(name)`, **`create(name, params=None) -> Forecaster`**.
+    - Trainable blueprints: `register_trainable(spec, factory)`, `trainable_names`, `trainable_specs`, `get_trainable_spec(name)`, **`create_trainable(name, params=None) -> TrainableForecaster`**.
+    - Persistence codecs: `register_codec(codec)`, `get_codec(model_name, model_version) -> ForecasterCodec`, `codec_keys`.
+  - `default_registry()` pre-registers `"persistence"` + `PersistenceCodec`.
 
 ## 4. Boundary Test Plan (Strict Red-Green-Refactor TDD, `unittest`, Zero Mocking Frameworks)
 
-Tests live in `forecasting/tests/` and use real temp-dir `DuckDbParquetStore` + `StateDb` fixtures, `InMemoryContextLoader`, and tiny synthetic `SourceSpec`s (no mocking frameworks).
+Tests live in `forecasting/tests/` and use real temp-dir `DuckDbParquetStore` + `StateDb` fixtures, `InMemoryContextLoader`, `LocalForecasterStore` / `InMemoryForecasterStore`, and tiny synthetic `SourceSpec`s (no mocking frameworks).
 
 | Test Module | Key Boundary Cases |
 |---|---|
-| `test_models.py` | Rejects bad slugs, bools, NaN/Inf, unaligned 5m timestamps, out-of-range quantiles (`<=0`, `>=1`), `children_lookback_seconds` without `include_children` or exceeding `lookback_seconds`, inconsistent `(load_kw, active_entities)`, non-ascending timestamps, and any observation/covariate timestamp `> as_of_utc`; verifies `as_dense_grid()`, `latest_valid`, `target_utc`, `canonical_id`, signed/negative `load_kw`. |
+| `test_models.py` | Rejects bad slugs, bools, NaN/Inf, unaligned 5m timestamps, out-of-range quantiles (`<=0`, `>=1`), `children_lookback_seconds` without `include_children` or exceeding `lookback_seconds`, inconsistent `(load_kw, active_entities)`, non-ascending timestamps, any observation/covariate timestamp `> as_of_utc`, and path-traversal `artifact_id`s; verifies `as_dense_grid()`, `latest_valid`, `target_utc`, `canonical_id`, signed/negative `load_kw`, and `ArtifactManifest.to_dict()`/`from_dict()` round-trip. |
 | `test_in_memory_loader.py` | `InMemoryContextLoader` satisfies `isinstance(..., ContextLoader)`; window clamping (`<= as_of_utc`, zero lookahead leakage on target/covariates/children), `lookback_seconds=0`, `children_lookback_seconds` capping, raw `None` preservation, `resolve_series` with default keys, `list_series`, `load_actual`, unknown series/covariate rejection. |
 | `test_data_adapter.py` | `DuckDbContextLoader` satisfies `isinstance(..., ContextLoader)` and passes shared `ContextLoader` contract checks against real temp DuckDB/Parquet + SQLite WAL store across: (a) hierarchical source (`nz_emi`-like: `network`, `total` default key, `entity`, effective-dated hierarchy, `include_in_parent_rollup=0` exclusion, `include_children=True` with capped `children_lookback_seconds`), (b) fleet source (`heatpump`-like: `fleet_total`, `per_active_mean`, `fixed_cohort` with `cohort_size`, `entity`, `include_children=True`), (c) synthetic 3rd `SourceSpec` proving dataset extensibility; verifies **zero lookahead leakage** (future rows at `as_of_utc + 300` never leak into target, covariates, or children), raw `None` preservation on `is_missing` slots, covariate `SUM`/`AVG` rollups, `list_series`, and `load_actual`. |
+| `test_artifact_store.py` | Shared contract suite run against BOTH `InMemoryForecasterStore` and `LocalForecasterStore`: round-trip of `PersistenceForecaster` AND a stub `TrainableForecaster.fit(...) -> Forecaster` verifying identical `predict()` output after reload; overwrite rejection (`overwrite=False`) and replacement (`overwrite=True`); SHA-256 tamper detection on corrupted `payload.bin`; `format_version` mismatch rejection; `get_manifest` without payload deserialization; `list_manifests` filtering by `series`, `model_name`, `horizon_seconds`, and `trained_as_of_max_utc` anti-leakage cutoff; `delete` and missing `artifact_id` `KeyError`. |
 | `test_persistence.py` | Exact match at `origin_utc` (including `max_staleness_seconds=0`); non-`None` prediction surviving missing/stale trailing ticks up to and including `staleness == max_staleness_seconds` (checks `staleness_seconds` metadata); abstains (`None`) when all points missing, empty history, or latest valid reading exceeds `max_staleness_seconds`; preserves negative/zero `load_kw`; works for arbitrary `horizon_seconds` (`3600`, `86400`) and `target_quantile`; rejects `context.as_of_utc > request.origin_utc`. |
-| `test_registry.py` | Duplicate registration rejected; unknown model rejected; `default_registry()` creates `PersistenceForecaster` with default and overridden `max_staleness_seconds`; verifies `Forecaster` vs `TrainableForecaster` runtime protocol separation (unfitted trainable stub satisfies `TrainableForecaster` and NOT `Forecaster`; `fit()` returns a `Forecaster`) and `validate_fit_inputs`. |
+| `test_registry.py` | Duplicate registration rejected across direct/trainable/codec namespaces; unknown model/codec rejected; `create(...)` strictly returns `Forecaster` and rejects a factory returning a non-`Forecaster`; `create_trainable(...)` strictly returns `TrainableForecaster` and rejects a factory returning a non-`TrainableForecaster`; `default_registry()` creates `PersistenceForecaster` and resolves `PersistenceCodec`; verifies `Forecaster` vs `TrainableForecaster` runtime protocol separation and `validate_fit_inputs`. |
 
-## 5. CI Test Automation Plan & Follow-Up Scope
+## 5. CI Rollout Status & Follow-Up Scope
 
-### Safe CI Test Runner (`tools/run_tests.py`)
-Because the agent never modifies `.github/workflows/`, we eliminate manual CI edits permanently with a one-time switch to a repo-owned stdlib test runner:
-
-1. **Add `tools/run_tests.py`** (with unit tests in `tools/tests/test_run_tests.py`):
-   - Auto-discovers every `tests/` directory containing `test_*.py` across the repo (ignoring `.git`, `__pycache__`, hidden dirs, virtualenvs), so adding `forecasting/tests/` or future packages requires **zero** workflow or script edits.
-   - Keeps a small explicit `TOP_LEVEL_DIRS` override map for existing non-root subpackages (`tools/issue_agent/tests -> tools`, `infra/budget-guard/tests -> infra/budget-guard`, `infra/webhook-dispatch/tests -> infra/webhook-dispatch`), defaulting standard packages (`forecast_data/tests`, `forecasting/tests`, etc.) to repo root `.`.
-   - Runs each suite in an isolated `python3 -m unittest discover -v ...` subprocess, verifies every suite ran `> 0` tests, and asserts a core required suite set was discovered (preventing silent test-drop regressions).
-2. **One-time owner edit to `.github/workflows/tests.yml`**:
-   Replace the per-suite steps in `unit-tests` with:
-   ```yaml
-      - name: install deps
-        run: pip install -r requirements.txt
-      - name: run all unit tests
-        run: python3 tools/run_tests.py
-   ```
-   This keeps the exact `unit-tests` job name (guarded by `infra/github/tests/test_ruleset.py`), `ubuntu-latest`, `permissions: contents: read`, and zero secrets. Any future change to `tools/run_tests.py` still goes through normal PR review.
+### CI Test Runner (Shipped Separately First — PR #35)
+- `tools/run_tests.py` + `tools/tests/test_run_tests.py` are opened first in **PR #35** (`issue-31-test-runner`).
+- Once PR #35 is merged and `.github/workflows/tests.yml` is switched to `python3 tools/run_tests.py`, the subsequent `forecasting/` PR will automatically verify that `forecasting/tests/` is discovered and executed by CI without touching any workflow files.
 
 ### Follow-Up Issues (out of scope for #31)
 1. Objective functions (asymmetric pinball / 99.9% capacity-coverage scoring & handling missing actuals / signed loads).
