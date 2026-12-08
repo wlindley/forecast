@@ -6,12 +6,13 @@ import tempfile
 import unittest
 from datetime import date, datetime, timezone
 
-from forecast_data.models import Entity, HierarchyEntry, to_epoch_utc
+from forecast_data.models import Entity, HierarchyEntry, Observation, Quality, to_epoch_utc
 from forecast_data.sources.registry import default_source_specs
 from forecast_data.state import StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
+from forecasting.base import ContextLoader
 from forecasting.data_adapter import DuckDbContextLoader
-from forecasting.models import SeriesRef
+from forecasting.models import HistoryPoint, HistorySpec, SeriesRef
 
 T0 = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))
 
@@ -59,6 +60,38 @@ class DuckDbContextLoaderCoreTest(unittest.TestCase):
         for bad in (SeriesRef("nz_emi", "network"), SeriesRef("unknown", "total"), SeriesRef("heatpump", "network", "X")):
             with self.assertRaises(ValueError):
                 self.loader.resolve_series(bad)
+
+    def test_load_context_target_and_actual_across_hierarchy_and_fleet(self) -> None:
+        self._seed_catalog()
+        self.store.write_observations([
+            Observation(T0, "nz_emi", "OTA2201", 100.0, False, Quality.RECONCILED),
+            Observation(T0, "nz_emi", "EMB0111", 50.0, False, Quality.RECONCILED),
+            Observation(T0, "nz_emi", "ISL0661", -20.0, False, Quality.RECONCILED),
+            Observation(T0 + 300, "nz_emi", "OTA2201", None, True, Quality.LIVE),
+            Observation(T0 + 600, "nz_emi", "OTA2201", 999.0, False, Quality.LIVE),
+            Observation(T0, "heatpump", "HP1", 2.0, False, Quality.RECONCILED),
+            Observation(T0, "heatpump", "HP2", 4.0, False, Quality.RECONCILED),
+            Observation(T0 + 300, "heatpump", "HP1", 3.0, False, Quality.LIVE),
+            Observation(T0 + 600, "heatpump", "HP1", 50.0, False, Quality.LIVE),
+        ])
+        self.assertIsInstance(self.loader, ContextLoader)
+        vec = SeriesRef("nz_emi", "network", "VECTOR")
+        ctx = self.loader.load_context(vec, as_of_utc=T0 + 300, history_spec=HistorySpec(600))
+        self.assertEqual(ctx.timezone, "Pacific/Auckland")
+        self.assertEqual(ctx.target.points, (HistoryPoint(T0, 100.0, 1), HistoryPoint(T0 + 300, None, 0)))
+        self.assertEqual(self.loader.load_actual(vec, T0 + 600), HistoryPoint(T0 + 600, 999.0, 1))
+        self.assertIsNone(self.loader.load_actual(vec, T0 + 900))
+        self.assertEqual(
+            self.loader.load_context(SeriesRef("nz_emi", "total"), T0, HistorySpec(300)).target.points,
+            (HistoryPoint(T0, 80.0, 2),),
+        )
+        self.assertEqual(
+            self.loader.load_context(SeriesRef("heatpump", "per_active_mean"), T0, HistorySpec(300)).target.points,
+            (HistoryPoint(T0, 3.0, 2),),
+        )
+        coh = self.loader.load_context(SeriesRef("heatpump", "fixed_cohort", cohort_before_utc=T0), T0 + 300, HistorySpec(600))
+        self.assertEqual(coh.cohort_size, 1)
+        self.assertEqual(coh.target.points, (HistoryPoint(T0, 2.0, 1), HistoryPoint(T0 + 300, 3.0, 1)))
 
 
 if __name__ == "__main__":

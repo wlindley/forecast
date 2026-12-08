@@ -17,9 +17,69 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from forecast_data.models import SourceSpec, validate_identifier, validate_source_id
+import duckdb
+
+from forecast_data.models import INTERVAL_SECONDS, SourceSpec, validate_5m_timestamp, validate_identifier, validate_source_id
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
-from forecasting.models import SeriesRef
+from forecasting.base import history_window_bounds
+from forecasting.models import ForecastContext, HistoryPoint, HistorySpec, SeriesHistory, SeriesRef
+
+
+def _hier_join_sql(tz: str) -> str:
+    tz_sql = tz.replace("'", "''")
+    return (
+        "JOIN v_entity_hierarchy h ON o.source = h.source AND o.entity_id = h.entity_id AND h.level = ? "
+        f"AND CAST((to_timestamp(o.timestamp_utc) AT TIME ZONE '{tz_sql}') AS DATE) >= CAST(h.start_date AS DATE) "
+        f"AND (h.end_date IS NULL OR CAST((to_timestamp(o.timestamp_utc) AT TIME ZONE '{tz_sql}') AS DATE) <= CAST(h.end_date AS DATE))"
+    )
+
+
+def _target_obs_sql(spec: SourceSpec, ref: SeriesRef, start_utc: int, end_utc: int) -> tuple[str, list[object]]:
+    if ref.level == "entity":
+        assert ref.key is not None
+        return (
+            "SELECT timestamp_utc, SUM(load_kw) FILTER (WHERE NOT is_missing), "
+            "COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) FROM v_observations "
+            "WHERE source = ? AND entity_id = ? AND timestamp_utc >= ? AND timestamp_utc < ? "
+            "GROUP BY timestamp_utc ORDER BY timestamp_utc"
+        ), [spec.source_id, ref.key, start_utc, end_utc]
+    if ref.level == "fixed_cohort":
+        assert ref.cohort_before_utc is not None
+        return (
+            "SELECT o.timestamp_utc, SUM(o.load_kw) FILTER (WHERE NOT o.is_missing), "
+            "COUNT(DISTINCT o.entity_id) FILTER (WHERE NOT o.is_missing) "
+            "FROM v_observations o JOIN v_entities e ON o.source = e.source AND o.entity_id = e.entity_id "
+            "WHERE o.source = ? AND o.timestamp_utc >= ? AND o.timestamp_utc < ? "
+            "AND e.first_seen_utc IS NOT NULL AND e.first_seen_utc < ? "
+            "GROUP BY o.timestamp_utc ORDER BY o.timestamp_utc"
+        ), [spec.source_id, start_utc, end_utc, ref.cohort_before_utc]
+    if ref.level in ("fleet_total", "per_active_mean"):
+        agg = "AVG(load_kw)" if ref.level == "per_active_mean" else "SUM(load_kw)"
+        return (
+            f"SELECT timestamp_utc, {agg} FILTER (WHERE NOT is_missing), "
+            "COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) FROM v_observations "
+            "WHERE source = ? AND timestamp_utc >= ? AND timestamp_utc < ? "
+            "GROUP BY timestamp_utc ORDER BY timestamp_utc"
+        ), [spec.source_id, start_utc, end_utc]
+    assert ref.key is not None
+    return (
+        "SELECT timestamp_utc, SUM(load_kw) FILTER (WHERE NOT is_missing), "
+        "COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) FROM ("
+        f"SELECT o.timestamp_utc, o.entity_id, o.load_kw, o.is_missing, h.group_key FROM v_observations o {_hier_join_sql(spec.timezone)} "
+        "WHERE o.source = ? AND o.timestamp_utc >= ? AND o.timestamp_utc < ? AND h.include_in_parent_rollup = 1 "
+        "QUALIFY row_number() OVER (PARTITION BY o.timestamp_utc, o.entity_id ORDER BY h.start_date DESC, h.group_key ASC) = 1"
+        ") WHERE group_key = ? GROUP BY timestamp_utc ORDER BY timestamp_utc"
+    ), [ref.level, spec.source_id, start_utc, end_utc, ref.key]
+
+
+def _query_cohort_size(con: duckdb.DuckDBPyConnection, ref: SeriesRef) -> int | None:
+    if ref.level != "fixed_cohort":
+        return None
+    row = con.execute(
+        "SELECT COUNT(entity_id) FROM v_entities WHERE source = ? AND first_seen_utc IS NOT NULL AND first_seen_utc < ?",
+        [ref.source, ref.cohort_before_utc],
+    ).fetchone()
+    return 0 if row is None else int(row[0])
 
 
 class DuckDbContextLoader:
@@ -77,3 +137,35 @@ class DuckDbContextLoader:
                     [source, level],
                 ).fetchall()
         return tuple(SeriesRef(source, level, key=str(r[0])) for r in rows)
+
+    def _query_points(
+        self, con: duckdb.DuckDBPyConnection, spec: SourceSpec, ref: SeriesRef, start_utc: int, end_utc: int
+    ) -> tuple[HistoryPoint, ...]:
+        if start_utc >= end_utc:
+            return ()
+        sql, params = _target_obs_sql(spec, ref, start_utc, end_utc)
+        rows = con.execute(sql, params).fetchall()
+        return tuple(HistoryPoint(int(r[0]), None if r[1] is None else float(r[1]), int(r[2])) for r in rows)
+
+    def load_context(self, series: SeriesRef, as_of_utc: int, history_spec: HistorySpec) -> ForecastContext:
+        if not isinstance(history_spec, HistorySpec):
+            raise TypeError(f"history_spec must be HistorySpec, got {type(history_spec).__name__}")
+        resolved = self.resolve_series(series)
+        spec = self._get_spec(resolved.source)
+        for cov in history_spec.covariates:
+            if cov not in spec.covariate_map:
+                raise ValueError(f"Unsupported covariate {cov!r} for source {spec.source_id!r}")
+        start_utc, end_utc = history_window_bounds(as_of_utc, history_spec.lookback_seconds)
+        with self._store.open_query_connection() as con:
+            points = self._query_points(con, spec, resolved, start_utc, end_utc)
+            cohort_size = _query_cohort_size(con, resolved)
+        target = SeriesHistory(resolved, start_utc, as_of_utc, points)
+        return ForecastContext(resolved, as_of_utc, spec.timezone, target, cohort_size=cohort_size)
+
+    def load_actual(self, series: SeriesRef, target_utc: int) -> HistoryPoint | None:
+        resolved = self.resolve_series(series)
+        validate_5m_timestamp(target_utc)
+        spec = self._get_spec(resolved.source)
+        with self._store.open_query_connection() as con:
+            pts = self._query_points(con, spec, resolved, target_utc, target_utc + INTERVAL_SECONDS)
+        return pts[0] if pts else None
