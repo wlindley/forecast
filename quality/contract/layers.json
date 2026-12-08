@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "packages": [
+    {
+      "name": "forecast_data",
+      "root": "forecast_data",
+      "importRoots": ["forecast_data"],
+      "allowedDependencies": [],
+      "publicEntrypoints": ["forecast_data"],
+      "entrypoints": ["forecast_data/cli.py", "forecast_data/web/app.py"]
+    },
+    {
+      "name": "forecasting",
+      "root": "forecasting",
+      "importRoots": ["forecasting"],
+      "allowedDependencies": ["forecast_data"],
+      "publicEntrypoints": ["forecasting"],
+      "entrypoints": []
+    },
+    {
+      "name": "quality",
+      "root": "quality",
+      "importRoots": ["quality"],
+      "allowedDependencies": [],
+      "publicEntrypoints": ["quality"],
+      "entrypoints": ["quality/cli.py", "quality/__main__.py"]
+    },
+    {
+      "name": "status_page",
+      "root": "status_page",
+      "importRoots": ["status_page"],
+      "allowedDependencies": ["quality"],
+      "publicEntrypoints": ["status_page"],
+      "entrypoints": ["status_page/cli.py", "status_page/__main__.py"]
+    },
+    {
+      "name": "tools",
+      "root": "tools",
+      "importRoots": ["tools", "issue_agent"],
+      "allowedDependencies": [],
+      "publicEntrypoints": ["issue_agent"],
+      "entrypoints": ["tools/run_tests.py", "tools/issue_agent/dispatch.py", "tools/issue_agent/smoke.py"]
+    },
+    {
+      "name": "infra",
+      "root": "infra",
+      "importRoots": ["infra", "forecast_deploy"],
+      "allowedDependencies": [],
+      "publicEntrypoints": ["forecast_deploy"],
+      "entrypoints": [
+        "infra/budget-guard/main.py",
+        "infra/webhook-dispatch/main.py",
+        "infra/deploy/forecast_deploy/cli.py",
+        "infra/deploy/forecast_deploy/apply_cli.py"
+      ]
+    },
+    {
+      "name": "site",
+      "root": "site",
+      "importRoots": ["site", "node_toolchain"],
+      "allowedDependencies": [],
+      "publicEntrypoints": ["site"],
+      "entrypoints": ["site/scripts/node_toolchain.py"]
+    }
+  ]
+}
