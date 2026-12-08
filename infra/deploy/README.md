@@ -25,17 +25,18 @@ and an immutable root-owned validator/activator (design:
    git -C /tmp/forecast pull origin main
    sudo bash /tmp/forecast/infra/deploy/setup.sh
    ```
-   Idempotent: creates non-sudo `forecast-deploy` (`700` home), migrates any
-   legacy `/opt/forecast-data/{app,venv}` directory into
-   `/opt/forecast-data/releases/bootstrap` + `current` symlink, installs
-   `/usr/local/lib/forecast-deploy` and `/usr/local/libexec/forecast-deploy-apply`,
-   and validates `/etc/sudoers.d/forecast-deploy` with `visudo -cf`.
+   Idempotent: creates non-sudo `forecast-deploy` (`700` home), downloads and
+   verifies the GitHub Actions runner into `~forecast-deploy/actions-runner/`
+   if not yet installed, migrates any legacy `/opt/forecast-data/{app,venv}`
+   directory into `/opt/forecast-data/releases/bootstrap` + `current` symlink,
+   installs `/usr/local/lib/forecast-deploy` and
+   `/usr/local/libexec/forecast-deploy-apply`, and validates
+   `/etc/sudoers.d/forecast-deploy` with `visudo -cf`.
 
-3. **Register the `forecast-deploy` runner once** (GitHub Repo Settings →
-   Actions → Runners → New self-hosted runner → Linux):
+3. **Register the `forecast-deploy` runner once** (get `<TOKEN>` from GitHub
+   Repo Settings → Actions → Runners → New self-hosted runner → Linux):
    ```bash
    sudo -iu forecast-deploy
-   # Download & extract actions-runner into ~/actions-runner, then:
    cd ~/actions-runner && ./config.sh \
      --url https://github.com/wlindley/forecast \
      --token <TOKEN> \
@@ -43,10 +44,12 @@ and an immutable root-owned validator/activator (design:
      --labels forecast-deploy \
      --unattended
    exit
-   cd ~forecast-deploy/actions-runner && \
-     sudo ./svc.sh install forecast-deploy && \
-     sudo ./svc.sh start
+   sudo bash -c 'cd /home/forecast-deploy/actions-runner && ./svc.sh install forecast-deploy && ./svc.sh start'
    ```
+   *(Because `~forecast-deploy` is mode `700`, `cd` into it must run inside
+   `sudo` as shown above. If you ever need to install the runner binary
+   manually, run the **Download** commands from GitHub's "New self-hosted
+   runner" page inside `~/actions-runner` before `./config.sh`.)*
 
 4. **Verify:** Run the **deploy** workflow manually via GitHub Actions →
    **Run workflow** (`workflow_dispatch`, default `ref: main`) and confirm a

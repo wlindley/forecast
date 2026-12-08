@@ -138,13 +138,12 @@ Because the agent is prohibited from editing `.github/workflows/` and has no `su
    git -C /tmp/forecast pull origin main
    sudo bash /tmp/forecast/infra/deploy/setup.sh
    ```
-3. **Register the `forecast-deploy` runner** (once; GitHub Repo Settings → Actions → Runners → New self-hosted runner → Linux):
+3. **Register the `forecast-deploy` runner** (once; get `<TOKEN>` from GitHub Repo Settings → Actions → Runners → New self-hosted runner → Linux — `setup.sh` pre-installs the runner binary in `~forecast-deploy/actions-runner/`):
    ```bash
    sudo -iu forecast-deploy
-   # Download & extract actions-runner into ~/actions-runner, then:
    cd ~/actions-runner && ./config.sh --url https://github.com/wlindley/forecast --token <TOKEN> --name forecast-deploy --labels forecast-deploy --unattended
    exit
-   cd ~forecast-deploy/actions-runner && sudo ./svc.sh install forecast-deploy && sudo ./svc.sh start
+   sudo bash -c 'cd /home/forecast-deploy/actions-runner && ./svc.sh install forecast-deploy && ./svc.sh start'
    ```
    *(Unlike `forecast-agent`, `forecast-deploy` needs no `agy` or dbus keyring, so `svc.sh` works directly; Ops Agent automatically ships `~forecast-deploy/actions-runner/_diag/*.log` to Cloud Logging via its existing `/home/*/actions-runner/_diag/*.log` glob.)*
 4. **Verify:** Run the `deploy` workflow manually via GitHub Actions → **Run workflow** (`workflow_dispatch`) and confirm a green run and healthy `/api/health`.

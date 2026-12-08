@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -14,8 +15,19 @@ from forecast_deploy.unit_validator import validate_release_units
 DEPLOY_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = DEPLOY_DIR.parents[1]
 SETUP_SH = DEPLOY_DIR / "setup.sh"
+README_MD = DEPLOY_DIR / "README.md"
 WORKFLOW_TEMPLATE = DEPLOY_DIR / "deploy.yml.template"
 REPO_SYSTEMD_DIR = REPO_ROOT / "infra" / "forecast-data" / "systemd"
+
+
+def _source_and_run(cmd: str, stdin_text: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", "-c", f'source "{SETUP_SH}" && {cmd}'],
+        input=stdin_text,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 class SetupScriptTest(unittest.TestCase):
@@ -42,6 +54,47 @@ class SetupScriptTest(unittest.TestCase):
         self.assertIn("APPLY_BIN=/usr/local/libexec/forecast-deploy-apply", raw)
         self.assertIn("${DEPLOY_USER} ALL=(root) NOPASSWD: ${APPLY_BIN} activate *", raw)
         self.assertIn("${DEPLOY_USER} ALL=(root) NOPASSWD: ${APPLY_BIN} status", raw)
+        self.assertIn('runuser -u "${DEPLOY_USER}"', raw)
+        self.assertIn("sha256sum -c", raw)
+
+    def test_runner_arch_maps_linux_architectures_and_rejects_unknown(self) -> None:
+        self.assertEqual(_source_and_run("runner_arch x86_64").stdout.strip(), "x64")
+        self.assertEqual(_source_and_run("runner_arch aarch64").stdout.strip(), "arm64")
+        self.assertEqual(_source_and_run("runner_arch arm64").stdout.strip(), "arm64")
+        bad = _source_and_run("runner_arch sparc64")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("unsupported architecture", bad.stderr)
+
+    def test_parse_runner_release_extracts_verified_github_asset_and_rejects_bad(self) -> None:
+        sha = "a" * 64
+        url = "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-x64-2.338.2.tar.gz"
+        payload = json.dumps({"assets": [
+            {"name": "actions-runner-osx-x64-2.338.2.tar.gz", "browser_download_url": url, "digest": f"sha256:{sha}"},
+            {"name": "actions-runner-linux-x64-2.338.2.tar.gz", "browser_download_url": url, "digest": f"sha256:{sha}"},
+        ]})
+        ok = _source_and_run("parse_runner_release x64", payload)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(ok.stdout.strip(), f"{url}\t{sha}")
+
+        self.assertNotEqual(_source_and_run("parse_runner_release arm64", payload).returncode, 0)
+        bad_url = json.dumps({"assets": [{
+            "name": "actions-runner-linux-x64-2.338.2.tar.gz",
+            "browser_download_url": "https://evil.example/runner.tar.gz",
+            "digest": f"sha256:{sha}",
+        }]})
+        self.assertNotEqual(_source_and_run("parse_runner_release x64", bad_url).returncode, 0)
+        bad_sha = json.dumps({"assets": [{
+            "name": "actions-runner-linux-x64-2.338.2.tar.gz",
+            "browser_download_url": url,
+            "digest": "sha256:not-hex",
+        }]})
+        self.assertNotEqual(_source_and_run("parse_runner_release x64", bad_sha).returncode, 0)
+
+    def test_readme_svc_instructions_run_cd_under_sudo(self) -> None:
+        readme = README_MD.read_text(encoding="utf-8")
+        # `~forecast-deploy` is mode 700, so non-root `cd ~forecast-deploy/...` fails.
+        self.assertNotIn("cd ~forecast-deploy/actions-runner &&", readme)
+        self.assertIn("svc.sh install forecast-deploy", readme)
 
 
 class RepoSystemdUnitsPolicyTest(unittest.TestCase):

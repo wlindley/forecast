@@ -2,7 +2,8 @@
 # Idempotent one-time setup for automatic `forecast-data` deploys on `agents-vm`.
 #
 # Usage: sudo bash infra/deploy/setup.sh
-# Creates the isolated non-sudo `forecast-deploy` user, migrates a legacy
+# Creates the isolated non-sudo `forecast-deploy` user, installs the GitHub
+# Actions runner binary into `~forecast-deploy/actions-runner`, migrates a legacy
 # `/opt/forecast-data/{app,venv}` install to `/opt/forecast-data/{releases,venvs,current}`,
 # installs the immutable root-owned `forecast-deploy-apply` helper, and writes a
 # `visudo`-validated `/etc/sudoers.d/forecast-deploy` policy.
@@ -36,10 +37,67 @@ ensure_packages() {
   local missing=()
   dpkg -s python3-venv >/dev/null 2>&1 || missing+=(python3-venv)
   command -v rsync >/dev/null 2>&1 || missing+=(rsync)
+  command -v curl >/dev/null 2>&1 || missing+=(curl)
   if [[ ${#missing[@]} -gt 0 ]]; then
     apt-get update -q
     DEBIAN_FRONTEND=noninteractive apt-get install -yq "${missing[@]}"
   fi
+}
+
+runner_arch() {
+  local machine=${1:-}
+  [[ -n ${machine} ]] || machine=$(uname -m)
+  case "${machine}" in
+    x86_64) printf 'x64\n' ;;
+    aarch64|arm64) printf 'arm64\n' ;;
+    *) log "error: unsupported architecture '${machine}'"; return 1 ;;
+  esac
+}
+
+parse_runner_release() {
+  local arch=$1
+  python3 -c '
+import json, re, sys
+arch = sys.argv[1]
+pat = re.compile(rf"actions-runner-linux-{re.escape(arch)}-[0-9.]+\.tar\.gz")
+for asset in json.load(sys.stdin).get("assets", ()):
+    if pat.fullmatch(asset.get("name", "")):
+        url = asset.get("browser_download_url", "")
+        sha = (asset.get("digest") or "").removeprefix("sha256:")
+        if url.startswith("https://github.com/actions/runner/releases/download/") and re.fullmatch(r"[0-9a-f]{64}", sha):
+            print(f"{url}\t{sha}")
+            raise SystemExit(0)
+raise SystemExit(1)
+' "${arch}"
+}
+
+install_runner_tarball() {
+  local url=$1 sha=$2 runner_dir=$3
+  # Why: download, verify, and extract unprivileged so root never writes inside a user-owned dir.
+  runuser -u "${DEPLOY_USER}" -- bash -euo pipefail -s -- "${url}" "${sha}" "${runner_dir}" <<'EOF'
+tarball=$(mktemp)
+trap 'rm -f "${tarball}"' EXIT
+curl -fsSL -o "${tarball}" "$1"
+printf '%s  %s\n' "$2" "${tarball}" | sha256sum -c - >/dev/null
+tar -xzf "${tarball}" -C "$3"
+EOF
+}
+
+ensure_runner() {
+  local home runner_dir arch resolved url sha
+  home=$(getent passwd "${DEPLOY_USER}" | cut -d: -f6)
+  runner_dir="${home}/actions-runner"
+  if [[ -x ${runner_dir}/config.sh ]]; then
+    return 0
+  fi
+  arch=$(runner_arch)
+  if ! resolved=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest | parse_runner_release "${arch}"); then
+    log "error: failed to resolve actions-runner release asset for ${arch}"
+    return 1
+  fi
+  IFS=$'\t' read -r url sha <<<"${resolved}"
+  install_runner_tarball "${url}" "${sha}" "${runner_dir}"
+  log "installed GitHub Actions runner into ${runner_dir}"
 }
 
 ensure_user() {
@@ -152,6 +210,7 @@ main() {
   require_root
   ensure_packages
   ensure_user
+  ensure_runner
   ensure_dirs
   migrate_legacy_layout
   install_helper
@@ -160,4 +219,6 @@ main() {
   log "done. Next: register the GitHub runner under ${DEPLOY_USER} (see infra/deploy/README.md)."
 }
 
-main "$@"
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  main "$@"
+fi
