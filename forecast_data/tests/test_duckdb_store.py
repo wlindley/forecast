@@ -1,6 +1,7 @@
 """Boundary tests for `forecast_data.storage.duckdb_store` (v2 schema)."""
 from __future__ import annotations
 
+import concurrent.futures
 import pathlib
 import sqlite3
 import tempfile
@@ -206,7 +207,10 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             self.assertEqual(int(con.execute("SELECT current_setting('threads')").fetchone()[0]), 1)
             self.assertIn("256.0", str(con.execute("SELECT current_setting('memory_limit')").fetchone()[0]))
             self.assertFalse(bool(con.execute("SELECT current_setting('preserve_insertion_order')").fetchone()[0]))
-            self.assertTrue(str(con.execute("SELECT current_setting('temp_directory')").fetchone()[0]))
+            temp_dir = pathlib.Path(str(con.execute("SELECT current_setting('temp_directory')").fetchone()[0]))
+            self.assertEqual(temp_dir.parent, self.data_dir / ".duckdb_tmp")
+            self.assertTrue(temp_dir.is_dir())
+        self.assertFalse(temp_dir.exists())
 
     def test_streaming_compaction_mid_month_and_reconciled_only_preserves_schema(self) -> None:
         with StateDb(self.store.state_db_path) as db:
@@ -367,6 +371,176 @@ class DuckDbParquetStoreTest(unittest.TestCase):
                 "SELECT load_kw, quality FROM v_observations WHERE timestamp_utc = ?", [ts_jan]
             ).fetchone()
         self.assertEqual(jan_row, (135.0, "reconciled"))
+
+    def test_scoped_connection_prunes_partitions_skips_covariates_and_caches_schema(self) -> None:
+        self.store.write_observations([
+            Observation(TS_NOV, "nz_emi", "OTA2201", 90.0, False, Quality.RECONCILED),
+            Observation(TS_DEC, "nz_emi", "OTA2201", 110.0, False, Quality.RECONCILED),
+            Observation(TS_DEC, "heatpump", "1", 3.5, False, Quality.RECONCILED),
+        ])
+        self.store.write_covariates([
+            Covariate(TS_NOV, "nz_emi", "OTA2201", "generation_kw", 10.0),
+            Covariate(TS_DEC, "nz_emi", "OTA2201", "generation_kw", 12.0),
+        ])
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_observations([Observation(TS_NOV, "nz_emi", "OTA2201", 80.0, False, Quality.LIVE)])
+
+        # Corrupt the out-of-window Nov obs partition and another source's Dec partition:
+        # a scoped Dec nz_emi connection must never touch either file.
+        nov_obs = self.store.partition_path("observations", "nz_emi", 2026, 11)
+        hp_dec = self.store.partition_path("observations", "heatpump", 2026, 12)
+        nov_obs.write_bytes(b"corrupt-parquet")
+        hp_dec.write_bytes(b"corrupt-parquet")
+
+        # Also corrupt the Nov covariate file to confirm include_covariates=False and window pruning skip it.
+        nov_cov = self.store.partition_path("covariates", "nz_emi", 2026, 11)
+        nov_cov.write_bytes(b"corrupt-cov")
+
+        with self.store.open_query_connection(
+            source="nz_emi", start_utc=TS_DEC, end_utc=TS_DEC2, include_covariates=False
+        ) as con:
+            obs = con.execute("SELECT timestamp_utc, load_kw FROM v_observations").fetchall()
+            cov = con.execute("SELECT COUNT(*) FROM v_covariates").fetchone()[0]
+        self.assertEqual(obs, [(TS_DEC, 110.0)])
+        self.assertEqual(cov, 0)
+
+        # With include_covariates=True scoped to Dec, Nov corrupt cov is pruned; schema is verified & cached.
+        dec_cov = self.store.partition_path("covariates", "nz_emi", 2026, 12)
+        with self.store.open_query_connection(
+            source="nz_emi", start_utc=TS_DEC, end_utc=TS_DEC2, include_covariates=True
+        ) as con:
+            self.assertEqual(con.execute("SELECT value FROM v_covariates").fetchall(), [(12.0,)])
+        self.assertIn(dec_cov, self.store._verified_cov_schemas)
+
+        # Replacing dec_cov with a bad v1 schema invalidates the cache via (mtime_ns, size).
+        with duckdb.connect(":memory:") as con:
+            con.execute(
+                f"COPY (SELECT {TS_DEC}::BIGINT AS timestamp_utc, 'OTA'::VARCHAR AS entity_id, "
+                "10.0::DOUBLE AS generation_kw) TO "
+                f"'{dec_cov}' (FORMAT PARQUET)"
+            )
+        with self.assertRaises(SchemaVersionError):
+            self.store.open_query_connection(
+                source="nz_emi", start_utc=TS_DEC, end_utc=TS_DEC2, include_covariates=True
+            )
+
+    def test_direct_sqlite_dimension_readers_and_fingerprint(self) -> None:
+        self.assertEqual(self.store.read_entities("nz_emi"), ())
+        self.assertEqual(self.store.read_entity_hierarchy("nz_emi"), ())
+        fp0 = self.store.fingerprint_observation_store()
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_entities([
+                Entity("nz_emi", "OTA2201", "Otahuhu", (("island", "NI"),), TS_NOV, TS_DEC),
+                Entity("heatpump", "1", "Site 1", (), TS_DEC, TS_DEC2),
+            ])
+            db.replace_entity_hierarchy("nz_emi", [
+                HierarchyEntry("nz_emi", "OTA2201", "total", "NZ", date(2020, 1, 1)),
+                HierarchyEntry("nz_emi", "OTA2201", "island", "NI", date(2020, 1, 1), date(2026, 12, 31), False),
+            ])
+        ents = self.store.read_entities("nz_emi")
+        self.assertEqual(len(ents), 1)
+        self.assertEqual((ents[0].entity_id, ents[0].metadata_dict, ents[0].first_seen_utc), ("OTA2201", {"island": "NI"}, TS_NOV))
+        all_h = self.store.read_entity_hierarchy("nz_emi")
+        self.assertEqual(len(all_h), 2)
+        isl_h = self.store.read_entity_hierarchy("nz_emi", level="island")
+        self.assertEqual(isl_h, (HierarchyEntry("nz_emi", "OTA2201", "island", "NI", date(2020, 1, 1), date(2026, 12, 31), False),))
+        self.assertNotEqual(self.store.fingerprint_observation_store(), fp0)
+
+    def test_fingerprint_ignores_empty_reader_wal_and_tracks_nonempty_wal(self) -> None:
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_entities([Entity("nz_emi", "OTA2201", "Otahuhu")])
+        fp_idle = self.store.fingerprint_observation_store()
+        wal_path = self.store.data_dir / "state.sqlite-wal"
+        self.assertFalse(wal_path.exists())
+        con = sqlite3.connect(self.store.state_db_path, timeout=30.0)
+        try:
+            con.execute("SELECT COUNT(*) FROM entities").fetchall()
+            self.assertTrue(wal_path.is_file())
+            self.assertEqual(wal_path.stat().st_size, 0)
+            self.assertEqual(self.store.fingerprint_observation_store(), fp_idle)
+        finally:
+            con.close()
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_entities([Entity("nz_emi", "ISL0661", "Islington")])
+            self.assertGreater(wal_path.stat().st_size, 0)
+            fp_wal = self.store.fingerprint_observation_store()
+            self.assertNotEqual(fp_wal, fp_idle)
+        self.assertNotEqual(self.store.fingerprint_observation_store(), fp_wal)
+
+    def test_inspect_source_freshness_matches_exact_counts_across_parquet_missing_and_overlap(self) -> None:
+        self.assertEqual(self.store.inspect_source_freshness(), {})
+        ts_oct = to_epoch_utc(datetime(2026, 10, 15, 0, 0, tzinfo=timezone.utc))
+        ts_jan = to_epoch_utc(datetime(2027, 1, 5, 0, 0, tzinfo=timezone.utc))
+        ts_feb = to_epoch_utc(datetime(2027, 2, 1, 0, 0, tzinfo=timezone.utc))
+        # Oct is all-missing, Nov & Dec are clean/overlap Parquet, Jan is Parquet-only, Feb is SQLite-only.
+        self.store.write_observations([
+            Observation(ts_oct, "nz_emi", "OTA2201", None, True, Quality.RECONCILED),
+            Observation(TS_NOV, "nz_emi", "OTA2201", 90.0, False, Quality.RECONCILED),
+            Observation(TS_DEC, "nz_emi", "OTA2201", 100.0, False, Quality.RECONCILED),
+            Observation(TS_DEC2, "nz_emi", "OTA2201", None, True, Quality.LIVE),
+            Observation(ts_jan, "nz_emi", "OTA2201", None, True, Quality.RECONCILED),
+            Observation(TS_DEC, "heatpump", "1", 3.0, False, Quality.RECONCILED),
+        ])
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_entities([
+                Entity("nz_emi", "OTA2201", "Otahuhu"),
+                Entity("nz_emi", "ISL0661", "Islington"),
+                Entity("heatpump", "1", "HP1"),
+            ])
+            # Overlap Dec: TS_DEC duplicate live (loses), TS_DEC2 reconciled non-missing (replaces missing); Feb SQLite-only.
+            db.upsert_observations([
+                Observation(TS_DEC, "nz_emi", "OTA2201", 1.0, False, Quality.LIVE),
+                Observation(TS_DEC2, "nz_emi", "OTA2201", 115.0, False, Quality.RECONCILED),
+                Observation(ts_feb, "nz_emi", "OTA2201", 130.0, False, Quality.LIVE),
+            ])
+        fresh = self.store.inspect_source_freshness()
+        self.assertEqual((fresh["nz_emi"].earliest_utc, fresh["nz_emi"].latest_utc, fresh["nz_emi"].observation_count, fresh["nz_emi"].entity_count), (TS_NOV, ts_feb, 4, 2))
+        self.assertEqual((fresh["heatpump"].earliest_utc, fresh["heatpump"].latest_utc, fresh["heatpump"].observation_count, fresh["heatpump"].entity_count), (TS_DEC, TS_DEC, 1, 1))
+        scoped = self.store.inspect_source_freshness(sources=("heatpump",))
+        self.assertEqual(set(scoped), {"heatpump"})
+
+    def test_concurrent_connections_isolate_temp_dirs_and_skip_unused_sqlite_attach(self) -> None:
+        self.store.write_observations([
+            Observation(TS_DEC, "nz_emi", "OTA2201", 110.0, False, Quality.RECONCILED),
+        ])
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_entities([Entity("nz_emi", "OTA2201", "Otahuhu")])
+            db.upsert_observations([Observation(TS_NOV, "nz_emi", "OTA2201", 90.0, False, Quality.LIVE)])
+
+        # Parquet-only window with include_dimensions=False skips ATTACH state_db completely.
+        with self.store.open_query_connection(
+            source="nz_emi", start_utc=TS_DEC, end_utc=TS_DEC2, include_covariates=False, include_dimensions=False
+        ) as con1:
+            dbs = {str(r[0]) for r in con1.execute("SELECT database_name FROM duckdb_databases()").fetchall()}
+            self.assertNotIn("state_db", dbs)
+            td1 = pathlib.Path(str(con1.execute("SELECT current_setting('temp_directory')").fetchone()[0]))
+            self.assertEqual(td1.parent, self.store.data_dir / ".duckdb_tmp")
+            self.assertTrue(td1.is_dir())
+            with self.store.open_query_connection(
+                source="nz_emi", start_utc=TS_NOV, end_utc=TS_NOV + 300, include_covariates=False, include_dimensions=False
+            ) as con2:
+                dbs2 = {str(r[0]) for r in con2.execute("SELECT database_name FROM duckdb_databases()").fetchall()}
+                self.assertIn("state_db", dbs2)
+                td2 = pathlib.Path(str(con2.execute("SELECT current_setting('temp_directory')").fetchone()[0]))
+                self.assertNotEqual(td1, td2)
+            self.assertFalse(td2.exists())
+        self.assertFalse(td1.exists())
+
+        # Concurrent spilling across two connections must never SIGSEGV or collide on temp files.
+        tight = DuckDbParquetStore(self.store.data_dir, memory_limit_mb=64, threads=2)
+
+        def _spill_query(_: int) -> int:
+            with tight.open_query_connection(
+                source="nz_emi", start_utc=TS_DEC, end_utc=TS_DEC2, include_covariates=False, include_dimensions=False
+            ) as con:
+                row = con.execute(
+                    "SELECT COUNT(*) FROM (SELECT i, repeat(CAST(i AS VARCHAR), 20) AS s "
+                    "FROM range(300000) t(i) ORDER BY s DESC)"
+                ).fetchone()
+                return int(row[0])
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(list(pool.map(_spill_query, range(2))), [300000, 300000])
 
 
 if __name__ == "__main__":

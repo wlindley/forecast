@@ -4,6 +4,7 @@ from forecast_data.storage.duckdb_store import (
     DuckDbParquetStore,
     FleetAggregatePoint,
     RollupPoint,
+    SourceFreshnessStats,
 )
 
 __all__ = [
@@ -11,4 +12,5 @@ __all__ = [
     "DuckDbParquetStore",
     "FleetAggregatePoint",
     "RollupPoint",
+    "SourceFreshnessStats",
 ]

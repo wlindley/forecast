@@ -81,6 +81,9 @@ def _add_maintenance_subparsers(
     sv = sub.add_parser("serve", help="Run localhost-only web explorer server")
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8080)
+    sv.add_argument("--memory-limit-mb", type=int, default=256)
+    sv.add_argument("--threads", type=int, default=2)
+    sv.add_argument("--max-concurrent-queries", type=int, default=2)
 
 
 def _build_parser(
@@ -198,10 +201,12 @@ def _execute_backup_cmd(
 
 
 def _run_serve(
-    args: argparse.Namespace, store: DuckDbParquetStore, clk: Clock, registry: SourceRegistry,
+    args: argparse.Namespace, data_dir: pathlib.Path, clk: Clock, registry: SourceRegistry,
     serve_runner: Callable[[ForecastHttpServer], None] | None,
 ) -> tuple[dict[str, object], int]:
-    analytics = AnalyticsService(store, clk, registry.specs)
+    # Bound per-connection DuckDB RAM and concurrency so concurrent UI requests stay safe on small VMs.
+    store = DuckDbParquetStore(data_dir, memory_limit_mb=args.memory_limit_mb, threads=args.threads)
+    analytics = AnalyticsService(store, clk, registry.specs, max_concurrent_queries=args.max_concurrent_queries)
     server = create_server(analytics, host=args.host, port=args.port, quiet=serve_runner is not None)
     host, port = server.server_address[0], server.server_address[1]
     with server:
@@ -220,9 +225,10 @@ def _execute(
     environ: Mapping[str, str], registry: SourceRegistry,
     serve_runner: Callable[[ForecastHttpServer], None] | None = None,
 ) -> tuple[dict[str, object], int]:
-    store = DuckDbParquetStore(pathlib.Path(args.data_dir))
+    data_dir = pathlib.Path(args.data_dir)
     if args.command == "serve":
-        return _run_serve(args, store, clk, registry, serve_runner)
+        return _run_serve(args, data_dir, clk, registry, serve_runner)
+    store = DuckDbParquetStore(data_dir)
     if args.command in ("backup", "restore", "verify"):
         return _execute_backup_cmd(args, store, obj_store, client, clk, environ, registry)
     sources = registry.create_all(client, environ)

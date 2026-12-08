@@ -1,13 +1,18 @@
 """Boundary tests for registry-driven `forecast_data.analytics` (hand-written fakes only)."""
 from __future__ import annotations
 
+import concurrent.futures
 import math
 import pathlib
+import sqlite3
 import tempfile
+import threading
 import unittest
 from datetime import date, datetime, timezone
 
-from forecast_data.analytics import AnalyticsService, SeriesQuery, choose_resolution
+from forecast_data.analytics import (
+    AnalyticsService, ResolvedHierarchySpan, SeriesQuery, choose_resolution, resolve_hierarchy_intervals,
+)
 from forecast_data.models import (
     Covariate, CovariateSpec, Entity, HierarchyEntry, HierarchyLevel,
     Observation, Quality, RollupAgg, SourceSpec, to_epoch_utc,
@@ -30,6 +35,34 @@ CAISO_SPEC = SourceSpec(
     entity_level_label="Sub-LAP",
     attribution="CAISO Test",
 )
+
+
+class _TrackingStore(DuckDbParquetStore):
+    def __init__(self, data_dir: pathlib.Path) -> None:
+        super().__init__(data_dir)
+        self.freshness_calls = 0
+        self.fp_during_scan = 0
+        self.include_dim_args: list[bool] = []
+        self._in_scan = False
+
+    def fingerprint_observation_store(self) -> tuple[tuple[str, int, int], ...]:
+        overlap = self._in_scan
+        fp = super().fingerprint_observation_store()
+        if overlap or self._in_scan:
+            self.fp_during_scan += 1
+        return fp
+
+    def inspect_source_freshness(self, sources: object = None) -> dict[str, object]:  # type: ignore[override]
+        self.freshness_calls += 1
+        self._in_scan = True
+        try:
+            return super().inspect_source_freshness(sources)  # type: ignore[arg-type]
+        finally:
+            self._in_scan = False
+
+    def open_query_connection(self, **kwargs: object) -> object:  # type: ignore[override]
+        self.include_dim_args.append(bool(kwargs.get("include_dimensions", True)))
+        return super().open_query_connection(**kwargs)  # type: ignore[arg-type]
 
 
 class AnalyticsValidationTest(unittest.TestCase):
@@ -208,6 +241,119 @@ class AnalyticsServiceTest(unittest.TestCase):
         self.assertEqual((prof.weekend[0].count, prof.weekend[0].p50_kw), (2, 50.0))
         with self.assertRaises(ValueError):
             self.svc.get_profile(SeriesQuery("nz_emi", T0, T0 + 300, level="entity", keys=("NEG1",)), bins=0)
+        with self.assertRaises(ValueError):
+            AnalyticsService(self.store, self.clock, default_source_specs(), max_concurrent_queries=0)
+        with self.assertRaises(ValueError):
+            AnalyticsService(self.store, self.clock, default_source_specs(), max_concurrent_queries=True)
+
+    def test_health_cache_invalidation_bounds_stats_windows_and_concurrency_cap(self) -> None:
+        self._seed_nz()
+        bounded = AnalyticsService(self.store, self.clock, default_source_specs(), max_concurrent_queries=2)
+        self.assertEqual(bounded.max_concurrent_queries, 2)
+        h1 = bounded.get_health()
+        self.assertEqual(h1.sources["nz_emi"].observation_count, 5)
+        self.assertEqual(bounded.get_source_bounds("nz_emi")[:2], (T0, T0 + 300))
+
+        # Cached read survives clock advance with updated lag; new write invalidates fingerprint cache.
+        self.clock.advance(600)
+        h2 = bounded.get_health()
+        self.assertEqual(h2.sources["nz_emi"].lag_seconds, (h1.sources["nz_emi"].lag_seconds or 0) + 600)
+        self.store.write_observations([Observation(T0 + 600, "nz_emi", "OTA2201", 300.0, False, Quality.RECONCILED)])
+        h3 = bounded.get_health()
+        self.assertEqual((h3.sources["nz_emi"].observation_count, h3.sources["nz_emi"].latest_utc), (6, T0 + 600))
+
+        q = SeriesQuery("nz_emi", T0, T0 + 900, level="total")
+        self.assertEqual([r.window for r in bounded.get_stats(q).rows], ["24h", "7d", "selected"])
+        self.assertEqual([r.window for r in bounded.get_stats(q, windows="all").rows], ["24h", "7d", "30d", "90d", "1y", "selected"])
+        self.assertEqual([r.window for r in bounded.get_stats(q, windows="30d").rows], ["30d", "selected"])
+        with self.assertRaises(ValueError):
+            bounded.get_stats(q, windows="bogus")
+
+    def test_resolve_hierarchy_intervals_dst_precedence_and_key_filtering(self) -> None:
+        # Pacific/Auckland spring-forward day 2026-09-27 is 23h: 2026-09-26T12:00Z -> 2026-09-27T11:00Z.
+        # Fall-back day 2026-04-05 is 25h: 2026-04-04T11:00Z -> 2026-04-05T12:00Z.
+        spr_start = to_epoch_utc(datetime(2026, 9, 26, 12, 0, tzinfo=timezone.utc))
+        spr_mid = to_epoch_utc(datetime(2026, 9, 27, 11, 0, tzinfo=timezone.utc))
+        spr_end = to_epoch_utc(datetime(2026, 9, 28, 11, 0, tzinfo=timezone.utc))
+        entries = (
+            HierarchyEntry("nz_emi", "OTA", "region", "Auckland", date(2020, 1, 1)),
+            HierarchyEntry("nz_emi", "OTA", "region", "MetroB", date(2026, 9, 28)),
+            HierarchyEntry("nz_emi", "OTA", "region", "MetroA", date(2026, 9, 28)),
+            HierarchyEntry("nz_emi", "EMB", "region", "Auckland", date(2020, 1, 1), include_in_parent_rollup=False),
+        )
+        spans = resolve_hierarchy_intervals(entries, tz="Pacific/Auckland", start_utc=spr_start, end_utc=spr_end)
+        self.assertEqual(spans, (
+            ResolvedHierarchySpan("OTA", "Auckland", spr_start, spr_mid),
+            ResolvedHierarchySpan("OTA", "MetroA", spr_mid, spr_end),
+        ))
+        # Filtering to Auckland must still stop at spr_mid because MetroA has higher precedence afterwards.
+        filtered = resolve_hierarchy_intervals(
+            entries, tz="Pacific/Auckland", start_utc=spr_start, end_utc=spr_end, keys=("Auckland",),
+        )
+        self.assertEqual(filtered, (ResolvedHierarchySpan("OTA", "Auckland", spr_start, spr_mid),))
+
+        fb_start = to_epoch_utc(datetime(2026, 4, 4, 11, 0, tzinfo=timezone.utc))
+        fb_end = to_epoch_utc(datetime(2026, 4, 5, 12, 0, tzinfo=timezone.utc))
+        fb_entries = (HierarchyEntry("nz_emi", "OTA", "region", "Auckland", date(2026, 4, 5), date(2026, 4, 5)),)
+        fb_spans = resolve_hierarchy_intervals(fb_entries, tz="Pacific/Auckland", start_utc=fb_start - 3600, end_utc=fb_end + 3600)
+        self.assertEqual(fb_spans, (ResolvedHierarchySpan("OTA", "Auckland", fb_start, fb_end),))
+        self.assertEqual(fb_end - fb_start, 25 * 3600)
+
+    def test_hierarchy_query_mid_window_reassignment_uses_no_window_operator(self) -> None:
+        # 2026-12-01T11:00Z is 2026-12-02T00:00+13:00 (NZDT midnight boundary).
+        t_day1 = to_epoch_utc(datetime(2026, 12, 1, 10, 55, tzinfo=timezone.utc))
+        t_day2 = to_epoch_utc(datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc))
+        with StateDb(self.store.state_db_path) as db:
+            db.replace_entity_hierarchy("nz_emi", [
+                HierarchyEntry("nz_emi", "OTA2201", "region", "Auckland", date(2020, 1, 1), date(2026, 12, 1)),
+                HierarchyEntry("nz_emi", "OTA2201", "region", "AucklandMetro", date(2026, 12, 2)),
+            ])
+        self.store.write_observations([
+            Observation(t_day1, "nz_emi", "OTA2201", 100.0, False, Quality.RECONCILED),
+            Observation(t_day2, "nz_emi", "OTA2201", 200.0, False, Quality.RECONCILED),
+        ])
+        res = self.svc.get_series(SeriesQuery("nz_emi", t_day1, t_day2 + 300, level="region", keys=("Auckland", "AucklandMetro")))
+        by_key = {s.key: [(p.timestamp_utc, p.load_kw) for p in s.points] for s in res.series}
+        self.assertEqual(by_key, {"Auckland": [(t_day1, 100.0)], "AucklandMetro": [(t_day2, 200.0)]})
+
+        # Confirm the DuckDB plan for hierarchy queries uses zero WINDOW operator.
+        from forecast_data.analytics import _prepare_hier_map, _hier_obs_cte
+        with self.store.open_query_connection(source="nz_emi", start_utc=t_day1, end_utc=t_day2 + 300, include_covariates=False) as con:
+            spans = _prepare_hier_map(con, self.store, self.svc.get_spec("nz_emi"), "region", ("Auckland",), t_day1, t_day2 + 300)
+            sql, params = _hier_obs_cte(self.svc.get_spec("nz_emi"), spans, t_day1, t_day2 + 300, keyed=True)
+            plan = str(con.execute(f"EXPLAIN {sql}", params).fetchone()[1])
+        self.assertNotIn("WINDOW", plan)
+
+    def test_concurrent_cold_health_is_single_flight_and_dimensions_scoped(self) -> None:
+        self._seed_nz()
+        tracked = _TrackingStore(self.store.data_dir)
+        svc = AnalyticsService(tracked, self.clock, default_source_specs(), max_concurrent_queries=2)
+        barrier = threading.Barrier(4)
+
+        def _call_health(_: int) -> int:
+            barrier.wait()
+            return svc.get_health().sources["nz_emi"].observation_count
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            counts = list(pool.map(_call_health, range(4)))
+        self.assertEqual(counts, [5, 5, 5, 5])
+        self.assertEqual((tracked.freshness_calls, tracked.fp_during_scan), (1, 0))
+
+        # An open SQLite reader creates a 0-byte `-wal` file and must not invalidate cached health.
+        con = sqlite3.connect(self.store.state_db_path, timeout=30.0)
+        try:
+            con.execute("SELECT COUNT(*) FROM entities").fetchall()
+            self.assertEqual(svc.get_health().sources["nz_emi"].observation_count, 5)
+        finally:
+            con.close()
+        self.assertEqual(tracked.freshness_calls, 1)
+
+        tracked.include_dim_args.clear()
+        svc.get_series(SeriesQuery("nz_emi", T0, T0 + 600, level="total"))
+        svc.get_stats(SeriesQuery("nz_emi", T0, T0 + 600, level="total"))
+        svc.get_profile(SeriesQuery("nz_emi", T0, T0 + 600, level="total"))
+        svc.get_series(SeriesQuery("heatpump", T0, T0 + 600, level="fixed_cohort", cohort_before_utc=T0))
+        self.assertEqual(tracked.include_dim_args, [False, False, False, True])
 
 
 if __name__ == "__main__":

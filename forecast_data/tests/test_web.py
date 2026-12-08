@@ -120,10 +120,19 @@ class WebAppTest(unittest.TestCase):
 
         r_stats = requests.get(f"{self.base_url}/api/stats", params={**common, "level": "total"}, timeout=5)
         self.assertEqual(r_stats.status_code, 200)
+        self.assertEqual([row["window"] for row in r_stats.json()["rows"]], ["24h", "7d", "selected"])
         rows = {row["window"]: row for row in r_stats.json()["rows"]}
         self.assertAlmostEqual(rows["selected"]["completeness_pct"], 100.0)
         self.assertAlmostEqual(rows["selected"]["p50_kw"], 225.0)
         self.assertAlmostEqual(rows["selected"]["peak_to_p50"], 300.0 / 225.0, places=4)
+
+        r_all = requests.get(f"{self.base_url}/api/stats", params={**common, "level": "total", "windows": "all"}, timeout=5)
+        self.assertEqual(r_all.status_code, 200)
+        self.assertEqual([row["window"] for row in r_all.json()["rows"]], ["24h", "7d", "30d", "90d", "1y", "selected"])
+        self.assertEqual(
+            requests.get(f"{self.base_url}/api/stats", params={**common, "level": "total", "windows": "bogus"}, timeout=5).status_code,
+            400,
+        )
 
         r_prof = requests.get(f"{self.base_url}/api/profile", params={**common, "level": "total", "bins": "4"}, timeout=5)
         self.assertEqual(r_prof.status_code, 200)
@@ -165,6 +174,14 @@ class WebAppTest(unittest.TestCase):
         )
         self.assertEqual(r_iso.status_code, 200)
         self.assertEqual(len(r_iso.json()["series"][0]["points"]), 2)
+        # Minute-precision UTC ISO (matching prepopulated UI inputs) works across all query endpoints.
+        for ep in ("/api/series", "/api/stats", "/api/profile"):
+            r_min = requests.get(
+                f"{self.base_url}{ep}",
+                params={"source": "nz_emi", "start": "2026-12-01T00:00Z", "end": "2026-12-01T00:10Z"},
+                timeout=5,
+            )
+            self.assertEqual(r_min.status_code, 200, f"{ep} failed: {r_min.text}")
         self.assertEqual(requests.get(f"{self.base_url}/api/unknown", timeout=5).status_code, 404)
         with self.assertRaises(ValueError):
             create_server(AnalyticsService(self.store, self.clock, self.specs), host="", port=0)
@@ -184,6 +201,52 @@ class WebAppTest(unittest.TestCase):
         for bad_path in ("/static/../secret.txt", "/static/%2e%2e/secret.txt", "/unknown"):
             resp = requests.get(f"{self.base_url}{bad_path}", timeout=5)
             self.assertEqual(resp.status_code, 404, f"expected 404 for {bad_path}")
+
+    def test_unhandled_error_returns_500_json_nan_sanitized_and_explicit_window_skips_bounds(self) -> None:
+        from forecast_data.analytics import NamedSeries, SeriesPoint, SeriesResponse
+
+        class _EdgeAnalytics:
+            def __init__(self, spec: SourceSpec) -> None:
+                self.source_specs = (spec,)
+                self.bounds_calls = 0
+
+            def get_spec(self, source: str) -> SourceSpec:
+                return self.source_specs[0]
+
+            def get_health(self) -> object:
+                raise RuntimeError("duckdb OOM simulated")
+
+            def get_source_bounds(self, source: str) -> tuple[int | None, int | None, int]:
+                self.bounds_calls += 1
+                return (T0, T0 + 300, T0 + 600)
+
+            def get_series(self, query: object) -> SeriesResponse:
+                pt = SeriesPoint(T0, float("nan"), float("-inf"), float("inf"), 1.0, float("nan"))
+                return SeriesResponse("nz_emi", T0, T0 + 300, "5m", None, None, (NamedSeries("NZ", (pt,)),))
+
+        fake = _EdgeAnalytics(default_source_specs()[0])
+        srv = create_server(fake, host="127.0.0.1", port=0, static_dir=self.static_dir, quiet=True)  # type: ignore[arg-type]
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            r500 = requests.get(f"http://127.0.0.1:{port}/api/health", timeout=5)
+            self.assertEqual(r500.status_code, 500)
+            self.assertIn("duckdb OOM simulated", r500.json()["error"])
+
+            r_ser = requests.get(
+                f"http://127.0.0.1:{port}/api/series",
+                params={"source": "nz_emi", "start": str(T0), "end": str(T0 + 300)},
+                timeout=5,
+            )
+            self.assertEqual(r_ser.status_code, 200)
+            self.assertEqual(fake.bounds_calls, 0)
+            pt = r_ser.json()["series"][0]["points"][0]
+            self.assertEqual((pt["load_kw"], pt["min_kw"], pt["max_kw"], pt["covariate"]), (None, None, None, None))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=5.0)
 
 
 if __name__ == "__main__":

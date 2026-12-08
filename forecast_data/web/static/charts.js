@@ -22,6 +22,15 @@
     return true;
   }
 
+  function renderEmpty(el, msg) {
+    if (typeof global.Plotly !== "undefined") global.Plotly.purge(el);
+    el.textContent = "";
+    const div = document.createElement("div");
+    div.className = "empty-state";
+    div.textContent = msg;
+    el.appendChild(div);
+  }
+
   function isoTimes(points) {
     return points.map((p) => new Date(p.timestamp_utc * 1000).toISOString());
   }
@@ -56,6 +65,11 @@
     if (!ensurePlotly(el)) return;
     const traces = [];
     const list = (seriesResp && seriesResp.series) || [];
+    if (!list.length || list.every((s) => !s.points || !s.points.length)) {
+      renderEmpty(el, "No load observations in the selected window.");
+      return;
+    }
+    el.textContent = "";
     const singleDownsampled = list.length === 1 && seriesResp.resolution !== "5m";
     list.forEach((s, idx) => {
       const color = PALETTE[idx % PALETTE.length];
@@ -111,9 +125,16 @@
 
   function renderDiurnal(el, profileResp) {
     if (!ensurePlotly(el)) return;
+    const wd = (profileResp && profileResp.weekday) || [];
+    const we = (profileResp && profileResp.weekend) || [];
+    if (!wd.some((b) => b.count > 0) && !we.some((b) => b.count > 0)) {
+      renderEmpty(el, "No diurnal data in the selected window.");
+      return;
+    }
+    el.textContent = "";
     const traces = [
-      ...bandTraces(profileResp.weekday || [], "Weekday", "#38bdf8", "rgba(56,189,248,0.18)", "solid"),
-      ...bandTraces(profileResp.weekend || [], "Weekend", "#a78bfa", "rgba(167,139,250,0.18)", "dash"),
+      ...bandTraces(wd, "Weekday", "#38bdf8", "rgba(56,189,248,0.18)", "solid"),
+      ...bandTraces(we, "Weekend", "#a78bfa", "rgba(167,139,250,0.18)", "dash"),
     ];
     const layout = {
       ...BASE_LAYOUT,
@@ -126,7 +147,9 @@
   function renderDistribution(el, profileResp, tab) {
     if (!ensurePlotly(el)) return;
     if (tab === "histogram") {
-      const bins = profileResp.histogram || [];
+      const bins = (profileResp && profileResp.histogram) || [];
+      if (!bins.length) { renderEmpty(el, "No distribution data in the selected window."); return; }
+      el.textContent = "";
       const trace = {
         x: bins.map((b) => (b.bin_start_kw + b.bin_end_kw) / 2),
         y: bins.map((b) => b.count),
@@ -140,7 +163,9 @@
       global.Plotly.newPlot(el, [trace], layout, { responsive: true });
       return;
     }
-    const curve = profileResp.duration_curve || [];
+    const curve = (profileResp && profileResp.duration_curve) || [];
+    if (!curve.length) { renderEmpty(el, "No distribution data in the selected window."); return; }
+    el.textContent = "";
     const trace = {
       x: curve.map((p) => p.exceedance_pct), y: curve.map((p) => p.load_kw),
       type: "scatter", mode: "lines", name: "Load Duration",
