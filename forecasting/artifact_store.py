@@ -15,6 +15,11 @@ Maintainer docs:
 from __future__ import annotations
 
 import hashlib
+import json
+import os
+import pathlib
+import shutil
+import tempfile
 from collections.abc import Iterable
 from operator import attrgetter
 
@@ -125,3 +130,85 @@ class InMemoryForecasterStore:
         if aid not in self._entries:
             raise KeyError(aid)
         del self._entries[aid]
+
+
+def _swap_artifact_dir(stage_dir: pathlib.Path, target_dir: pathlib.Path, *, overwrite: bool) -> None:
+    if not target_dir.exists():
+        os.rename(stage_dir, target_dir)
+        return
+    if not overwrite:
+        raise FileExistsError(f"Artifact already exists: {target_dir.name!r}")
+    backup_dir = pathlib.Path(tempfile.mkdtemp(prefix=".backup-", dir=target_dir.parent))
+    backup_dir.rmdir()
+    os.rename(target_dir, backup_dir)
+    try:
+        os.rename(stage_dir, target_dir)
+    except Exception:
+        os.rename(backup_dir, target_dir)
+        raise
+    shutil.rmtree(backup_dir, ignore_errors=True)
+
+
+class LocalForecasterStore:
+    """Atomic filesystem-backed `ForecasterStore` (`manifest.json` + `payload.bin`)."""
+
+    def __init__(self, root_dir: pathlib.Path | str, codecs: CodecLookup) -> None:
+        self._root_dir = pathlib.Path(root_dir)
+        self._codecs = codecs
+
+    def _artifact_dir(self, artifact_id: str) -> pathlib.Path:
+        return self._root_dir / validate_artifact_id(artifact_id)
+
+    def save(self, forecaster: Forecaster, provenance: ArtifactProvenance, *, overwrite: bool = False) -> ArtifactManifest:
+        manifest, payload = _encode_artifact(forecaster, provenance, self._codecs)
+        self._root_dir.mkdir(parents=True, exist_ok=True)
+        target_dir = self._artifact_dir(manifest.artifact_id)
+        if target_dir.exists() and not overwrite:
+            raise FileExistsError(f"Artifact already exists: {manifest.artifact_id!r}")
+        stage_dir = pathlib.Path(tempfile.mkdtemp(prefix=".stage-", dir=self._root_dir))
+        try:
+            (stage_dir / "payload.bin").write_bytes(payload)
+            manifest_json = json.dumps(manifest.to_dict(), indent=2, sort_keys=True) + "\n"
+            (stage_dir / "manifest.json").write_text(manifest_json, encoding="utf-8")
+            _swap_artifact_dir(stage_dir, target_dir, overwrite=overwrite)
+        except Exception:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+            raise
+        return manifest
+
+    def get_manifest(self, artifact_id: str) -> ArtifactManifest:
+        manifest_path = self._artifact_dir(artifact_id) / "manifest.json"
+        if not manifest_path.is_file():
+            raise KeyError(artifact_id)
+        return ArtifactManifest.from_dict(json.loads(manifest_path.read_text(encoding="utf-8")))
+
+    def load(self, artifact_id: str) -> LoadedForecaster:
+        manifest = self.get_manifest(artifact_id)
+        payload_path = self._artifact_dir(artifact_id) / "payload.bin"
+        if not payload_path.is_file():
+            raise ValueError(f"Artifact {artifact_id!r} missing payload.bin")
+        return _decode_artifact(manifest, payload_path.read_bytes(), self._codecs)
+
+    def list_manifests(
+        self, *, series: SeriesRef | None = None, model_name: str | None = None,
+        horizon_seconds: int | None = None, trained_as_of_max_utc: int | None = None,
+    ) -> tuple[ArtifactManifest, ...]:
+        if not self._root_dir.is_dir():
+            return ()
+        manifests: list[ArtifactManifest] = []
+        for entry in sorted(self._root_dir.iterdir()):
+            if entry.name.startswith(".") or not entry.is_dir():
+                continue
+            manifest_path = entry / "manifest.json"
+            if manifest_path.is_file():
+                manifests.append(ArtifactManifest.from_dict(json.loads(manifest_path.read_text(encoding="utf-8"))))
+        return _filter_manifests(
+            manifests, series=series, model_name=model_name,
+            horizon_seconds=horizon_seconds, trained_as_of_max_utc=trained_as_of_max_utc,
+        )
+
+    def delete(self, artifact_id: str) -> None:
+        target_dir = self._artifact_dir(artifact_id)
+        if not target_dir.is_dir():
+            raise KeyError(artifact_id)
+        shutil.rmtree(target_dir)
