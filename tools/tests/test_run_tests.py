@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+import io
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 from run_tests import (
+    REQUIRED_SUITES,
     RunReport,
     SuiteResult,
     TestSuite,
     discover_suites,
+    main,
     parse_tests_run,
     resolve_top_level_dir,
     run_all_suites,
+    select_suites,
 )
 
 
@@ -150,6 +154,65 @@ class RunnerGuardTest(unittest.TestCase):
         result = SuiteResult(TestSuite("a/tests"), returncode=0, tests_run=None, output="unexpected")
         self.assertFalse(result.passed)
         self.assertIn("summary", (result.failure_reason or "").lower())
+
+
+class CliAndEndToEndTest(unittest.TestCase):
+    def test_select_suites_supports_exact_and_prefix_and_rejects_unmatched(self) -> None:
+        suites = (TestSuite("a/tests", "."), TestSuite("infra/x/tests", None))
+        self.assertEqual(select_suites(suites, ("a/tests",)), (suites[0],))
+        self.assertEqual(select_suites(suites, ("infra",)), (suites[1],))
+        with self.assertRaises(ValueError):
+            select_suites(suites, ("nonexistent",))
+
+    def test_main_list_prints_suites_without_executing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _touch(root / "pkg" / "__init__.py")
+            _touch(root / "pkg" / "tests" / "__init__.py")
+            _touch(root / "pkg" / "tests" / "test_ok.py")
+            buf = io.StringIO()
+            fake = FakeRunner({})
+            rc = main(["--list"], repo_root=root, stream=buf, run_cmd=fake)
+        self.assertEqual(rc, 0)
+        self.assertEqual(fake.calls, [])
+        self.assertIn("pkg/tests", buf.getvalue())
+        self.assertIn("-t .", buf.getvalue())
+
+    def test_main_runs_real_unittest_subprocesses_end_to_end(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _touch(root / "demo" / "__init__.py")
+            _touch(root / "demo" / "mod.py", "VALUE = 42\n")
+            _touch(root / "demo" / "tests" / "__init__.py")
+            _touch(
+                root / "demo" / "tests" / "test_mod.py",
+                "import unittest\nfrom demo.mod import VALUE\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_val(self): self.assertEqual(VALUE, 42)\n",
+            )
+            buf = io.StringIO()
+            rc = main(["demo/tests"], repo_root=root, stream=buf)
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertIn("1/1 suites passed (1 tests)", buf.getvalue())
+
+    def test_main_returns_nonzero_on_unmatched_filter_or_failed_suite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _touch(root / "a" / "tests" / "test_a.py")
+            buf = io.StringIO()
+            self.assertEqual(main(["nope"], repo_root=root, stream=buf), 2)
+            fake = FakeRunner({"a/tests": (1, "Ran 1 test in 0.00s\nFAILED\n")})
+            rc = main(["a/tests"], repo_root=root, stream=buf, run_cmd=fake)
+        self.assertEqual(rc, 1)
+
+    def test_repo_root_discovers_all_required_suites(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        discovered = {s.start_dir: s.top_level_dir for s in discover_suites(repo_root)}
+        self.assertTrue(REQUIRED_SUITES <= discovered.keys(), REQUIRED_SUITES - discovered.keys())
+        self.assertEqual(discovered["forecast_data/tests"], ".")
+        self.assertEqual(discovered["tools/issue_agent/tests"], "tools")
+        self.assertEqual(discovered["infra/budget-guard/tests"], "infra/budget-guard")
+        self.assertIsNone(discovered["infra/github/tests"])
 
 
 if __name__ == "__main__":

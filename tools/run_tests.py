@@ -22,13 +22,15 @@ Maintainer docs:
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TextIO
 
 IGNORED_DIRS: frozenset[str] = frozenset(
     {"__pycache__", "node_modules", "venv", "env", "build", "dist"}
@@ -197,22 +199,102 @@ def run_suite(
     return SuiteResult(suite, proc.returncode, parse_tests_run(output), output)
 
 
+def select_suites(suites: Sequence[TestSuite], filters: Sequence[str]) -> tuple[TestSuite, ...]:
+    """Filter discovered suites by exact `start_dir` or path prefix."""
+    if not filters:
+        return tuple(suites)
+    normalized = tuple(f.strip().strip("/") for f in filters if f.strip())
+    selected = tuple(
+        s for s in suites if any(s.start_dir == f or s.start_dir.startswith(f + "/") for f in normalized)
+    )
+    if not selected:
+        raise ValueError(f"No test suites matched filters: {normalized!r}")
+    return selected
+
+
 def run_all_suites(
     repo_root: Path,
     *,
     required_suites: frozenset[str] = REQUIRED_SUITES,
+    filters: Sequence[str] = (),
     python_bin: str = sys.executable,
     run_cmd: RunCommand = subprocess.run,
     verbose: bool = True,
     on_result: Callable[[int, int, SuiteResult], None] | None = None,
 ) -> RunReport:
-    """Discover, validate, and run all suites without short-circuiting."""
+    """Discover, validate, and run all selected suites without short-circuiting."""
     discovered = discover_suites(repo_root)
-    missing = tuple(sorted(required_suites - {s.start_dir for s in discovered}))
+    missing = () if filters else tuple(sorted(required_suites - {s.start_dir for s in discovered}))
+    selected = select_suites(discovered, filters)
     results: list[SuiteResult] = []
-    for index, suite in enumerate(discovered, start=1):
+    for index, suite in enumerate(selected, start=1):
         result = run_suite(suite, repo_root, python_bin=python_bin, run_cmd=run_cmd, verbose=verbose)
         results.append(result)
         if on_result is not None:
-            on_result(index, len(discovered), result)
+            on_result(index, len(selected), result)
     return RunReport(results=tuple(results), missing_required=missing)
+
+
+def _format_suite_result(index: int, total: int, result: SuiteResult) -> str:
+    status = "PASS" if result.passed else f"FAIL ({result.failure_reason})"
+    header = f"=== [{index}/{total}] {result.suite.start_dir} [{status}] ==="
+    body = result.output.rstrip()
+    return f"{header}\n{body}\n" if body else f"{header}\n"
+
+
+def _format_summary(report: RunReport) -> str:
+    passed = len(report.results) - len(report.failed_suites)
+    lines = [f"Summary: {passed}/{len(report.results)} suites passed ({report.total_tests} tests)"]
+    if report.missing_required:
+        lines.append(f"Missing required suites: {', '.join(report.missing_required)}")
+    for failed in report.failed_suites:
+        lines.append(f"  FAILED: {failed.suite.start_dir} ({failed.failure_reason})")
+    return "\n".join(lines) + "\n"
+
+
+def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run all repository unittest suites.")
+    parser.add_argument("--list", action="store_true", help="List discovered suites and exit.")
+    parser.add_argument("--quiet", action="store_true", help="Omit -v from unittest discover.")
+    parser.add_argument("filters", nargs="*", help="Optional suite paths or prefixes to run.")
+    return parser.parse_args(argv)
+
+
+def _emit_result(out: TextIO, index: int, total: int, result: SuiteResult) -> None:
+    out.write(_format_suite_result(index, total, result))
+    out.flush()
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    repo_root: Path | None = None,
+    stream: TextIO | None = None,
+    run_cmd: RunCommand = subprocess.run,
+) -> int:
+    """Thin CLI entrypoint; returns 0 on pass, 1 on test failure, 2 on bad filter."""
+    args = _parse_args(argv)
+    root = repo_root or Path(__file__).resolve().parents[1]
+    out = stream or sys.stdout
+    try:
+        if args.list:
+            for suite in select_suites(discover_suites(root), args.filters):
+                out.write(f"{suite.start_dir}: {' '.join(suite.command(verbose=not args.quiet))}\n")
+            return 0
+        report = run_all_suites(
+            root,
+            filters=args.filters,
+            run_cmd=run_cmd,
+            verbose=not args.quiet,
+            on_result=lambda i, n, res: _emit_result(out, i, n, res),
+        )
+    except ValueError as exc:
+        out.write(f"Error: {exc}\n")
+        return 2
+    out.write(_format_summary(report))
+    out.flush()
+    return 0 if report.ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
