@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import pathlib
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -11,6 +12,7 @@ from datetime import date, datetime, timezone
 
 import requests
 
+from forecast_data.boundaries.object_store import ObjectStore
 from forecast_data.cli import main
 from forecast_data.models import (
     CatalogBatch, Entity, Observation, Quality, SourceBatch, SourceSpec, to_epoch_utc,
@@ -34,6 +36,22 @@ _DISPATCH_CSV = (
 ).encode("utf-8")
 
 
+class _FailingObjectStore:
+    """Minimal `ObjectStore` fake that raises a configured subprocess error on upload."""
+
+    def __init__(self, error: subprocess.CalledProcessError) -> None:
+        self._error = error
+
+    def rsync(self, src: str | pathlib.Path, dst: str | pathlib.Path, *, delete_unmatched: bool = False) -> None:
+        raise self._error
+
+    def cp(self, src: str | pathlib.Path, dst: str | pathlib.Path) -> None:
+        raise self._error
+
+    def ls(self, remote_prefix: str) -> tuple[str, ...]:
+        raise self._error
+
+
 class CliTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -48,7 +66,7 @@ class CliTest(unittest.TestCase):
         argv: list[str],
         *,
         http: FakeHttpClient | None = None,
-        object_store: FakeObjectStore | None = None,
+        object_store: ObjectStore | None = None,
         env: dict[str, str] | None = None,
         registry: SourceRegistry | None = None,
         data_dir: pathlib.Path | None = None,
@@ -129,6 +147,21 @@ class CliTest(unittest.TestCase):
         )
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["observation_rows"], 1)
+
+    def test_backup_subprocess_error_surfaces_stderr_and_stdout_details(self) -> None:
+        cases = (
+            ("stderr", subprocess.CalledProcessError(1, ["gcloud", "storage", "cp"], stderr="snap-confine denied\n"), "snap-confine denied"),
+            ("stdout", subprocess.CalledProcessError(1, ["gcloud", "storage", "cp"], output="quota exceeded\n", stderr=""), "quota exceeded"),
+            ("empty", subprocess.CalledProcessError(1, ["gcloud", "storage", "cp"], output="", stderr=""), "returned non-zero exit status 1"),
+        )
+        for label, error, expected in cases:
+            with self.subTest(case=label):
+                code, _out, err = self._run(
+                    ["backup", "--bucket", "gs://cli-bucket", "--no-compact"],
+                    object_store=_FailingObjectStore(error),
+                )
+                self.assertEqual(code, 1)
+                self.assertIn(expected, err)
 
     def test_backup_missing_bucket_and_corrupt_restore_exit_codes(self) -> None:
         code, _out, err = self._run(["backup"])
