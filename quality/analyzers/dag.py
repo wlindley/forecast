@@ -16,9 +16,9 @@ import ast
 from dataclasses import dataclass
 from pathlib import Path
 
-from quality.contract import LayerContract
+from quality.contract import LayerContract, PackageSpec
 from quality.discovery import DiscoveredFile, DiscoveredRepo
-from quality.schema import DagReport, Violation, ViolationKind
+from quality.schema import DagReport, PackageExportMetric, Violation, ViolationKind
 
 
 @dataclass(frozen=True)
@@ -97,6 +97,91 @@ def _find_cycles(nodes: list[str], adj: dict[str, set[str]]) -> tuple[tuple[str,
     return tuple(sorted(st.sccs))
 
 
+def _extract_all_names(tree: ast.Module) -> tuple[bool, int]:
+    for stmt in tree.body:
+        val: ast.expr | None = None
+        if isinstance(stmt, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == "__all__" for t in stmt.targets):
+                val = stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.target.id == "__all__":
+            val = stmt.value
+        if isinstance(val, (ast.List, ast.Tuple, ast.Set)):
+            names = [e.value for e in val.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+            return True, len(names)
+    return False, 0
+
+
+def _count_implicit_exports(tree: ast.Module) -> int:
+    names: set[str] = set()
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(stmt.name)
+        elif isinstance(stmt, ast.Assign):
+            names.update(t.id for t in stmt.targets if isinstance(t, ast.Name))
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            names.add(stmt.target.id)
+        elif isinstance(stmt, ast.Import):
+            names.update((a.asname or a.name.split(".")[0]) for a in stmt.names)
+        elif isinstance(stmt, ast.ImportFrom) and stmt.module != "__future__":
+            names.update((a.asname or a.name) for a in stmt.names if a.name != "*")
+    return sum(1 for n in names if not n.startswith("_"))
+
+
+def _measure_package_exports(files: tuple[DiscoveredFile, ...], trees: dict[str, ast.Module], contract: LayerContract) -> tuple[PackageExportMetric, ...]:
+    pkg_inits = {f.module_name: f for f in files if f.is_package}
+    metrics: list[PackageExportMetric] = []
+    for pkg in sorted(contract.packages, key=lambda p: p.name):
+        init_file = next((pkg_inits[r] for r in pkg.import_roots if r in pkg_inits), None)
+        if init_file is None:
+            metrics.append(PackageExportMetric(pkg.name, 0, False))
+            continue
+        tree = trees[init_file.rel_path]
+        has_all, count = _extract_all_names(tree)
+        metrics.append(PackageExportMetric(pkg.name, count if has_all else _count_implicit_exports(tree), has_all))
+    return tuple(metrics)
+
+
+def _reaches_past_subpackage(target_mod: str, pkg_modules: set[str]) -> bool:
+    parts = target_mod.split(".")
+    return len(parts) >= 3 and any(".".join(parts[:i]) in pkg_modules for i in range(2, len(parts)))
+
+
+def _add_violation(
+    out: dict[tuple[ViolationKind, str, str], Violation],
+    kind: ViolationKind,
+    path: str,
+    symbol: str,
+    line: int,
+    detail: str,
+) -> None:
+    out.setdefault((kind, path, symbol), Violation(kind, path, symbol, line, detail))
+
+
+def _check_import_rules(
+    src: DiscoveredFile,
+    ref: _ImportRef,
+    src_pkg: PackageSpec,
+    target_pkg: PackageSpec,
+    contract: LayerContract,
+    pkg_modules: set[str],
+    out: dict[tuple[ViolationKind, str, str], Violation],
+) -> None:
+    is_ep = contract.is_entrypoint(src.rel_path)
+    if target_pkg.name != src_pkg.name:
+        if target_pkg.name not in src_pkg.allowed_dependencies:
+            _add_violation(out, ViolationKind.LAYER_VIOLATION, src.rel_path, ref.target, ref.line,
+                           f"{src_pkg.name} cannot depend on {target_pkg.name}")
+        if ref.target not in target_pkg.public_entrypoints:
+            _add_violation(out, ViolationKind.DEEP_IMPORT, src.rel_path, ref.target, ref.line,
+                           f"cross-package import bypasses {target_pkg.name} public entrypoints")
+            if is_ep:
+                _add_violation(out, ViolationKind.THIN_ENTRYPOINT, src.rel_path, ref.target, ref.line,
+                               f"entrypoint bypasses {target_pkg.name} public entrypoints")
+    elif is_ep and _reaches_past_subpackage(ref.target, pkg_modules):
+        _add_violation(out, ViolationKind.THIN_ENTRYPOINT, src.rel_path, ref.target, ref.line,
+                       f"entrypoint reaches past subpackage __init__.py facade into {ref.target}")
+
+
 def _index_local_siblings(files: tuple[DiscoveredFile, ...]) -> dict[str, dict[str, str]]:
     by_dir: dict[str, dict[str, str]] = {}
     for item in files:
@@ -105,22 +190,49 @@ def _index_local_siblings(files: tuple[DiscoveredFile, ...]) -> dict[str, dict[s
     return by_dir
 
 
+def _record_file_edges(
+    src: DiscoveredFile,
+    tree: ast.Module,
+    by_mod: dict[str, DiscoveredFile],
+    siblings: dict[str, dict[str, str]],
+    contract: LayerContract,
+    pkg_modules: set[str],
+    adj: dict[str, set[str]],
+    violations: dict[tuple[ViolationKind, str, str], Violation],
+) -> None:
+    src_pkg = contract.package_by_name(src.package)
+    for ref in _extract_imports(src, tree, set(by_mod), siblings.get(src.local_dir, {})):
+        target_file = by_mod.get(ref.target)
+        target_pkg = (
+            contract.package_by_name(target_file.package)
+            if target_file is not None
+            else contract.package_for_import_root(ref.target.split(".")[0])
+        )
+        if target_pkg is None:
+            continue
+        if target_file is not None:
+            adj[src.module_name].add(target_file.module_name)
+        _check_import_rules(src, ref, src_pkg, target_pkg, contract, pkg_modules, violations)
+
+
 def analyze_dag(repo: DiscoveredRepo, contract: LayerContract) -> DagReport:
-    """Build static import graph and detect cycles via Tarjan SCC."""
+    """Build static import graph and check cycles, layers, deep imports, and exports."""
     files = repo.production_files
     by_mod = {f.module_name: f for f in files}
+    pkg_modules = {f.module_name for f in files if f.is_package}
     trees = {f.rel_path: ast.parse(f.abs_path.read_text(encoding="utf-8"), filename=f.rel_path) for f in files}
     siblings = _index_local_siblings(files)
     adj: dict[str, set[str]] = {f.module_name: set() for f in files}
+    violations: dict[tuple[ViolationKind, str, str], Violation] = {}
     for src in files:
-        for ref in _extract_imports(src, trees[src.rel_path], set(by_mod), siblings.get(src.local_dir, {})):
-            target_file = by_mod.get(ref.target)
-            if target_file is not None:
-                adj[src.module_name].add(target_file.module_name)
+        _record_file_edges(src, trees[src.rel_path], by_mod, siblings, contract, pkg_modules, adj, violations)
     cycles = _find_cycles(list(by_mod), adj)
-    violations = tuple(
-        Violation(ViolationKind.IMPORT_CYCLE, by_mod[c[0]].rel_path, " -> ".join(c), 1, f"import cycle: {' -> '.join(c)}")
-        for c in cycles
-    )
+    for cycle in cycles:
+        first = by_mod[cycle[0]]
+        sym = " -> ".join(cycle)
+        violations[(ViolationKind.IMPORT_CYCLE, first.rel_path, sym)] = Violation(
+            ViolationKind.IMPORT_CYCLE, first.rel_path, sym, 1, f"import cycle: {sym}"
+        )
     edge_count = sum(len(targets) for targets in adj.values())
-    return DagReport(len(files), edge_count, cycles, (), violations)
+    ordered = tuple(sorted(violations.values(), key=lambda v: (v.kind.value, v.path, v.symbol, v.line)))
+    return DagReport(len(files), edge_count, cycles, _measure_package_exports(files, trees, contract), ordered)
