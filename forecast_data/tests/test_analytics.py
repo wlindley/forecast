@@ -212,7 +212,8 @@ class AnalyticsServiceTest(unittest.TestCase):
             self.svc.get_profile(SeriesQuery("nz_emi", T0, T0 + 300, level="entity", keys=("NEG1",)), bins=0)
 
     def test_resolve_hierarchy_intervals_dst_precedence_and_key_filtering(self) -> None:
-        # Pacific/Auckland spring-forward day 2026-09-27 is 23h; fall-back day 2026-04-05 is 25h.
+        # Pacific/Auckland spring-forward day 2026-09-27 is 23h: 2026-09-26T12:00Z -> 2026-09-27T11:00Z.
+        # Fall-back day 2026-04-05 is 25h: 2026-04-04T11:00Z -> 2026-04-05T12:00Z.
         spr_start = to_epoch_utc(datetime(2026, 9, 26, 12, 0, tzinfo=timezone.utc))
         spr_mid = to_epoch_utc(datetime(2026, 9, 27, 11, 0, tzinfo=timezone.utc))
         spr_end = to_epoch_utc(datetime(2026, 9, 28, 11, 0, tzinfo=timezone.utc))
@@ -227,6 +228,7 @@ class AnalyticsServiceTest(unittest.TestCase):
             ResolvedHierarchySpan("OTA", "Auckland", spr_start, spr_mid),
             ResolvedHierarchySpan("OTA", "MetroA", spr_mid, spr_end),
         ))
+        # Filtering to Auckland must still stop at spr_mid because MetroA has higher precedence afterwards.
         filtered = resolve_hierarchy_intervals(
             entries, tz="Pacific/Auckland", start_utc=spr_start, end_utc=spr_end, keys=("Auckland",),
         )
@@ -238,6 +240,31 @@ class AnalyticsServiceTest(unittest.TestCase):
         fb_spans = resolve_hierarchy_intervals(fb_entries, tz="Pacific/Auckland", start_utc=fb_start - 3600, end_utc=fb_end + 3600)
         self.assertEqual(fb_spans, (ResolvedHierarchySpan("OTA", "Auckland", fb_start, fb_end),))
         self.assertEqual(fb_end - fb_start, 25 * 3600)
+
+    def test_hierarchy_query_mid_window_reassignment_uses_no_window_operator(self) -> None:
+        # 2026-12-01T11:00Z is 2026-12-02T00:00+13:00 (NZDT midnight boundary).
+        t_day1 = to_epoch_utc(datetime(2026, 12, 1, 10, 55, tzinfo=timezone.utc))
+        t_day2 = to_epoch_utc(datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc))
+        with StateDb(self.store.state_db_path) as db:
+            db.replace_entity_hierarchy("nz_emi", [
+                HierarchyEntry("nz_emi", "OTA2201", "region", "Auckland", date(2020, 1, 1), date(2026, 12, 1)),
+                HierarchyEntry("nz_emi", "OTA2201", "region", "AucklandMetro", date(2026, 12, 2)),
+            ])
+        self.store.write_observations([
+            Observation(t_day1, "nz_emi", "OTA2201", 100.0, False, Quality.RECONCILED),
+            Observation(t_day2, "nz_emi", "OTA2201", 200.0, False, Quality.RECONCILED),
+        ])
+        res = self.svc.get_series(SeriesQuery("nz_emi", t_day1, t_day2 + 300, level="region", keys=("Auckland", "AucklandMetro")))
+        by_key = {s.key: [(p.timestamp_utc, p.load_kw) for p in s.points] for s in res.series}
+        self.assertEqual(by_key, {"Auckland": [(t_day1, 100.0)], "AucklandMetro": [(t_day2, 200.0)]})
+
+        # Confirm the DuckDB plan for hierarchy queries uses zero WINDOW operator.
+        from forecast_data.analytics import _prepare_hier_map, _hier_obs_cte
+        with self.store.open_query_connection(source="nz_emi", start_utc=t_day1, end_utc=t_day2 + 300, include_covariates=False) as con:
+            spans = _prepare_hier_map(con, self.store, self.svc.get_spec("nz_emi"), "region", ("Auckland",), t_day1, t_day2 + 300)
+            sql, params = _hier_obs_cte(self.svc.get_spec("nz_emi"), spans, t_day1, t_day2 + 300, keyed=True)
+            plan = str(con.execute(f"EXPLAIN {sql}", params).fetchone()[1])
+        self.assertNotIn("WINDOW", plan)
 
 
 if __name__ == "__main__":
