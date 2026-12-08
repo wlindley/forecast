@@ -9,6 +9,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parents[1]
@@ -46,7 +47,7 @@ def _init_repo_pair(root: Path) -> tuple[Path, Path]:
     return bare, work
 
 
-def _write_history(history_dir: Path, points: list[dict[str, object]], updated_at: str) -> None:
+def _write_history(history_dir: Path, points: Sequence[Mapping[str, object]], updated_at: str) -> None:
     snap_dir = history_dir / "snapshots" / "overview"
     snap_dir.mkdir(parents=True, exist_ok=True)
     (history_dir / "meta.json").write_text(
@@ -80,7 +81,7 @@ def _install_race_hook(bare: Path, concurrent: Path, marker: Path) -> None:
     hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
 
 
-def _prepare_concurrent_commit(root: Path, bare: Path, point: dict[str, object]) -> Path:
+def _prepare_concurrent_commit(root: Path, bare: Path, point: Mapping[str, object]) -> Path:
     concurrent = root / "concurrent"
     _git_ok(root, "clone", "--branch", "status-data", str(bare), str(concurrent))
     (concurrent / "snapshots" / "active_model").mkdir(parents=True, exist_ok=True)
