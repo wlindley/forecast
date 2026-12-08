@@ -198,6 +198,8 @@ class CliTest(unittest.TestCase):
 
         def _probe_and_stop(server: object) -> None:
             port = server.server_address[1]  # type: ignore[attr-defined]
+            analytics = server.analytics  # type: ignore[attr-defined]
+            observed["limits"] = (analytics._store.memory_limit_mb, analytics._store.threads, analytics.max_concurrent_queries)
             t = threading.Thread(target=server.serve_forever, daemon=True)  # type: ignore[attr-defined]
             t.start()
             try:
@@ -213,13 +215,31 @@ class CliTest(unittest.TestCase):
             clock=self.clock, stdout=out, stderr=err, serve_runner=_probe_and_stop,
         )
         self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual(observed["limits"], (256, 2, 2))
         self.assertEqual(observed["index_status"], 200)
         self.assertEqual(observed["health"]["status"], "ok")  # type: ignore[index]
         self.assertEqual(json.loads(out.getvalue())["command"], "serve")
 
+        override: dict[str, object] = {}
+        code2 = main(
+            [
+                "--data-dir", str(self.data_dir), "serve", "--host", "127.0.0.1", "--port", "0",
+                "--memory-limit-mb", "128", "--threads", "1", "--max-concurrent-queries", "1",
+            ],
+            clock=self.clock, stdout=io.StringIO(), stderr=io.StringIO(),
+            serve_runner=lambda s: override.update(
+                limits=(s.analytics._store.memory_limit_mb, s.analytics._store.threads, s.analytics.max_concurrent_queries)
+            ),
+        )
+        self.assertEqual(code2, 0)
+        self.assertEqual(override["limits"], (128, 1, 1))
+
         bad_code, _out, bad_err = self._run(["serve", "--host", "127.0.0.1", "--port", "70000"])
         self.assertEqual(bad_code, 2)
         self.assertIn("port", bad_err.lower())
+        bad_conc, _out, bad_conc_err = self._run(["serve", "--max-concurrent-queries", "0"])
+        self.assertEqual(bad_conc, 2)
+        self.assertIn("max_concurrent_queries", bad_conc_err)
 
     def test_custom_registry_third_source_dispatches_via_cli(self) -> None:
         ts = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))

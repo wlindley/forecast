@@ -3,17 +3,25 @@
   "use strict";
 
   const $ = (id) => document.getElementById(id);
+  const RANGE_SECONDS = { "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "90d": 90 * 86400, "1y": 365 * 86400 };
   const state = {
-    range: "7d", distTab: "duration", sources: [], catalog: null,
-    lastSeries: null, lastStats: null, lastProfile: null, nodeOptions: [],
+    range: "7d", distTab: "duration", sources: [], health: null, catalog: null,
+    lastParams: null, lastSeries: null, lastStats: null, lastProfile: null, nodeOptions: [],
+    queryController: null, extStatsController: null, querySeq: 0,
   };
 
-  async function apiGet(path, params) {
+  async function apiGet(path, params, signal) {
     const qs = new URLSearchParams();
     Object.entries(params || {}).forEach(([k, v]) => { if (v !== null && v !== undefined && v !== "") qs.set(k, String(v)); });
-    const resp = await fetch(qs.toString() ? `${path}?${qs}` : path);
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    const resp = await fetch(qs.toString() ? `${path}?${qs}` : path, signal ? { signal } : undefined);
+    const text = await resp.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : {}; } catch (_e) { data = null; }
+    if (!resp.ok) {
+      const detail = (data && data.error) || (text ? text.slice(0, 160).trim() : `HTTP ${resp.status}`);
+      throw new Error(detail || `HTTP ${resp.status}`);
+    }
+    if (data === null) throw new Error(`Invalid JSON from ${path}`);
     return data;
   }
 
@@ -87,7 +95,11 @@
     $("node-picker-wrap").classList.toggle("hidden", !needPicker);
     if (!needPicker || !state.catalog || !lvl) return;
     if (lvl.name === "entity") {
-      state.nodeOptions = state.catalog.entities.map((e) => [e.entity_id, `${e.entity_id} — ${e.name}`]);
+      // Sort most recently active entities first so the default selection has live/recent data.
+      const sorted = [...state.catalog.entities].sort(
+        (a, b) => (b.last_seen_utc ?? -1) - (a.last_seen_utc ?? -1) || a.entity_id.localeCompare(b.entity_id)
+      );
+      state.nodeOptions = sorted.map((e) => [e.entity_id, `${e.entity_id} — ${e.name}`]);
     } else {
       state.nodeOptions = ((state.catalog.groups && state.catalog.groups[lvl.name]) || []).map((v) => [v, v]);
     }
@@ -132,31 +144,92 @@
       if (startVal) params.start = startVal;
       if (endVal) params.end = endVal;
     } else {
-      params.range = state.range;
+      const fresh = state.health && state.health.sources && state.health.sources[params.source];
+      if (fresh && fresh.latest_utc !== null && fresh.latest_utc !== undefined) {
+        const endUtc = fresh.latest_utc + 300;
+        const span = RANGE_SECONDS[state.range];
+        const startUtc = (state.range === "all" && fresh.earliest_utc !== null && fresh.earliest_utc !== undefined)
+          ? fresh.earliest_utc : Math.max(0, endUtc - (span || RANGE_SECONDS["7d"]));
+        params.start = String(startUtc);
+        params.end = String(endUtc);
+      } else {
+        params.range = state.range;
+      }
     }
     return params;
   }
 
+  function resetExtStatsBtn() {
+    const btn = $("load-ext-stats-btn");
+    btn.disabled = false;
+    btn.textContent = "Load 30d / 90d / 1y";
+  }
+
+  function isAbort(err) {
+    return Boolean(err && err.name === "AbortError");
+  }
+
   async function refreshCharts() {
+    if (state.queryController) state.queryController.abort();
+    if (state.extStatsController) state.extStatsController.abort();
+    const ctrl = new AbortController();
+    state.queryController = ctrl;
+    const seq = ++state.querySeq;
+    const params = buildQueryParams();
+    state.lastParams = params;
+    state.lastSeries = null;
+    state.lastStats = null;
+    resetExtStatsBtn();
     setStatus("Loading…", false);
-    try {
-      const params = buildQueryParams();
-      const [series, stats, profile] = await Promise.all([
-        apiGet("/api/series", params), apiGet("/api/stats", params), apiGet("/api/profile", params),
-      ]);
+    const fmtIso = (ts) => new Date(ts * 1000).toISOString().slice(0, 16) + "Z";
+    const errors = [];
+
+    const pSeries = apiGet("/api/series", params, ctrl.signal).then((series) => {
+      if (seq !== state.querySeq) return;
       state.lastSeries = series;
-      state.lastStats = stats;
-      state.lastProfile = profile;
-      const fmtIso = (ts) => new Date(ts * 1000).toISOString().slice(0, 16) + "Z";
       $("series-meta").textContent = `Resolution: ${series.resolution} · Window: ${fmtIso(series.start_utc)} → ${fmtIso(series.end_utc)}`;
-      $("diurnal-meta").textContent = `Series: ${profile.series_key} · TZ: ${profile.timezone}`;
-      window.ForecastCharts.renderSeries($("series-chart"), series, stats, currentOverlays());
+      window.ForecastCharts.renderSeries($("series-chart"), series, state.lastStats, currentOverlays());
+    }).catch((err) => { if (!isAbort(err) && seq === state.querySeq) errors.push(`Series: ${err.message}`); });
+
+    const pStats = apiGet("/api/stats", params, ctrl.signal).then((stats) => {
+      if (seq !== state.querySeq) return;
+      state.lastStats = stats;
       renderStatsTable(stats);
+      if (state.lastSeries) window.ForecastCharts.renderSeries($("series-chart"), state.lastSeries, stats, currentOverlays());
+    }).catch((err) => { if (!isAbort(err) && seq === state.querySeq) errors.push(`Stats: ${err.message}`); });
+
+    const pProfile = apiGet("/api/profile", params, ctrl.signal).then((profile) => {
+      if (seq !== state.querySeq) return;
+      state.lastProfile = profile;
+      $("diurnal-meta").textContent = `Series: ${profile.series_key} · TZ: ${profile.timezone}`;
       window.ForecastCharts.renderDiurnal($("diurnal-chart"), profile);
       window.ForecastCharts.renderDistribution($("dist-chart"), profile, state.distTab);
-      setStatus("", false);
+    }).catch((err) => { if (!isAbort(err) && seq === state.querySeq) errors.push(`Profile: ${err.message}`); });
+
+    await Promise.allSettled([pSeries, pStats, pProfile]);
+    if (seq !== state.querySeq) return;
+    setStatus(errors.join(" · "), errors.length > 0);
+  }
+
+  async function loadExtendedStats() {
+    if (!state.lastParams) return;
+    if (state.extStatsController) state.extStatsController.abort();
+    const ctrl = new AbortController();
+    state.extStatsController = ctrl;
+    const btn = $("load-ext-stats-btn");
+    btn.disabled = true;
+    btn.textContent = "Loading 30d / 90d / 1y…";
+    try {
+      const stats = await apiGet("/api/stats", { ...state.lastParams, windows: "all" }, ctrl.signal);
+      if (ctrl.signal.aborted) return;
+      state.lastStats = stats;
+      renderStatsTable(stats);
+      if (state.lastSeries) window.ForecastCharts.renderSeries($("series-chart"), state.lastSeries, stats, currentOverlays());
+      btn.textContent = "30d / 90d / 1y loaded";
     } catch (err) {
-      setStatus(err.message || String(err), true);
+      if (isAbort(err)) return;
+      resetExtStatsBtn();
+      setStatus(`Extended stats: ${err.message}`, true);
     }
   }
 
@@ -167,12 +240,16 @@
       : "Data Attribution (CC BY 4.0)";
   }
 
-  async function loadSources() {
-    const resp = await apiGet("/api/sources");
-    state.sources = resp.sources || [];
+  function populateSources(sources, health) {
+    state.sources = sources || [];
     const prev = $("source-select").value;
     fillSelect($("source-select"), state.sources.map((s) => [s.source_id, s.display_name]), false);
-    if (prev && state.sources.some((s) => s.source_id === prev)) $("source-select").value = prev;
+    if (prev && state.sources.some((s) => s.source_id === prev)) {
+      $("source-select").value = prev;
+    } else if (health && health.sources) {
+      const populated = state.sources.find((s) => (health.sources[s.source_id]?.observation_count || 0) > 0);
+      if (populated) $("source-select").value = populated.source_id;
+    }
     renderAttribution(state.sources);
   }
 
@@ -187,8 +264,13 @@
 
   async function refreshAll() {
     try {
-      if (!state.sources.length) await loadSources();
-      renderFreshness(await apiGet("/api/health"));
+      const [srcResp, health] = await Promise.all([
+        state.sources.length ? Promise.resolve({ sources: state.sources }) : apiGet("/api/sources"),
+        apiGet("/api/health"),
+      ]);
+      state.health = health;
+      populateSources(srcResp.sources, health);
+      renderFreshness(health);
       await loadCatalog();
       await refreshCharts();
     } catch (err) {
@@ -204,11 +286,14 @@
   }
 
   function wireEvents() {
-    $("source-select").addEventListener("change", () => loadCatalog().then(refreshCharts));
+    $("source-select").addEventListener("change", () =>
+      loadCatalog().then(refreshCharts).catch((err) => setStatus(err.message || String(err), true))
+    );
     $("level-select").addEventListener("change", () => { syncControlVisibility(); refreshCharts(); });
     ["cohort-select", "covariate-select", "resolution-select"].forEach((id) => $(id).addEventListener("change", refreshCharts));
     $("node-filter").addEventListener("input", renderNodeOptions);
     $("apply-btn").addEventListener("click", refreshCharts);
+    $("load-ext-stats-btn").addEventListener("click", loadExtendedStats);
     ["ov-p50", "ov-p95", "ov-p999"].forEach((id) => $(id).addEventListener("change", () => {
       if (state.lastSeries) window.ForecastCharts.renderSeries($("series-chart"), state.lastSeries, state.lastStats, currentOverlays());
     }));
