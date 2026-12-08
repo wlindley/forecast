@@ -6,6 +6,8 @@ import unittest
 
 from forecast_data.models import INTERVAL_SECONDS
 from forecasting.models import (
+    ArtifactManifest,
+    ArtifactProvenance,
     CovariatePoint,
     Forecast,
     ForecastContext,
@@ -15,6 +17,7 @@ from forecasting.models import (
     HistorySpec,
     SeriesHistory,
     SeriesRef,
+    validate_artifact_id,
 )
 
 T0 = 1_764_547_200  # 2025-12-01T00:00:00Z (5m aligned)
@@ -206,6 +209,54 @@ class RequestForecastAndSpecTest(unittest.TestCase):
             ForecasterSpec("BAD", "1", HistorySpec())
         with self.assertRaises(ValueError):
             ForecasterSpec("ok", "1", "not_a_spec")  # type: ignore[arg-type]
+
+
+class ArtifactModelsTest(unittest.TestCase):
+    def test_validate_artifact_id_rejects_traversal_and_bad_chars(self) -> None:
+        self.assertEqual(validate_artifact_id("model_v1.0-alpha"), "model_v1.0-alpha")
+        for bad in ("", "..", "a..b", "../x", "a/b", ".hidden", "-dash", "a" * 129, 123):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_artifact_id(bad)  # type: ignore[arg-type]
+
+    def test_provenance_and_manifest_roundtrip_and_validation(self) -> None:
+        ref = SeriesRef("nz_emi", "network", "VECTOR")
+        prov = ArtifactProvenance(
+            artifact_id="vec-2025-12-01",
+            series=ref,
+            trained_as_of_utc=T0,
+            horizon_seconds=3600,
+            target_quantile=0.999,
+            created_utc=T0 + 17,
+            tags=(("env", "prod"),),
+        )
+        self.assertEqual(prov.tags_dict, {"env": "prod"})
+        manifest = ArtifactManifest(
+            artifact_id=prov.artifact_id,
+            model_name="persistence",
+            model_version="1",
+            format_version="1",
+            series=ref,
+            trained_as_of_utc=T0,
+            horizon_seconds=3600,
+            target_quantile=0.999,
+            history=HistorySpec(3900),
+            created_utc=T0 + 17,
+            payload_sha256="a" * 64,
+            payload_bytes=28,
+            tags=(("env", "prod"),),
+        )
+        self.assertEqual(ArtifactManifest.from_dict(manifest.to_dict()), manifest)
+        self.assertEqual(manifest.tags_dict, {"env": "prod"})
+
+        for bad_sha in ("abc", "A" * 64, "g" * 64):
+            with self.assertRaises(ValueError):
+                ArtifactManifest(
+                    "ok", "persistence", "1", "1", ref, T0, 3600, 0.999, HistorySpec(), T0, bad_sha, 10
+                )
+        bad_dict = manifest.to_dict()
+        bad_dict["manifest_schema_version"] = 99
+        with self.assertRaises(ValueError):
+            ArtifactManifest.from_dict(bad_dict)
 
 
 if __name__ == "__main__":

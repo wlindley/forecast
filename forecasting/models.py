@@ -29,7 +29,17 @@ from forecast_data.models import (
 )
 
 
+MANIFEST_SCHEMA_VERSION = 1
 _VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+_ARTIFACT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def validate_artifact_id(value: object) -> str:
+    """Validate a path-safe artifact identifier (no slashes, leading dots, or `..`)."""
+    if not isinstance(value, str) or not _ARTIFACT_ID_RE.match(value) or ".." in value:
+        raise ValueError(f"artifact_id must match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,127}}$ without '..', got {value!r}")
+    return value
 
 
 def _require_non_neg_int(value: object, name: str) -> int:
@@ -453,3 +463,112 @@ class ForecasterSpec:
             raise ValueError(f"history must be HistorySpec, got {self.history!r}")
         if not isinstance(self.description, str):
             raise ValueError(f"description must be str, got {self.description!r}")
+
+
+@dataclass(frozen=True)
+class ArtifactProvenance:
+    """Caller-supplied training provenance for persisting a fitted `Forecaster`."""
+
+    artifact_id: str
+    series: SeriesRef
+    trained_as_of_utc: int
+    horizon_seconds: int
+    target_quantile: float
+    created_utc: int
+    tags: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        validate_artifact_id(self.artifact_id)
+        if not isinstance(self.series, SeriesRef):
+            raise ValueError(f"series must be SeriesRef, got {self.series!r}")
+        validate_5m_timestamp(self.trained_as_of_utc)
+        _require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
+        object.__setattr__(self, "target_quantile", _require_quantile(self.target_quantile))
+        _require_non_neg_int(self.created_utc, "created_utc")
+        _require_kv_pairs(self.tags, "tags")
+
+    @property
+    def tags_dict(self) -> dict[str, str]:
+        return dict(self.tags)
+
+
+@dataclass(frozen=True)
+class ArtifactManifest:
+    """Self-describing JSON manifest for a persisted fitted `Forecaster` artifact."""
+
+    artifact_id: str
+    model_name: str
+    model_version: str
+    format_version: str
+    series: SeriesRef
+    trained_as_of_utc: int
+    horizon_seconds: int
+    target_quantile: float
+    history: HistorySpec
+    created_utc: int
+    payload_sha256: str
+    payload_bytes: int
+    tags: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        validate_artifact_id(self.artifact_id)
+        validate_identifier(self.model_name, "model_name")
+        _require_version(self.model_version, "model_version")
+        _require_version(self.format_version, "format_version")
+        if not isinstance(self.series, SeriesRef):
+            raise ValueError(f"series must be SeriesRef, got {self.series!r}")
+        validate_5m_timestamp(self.trained_as_of_utc)
+        _require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
+        object.__setattr__(self, "target_quantile", _require_quantile(self.target_quantile))
+        if not isinstance(self.history, HistorySpec):
+            raise ValueError(f"history must be HistorySpec, got {self.history!r}")
+        _require_non_neg_int(self.created_utc, "created_utc")
+        if not isinstance(self.payload_sha256, str) or not _SHA256_RE.match(self.payload_sha256):
+            raise ValueError(f"payload_sha256 must be 64 lowercase hex chars, got {self.payload_sha256!r}")
+        _require_non_neg_int(self.payload_bytes, "payload_bytes")
+        _require_kv_pairs(self.tags, "tags")
+
+    @property
+    def tags_dict(self) -> dict[str, str]:
+        return dict(self.tags)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "manifest_schema_version": MANIFEST_SCHEMA_VERSION,
+            "artifact_id": self.artifact_id,
+            "model_name": self.model_name,
+            "model_version": self.model_version,
+            "format_version": self.format_version,
+            "series": self.series.to_dict(),
+            "trained_as_of_utc": self.trained_as_of_utc,
+            "horizon_seconds": self.horizon_seconds,
+            "target_quantile": self.target_quantile,
+            "history": self.history.to_dict(),
+            "created_utc": self.created_utc,
+            "payload_sha256": self.payload_sha256,
+            "payload_bytes": self.payload_bytes,
+            "tags": [[k, v] for k, v in self.tags],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, object]) -> ArtifactManifest:
+        if data.get("manifest_schema_version") != MANIFEST_SCHEMA_VERSION:
+            raise ValueError(f"Unsupported manifest_schema_version: {data.get('manifest_schema_version')!r}")
+        raw_tags = data.get("tags", ())
+        if not isinstance(raw_tags, (list, tuple)) or any(not isinstance(p, (list, tuple)) or len(p) != 2 for p in raw_tags):
+            raise ValueError(f"Invalid tags payload: {raw_tags!r}")
+        return cls(
+            artifact_id=data["artifact_id"],  # type: ignore[arg-type]
+            model_name=data["model_name"],  # type: ignore[arg-type]
+            model_version=data["model_version"],  # type: ignore[arg-type]
+            format_version=data["format_version"],  # type: ignore[arg-type]
+            series=SeriesRef.from_dict(data["series"]),  # type: ignore[arg-type]
+            trained_as_of_utc=data["trained_as_of_utc"],  # type: ignore[arg-type]
+            horizon_seconds=data["horizon_seconds"],  # type: ignore[arg-type]
+            target_quantile=data["target_quantile"],  # type: ignore[arg-type]
+            history=HistorySpec.from_dict(data["history"]),  # type: ignore[arg-type]
+            created_utc=data["created_utc"],  # type: ignore[arg-type]
+            payload_sha256=data["payload_sha256"],  # type: ignore[arg-type]
+            payload_bytes=data["payload_bytes"],  # type: ignore[arg-type]
+            tags=tuple((pair[0], pair[1]) for pair in raw_tags),
+        )
