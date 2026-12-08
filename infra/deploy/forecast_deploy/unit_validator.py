@@ -28,6 +28,8 @@ _ALLOWED_ENV_FILES = frozenset({"/etc/forecast-data/config.env", "-/etc/forecast
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _FORECAST_ENV_RE = re.compile(r"^FORECAST_[A-Z0-9_]+=[A-Za-z0-9_./:@,+-]+$")
 _MODULE_RE = re.compile(r"^forecast_[a-z0-9_]+(?:\.[a-z0-9_]+)*$")
+_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$")
+_DATA_DIR_RE = re.compile(r"^/[A-Za-z0-9_./-]+$")
 _DURATION_RE = re.compile(r"^\d+(?:s|min|h)?$")
 _RESOURCE_RE = re.compile(r"^\d+[KMGT%]?$")
 _REQUIRED_SERVICE_KV: dict[str, str] = {
@@ -49,6 +51,11 @@ _TIMER_KEYS: dict[str, frozenset[str]] = {
     "Timer": frozenset({"OnCalendar", "RandomizedDelaySec", "Persistent", "Unit"}),
     "Install": frozenset({"WantedBy"}),
 }
+_SNAP_GCLOUD_PATH = (
+    "/opt/forecast-data/current/venv/bin:/usr/local/sbin:/usr/local/bin:"
+    "/usr/sbin:/usr/bin:/sbin:/bin:/snap/google-cloud-cli/current/bin:"
+    "/snap/google-cloud-sdk/current/bin:/snap/bin"
+)
 
 
 def _parse_unit_ini(name: str, raw: str) -> dict[str, dict[str, list[str]]]:
@@ -196,3 +203,48 @@ def validate_release_units(systemd_dir: Path) -> tuple[UnitFile, ...]:
         (_validate_service(unit.name, parsed[unit.name]) if unit.is_service
          else _validate_timer(unit.name, parsed[unit.name], services))
     return tuple(units)
+
+
+def _normalize_bucket_uri(raw: str) -> str:
+    if not raw.startswith("gs://") or any(ch.isspace() for ch in raw):
+        raise UnitValidationError(f"Invalid GCS bucket URI: {raw!r}")
+    rest = raw[5:].rstrip("/")
+    if not rest:
+        raise UnitValidationError(f"Empty GCS bucket URI: {raw!r}")
+    parts = rest.split("/")
+    if not _BUCKET_RE.fullmatch(parts[0]) or any(seg in ("", ".", "..") for seg in parts[1:]):
+        raise UnitValidationError(f"Invalid GCS bucket or prefix: {raw!r}")
+    return f"gs://{rest}"
+
+
+def validate_config_env(raw: str) -> tuple[str, str]:
+    """Extract and validate `(bucket_uri, data_dir)` from existing `config.env`."""
+    values: dict[str, str] = {}
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if "=" not in stripped:
+            raise UnitValidationError(f"Malformed config.env line: {stripped!r}")
+        key, val = stripped.split("=", 1)
+        values[key.strip()] = val.strip()
+    bucket_uri = _normalize_bucket_uri(values.get("FORECAST_BACKUP_BUCKET", ""))
+    data_dir = values.get("FORECAST_DATA_DIR", "/var/lib/forecast-data")
+    if not _DATA_DIR_RE.fullmatch(data_dir) or ".." in data_dir.split("/"):
+        raise UnitValidationError(f"Invalid FORECAST_DATA_DIR: {data_dir!r}")
+    return bucket_uri, data_dir
+
+
+def render_config_env(bucket_uri: str, data_dir: str = "/var/lib/forecast-data") -> str:
+    """Render canonical `/etc/forecast-data/config.env` targeting `/opt/forecast-data/current`."""
+    norm_bucket = _normalize_bucket_uri(bucket_uri)
+    if not _DATA_DIR_RE.fullmatch(data_dir) or ".." in data_dir.split("/"):
+        raise UnitValidationError(f"Invalid data_dir: {data_dir!r}")
+    return (
+        f"FORECAST_DATA_DIR={data_dir}\n"
+        f"FORECAST_BACKUP_BUCKET={norm_bucket}\n"
+        f"HOME={data_dir}\n"
+        f"CLOUDSDK_CONFIG={data_dir}/.gcloud\n"
+        f"PYTHONPATH=/opt/forecast-data/current\n"
+        f"PATH={_SNAP_GCLOUD_PATH}\n"
+    )

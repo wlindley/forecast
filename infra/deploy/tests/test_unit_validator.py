@@ -7,7 +7,11 @@ import unittest
 from pathlib import Path
 
 from forecast_deploy.models import UnitValidationError
-from forecast_deploy.unit_validator import validate_release_units
+from forecast_deploy.unit_validator import (
+    render_config_env,
+    validate_config_env,
+    validate_release_units,
+)
 
 VALID_WEB = """[Unit]
 Description=Local forecast-data web explorer
@@ -151,6 +155,31 @@ class UnitValidatorTest(unittest.TestCase):
             })
             with self.assertRaises(UnitValidationError):
                 validate_release_units(d)
+
+
+class ConfigEnvValidationTest(unittest.TestCase):
+    def test_validate_and_render_config_env_preserves_bucket_and_snap_path(self) -> None:
+        raw = "FORECAST_DATA_DIR=/var/lib/forecast-data\nFORECAST_BACKUP_BUCKET=gs://my-proj-data/\n"
+        bucket, data_dir = validate_config_env(raw)
+        self.assertEqual((bucket, data_dir), ("gs://my-proj-data", "/var/lib/forecast-data"))
+        rendered = render_config_env(bucket, data_dir)
+        self.assertIn("PYTHONPATH=/opt/forecast-data/current\n", rendered)
+        env = dict(line.split("=", 1) for line in rendered.splitlines())
+        entries = env["PATH"].split(":")
+        self.assertEqual(entries[0], "/opt/forecast-data/current/venv/bin")
+        self.assertLess(entries.index("/usr/bin"), entries.index("/snap/google-cloud-cli/current/bin"))
+        self.assertLess(entries.index("/snap/google-cloud-cli/current/bin"), entries.index("/snap/bin"))
+
+    def test_rejects_invalid_config_env_bucket_or_data_dir(self) -> None:
+        for bad in (
+            "FORECAST_DATA_DIR=/var/lib/forecast-data\n",
+            "FORECAST_BACKUP_BUCKET=s3://bad\n",
+            "FORECAST_BACKUP_BUCKET=gs://valid-bucket/../x\n",
+            "FORECAST_BACKUP_BUCKET=gs://valid-bucket\nFORECAST_DATA_DIR=relative\n",
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(UnitValidationError):
+                    validate_config_env(bad)
 
 
 if __name__ == "__main__":
