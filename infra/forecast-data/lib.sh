@@ -55,7 +55,9 @@ valid_bucket_uri() {
 }
 
 # Render non-secret runtime environment for /etc/forecast-data/config.env.
-# Includes /snap/bin so systemd services can invoke snap-installed `gcloud`.
+# Lists the classic-snap gcloud bin dirs ahead of /snap/bin (and after /usr/bin)
+# so systemd services with NoNewPrivileges=true invoke gcloud directly without
+# going through setuid snap-confine, while still preferring a native /usr/bin/gcloud.
 render_config_env() {
   local bucket_uri
   bucket_uri=$(normalize_bucket_uri "$1")
@@ -66,6 +68,6 @@ FORECAST_BACKUP_BUCKET=${bucket_uri}
 HOME=${data_dir}
 CLOUDSDK_CONFIG=${data_dir}/.gcloud
 PYTHONPATH=/opt/forecast-data/app
-PATH=/opt/forecast-data/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin
+PATH=/opt/forecast-data/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/google-cloud-cli/current/bin:/snap/google-cloud-sdk/current/bin:/snap/bin
 EOF
 }
