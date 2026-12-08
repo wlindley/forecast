@@ -98,7 +98,8 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
   `/api/{sources,health,entities,series,stats,profile}` (with `/api/stats?windows=default|all|<list>`,
   JSON 500 error handling, and non-finite float sanitization) and a zero-build
   metadata-driven Plotly.js explorer with independent progressive panel loading,
-  `AbortController` cancellation, and auto-selection of populated sources.
+  `AbortController` cancellation, auto-selection of populated sources, and
+  prepopulated UTC ISO start/end window inputs anchored to each source's latest data.
 - `cli` (`python3 -m forecast_data.cli`): thin registry-driven CLI entrypoint
   (preserving `--nz-days-back` and `--system-id` aliases for systemd units):
   ```bash

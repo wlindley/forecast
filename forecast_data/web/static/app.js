@@ -5,7 +5,7 @@
   const $ = (id) => document.getElementById(id);
   const RANGE_SECONDS = { "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "90d": 90 * 86400, "1y": 365 * 86400 };
   const state = {
-    range: "7d", distTab: "duration", sources: [], health: null, catalog: null,
+    range: "7d", customWindow: false, distTab: "duration", sources: [], health: null, catalog: null,
     lastParams: null, lastSeries: null, lastStats: null, lastProfile: null, nodeOptions: [],
     queryController: null, extStatsController: null, querySeq: 0,
   };
@@ -37,10 +37,22 @@
       : Number(val).toLocaleString(undefined, { maximumFractionDigits: digits, minimumFractionDigits: digits });
   }
 
+  function fmtIsoMinute(ts) {
+    return new Date(ts * 1000).toISOString().slice(0, 16) + "Z";
+  }
+
   function fmtLag(sec) {
     if (sec === null || sec === undefined) return "no data";
     if (sec < 3600) return `${Math.round(sec / 60)}m lag`;
     return sec < 86400 ? `${(sec / 3600).toFixed(1)}h lag` : `${(sec / 86400).toFixed(1)}d lag`;
+  }
+
+  function appendRefreshButton(bar) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = "Refresh";
+    btn.addEventListener("click", refreshAll);
+    bar.appendChild(btn);
   }
 
   function renderFreshness(health) {
@@ -49,15 +61,21 @@
     Object.values(health.sources || {}).forEach((src) => {
       const span = document.createElement("span");
       span.className = "pill";
-      const latest = src.latest_utc ? new Date(src.latest_utc * 1000).toISOString().slice(0, 16) + "Z" : "empty";
+      const latest = src.latest_utc ? fmtIsoMinute(src.latest_utc) : "empty";
       span.textContent = `${src.source}: ${latest} (${fmtLag(src.lag_seconds)}, ${src.observation_count.toLocaleString()} pts, ${src.entity_count} entities)`;
       bar.appendChild(span);
     });
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.textContent = "Refresh";
-    btn.addEventListener("click", refreshAll);
-    bar.appendChild(btn);
+    appendRefreshButton(bar);
+  }
+
+  function renderFreshnessError(msg) {
+    const bar = $("freshness-bar");
+    bar.textContent = "";
+    const span = document.createElement("span");
+    span.className = "pill";
+    span.textContent = `Freshness error: ${msg || "unavailable"}`;
+    bar.appendChild(span);
+    appendRefreshButton(bar);
   }
 
   function fillSelect(selectEl, items, includeNone) {
@@ -125,6 +143,32 @@
     return { p50: $("ov-p50").checked, p95: $("ov-p95").checked, p999: $("ov-p999").checked };
   }
 
+  function computePresetWindow(sourceId, rangeKey) {
+    const fresh = state.health && state.health.sources && state.health.sources[sourceId];
+    const nowUtc = (state.health && state.health.now_utc) || Math.floor(Date.now() / 1000);
+    const endUtc = (fresh && fresh.latest_utc !== null && fresh.latest_utc !== undefined)
+      ? fresh.latest_utc + 300
+      : Math.max(300, Math.floor(nowUtc / 300) * 300);
+    const span = RANGE_SECONDS[rangeKey] || RANGE_SECONDS["7d"];
+    let startUtc = (rangeKey === "all" && fresh && fresh.earliest_utc !== null && fresh.earliest_utc !== undefined)
+      ? fresh.earliest_utc
+      : Math.max(0, endUtc - span);
+    if (startUtc >= endUtc) startUtc = Math.max(0, endUtc - 300);
+    return { startUtc, endUtc };
+  }
+
+  function syncPresetInputs() {
+    const sourceId = $("source-select").value;
+    if (!sourceId || !state.health) return;
+    const { startUtc, endUtc } = computePresetWindow(sourceId, state.range);
+    $("start-input").value = fmtIsoMinute(startUtc);
+    $("end-input").value = fmtIsoMinute(endUtc);
+    state.customWindow = false;
+    document.querySelectorAll(".preset-group button").forEach((b) =>
+      b.classList.toggle("active", b.dataset.range === state.range)
+    );
+  }
+
   function buildQueryParams() {
     const lvl = currentLevelMeta();
     const params = {
@@ -138,24 +182,12 @@
       const keys = Array.from($("node-select").selectedOptions).map((o) => o.value);
       if (keys.length > 0) params.keys = keys.join(",");
     }
+    if (!$("start-input").value.trim() && !$("end-input").value.trim()) syncPresetInputs();
     const startVal = $("start-input").value.trim();
     const endVal = $("end-input").value.trim();
-    if (startVal || endVal) {
-      if (startVal) params.start = startVal;
-      if (endVal) params.end = endVal;
-    } else {
-      const fresh = state.health && state.health.sources && state.health.sources[params.source];
-      if (fresh && fresh.latest_utc !== null && fresh.latest_utc !== undefined) {
-        const endUtc = fresh.latest_utc + 300;
-        const span = RANGE_SECONDS[state.range];
-        const startUtc = (state.range === "all" && fresh.earliest_utc !== null && fresh.earliest_utc !== undefined)
-          ? fresh.earliest_utc : Math.max(0, endUtc - (span || RANGE_SECONDS["7d"]));
-        params.start = String(startUtc);
-        params.end = String(endUtc);
-      } else {
-        params.range = state.range;
-      }
-    }
+    if (startVal) params.start = startVal;
+    if (endVal) params.end = endVal;
+    if (!startVal && !endVal) params.range = state.range;
     return params;
   }
 
@@ -181,13 +213,14 @@
     state.lastStats = null;
     resetExtStatsBtn();
     setStatus("Loading…", false);
-    const fmtIso = (ts) => new Date(ts * 1000).toISOString().slice(0, 16) + "Z";
     const errors = [];
 
     const pSeries = apiGet("/api/series", params, ctrl.signal).then((series) => {
       if (seq !== state.querySeq) return;
       state.lastSeries = series;
-      $("series-meta").textContent = `Resolution: ${series.resolution} · Window: ${fmtIso(series.start_utc)} → ${fmtIso(series.end_utc)}`;
+      if (!$("start-input").value.trim()) $("start-input").value = fmtIsoMinute(series.start_utc);
+      if (!$("end-input").value.trim()) $("end-input").value = fmtIsoMinute(series.end_utc);
+      $("series-meta").textContent = `Resolution: ${series.resolution} · Window: ${fmtIsoMinute(series.start_utc)} → ${fmtIsoMinute(series.end_utc)}`;
       window.ForecastCharts.renderSeries($("series-chart"), series, state.lastStats, currentOverlays());
     }).catch((err) => { if (!isAbort(err) && seq === state.querySeq) errors.push(`Series: ${err.message}`); });
 
@@ -264,13 +297,20 @@
 
   async function refreshAll() {
     try {
-      const [srcResp, health] = await Promise.all([
+      const [srcRes, healthRes] = await Promise.allSettled([
         state.sources.length ? Promise.resolve({ sources: state.sources }) : apiGet("/api/sources"),
         apiGet("/api/health"),
       ]);
+      if (srcRes.status === "rejected") throw srcRes.reason;
+      const health = healthRes.status === "fulfilled" ? healthRes.value : null;
       state.health = health;
-      populateSources(srcResp.sources, health);
-      renderFreshness(health);
+      populateSources(srcRes.value.sources, health);
+      if (health) {
+        renderFreshness(health);
+      } else {
+        renderFreshnessError(healthRes.reason && healthRes.reason.message);
+      }
+      if (!state.customWindow) syncPresetInputs();
       await loadCatalog();
       await refreshCharts();
     } catch (err) {
@@ -287,11 +327,20 @@
 
   function wireEvents() {
     $("source-select").addEventListener("change", () =>
-      loadCatalog().then(refreshCharts).catch((err) => setStatus(err.message || String(err), true))
+      loadCatalog()
+        .then(() => { if (!state.customWindow) syncPresetInputs(); return refreshCharts(); })
+        .catch((err) => setStatus(err.message || String(err), true))
     );
     $("level-select").addEventListener("change", () => { syncControlVisibility(); refreshCharts(); });
     ["cohort-select", "covariate-select", "resolution-select"].forEach((id) => $(id).addEventListener("change", refreshCharts));
     $("node-filter").addEventListener("input", renderNodeOptions);
+    ["start-input", "end-input"].forEach((id) => {
+      $(id).addEventListener("input", () => {
+        state.customWindow = true;
+        document.querySelectorAll(".preset-group button").forEach((b) => b.classList.remove("active"));
+      });
+      $(id).addEventListener("keydown", (ev) => { if (ev.key === "Enter") refreshCharts(); });
+    });
     $("apply-btn").addEventListener("click", refreshCharts);
     $("load-ext-stats-btn").addEventListener("click", loadExtendedStats);
     ["ov-p50", "ov-p95", "ov-p999"].forEach((id) => $(id).addEventListener("change", () => {
@@ -299,9 +348,7 @@
     }));
     document.querySelectorAll(".preset-group button").forEach((btn) => btn.addEventListener("click", () => {
       state.range = btn.dataset.range;
-      $("start-input").value = "";
-      $("end-input").value = "";
-      document.querySelectorAll(".preset-group button").forEach((b) => b.classList.toggle("active", b === btn));
+      syncPresetInputs();
       refreshCharts();
     }));
     $("tab-duration").addEventListener("click", () => setDistTab("duration"));
