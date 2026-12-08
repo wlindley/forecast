@@ -32,7 +32,3 @@ jobs:
         run: pip install -r requirements.txt
       - name: run all unit tests
         run: python3 tools/run_tests.py
-      - name: install deps
-        run: pip install -r requirements.txt
-      - name: run all unit tests
-        run: python3 tools/run_tests.py
