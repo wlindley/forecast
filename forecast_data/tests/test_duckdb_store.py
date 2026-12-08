@@ -201,9 +201,11 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             DuckDbParquetStore(self.data_dir, threads=0)
         bounded = DuckDbParquetStore(self.data_dir, memory_limit_mb=256, threads=1)
+        self.assertEqual((bounded.memory_limit_mb, bounded.threads), (256, 1))
         with bounded.open_query_connection() as con:
             self.assertEqual(int(con.execute("SELECT current_setting('threads')").fetchone()[0]), 1)
             self.assertIn("256.0", str(con.execute("SELECT current_setting('memory_limit')").fetchone()[0]))
+            self.assertFalse(bool(con.execute("SELECT current_setting('preserve_insertion_order')").fetchone()[0]))
             self.assertTrue(str(con.execute("SELECT current_setting('temp_directory')").fetchone()[0]))
 
     def test_streaming_compaction_mid_month_and_reconciled_only_preserves_schema(self) -> None:
@@ -278,6 +280,93 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             (TS_DEC2, None, True, "reconciled"),
         ])
         self.assertEqual(cov, [(TS_NOV, "generation_kw", 10.0), (TS_DEC, "generation_kw", 15.0)])
+
+    def test_unified_views_skip_window_when_disjoint_and_dedupe_only_overlapping_slice(self) -> None:
+        ts_dec3 = TS_DEC2 + 300
+        ts_jan = to_epoch_utc(datetime(2027, 1, 2, 0, 0, tzinfo=timezone.utc))
+        # Seed SQLite-only first: no WINDOW needed because SQLite PK guarantees uniqueness.
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_observations([Observation(TS_DEC, "nz_emi", "OTA2201", 50.0, False, Quality.LIVE)])
+            db.upsert_covariates([Covariate(TS_DEC, "nz_emi", "OTA2201", "generation_kw", 5.0, Quality.LIVE)])
+        with self.store.open_query_connection() as con:
+            plan = str(con.execute("EXPLAIN SELECT COUNT(timestamp_utc) FROM v_observations").fetchone()[1])
+            self.assertNotIn("WINDOW", plan)
+            self.assertEqual(con.execute("SELECT COUNT(timestamp_utc) FROM v_observations").fetchone()[0], 1)
+
+        # Compact into Parquet so SQLite live tables are empty: no WINDOW on obs or cov views.
+        self.store.compact_from_sqlite(prune_sqlite=True)
+        self.store.write_observations([
+            Observation(TS_NOV, "nz_emi", "OTA2201", 90.0, False, Quality.RECONCILED),
+            Observation(TS_DEC, "nz_emi", "OTA2201", 100.0, False, Quality.RECONCILED),
+            Observation(TS_DEC2, "nz_emi", "OTA2201", 110.0, False, Quality.LIVE),
+            Observation(ts_dec3, "nz_emi", "OTA2201", 120.0, False, Quality.RECONCILED),
+        ])
+        self.store.write_covariates([
+            Covariate(TS_NOV, "nz_emi", "OTA2201", "generation_kw", 9.0, Quality.RECONCILED),
+            Covariate(TS_DEC, "nz_emi", "OTA2201", "generation_kw", 10.0, Quality.RECONCILED),
+            Covariate(TS_DEC2, "nz_emi", "OTA2201", "generation_kw", 11.0, Quality.LIVE),
+            Covariate(TS_DEC2, "nz_emi", "OTA2201", "price_nzd_per_mwh", 55.0, Quality.RECONCILED),
+            Covariate(ts_dec3, "nz_emi", "OTA2201", "generation_kw", 12.0, Quality.RECONCILED),
+        ])
+        with self.store.open_query_connection() as con:
+            obs_plan = str(con.execute("EXPLAIN SELECT COUNT(timestamp_utc) FROM v_observations").fetchone()[1])
+            cov_plan = str(con.execute("EXPLAIN SELECT COUNT(timestamp_utc) FROM v_covariates").fetchone()[1])
+            self.assertNotIn("WINDOW", obs_plan)
+            self.assertNotIn("WINDOW", cov_plan)
+            self.assertEqual(con.execute("SELECT COUNT(timestamp_utc) FROM v_observations").fetchone()[0], 4)
+            self.assertEqual(con.execute("SELECT COUNT(timestamp_utc) FROM v_covariates").fetchone()[0], 5)
+
+        # Add disjoint SQLite month (Jan 2027): still zero overlap, so no WINDOW needed.
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_observations([Observation(ts_jan, "nz_emi", "OTA2201", 130.0, False, Quality.LIVE)])
+            db.upsert_covariates([Covariate(ts_jan, "nz_emi", "OTA2201", "generation_kw", 13.0, Quality.LIVE)])
+        with self.store.open_query_connection() as con:
+            obs_plan = str(con.execute("EXPLAIN SELECT COUNT(timestamp_utc) FROM v_observations").fetchone()[1])
+            self.assertNotIn("WINDOW", obs_plan)
+            self.assertEqual(con.execute("SELECT COUNT(timestamp_utc) FROM v_observations").fetchone()[0], 5)
+
+        # Add overlapping rows in Dec 2026 (TS_DEC2 only): verify before/after/overlap/disjoint all resolve cleanly.
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_observations([
+                Observation(TS_DEC, "nz_emi", "OTA2201", 1.0, False, Quality.LIVE),        # loses to PQ reconciled
+                Observation(TS_DEC2, "nz_emi", "OTA2201", 115.0, False, Quality.RECONCILED),  # beats PQ live
+            ])
+            db.upsert_covariates([
+                Covariate(TS_DEC, "nz_emi", "OTA2201", "generation_kw", 1.0, Quality.LIVE),
+                Covariate(TS_DEC2, "nz_emi", "OTA2201", "generation_kw", 11.5, Quality.LIVE),  # beats PQ live (_layer=1)
+            ])
+        with self.store.open_query_connection() as con:
+            obs = con.execute(
+                "SELECT timestamp_utc, load_kw, quality FROM v_observations ORDER BY timestamp_utc"
+            ).fetchall()
+            cov = con.execute(
+                "SELECT timestamp_utc, name, value, quality FROM v_covariates ORDER BY timestamp_utc, name"
+            ).fetchall()
+        self.assertEqual(obs, [
+            (TS_NOV, 90.0, "reconciled"),
+            (TS_DEC, 100.0, "reconciled"),
+            (TS_DEC2, 115.0, "reconciled"),
+            (ts_dec3, 120.0, "reconciled"),
+            (ts_jan, 130.0, "live"),
+        ])
+        self.assertEqual(cov, [
+            (TS_NOV, "generation_kw", 9.0, "reconciled"),
+            (TS_DEC, "generation_kw", 10.0, "reconciled"),
+            (TS_DEC2, "generation_kw", 11.5, "live"),
+            (TS_DEC2, "price_nzd_per_mwh", 55.0, "reconciled"),
+            (ts_dec3, "generation_kw", 12.0, "reconciled"),
+            (ts_jan, "generation_kw", 13.0, "live"),
+        ])
+
+        # Also test steady-state overlap_keys == set(live_ranges) when Jan 2027 is compacted to Parquet.
+        self.store.compact_from_sqlite(cutoff_utc=ts_jan + 300, prune_sqlite=True)
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_observations([Observation(ts_jan, "nz_emi", "OTA2201", 135.0, False, Quality.RECONCILED)])
+        with self.store.open_query_connection() as con:
+            jan_row = con.execute(
+                "SELECT load_kw, quality FROM v_observations WHERE timestamp_utc = ?", [ts_jan]
+            ).fetchone()
+        self.assertEqual(jan_row, (135.0, "reconciled"))
 
 
 if __name__ == "__main__":

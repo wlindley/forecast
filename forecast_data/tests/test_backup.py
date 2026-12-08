@@ -176,6 +176,16 @@ class BackupServiceTest(unittest.TestCase):
         with self.assertRaises(BackupVerificationError):
             self._service(v1_dir).verify()
 
+    def test_verify_respects_tight_duckdb_limits_with_compacted_parquet(self) -> None:
+        _seed_store(self.src_dir)
+        tight_store = DuckDbParquetStore(self.src_dir, memory_limit_mb=64, threads=1)
+        tight_store.compact_from_sqlite(prune_sqlite=True)
+        res = BackupService(tight_store, self.obj, self.clock).verify()
+        self.assertTrue(res.sqlite_ok)
+        self.assertEqual(res.parquet_files, 2)
+        self.assertEqual(res.observation_rows, 2)
+        self.assertEqual(res.entity_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

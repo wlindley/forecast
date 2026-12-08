@@ -18,6 +18,10 @@ Maintainer docs:
     `compact_from_sqlite` streams one `(source, year, month)` partition at a
     time directly from attached SQLite into zstd Parquet with bounded DuckDB
     memory and disk spill so multi-year backfills stay within small-VM RAM.
+    `open_query_connection` disables `preserve_insertion_order` and scopes
+    `QUALIFY` deduplication solely to `(source, year, month)` timestamp slices
+    that actually overlap SQLite live buffers, keeping full-dataset scans
+    (e.g. `verify`, `/api/health`) streaming in O(1) memory.
 """
 from __future__ import annotations
 
@@ -125,6 +129,34 @@ _COV_COMPACT_SPEC = _DatasetCompactSpec(
 )
 
 
+@dataclass(frozen=True)
+class _UnifiedViewSpec:
+    parquet_select: str
+    sqlite_select: str
+    sqlite_table: str
+    out_cols: str
+    partition_cols: str
+    empty_sql: str
+
+
+_OBS_VIEW_SPEC = _UnifiedViewSpec(
+    parquet_select="timestamp_utc, CAST(source AS VARCHAR) AS source, entity_id, load_kw, is_missing, quality",
+    sqlite_select="timestamp_utc, source, entity_id, load_kw, (is_missing != 0) AS is_missing, quality",
+    sqlite_table="live_observations",
+    out_cols="timestamp_utc, source, entity_id, load_kw, is_missing, quality",
+    partition_cols="source, entity_id, timestamp_utc",
+    empty_sql=_EMPTY_OBS_SQL,
+)
+_COV_VIEW_SPEC = _UnifiedViewSpec(
+    parquet_select="timestamp_utc, CAST(source AS VARCHAR) AS source, entity_id, name, value, quality",
+    sqlite_select="timestamp_utc, source, entity_id, name, value, quality",
+    sqlite_table="live_covariates",
+    out_cols="timestamp_utc, source, entity_id, name, value, quality",
+    partition_cols="source, entity_id, timestamp_utc, name",
+    empty_sql=_EMPTY_COV_SQL,
+)
+
+
 def _qpath(path: pathlib.Path | str) -> str:
     return str(path).replace("'", "''")
 
@@ -140,9 +172,11 @@ def _validate_duckdb_limits(memory_limit_mb: int, threads: int) -> tuple[int, in
 def _configure_duckdb(
     con: duckdb.DuckDBPyConnection, *, memory_limit_mb: int, threads: int, temp_dir: pathlib.Path | None = None
 ) -> None:
-    # Cap DuckDB RAM and enable disk spill so sorts/windows cannot OOM small shared VMs.
+    # Cap DuckDB RAM, disable insertion-order buffering, and enable disk spill
+    # so scans/sorts/windows cannot OOM small shared VMs.
     con.execute(f"SET memory_limit = '{memory_limit_mb}MiB'")
     con.execute(f"SET threads = {threads}")
+    con.execute("SET preserve_insertion_order = false")
     if temp_dir is not None:
         temp_dir.mkdir(parents=True, exist_ok=True)
         con.execute(f"SET temp_directory = '{_qpath(temp_dir)}'")
@@ -327,15 +361,141 @@ def _reclaim_sqlite_space(db_path: pathlib.Path) -> None:
         con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
+def _parse_partition_key(path: pathlib.Path) -> tuple[str, int, int] | None:
+    try:
+        month_dir, year_dir, source_dir = path.parent.name, path.parent.parent.name, path.parent.parent.parent.name
+        if not (source_dir.startswith("source=") and year_dir.startswith("year=") and month_dir.startswith("month=")):
+            return None
+        return validate_source_id(source_dir[7:]), int(year_dir[5:]), int(month_dir[6:])
+    except ValueError:
+        return None
+
+
+def _parquet_list_sql(paths: Sequence[pathlib.Path]) -> str:
+    return "[" + ", ".join(f"'{_qpath(p)}'" for p in paths) + "]"
+
+
+def _table_live_ranges(con: sqlite3.Connection, table: str) -> dict[tuple[str, int, int], tuple[int, int]]:
+    rows = con.execute(
+        f"SELECT source, CAST(strftime('%Y', timestamp_utc, 'unixepoch') AS INTEGER) AS y, "
+        f"CAST(strftime('%m', timestamp_utc, 'unixepoch') AS INTEGER) AS m, "
+        f"MIN(timestamp_utc), MAX(timestamp_utc) FROM {table} GROUP BY source, y, m"
+    ).fetchall()
+    return {(validate_source_id(str(r[0])), int(r[1]), int(r[2])): (int(r[3]), int(r[4])) for r in rows}
+
+
+def _inspect_sqlite_live_ranges(
+    db_path: pathlib.Path,
+) -> tuple[dict[tuple[str, int, int], tuple[int, int]], dict[tuple[str, int, int], tuple[int, int]]]:
+    with sqlite3.connect(db_path, timeout=30.0) as con:
+        return _table_live_ranges(con, "live_observations"), _table_live_ranges(con, "live_covariates")
+
+
 def _dedupe_view_sql(parts: list[str], cols: str, partition_cols: str, empty_sql: str) -> str:
     if not parts:
         return empty_sql
     union_sql = " UNION ALL ".join(parts)
+    # Wrap QUALIFY in a subquery so it composes unambiguously inside an outer UNION ALL.
     return (
-        f"SELECT {cols} FROM ({union_sql}) "
+        f"SELECT {cols} FROM (SELECT {cols} FROM ({union_sql}) "
         f"QUALIFY row_number() OVER (PARTITION BY {partition_cols} "
-        "ORDER BY CASE WHEN quality = 'reconciled' THEN 1 ELSE 0 END DESC, _layer DESC) = 1"
+        "ORDER BY CASE WHEN quality = 'reconciled' THEN 1 ELSE 0 END DESC, _layer DESC) = 1)"
     )
+
+
+def _split_parquet_by_live(
+    parquet_files: Sequence[pathlib.Path], live_ranges: dict[tuple[str, int, int], tuple[int, int]]
+) -> tuple[list[pathlib.Path], list[tuple[tuple[str, int, int], pathlib.Path, int, int]], list[pathlib.Path]]:
+    clean: list[pathlib.Path] = []
+    overlap: list[tuple[tuple[str, int, int], pathlib.Path, int, int]] = []
+    unknown: list[pathlib.Path] = []
+    for path in parquet_files:
+        key = _parse_partition_key(path)
+        if key is None:
+            unknown.append(path)
+        elif key in live_ranges:
+            min_ts, max_ts = live_ranges[key]
+            overlap.append((key, path, min_ts, max_ts))
+        else:
+            clean.append(path)
+    return clean, overlap, unknown
+
+
+def _append_live_branches(
+    spec: _UnifiedViewSpec,
+    overlap_keys: set[tuple[str, int, int]],
+    has_unknown: bool,
+    live_ranges: dict[tuple[str, int, int], tuple[int, int]],
+    branches: list[str],
+    dedupe_parts: list[str],
+) -> None:
+    if has_unknown or overlap_keys == set(live_ranges):
+        dedupe_parts.append(f"SELECT {spec.sqlite_select}, 1 AS _layer FROM state_db.{spec.sqlite_table}")
+        return
+    for key, (min_ts, max_ts) in sorted(live_ranges.items()):
+        where = f"WHERE source = '{key[0]}' AND timestamp_utc >= {min_ts} AND timestamp_utc <= {max_ts}"
+        if key in overlap_keys:
+            dedupe_parts.append(f"SELECT {spec.sqlite_select}, 1 AS _layer FROM state_db.{spec.sqlite_table} {where}")
+        else:
+            branches.append(f"SELECT {spec.sqlite_select} FROM state_db.{spec.sqlite_table} {where}")
+
+
+def _build_overlap_branches(
+    spec: _UnifiedViewSpec,
+    clean_files: Sequence[pathlib.Path],
+    overlap: Sequence[tuple[tuple[str, int, int], pathlib.Path, int, int]],
+    unknown_files: Sequence[pathlib.Path],
+    live_ranges: dict[tuple[str, int, int], tuple[int, int]],
+) -> str:
+    branches: list[str] = []
+    dedupe_parts: list[str] = []
+    if clean_files:
+        branches.append(
+            f"SELECT {spec.parquet_select} FROM read_parquet({_parquet_list_sql(clean_files)}, hive_partitioning=true)"
+        )
+    for _, path, min_ts, max_ts in overlap:
+        q = _qpath(path)
+        branches.append(
+            f"SELECT {spec.parquet_select} FROM read_parquet('{q}', hive_partitioning=true) "
+            f"WHERE timestamp_utc < {min_ts} OR timestamp_utc > {max_ts}"
+        )
+        dedupe_parts.append(
+            f"SELECT {spec.parquet_select}, 0 AS _layer FROM read_parquet('{q}', hive_partitioning=true) "
+            f"WHERE timestamp_utc >= {min_ts} AND timestamp_utc <= {max_ts}"
+        )
+    if unknown_files:
+        dedupe_parts.append(
+            f"SELECT {spec.parquet_select}, 0 AS _layer "
+            f"FROM read_parquet({_parquet_list_sql(unknown_files)}, hive_partitioning=true)"
+        )
+    _append_live_branches(
+        spec, {key for key, _, _, _ in overlap}, bool(unknown_files), live_ranges, branches, dedupe_parts
+    )
+    branches.append(_dedupe_view_sql(dedupe_parts, spec.out_cols, spec.partition_cols, spec.empty_sql))
+    return " UNION ALL ".join(branches)
+
+
+def _build_unified_view_sql(
+    spec: _UnifiedViewSpec,
+    parquet_files: Sequence[pathlib.Path],
+    live_ranges: dict[tuple[str, int, int], tuple[int, int]],
+) -> str:
+    """Build a unified Parquet + SQLite view that only deduplicates overlapping slices."""
+    # Parquet monthly partitions and SQLite PKs are each internally unique, so non-overlapping
+    # slices stream without a full-dataset WINDOW operator (avoiding OOM on multi-year stores).
+    if not parquet_files and not live_ranges:
+        return spec.empty_sql
+    if not parquet_files:
+        return f"SELECT {spec.sqlite_select} FROM state_db.{spec.sqlite_table}"
+    if not live_ranges:
+        return f"SELECT {spec.parquet_select} FROM read_parquet({_parquet_list_sql(parquet_files)}, hive_partitioning=true)"
+    clean_files, overlap, unknown_files = _split_parquet_by_live(parquet_files, live_ranges)
+    if not overlap and not unknown_files:
+        return (
+            f"SELECT {spec.parquet_select} FROM read_parquet({_parquet_list_sql(clean_files)}, hive_partitioning=true) "
+            f"UNION ALL SELECT {spec.sqlite_select} FROM state_db.{spec.sqlite_table}"
+        )
+    return _build_overlap_branches(spec, clean_files, overlap, unknown_files, live_ranges)
 
 
 def _hierarchy_rollup_sql(level: str, tz_sql: str, has_key: bool) -> str:
@@ -470,6 +630,14 @@ class DuckDbParquetStore:
         self.observations_dir = self.data_dir / "parquet" / "observations"
         self.covariates_dir = self.data_dir / "parquet" / "covariates"
 
+    @property
+    def memory_limit_mb(self) -> int:
+        return self._memory_limit_mb
+
+    @property
+    def threads(self) -> int:
+        return self._threads
+
     def partition_path(self, dataset: str, source: str, year: int, month: int) -> pathlib.Path:
         src = validate_source_id(source)
         root = self.observations_dir if dataset == "observations" else self.covariates_dir
@@ -561,38 +729,11 @@ class DuckDbParquetStore:
             _reclaim_sqlite_space(self.state_db_path)
         return CompactionSummary(obs_count, cov_count, len(obs_parts | cov_parts))
 
-    def _obs_view_parts(self, has_sqlite: bool) -> list[str]:
-        parts: list[str] = []
-        if any(self.observations_dir.glob("source=*/year=*/month=*/part.parquet")):
-            glob = _qpath(self.observations_dir / "source=*/year=*/month=*/part.parquet")
-            parts.append(
-                f"SELECT timestamp_utc, CAST(source AS VARCHAR) AS source, entity_id, load_kw, "
-                f"is_missing, quality, 0 AS _layer FROM read_parquet('{glob}', hive_partitioning=true)"
-            )
-        if has_sqlite:
-            parts.append(
-                "SELECT timestamp_utc, source, entity_id, load_kw, (is_missing != 0) AS is_missing, "
-                "quality, 1 AS _layer FROM state_db.live_observations"
-            )
-        return parts
-
-    def _cov_view_parts(self, con: duckdb.DuckDBPyConnection, has_sqlite: bool) -> list[str]:
-        parts: list[str] = []
+    def _list_verified_cov_files(self, con: duckdb.DuckDBPyConnection) -> list[pathlib.Path]:
         cov_files = sorted(self.covariates_dir.glob("source=*/year=*/month=*/part.parquet"))
-        if cov_files:
-            for path in cov_files:
-                _verify_parquet_schema(con, str(path), _COV_COL_NAMES)
-            glob = _qpath(self.covariates_dir / "source=*/year=*/month=*/part.parquet")
-            parts.append(
-                f"SELECT timestamp_utc, CAST(source AS VARCHAR) AS source, entity_id, name, value, "
-                f"quality, 0 AS _layer FROM read_parquet('{glob}', hive_partitioning=true)"
-            )
-        if has_sqlite:
-            parts.append(
-                "SELECT timestamp_utc, source, entity_id, name, value, quality, 1 AS _layer "
-                "FROM state_db.live_covariates"
-            )
-        return parts
+        for path in cov_files:
+            _verify_parquet_schema(con, str(path), _COV_COL_NAMES)
+        return cov_files
 
     def _attach_state_views(self, con: duckdb.DuckDBPyConnection, has_sqlite: bool) -> None:
         if has_sqlite:
@@ -608,6 +749,10 @@ class DuckDbParquetStore:
         has_sqlite = self.state_db_path.is_file()
         if has_sqlite:
             _verify_sqlite_v2(self.state_db_path)
+            obs_live, cov_live = _inspect_sqlite_live_ranges(self.state_db_path)
+        else:
+            obs_live, cov_live = {}, {}
+        obs_files = sorted(self.observations_dir.glob("source=*/year=*/month=*/part.parquet"))
         con = duckdb.connect(":memory:")
         try:
             _configure_duckdb(
@@ -615,18 +760,9 @@ class DuckDbParquetStore:
                 temp_dir=pathlib.Path(tempfile.gettempdir()),
             )
             self._attach_state_views(con, has_sqlite)
-            obs_sql = _dedupe_view_sql(
-                self._obs_view_parts(has_sqlite),
-                "timestamp_utc, source, entity_id, load_kw, is_missing, quality",
-                "source, entity_id, timestamp_utc", _EMPTY_OBS_SQL,
-            )
-            cov_sql = _dedupe_view_sql(
-                self._cov_view_parts(con, has_sqlite),
-                "timestamp_utc, source, entity_id, name, value, quality",
-                "source, entity_id, timestamp_utc, name", _EMPTY_COV_SQL,
-            )
-            con.execute(f"CREATE VIEW v_observations AS {obs_sql}")
-            con.execute(f"CREATE VIEW v_covariates AS {cov_sql}")
+            cov_files = self._list_verified_cov_files(con)
+            con.execute(f"CREATE VIEW v_observations AS {_build_unified_view_sql(_OBS_VIEW_SPEC, obs_files, obs_live)}")
+            con.execute(f"CREATE VIEW v_covariates AS {_build_unified_view_sql(_COV_VIEW_SPEC, cov_files, cov_live)}")
         except Exception:
             con.close()
             raise
