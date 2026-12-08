@@ -444,6 +444,38 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         self.assertEqual(isl_h, (HierarchyEntry("nz_emi", "OTA2201", "island", "NI", date(2020, 1, 1), date(2026, 12, 31), False),))
         self.assertNotEqual(self.store.fingerprint_observation_store(), fp0)
 
+    def test_inspect_source_freshness_matches_exact_counts_across_parquet_missing_and_overlap(self) -> None:
+        self.assertEqual(self.store.inspect_source_freshness(), {})
+        ts_oct = to_epoch_utc(datetime(2026, 10, 15, 0, 0, tzinfo=timezone.utc))
+        ts_jan = to_epoch_utc(datetime(2027, 1, 5, 0, 0, tzinfo=timezone.utc))
+        ts_feb = to_epoch_utc(datetime(2027, 2, 1, 0, 0, tzinfo=timezone.utc))
+        # Oct is all-missing, Nov & Dec are clean/overlap Parquet, Jan is Parquet-only, Feb is SQLite-only.
+        self.store.write_observations([
+            Observation(ts_oct, "nz_emi", "OTA2201", None, True, Quality.RECONCILED),
+            Observation(TS_NOV, "nz_emi", "OTA2201", 90.0, False, Quality.RECONCILED),
+            Observation(TS_DEC, "nz_emi", "OTA2201", 100.0, False, Quality.RECONCILED),
+            Observation(TS_DEC2, "nz_emi", "OTA2201", None, True, Quality.LIVE),
+            Observation(ts_jan, "nz_emi", "OTA2201", None, True, Quality.RECONCILED),
+            Observation(TS_DEC, "heatpump", "1", 3.0, False, Quality.RECONCILED),
+        ])
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_entities([
+                Entity("nz_emi", "OTA2201", "Otahuhu"),
+                Entity("nz_emi", "ISL0661", "Islington"),
+                Entity("heatpump", "1", "HP1"),
+            ])
+            # Overlap Dec: TS_DEC duplicate live (loses), TS_DEC2 reconciled non-missing (replaces missing); Feb SQLite-only.
+            db.upsert_observations([
+                Observation(TS_DEC, "nz_emi", "OTA2201", 1.0, False, Quality.LIVE),
+                Observation(TS_DEC2, "nz_emi", "OTA2201", 115.0, False, Quality.RECONCILED),
+                Observation(ts_feb, "nz_emi", "OTA2201", 130.0, False, Quality.LIVE),
+            ])
+        fresh = self.store.inspect_source_freshness()
+        self.assertEqual((fresh["nz_emi"].earliest_utc, fresh["nz_emi"].latest_utc, fresh["nz_emi"].observation_count, fresh["nz_emi"].entity_count), (TS_NOV, ts_feb, 4, 2))
+        self.assertEqual((fresh["heatpump"].earliest_utc, fresh["heatpump"].latest_utc, fresh["heatpump"].observation_count, fresh["heatpump"].entity_count), (TS_DEC, TS_DEC, 1, 1))
+        scoped = self.store.inspect_source_freshness(sources=("heatpump",))
+        self.assertEqual(set(scoped), {"heatpump"})
+
 
 if __name__ == "__main__":
     unittest.main()

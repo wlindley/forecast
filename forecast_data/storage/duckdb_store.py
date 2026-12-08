@@ -5,9 +5,11 @@ User docs:
     zstd-compressed Parquet partitions (`write_observations`,
     `write_covariates`, or `open_backfill_writer` for direct disk-staged
     monthly backfill flushes), compact rows from `state.sqlite`
-    (`compact_from_sqlite`), open unified in-memory DuckDB views
-    (`open_query_connection`), and query source-agnostic hierarchy rollups
-    (`query_hierarchy_rollup`) or fleet aggregates (`query_fleet_aggregate`).
+    (`compact_from_sqlite`), open scoped unified in-memory DuckDB views
+    (`open_query_connection`), read catalog tables directly from SQLite
+    (`read_entities`, `read_entity_hierarchy`), inspect per-source freshness
+    from Parquet footers (`inspect_source_freshness`), and query source-
+    agnostic hierarchy rollups or fleet aggregates.
 
 Maintainer docs:
     Depends only on `forecast_data.models`, `duckdb`, and Python stdlib
@@ -103,6 +105,15 @@ class FleetAggregatePoint:
     load_kw: float | None
     active_entities: int
     cohort_size: int | None = None
+
+
+@dataclass(frozen=True)
+class SourceFreshnessStats:
+    source: str
+    earliest_utc: int | None
+    latest_utc: int | None
+    observation_count: int
+    entity_count: int
 
 
 @dataclass(frozen=True)
@@ -446,6 +457,51 @@ def _inspect_sqlite_live_ranges(
         obs_live = _table_live_ranges(con, "live_observations")
         cov_live = _table_live_ranges(con, "live_covariates") if include_covariates else {}
     return obs_live, cov_live
+
+
+def _read_sqlite_freshness_inputs(
+    db_path: pathlib.Path,
+) -> tuple[dict[str, int], dict[tuple[str, int, int], tuple[int, int]], dict[tuple[str, int, int], tuple[int, int, int]]]:
+    if not db_path.is_file():
+        return {}, {}, {}
+    _verify_sqlite_v2(db_path)
+    with sqlite3.connect(db_path, timeout=30.0) as con:
+        ent_counts = {str(r[0]): int(r[1]) for r in con.execute("SELECT source, COUNT(entity_id) FROM entities GROUP BY source").fetchall()}
+        live_ranges = _table_live_ranges(con, "live_observations")
+        nm_rows = con.execute(
+            "SELECT source, CAST(strftime('%Y', timestamp_utc, 'unixepoch') AS INTEGER) AS y, "
+            "CAST(strftime('%m', timestamp_utc, 'unixepoch') AS INTEGER) AS m, "
+            "MIN(timestamp_utc), MAX(timestamp_utc), COUNT(*) FROM live_observations "
+            "WHERE is_missing = 0 GROUP BY source, y, m"
+        ).fetchall()
+    live_nm = {(validate_source_id(str(r[0])), int(r[1]), int(r[2])): (int(r[3]), int(r[4]), int(r[5])) for r in nm_rows}
+    return ent_counts, live_ranges, live_nm
+
+
+def _clean_parquet_counts(con: duckdb.DuckDBPyConnection, paths: Sequence[pathlib.Path]) -> dict[pathlib.Path, int]:
+    if not paths:
+        return {}
+    by_str = {str(p): p for p in paths}
+    rows = con.execute(
+        f"SELECT file_name, SUM(row_group_num_rows - stats_null_count), COUNT(*) FILTER (WHERE stats_null_count IS NULL) "
+        f"FROM parquet_metadata({_parquet_list_sql(paths)}) WHERE path_in_schema = 'load_kw' GROUP BY file_name"
+    ).fetchall()
+    counts: dict[pathlib.Path, int] = {}
+    for fname, cnt, missing_stats in rows:
+        p = by_str.get(str(fname))
+        if p is not None and int(missing_stats) == 0 and cnt is not None:
+            counts[p] = int(cnt)
+    for p in paths:
+        if p not in counts:
+            counts[p] = int(con.execute(f"SELECT COUNT(*) FROM read_parquet('{_qpath(p)}') WHERE NOT is_missing").fetchone()[0])
+    return counts
+
+
+def _merge_bounds(
+    cur: tuple[int | None, int | None], lo: int | None, hi: int | None
+) -> tuple[int | None, int | None]:
+    e, l = cur
+    return (lo if e is None else (e if lo is None else min(e, lo))), (hi if l is None else (l if hi is None else max(l, hi)))
 
 
 def _dedupe_view_sql(parts: list[str], cols: str, partition_cols: str, empty_sql: str) -> str:
@@ -915,6 +971,57 @@ class DuckDbParquetStore:
                            None if r[4] is None else date.fromisoformat(str(r[4])), bool(r[5]))
             for r in rows
         )
+
+    def _inspect_source_months(
+        self, con: duckdb.DuckDBPyConnection | None, src: str, files: list[tuple[tuple[str, int, int], pathlib.Path]],
+        live_ranges: dict[tuple[str, int, int], tuple[int, int]],
+        live_nm: dict[tuple[str, int, int], tuple[int, int, int]], entity_count: int,
+    ) -> SourceFreshnessStats:
+        clean = [(k, p) for k, p in sorted(files) if k not in live_ranges]
+        overlap_keys = [k for k, _ in sorted(files) if k in live_ranges]
+        pq_keys = {k for k, _ in files}
+        bounds: tuple[int | None, int | None] = (None, None)
+        total = 0
+        if clean and con is not None:
+            counts = _clean_parquet_counts(con, [p for _, p in clean])
+            non_empty = [p for _, p in clean if counts.get(p, 0) > 0]
+            total += sum(counts.values())
+            for edge in ({non_empty[0], non_empty[-1]} if non_empty else ()):
+                lo, hi = con.execute(f"SELECT MIN(timestamp_utc), MAX(timestamp_utc) FROM read_parquet('{_qpath(edge)}') WHERE NOT is_missing").fetchone()
+                bounds = _merge_bounds(bounds, None if lo is None else int(lo), None if hi is None else int(hi))
+        for k, (lo, hi, cnt) in live_nm.items():
+            if k[0] == src and k not in pq_keys:
+                total += cnt
+                bounds = _merge_bounds(bounds, lo, hi)
+        for _, y, m in overlap_keys:
+            m_start, m_end = _month_bounds_utc(y, m)
+            with self.open_query_connection(source=src, start_utc=m_start, end_utc=m_end, include_covariates=False) as ocon:
+                lo, hi, cnt = ocon.execute("SELECT MIN(timestamp_utc), MAX(timestamp_utc), COUNT(*) FROM v_observations WHERE NOT is_missing").fetchone()
+            total += int(cnt)
+            bounds = _merge_bounds(bounds, None if lo is None else int(lo), None if hi is None else int(hi))
+        return SourceFreshnessStats(src, bounds[0], bounds[1], total, entity_count)
+
+    def inspect_source_freshness(self, sources: Sequence[str] | None = None) -> dict[str, SourceFreshnessStats]:
+        """Compute exact per-source bounds and non-missing counts using Parquet footers + boundary/overlap slices."""
+        wanted = None if sources is None else tuple(validate_source_id(s) for s in sources)
+        ent_counts, live_ranges, live_nm = _read_sqlite_freshness_inputs(self.state_db_path)
+        by_src: dict[str, list[tuple[tuple[str, int, int], pathlib.Path]]] = defaultdict(list)
+        for p in self._glob_partitions(self.observations_dir, None):
+            key = _parse_partition_key(p)
+            if key is not None and (wanted is None or key[0] in wanted):
+                by_src[key[0]].append((key, p))
+        all_srcs = set(wanted) if wanted is not None else (set(by_src) | set(ent_counts) | {k[0] for k in live_nm})
+        result: dict[str, SourceFreshnessStats] = {}
+        con = duckdb.connect(":memory:") if any(by_src.get(s) for s in all_srcs) else None
+        try:
+            if con is not None:
+                _configure_duckdb(con, memory_limit_mb=self._memory_limit_mb, threads=self._threads, temp_dir=_query_temp_dir(self.data_dir))
+            for src in sorted(all_srcs):
+                result[src] = self._inspect_source_months(con, src, by_src.get(src, []), live_ranges, live_nm, ent_counts.get(src, 0))
+        finally:
+            if con is not None:
+                con.close()
+        return result
 
     def query_hierarchy_rollup(
         self, source: str, level: str, start_utc: int, end_utc: int,
