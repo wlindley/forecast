@@ -75,6 +75,20 @@ class Deployer:
         self._keep_releases = keep_releases
         self._python_bin = python_bin
 
+    def list_releases(self) -> tuple[str, ...]:
+        """List valid staged release IDs sorted newest-first (`bootstrap` last)."""
+        if not self._paths.releases_dir.is_dir():
+            return ()
+        valid: list[str] = []
+        for entry in self._paths.releases_dir.iterdir():
+            if not entry.is_dir() or entry.is_symlink():
+                continue
+            try:
+                valid.append(ReleaseId(entry.name).value)
+            except ValueError:
+                continue
+        return tuple(sorted(valid, key=ReleaseId.sort_key, reverse=True))
+
     def deploy(self, source_dir: Path, sha: str) -> DeployOutcome:
         """Stage, smoke-test, activate, verify `/api/health`, rollback on failure, or prune."""
         with acquire_deploy_lock(self._paths.lock_file):
@@ -89,6 +103,21 @@ class Deployer:
                 shutil.rmtree(rel_dir, ignore_errors=True)
                 return DeployOutcome(False, release_id.value, previous, detail=f"Smoke test failed: {smoke_err}")
             return self._activate_and_verify(release_id.value, previous)
+
+    def rollback(self, target_id: str | None = None) -> DeployOutcome:
+        """Activate `target_id` (or the newest non-current release) and verify `/api/health`."""
+        with acquire_deploy_lock(self._paths.lock_file):
+            current = read_current_release_id(self._paths.current_link)
+            chosen = self._resolve_rollback_target(target_id, current)
+            act = self._runner.run([*self._apply_cmd, "activate", chosen.value])
+            if act.returncode != 0:
+                diag = self._capture_diagnostics()
+                return DeployOutcome(False, chosen.value, current, rolled_back=True,
+                                     rollback_healthy=False, detail=act.stderr.strip(), diagnostics=diag)
+            health = self.check_health()
+            diag = "" if health.healthy else self._capture_diagnostics()
+            return DeployOutcome(health.healthy, chosen.value, current, rolled_back=True,
+                                 rollback_healthy=health.healthy, detail=health.detail, diagnostics=diag)
 
     def check_health(self) -> HealthOutcome:
         """Poll `health_cfg.url` until HTTP 200 with `{"status": "ok"}` or deadline expires."""
@@ -176,6 +205,7 @@ class Deployer:
         if act.returncode == 0:
             health = self.check_health()
             if health.healthy:
+                self._prune(keep_ids={rid for rid in (release_id, previous) if rid})
                 return DeployOutcome(True, release_id, previous, detail="healthy")
             failure = f"Health check failed after {health.attempts} attempt(s): {health.detail}"
         else:
@@ -188,6 +218,33 @@ class Deployer:
                                  rollback_healthy=rb_ok, detail=failure, diagnostics=diag)
         return DeployOutcome(False, release_id, previous, rolled_back=False, detail=failure, diagnostics=diag)
 
+    def _resolve_rollback_target(self, target_id: str | None, current: str | None) -> ReleaseId:
+        if target_id is not None:
+            rid = ReleaseId(target_id)
+            if not self._paths.release_dir(rid).is_dir():
+                raise DeployError(f"Rollback target not found: {rid}")
+            return rid
+        candidates = [r for r in self.list_releases() if r != current]
+        if not candidates:
+            raise DeployError("No previous release available for rollback")
+        return ReleaseId(candidates[0])
+
     def _capture_diagnostics(self) -> str:
         res = self._runner.run([*self._apply_cmd, "status"])
         return (res.stdout + res.stderr).strip()
+
+    def _prune(self, *, keep_ids: set[str]) -> None:
+        ordered = list(self.list_releases())
+        retained = set(ordered[: self._keep_releases]) | keep_ids
+        for rid in ordered:
+            if rid not in retained:
+                shutil.rmtree(self._paths.releases_dir / rid, ignore_errors=True)
+        referenced_venvs: set[str] = set()
+        for rid in self.list_releases():
+            venv_link = self._paths.releases_dir / rid / "venv"
+            if venv_link.is_symlink():
+                referenced_venvs.add(Path(os.readlink(venv_link)).name)
+        if self._paths.venvs_dir.is_dir():
+            for venv in self._paths.venvs_dir.iterdir():
+                if venv.name not in referenced_venvs:
+                    shutil.rmtree(venv, ignore_errors=True)
