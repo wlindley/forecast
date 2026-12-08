@@ -94,7 +94,10 @@
     <section class="card">
       <div class="card-head">
         <h2>Native 5-Minute Summary Statistics</h2>
-        <span id="stats-meta" class="meta">Always computed on native 5m slots; missing slots excluded from quantiles &amp; counted in completeness %.</span>
+        <div class="card-actions">
+          <span id="stats-meta" class="meta">Always computed on native 5m slots; missing slots excluded from quantiles &amp; counted in completeness %.</span>
+          <button id="load-ext-stats-btn" type="button">Load 30d / 90d / 1y</button>
+        </div>
       </div>
       <div class="table-wrap">
         <table id="stats-table">

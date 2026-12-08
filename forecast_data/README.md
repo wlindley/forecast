@@ -86,15 +86,19 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
   `manifest.json` + `latest.json`, syncs Parquet incrementally to GCS via
   `ObjectStore.rsync`, and records `BackupRecord` in `backup_history`.
   `verify` and `restore` enforce schema v2 + SHA-256 checks before atomic swap.
-- `analytics` (`AnalyticsService`, `SeriesQuery`, `choose_resolution`):
-  read-only `SourceSpec`-driven DuckDB analytical service over unified Parquet
-  + SQLite views (`list_sources`, `get_health`, `list_entities`, `get_series`,
-  `get_stats`, `get_profile`).
+- `analytics` (`AnalyticsService`, `SeriesQuery`, `choose_resolution`,
+  `resolve_hierarchy_intervals`): read-only `SourceSpec`-driven DuckDB
+  analytical service over scoped Parquet + SQLite views with fingerprint-cached
+  freshness (`get_health`, `get_source_bounds`), direct SQLite catalog reads
+  (`list_entities`), disjoint pre-resolved hierarchy spans, single-pass
+  `get_stats` (`24h`/`7d`/`selected` default, `windows="all"` for `30d`/`90d`/`1y`),
+  and optional concurrency bounds (`max_concurrent_queries`).
 - `web/app` (`create_server`, `ForecastHttpServer`) & `web/static/*`:
   localhost-only (`127.0.0.1:8080`) stdlib `ThreadingHTTPServer` exposing
-  `/api/{sources,health,entities,series,stats,profile}` and a zero-build
-  metadata-driven Plotly.js explorer whose dropdowns, covariate labels, and
-  attribution update automatically from `/api/sources`.
+  `/api/{sources,health,entities,series,stats,profile}` (with `/api/stats?windows=default|all|<list>`,
+  JSON 500 error handling, and non-finite float sanitization) and a zero-build
+  metadata-driven Plotly.js explorer with independent progressive panel loading,
+  `AbortController` cancellation, and auto-selection of populated sources.
 - `cli` (`python3 -m forecast_data.cli`): thin registry-driven CLI entrypoint
   (preserving `--nz-days-back` and `--system-id` aliases for systemd units):
   ```bash
@@ -109,7 +113,7 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
   python3 -m forecast_data.cli --data-dir "$DATA_DIR" backup --bucket "$BUCKET"
   python3 -m forecast_data.cli --data-dir "$DATA_DIR" restore --bucket "$BUCKET" --snapshot latest --catch-up
   python3 -m forecast_data.cli --data-dir "$DATA_DIR" verify
-  python3 -m forecast_data.cli --data-dir "$DATA_DIR" serve --host 127.0.0.1 --port 8080
+  python3 -m forecast_data.cli --data-dir "$DATA_DIR" serve --host 127.0.0.1 --port 8080 --memory-limit-mb 256 --threads 2 --max-concurrent-queries 2
   ```
 
 ## Maintainer Guide

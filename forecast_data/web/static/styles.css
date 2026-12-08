@@ -28,6 +28,8 @@ h2 { margin: 0; font-size: 1rem; }
 .container { max-width: 1440px; margin: 1rem auto; padding: 0 1rem; display: grid; gap: 1rem; }
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.9rem 1rem; }
 .card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.6rem; }
+.card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.empty-state { display: flex; align-items: center; justify-content: center; height: 100%; color: var(--muted); font-size: 0.9rem; text-align: center; padding: 1rem; }
 .freshness-bar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
 .pill {
   background: #0b1220; border: 1px solid var(--border); border-radius: 999px;
