@@ -23,13 +23,30 @@ Maintainer docs:
 from __future__ import annotations
 
 import os
+import re
+import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 IGNORED_DIRS: frozenset[str] = frozenset(
     {"__pycache__", "node_modules", "venv", "env", "build", "dist"}
 )
+REQUIRED_SUITES: frozenset[str] = frozenset(
+    {
+        "forecast_data/tests",
+        "infra/agents-vm/tests",
+        "infra/budget-guard/tests",
+        "infra/forecast-data/tests",
+        "infra/github/tests",
+        "infra/webhook-dispatch/tests",
+        "tools/issue_agent/tests",
+        "tools/tests",
+    }
+)
+_RAN_TESTS_RE = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
+RunCommand = Callable[..., subprocess.CompletedProcess[str]]
 
 
 @dataclass(frozen=True)
@@ -106,3 +123,96 @@ def discover_suites(repo_root: Path) -> tuple[TestSuite, ...]:
         top_level_dir = resolve_top_level_dir(root, cur_path)
         suites.append(TestSuite(start_dir=start_dir, top_level_dir=top_level_dir))
     return tuple(sorted(suites, key=lambda s: s.start_dir))
+
+
+def parse_tests_run(output: str) -> int | None:
+    """Return the test count from unittest's `Ran N test(s) in ...` summary."""
+    matches = _RAN_TESTS_RE.findall(output)
+    return int(matches[-1]) if matches else None
+
+
+@dataclass(frozen=True)
+class SuiteResult:
+    """Outcome of running one discovered `TestSuite` subprocess."""
+
+    suite: TestSuite
+    returncode: int
+    tests_run: int | None
+    output: str
+
+    @property
+    def passed(self) -> bool:
+        return self.returncode == 0 and self.tests_run is not None and self.tests_run > 0
+
+    @property
+    def failure_reason(self) -> str | None:
+        if self.returncode != 0:
+            return f"exit code {self.returncode}"
+        if self.tests_run is None:
+            return "missing unittest summary line"
+        if self.tests_run == 0:
+            return "0 tests executed"
+        return None
+
+
+@dataclass(frozen=True)
+class RunReport:
+    """Aggregate report across all executed suites and required-suite checks."""
+
+    results: tuple[SuiteResult, ...]
+    missing_required: tuple[str, ...] = ()
+
+    @property
+    def total_tests(self) -> int:
+        return sum(r.tests_run or 0 for r in self.results)
+
+    @property
+    def failed_suites(self) -> tuple[SuiteResult, ...]:
+        return tuple(r for r in self.results if not r.passed)
+
+    @property
+    def ok(self) -> bool:
+        return not self.missing_required and bool(self.results) and not self.failed_suites
+
+
+def run_suite(
+    suite: TestSuite,
+    repo_root: Path,
+    *,
+    python_bin: str = sys.executable,
+    run_cmd: RunCommand = subprocess.run,
+    verbose: bool = True,
+) -> SuiteResult:
+    """Execute one `TestSuite` in an isolated subprocess from `repo_root`."""
+    cmd = suite.command(python_bin=python_bin, verbose=verbose)
+    proc = run_cmd(
+        cmd,
+        cwd=repo_root.resolve(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+    )
+    output = proc.stdout or ""
+    return SuiteResult(suite, proc.returncode, parse_tests_run(output), output)
+
+
+def run_all_suites(
+    repo_root: Path,
+    *,
+    required_suites: frozenset[str] = REQUIRED_SUITES,
+    python_bin: str = sys.executable,
+    run_cmd: RunCommand = subprocess.run,
+    verbose: bool = True,
+    on_result: Callable[[int, int, SuiteResult], None] | None = None,
+) -> RunReport:
+    """Discover, validate, and run all suites without short-circuiting."""
+    discovered = discover_suites(repo_root)
+    missing = tuple(sorted(required_suites - {s.start_dir for s in discovered}))
+    results: list[SuiteResult] = []
+    for index, suite in enumerate(discovered, start=1):
+        result = run_suite(suite, repo_root, python_bin=python_bin, run_cmd=run_cmd, verbose=verbose)
+        results.append(result)
+        if on_result is not None:
+            on_result(index, len(discovered), result)
+    return RunReport(results=tuple(results), missing_required=missing)
