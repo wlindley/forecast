@@ -308,3 +308,177 @@ class FunctionDepthReport:
             depths,
             violations,
         )
+
+
+@dataclass(frozen=True)
+class TestHygieneReport:
+    """Test-double hygiene counts, boundary checks, and Goodhart pincers."""
+
+    test_file_count: int
+    test_method_count: int
+    mock_usage_count: int
+    stray_fake_count: int
+    fake_missing_boundary_count: int
+    zero_assertion_test_count: int
+    private_attr_access_count: int
+    violations: tuple[Violation, ...]
+
+    def __post_init__(self) -> None:
+        for name in (
+            "test_file_count", "test_method_count", "mock_usage_count",
+            "stray_fake_count", "fake_missing_boundary_count",
+            "zero_assertion_test_count", "private_attr_access_count",
+        ):
+            _req_int(getattr(self, name), name)
+        object.__setattr__(self, "violations", tuple(self.violations))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "testFileCount": self.test_file_count, "testMethodCount": self.test_method_count,
+            "mockUsageCount": self.mock_usage_count, "strayFakeCount": self.stray_fake_count,
+            "fakeMissingBoundaryCount": self.fake_missing_boundary_count,
+            "zeroAssertionTestCount": self.zero_assertion_test_count,
+            "privateAttrAccessCount": self.private_attr_access_count,
+            "violations": [v.to_dict() for v in self.violations],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> TestHygieneReport:
+        violations = tuple(Violation.from_dict(v) for v in _req_list(data["violations"], "violations"))
+        return cls(
+            data["testFileCount"], data["testMethodCount"], data["mockUsageCount"],
+            data["strayFakeCount"], data["fakeMissingBoundaryCount"],
+            data["zeroAssertionTestCount"], data["privateAttrAccessCount"], violations,
+        )
+
+
+@dataclass(frozen=True)
+class DocsReport:
+    """Per-module User/Consumer and Maintainer docstring coverage report."""
+
+    module_count: int
+    documented_count: int
+    missing_user_count: int
+    missing_maintainer_count: int
+    violations: tuple[Violation, ...]
+
+    def __post_init__(self) -> None:
+        _req_int(self.module_count, "module_count")
+        _req_int(self.documented_count, "documented_count")
+        _req_int(self.missing_user_count, "missing_user_count")
+        _req_int(self.missing_maintainer_count, "missing_maintainer_count")
+        if self.documented_count > self.module_count:
+            raise ValueError("documented_count cannot exceed module_count")
+        object.__setattr__(self, "violations", tuple(self.violations))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "moduleCount": self.module_count,
+            "documentedCount": self.documented_count,
+            "missingUserCount": self.missing_user_count,
+            "missingMaintainerCount": self.missing_maintainer_count,
+            "violations": [v.to_dict() for v in self.violations],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> DocsReport:
+        violations = tuple(Violation.from_dict(v) for v in _req_list(data["violations"], "violations"))
+        return cls(
+            data["moduleCount"], data["documentedCount"],
+            data["missingUserCount"], data["missingMaintainerCount"], violations,
+        )
+
+
+@dataclass(frozen=True)
+class RatchetResult:
+    """Strict ratchet gate output: new, allowlisted, and stale entries."""
+
+    new_violations: tuple[Violation, ...]
+    allowlisted_violations: tuple[Violation, ...]
+    stale_allowlist_entries: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "new_violations", tuple(self.new_violations))
+        object.__setattr__(self, "allowlisted_violations", tuple(self.allowlisted_violations))
+        stale = tuple(_req_str(k, "stale_allowlist_entry") for k in self.stale_allowlist_entries)
+        object.__setattr__(self, "stale_allowlist_entries", stale)
+
+    @property
+    def passed(self) -> bool:
+        return not self.new_violations and not self.stale_allowlist_entries
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "passed": self.passed,
+            "newViolations": [v.to_dict() for v in self.new_violations],
+            "allowlistedViolations": [v.to_dict() for v in self.allowlisted_violations],
+            "staleAllowlistEntries": list(self.stale_allowlist_entries),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RatchetResult:
+        new = tuple(Violation.from_dict(v) for v in _req_list(data["newViolations"], "newViolations"))
+        allowed = tuple(Violation.from_dict(v) for v in _req_list(data["allowlistedViolations"], "allowlistedViolations"))
+        stale = tuple(str(k) for k in _req_list(data["staleAllowlistEntries"], "staleAllowlistEntries"))
+        return cls(new, allowed, stale)
+
+
+@dataclass(frozen=True)
+class QualityReport:
+    """Top-level deterministic conformance report shared with Phase 1b."""
+
+    dag: DagReport
+    fn_depth: FunctionDepthReport
+    tests: TestHygieneReport
+    docs: DocsReport
+    ratchet: RatchetResult
+    schema_version: int = SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        _req_int(self.schema_version, "schema_version", minimum=1)
+
+    @property
+    def all_violations(self) -> tuple[Violation, ...]:
+        combined = (*self.dag.violations, *self.fn_depth.violations, *self.tests.violations, *self.docs.violations)
+        return tuple(sorted(combined, key=lambda v: (v.kind.value, v.path, v.symbol, v.line)))
+
+    @property
+    def passed(self) -> bool:
+        return self.ratchet.passed
+
+    def summary_metrics(self) -> dict[str, int | float]:
+        """Flat scalar metrics dictionary designed for Phase 1b time-series history."""
+        return {
+            "cycleCount": self.dag.cycle_count, "layerViolationCount": self.dag.layer_violation_count,
+            "deepImportCount": self.dag.deep_import_count, "thinEntrypointCount": self.dag.thin_entrypoint_count,
+            "overLimitFunctionCount": self.fn_depth.over_limit_count,
+            "passThroughCount": self.fn_depth.pass_through_count,
+            "medianDepthRatio": self.fn_depth.median_depth_ratio,
+            "mockUsageCount": self.tests.mock_usage_count, "strayFakeCount": self.tests.stray_fake_count,
+            "fakeMissingBoundaryCount": self.tests.fake_missing_boundary_count,
+            "zeroAssertionTestCount": self.tests.zero_assertion_test_count,
+            "privateAttrAccessCount": self.tests.private_attr_access_count,
+            "documentedModuleCount": self.docs.documented_count, "totalModuleCount": self.docs.module_count,
+            "newViolationCount": len(self.ratchet.new_violations),
+            "allowlistedViolationCount": len(self.ratchet.allowlisted_violations),
+            "staleAllowlistCount": len(self.ratchet.stale_allowlist_entries),
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schemaVersion": self.schema_version, "passed": self.passed,
+            "summaryMetrics": self.summary_metrics(), "dag": self.dag.to_dict(),
+            "fnDepth": self.fn_depth.to_dict(), "tests": self.tests.to_dict(),
+            "docs": self.docs.to_dict(), "ratchet": self.ratchet.to_dict(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> QualityReport:
+        return cls(
+            dag=DagReport.from_dict(data["dag"]),
+            fn_depth=FunctionDepthReport.from_dict(data["fnDepth"]),
+            tests=TestHygieneReport.from_dict(data["tests"]),
+            docs=DocsReport.from_dict(data["docs"]),
+            ratchet=RatchetResult.from_dict(data["ratchet"]),
+            schema_version=data["schemaVersion"],
+        )
