@@ -113,6 +113,27 @@ def _run_list_sections(
     return 0
 
 
+def _dispatch(
+    args: argparse.Namespace,
+    *,
+    clock: Clock | None,
+    git_reader: GitReader | None,
+    registry: CollectorRegistry,
+    out: TextIO,
+) -> int:
+    if args.command == "build":
+        return _run_build(
+            args,
+            clock=clock or SystemClock(),
+            git_reader=git_reader or SubprocessGitReader(),
+            registry=registry,
+            out=out,
+        )
+    if args.command == "validate":
+        return _run_validate(args, out=out)
+    return _run_list_sections(args, registry=registry, out=out)
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -128,17 +149,7 @@ def main(
     err = err_stream or sys.stderr
     active_registry = registry if registry is not None else create_default_registry()
     try:
-        if args.command == "build":
-            return _run_build(
-                args,
-                clock=clock or SystemClock(),
-                git_reader=git_reader or SubprocessGitReader(),
-                registry=active_registry,
-                out=out,
-            )
-        if args.command == "validate":
-            return _run_validate(args, out=out)
-        return _run_list_sections(args, registry=active_registry, out=out)
+        return _dispatch(args, clock=clock, git_reader=git_reader, registry=active_registry, out=out)
     except ValidationError as exc:
         for item in exc.errors:
             err.write(f"Validation error: {item}\n")

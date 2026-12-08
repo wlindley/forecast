@@ -61,40 +61,45 @@ class CollectorRegistry:
         return section_id in self._collectors
 
 
+_DEFAULT_EXTERNAL_SPECS: tuple[tuple[str, SectionCategory, str, str], ...] = (
+    (
+        "active_model",
+        SectionCategory.FORECASTING,
+        "Active Forecaster",
+        "Active Forecaster timeline and stitched 30-day accuracy.",
+    ),
+    (
+        "models",
+        SectionCategory.FORECASTING,
+        "Model Performance",
+        "Top-N model leaderboard, exceedance rates, and backtests.",
+    ),
+    (
+        "pipeline_health",
+        SectionCategory.PIPELINE,
+        "Data Pipeline Health",
+        "Source freshness, 5m completeness, reconciliation, and backups.",
+    ),
+    (
+        "code_quality",
+        SectionCategory.QUALITY,
+        "Code Quality",
+        "Test coverage trends, lint/type health, and repo hygiene.",
+    ),
+    (
+        "ops_harness",
+        SectionCategory.OPS,
+        "Ops & Harness",
+        "Issue-agent throughput, auto-deploy status, token use, and spend.",
+    ),
+)
+
+
 def create_default_registry(*, repository: str = "wlindley/forecast") -> CollectorRegistry:
     """Create the default `wlindley/forecast` status-page section registry."""
-    return CollectorRegistry(
-        (
-            OverviewCollector(repository=repository),
-            ExternalSnapshotCollector(
-                section_id="active_model",
-                category=SectionCategory.FORECASTING,
-                title="Active Forecaster",
-                description="Active Forecaster timeline and stitched 30-day accuracy.",
-            ),
-            ExternalSnapshotCollector(
-                section_id="models",
-                category=SectionCategory.FORECASTING,
-                title="Model Performance",
-                description="Top-N model leaderboard, exceedance rates, and backtests.",
-            ),
-            ExternalSnapshotCollector(
-                section_id="pipeline_health",
-                category=SectionCategory.PIPELINE,
-                title="Data Pipeline Health",
-                description="Source freshness, 5m completeness, reconciliation, and backups.",
-            ),
-            ExternalSnapshotCollector(
-                section_id="code_quality",
-                category=SectionCategory.QUALITY,
-                title="Code Quality",
-                description="Test coverage trends, lint/type health, and repo hygiene.",
-            ),
-            ExternalSnapshotCollector(
-                section_id="ops_harness",
-                category=SectionCategory.OPS,
-                title="Ops & Harness",
-                description="Issue-agent throughput, auto-deploy status, token use, and spend.",
-            ),
-        )
+    collectors: list[SectionCollector] = [OverviewCollector(repository=repository)]
+    collectors.extend(
+        ExternalSnapshotCollector(section_id, category, title, description)
+        for section_id, category, title, description in _DEFAULT_EXTERNAL_SPECS
     )
+    return CollectorRegistry(collectors)

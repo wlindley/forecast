@@ -53,18 +53,7 @@ class OverviewCollector(SectionCollector):
         return self._descriptor
 
     def collect(self, context: CollectionContext) -> CollectionResult:
-        # Include timestamp, short SHA, and trigger in point_id so exact retries
-        # deduplicate cleanly while nightly rebuilds on the same SHA still record.
-        point_id = f"{format_iso_utc(context.generated_at)}-{context.git.short_sha}-{context.trigger}"
-        history_point = HistoryPoint(
-            point_id=point_id,
-            timestamp=context.generated_at,
-            metrics={
-                "gitShortSha": context.git.short_sha,
-                "trigger": context.trigger,
-                "appVersion": context.app_version,
-            },
-        )
+        history_point = _build_history_point(context)
         payload = {
             "repository": self._repository,
             "trigger": context.trigger,
@@ -84,3 +73,18 @@ class OverviewCollector(SectionCollector):
             freshness_max_age_seconds=self.freshness_max_age_seconds,
         )
         return CollectionResult(snapshot=snapshot, history_point=history_point, persist_latest=True)
+
+
+def _build_history_point(context: CollectionContext) -> HistoryPoint:
+    # Include timestamp, short SHA, and trigger in point_id so exact retries
+    # deduplicate cleanly while nightly rebuilds on the same SHA still record.
+    point_id = f"{format_iso_utc(context.generated_at)}-{context.git.short_sha}-{context.trigger}"
+    return HistoryPoint(
+        point_id=point_id,
+        timestamp=context.generated_at,
+        metrics={
+            "gitShortSha": context.git.short_sha,
+            "trigger": context.trigger,
+            "appVersion": context.app_version,
+        },
+    )
