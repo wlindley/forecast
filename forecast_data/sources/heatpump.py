@@ -400,7 +400,8 @@ class HeatpumpSource(DataSource):
         return BackfillPlan("backfill_chunk", tuple(units), tuple(updated_entities), failed)
 
     def fetch_backfill_unit(self, unit: BackfillUnit) -> SourceBatch:
-        sid, feeds, c_start, c_end = unit.payload  # type: ignore[misc]
+        assert isinstance(unit.payload, tuple)
+        sid, feeds, c_start, c_end = unit.payload
         batch = self._client.fetch_timeseries(sid, c_start, c_end, feeds=feeds, quality=Quality.RECONCILED)
         return SourceBatch(batch.observations, batch.covariates)
 

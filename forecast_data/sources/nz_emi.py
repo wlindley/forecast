@@ -149,7 +149,8 @@ class NzEmiSource(DataSource):
         return BackfillPlan("backfill_day", units)
 
     def fetch_backfill_unit(self, unit: BackfillUnit) -> SourceBatch:
-        day, wanted = unit.payload  # type: ignore[misc]
+        assert isinstance(unit.payload, tuple)
+        day, wanted = unit.payload
         batch = self._hist.fetch_dispatch_day(day)
         if wanted is None:
             return SourceBatch(batch.observations, batch.covariates)

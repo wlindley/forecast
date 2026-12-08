@@ -40,6 +40,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import duckdb
@@ -229,6 +230,9 @@ class ScopedDuckDbConnection:
         self._con = con
         self._finalizer = weakref.finalize(self, _close_scoped_connection, con, tmp_dir)
 
+    def execute(self, query: str, parameters: object = None) -> duckdb.DuckDBPyConnection:
+        return self._con.execute(query, parameters)
+
     def close(self) -> None:
         self._finalizer()
 
@@ -238,7 +242,7 @@ class ScopedDuckDbConnection:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def __getattr__(self, name: str) -> object:
+    def __getattr__(self, name: str) -> Any:
         return getattr(self._con, name)
 
 
@@ -546,7 +550,8 @@ def _clean_parquet_counts(con: duckdb.DuckDBPyConnection, paths: Sequence[pathli
             counts[p] = int(cnt)
     for p in paths:
         if p not in counts:
-            counts[p] = int(con.execute(f"SELECT COUNT(*) FROM read_parquet('{_qpath(p)}') WHERE NOT is_missing").fetchone()[0])
+            row = con.execute(f"SELECT COUNT(*) FROM read_parquet('{_qpath(p)}') WHERE NOT is_missing").fetchone()
+            counts[p] = 0 if row is None else int(row[0])
     return counts
 
 
@@ -951,7 +956,8 @@ class DuckDbParquetStore:
         if start_utc is not None and end_utc is not None and start_utc > end_utc:
             raise ValueError(f"start_utc ({start_utc}) must be <= end_utc ({end_utc})")
         has_sqlite = self.state_db_path.is_file()
-        obs_live, cov_live = ({}, {})
+        obs_live: dict[tuple[str, int, int], tuple[int, int]] = {}
+        cov_live: dict[tuple[str, int, int], tuple[int, int]] = {}
         if has_sqlite:
             _verify_sqlite_v2(self.state_db_path)
             obs_live, cov_live = _inspect_sqlite_live_ranges(
@@ -1051,8 +1057,12 @@ class DuckDbParquetStore:
             non_empty = [p for _, p in clean if counts.get(p, 0) > 0]
             total += sum(counts.values())
             for edge in ({non_empty[0], non_empty[-1]} if non_empty else ()):
-                lo, hi = con.execute(f"SELECT MIN(timestamp_utc), MAX(timestamp_utc) FROM read_parquet('{_qpath(edge)}') WHERE NOT is_missing").fetchone()
-                bounds = _merge_bounds(bounds, None if lo is None else int(lo), None if hi is None else int(hi))
+                row = con.execute(
+                    f"SELECT MIN(timestamp_utc), MAX(timestamp_utc) FROM read_parquet('{_qpath(edge)}') WHERE NOT is_missing"
+                ).fetchone()
+                if row is not None:
+                    lo, hi = row
+                    bounds = _merge_bounds(bounds, None if lo is None else int(lo), None if hi is None else int(hi))
         for k, (lo, hi, cnt) in live_nm.items():
             if k[0] == src and k not in pq_keys:
                 total += cnt
@@ -1067,9 +1077,13 @@ class DuckDbParquetStore:
             with self.open_query_connection(
                 source=src, start_utc=m_start, end_utc=m_end, include_covariates=False, include_dimensions=False
             ) as ocon:
-                lo, hi, cnt = ocon.execute("SELECT MIN(timestamp_utc), MAX(timestamp_utc), COUNT(*) FROM v_observations WHERE NOT is_missing").fetchone()
-            total += int(cnt)
-            bounds = _merge_bounds(bounds, None if lo is None else int(lo), None if hi is None else int(hi))
+                row = ocon.execute(
+                    "SELECT MIN(timestamp_utc), MAX(timestamp_utc), COUNT(*) FROM v_observations WHERE NOT is_missing"
+                ).fetchone()
+            if row is not None:
+                lo, hi, cnt = row
+                total += int(cnt)
+                bounds = _merge_bounds(bounds, None if lo is None else int(lo), None if hi is None else int(hi))
         return bounds, total
 
     def inspect_source_freshness(self, sources: Sequence[str] | None = None) -> dict[str, SourceFreshnessStats]:
@@ -1119,12 +1133,14 @@ class DuckDbParquetStore:
         return tuple(RollupPoint(int(r[0]), str(r[1]), r[2], int(r[3])) for r in rows)
 
     def _query_fixed_cohort(
-        self, con: duckdb.DuckDBPyConnection, source: str, start_utc: int, end_utc: int, cohort_before_utc: int
+        self, con: duckdb.DuckDBPyConnection | ScopedDuckDbConnection,
+        source: str, start_utc: int, end_utc: int, cohort_before_utc: int,
     ) -> tuple[FleetAggregatePoint, ...]:
-        cohort_size = int(con.execute(
+        row = con.execute(
             "SELECT COUNT(entity_id) FROM v_entities WHERE source = ? "
             "AND first_seen_utc IS NOT NULL AND first_seen_utc < ?", [source, cohort_before_utc],
-        ).fetchone()[0])
+        ).fetchone()
+        cohort_size = 0 if row is None else int(row[0])
         rows = con.execute(
             "SELECT o.timestamp_utc, SUM(o.load_kw) FILTER (WHERE NOT o.is_missing), "
             "COUNT(DISTINCT o.entity_id) FILTER (WHERE NOT o.is_missing) "
