@@ -193,3 +193,118 @@ class DagReport:
         exports = tuple(PackageExportMetric.from_dict(p) for p in _req_list(data["packageExports"], "packageExports"))
         violations = tuple(Violation.from_dict(v) for v in _req_list(data["violations"], "violations"))
         return cls(data["moduleCount"], data["edgeCount"], cycles, exports, violations)
+
+
+@dataclass(frozen=True)
+class FunctionOffender:
+    """One function exceeding the SLOC threshold in the top-10 offenders list."""
+
+    path: str
+    symbol: str
+    line: int
+    sloc: int
+
+    def __post_init__(self) -> None:
+        _req_str(self.path, "path")
+        _req_str(self.symbol, "symbol")
+        _req_int(self.line, "line", minimum=1)
+        _req_int(self.sloc, "sloc", minimum=1)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"path": self.path, "symbol": self.symbol, "line": self.line, "sloc": self.sloc}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> FunctionOffender:
+        return cls(str(data["path"]), str(data["symbol"]), data["line"], data["sloc"])
+
+
+@dataclass(frozen=True)
+class ModuleDepthMetric:
+    """Ousterhout module depth ratio: `implementation_lloc / sum(1 + params)`."""
+
+    path: str
+    implementation_lloc: int
+    public_symbol_count: int
+    public_signature_weight: int
+    depth_ratio: float
+
+    def __post_init__(self) -> None:
+        _req_str(self.path, "path")
+        _req_int(self.implementation_lloc, "implementation_lloc")
+        _req_int(self.public_symbol_count, "public_symbol_count")
+        _req_int(self.public_signature_weight, "public_signature_weight")
+        object.__setattr__(self, "depth_ratio", _req_float(self.depth_ratio, "depth_ratio"))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "path": self.path,
+            "implementationLloc": self.implementation_lloc,
+            "publicSymbolCount": self.public_symbol_count,
+            "publicSignatureWeight": self.public_signature_weight,
+            "depthRatio": self.depth_ratio,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ModuleDepthMetric:
+        return cls(
+            str(data["path"]),
+            data["implementationLloc"],
+            data["publicSymbolCount"],
+            data["publicSignatureWeight"],
+            data["depthRatio"],
+        )
+
+
+@dataclass(frozen=True)
+class FunctionDepthReport:
+    """Function size tail (>30 SLOC) paired with shallow-ification pincers."""
+
+    max_sloc_limit: int
+    total_functions: int
+    over_limit_count: int
+    top_offenders: tuple[FunctionOffender, ...]
+    pass_through_count: int
+    median_depth_ratio: float
+    module_depths: tuple[ModuleDepthMetric, ...]
+    violations: tuple[Violation, ...]
+
+    def __post_init__(self) -> None:
+        _req_int(self.max_sloc_limit, "max_sloc_limit", minimum=1)
+        _req_int(self.total_functions, "total_functions")
+        _req_int(self.over_limit_count, "over_limit_count")
+        _req_int(self.pass_through_count, "pass_through_count")
+        object.__setattr__(self, "median_depth_ratio", _req_float(self.median_depth_ratio, "median_depth_ratio"))
+        offenders = tuple(self.top_offenders)
+        if len(offenders) > MAX_TOP_OFFENDERS:
+            raise ValueError(f"top_offenders cannot exceed {MAX_TOP_OFFENDERS} items")
+        object.__setattr__(self, "top_offenders", offenders)
+        object.__setattr__(self, "module_depths", tuple(self.module_depths))
+        object.__setattr__(self, "violations", tuple(self.violations))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "maxSlocLimit": self.max_sloc_limit,
+            "totalFunctions": self.total_functions,
+            "overLimitCount": self.over_limit_count,
+            "topOffenders": [o.to_dict() for o in self.top_offenders],
+            "passThroughCount": self.pass_through_count,
+            "medianDepthRatio": self.median_depth_ratio,
+            "moduleDepths": [m.to_dict() for m in self.module_depths],
+            "violations": [v.to_dict() for v in self.violations],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> FunctionDepthReport:
+        offenders = tuple(FunctionOffender.from_dict(o) for o in _req_list(data["topOffenders"], "topOffenders"))
+        depths = tuple(ModuleDepthMetric.from_dict(m) for m in _req_list(data["moduleDepths"], "moduleDepths"))
+        violations = tuple(Violation.from_dict(v) for v in _req_list(data["violations"], "violations"))
+        return cls(
+            data["maxSlocLimit"],
+            data["totalFunctions"],
+            data["overLimitCount"],
+            offenders,
+            data["passThroughCount"],
+            data["medianDepthRatio"],
+            depths,
+            violations,
+        )

@@ -9,12 +9,16 @@ Maintainer docs:
 """
 from __future__ import annotations
 
+import math
 import unittest
 
 from quality.schema import (
     DEFAULT_MAX_FUNCTION_SLOC,
     SCHEMA_VERSION,
     DagReport,
+    FunctionDepthReport,
+    FunctionOffender,
+    ModuleDepthMetric,
     PackageExportMetric,
     Violation,
     ViolationKind,
@@ -62,6 +66,25 @@ class CoreSchemaTest(unittest.TestCase):
             DagReport(-1, 0, (), (), ())
         with self.assertRaises(ValueError):
             PackageExportMetric("pkg", -1, False)
+
+    def test_function_depth_report_roundtrips_and_validates(self) -> None:
+        report = FunctionDepthReport(
+            30,
+            10,
+            1,
+            (FunctionOffender("m.py", "big", 10, 35),),
+            2,
+            4.5,
+            (ModuleDepthMetric("m.py", 45, 3, 10, 4.5),),
+            (Violation(ViolationKind.FUNCTION_TOO_LONG, "m.py", "big", 10, "35 > 30"),),
+        )
+        self.assertEqual(FunctionDepthReport.from_dict(report.to_dict()), report)
+        for bad_ratio in (math.nan, math.inf, -0.1):
+            with self.assertRaises(ValueError):
+                ModuleDepthMetric("m.py", 10, 1, 2, bad_ratio)
+        offenders = tuple(FunctionOffender("a.py", f"f{i}", i + 1, 35) for i in range(11))
+        with self.assertRaises(ValueError):
+            FunctionDepthReport(30, 20, 11, offenders, 0, 1.0, (), ())
 
 
 if __name__ == "__main__":
