@@ -40,13 +40,44 @@ __all__ = [
     "SectionCategory",
     "GitMetadata",
     "HistoryPoint",
+    "ManifestEntry",
+    "SectionSnapshot",
     "canonical_json",
     "compute_content_hash",
     "format_iso_utc",
     "parse_iso_utc",
+    "section_data_path",
     "validate_section_id",
     "validate_sha256_hex",
 ]
+
+
+def section_data_path(section_id: str) -> str:
+    """Return the canonical relative bundle path for a section JSON payload."""
+    return f"data/sections/{validate_section_id(section_id)}.json"
+
+
+def _require_positive_int(value: Any, field_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{field_name} must be a positive integer")
+    return value
+
+
+def _validate_section_meta(
+    section_id: str,
+    category: SectionCategory,
+    title: str,
+    status: SectionStatus,
+    summary: str,
+) -> None:
+    validate_section_id(section_id)
+    if not isinstance(category, SectionCategory):
+        raise ValueError(f"Invalid category: {category!r}")
+    require_non_empty_str(title, "title")
+    if not isinstance(status, SectionStatus):
+        raise ValueError(f"Invalid status: {status!r}")
+    if not isinstance(summary, str):
+        raise ValueError("summary must be a string")
 
 
 class SectionStatus(StrEnum):
@@ -125,4 +156,133 @@ class HistoryPoint:
             point_id=str(data["pointId"]),
             timestamp=parse_iso_utc(str(data["timestamp"]), "timestamp"),
             metrics=data["metrics"],
+        )
+
+
+@dataclass(frozen=True)
+class ManifestEntry:
+    """Summary metadata for one section inside `data/manifest.json`."""
+
+    section_id: str
+    category: SectionCategory
+    title: str
+    status: SectionStatus
+    updated_at: datetime
+    data_path: str
+    content_hash: str
+    summary: str
+
+    def __post_init__(self) -> None:
+        _validate_section_meta(self.section_id, self.category, self.title, self.status, self.summary)
+        object.__setattr__(self, "updated_at", require_utc(self.updated_at, "updated_at"))
+        expected_path = section_data_path(self.section_id)
+        if self.data_path != expected_path:
+            raise ValueError(f"data_path must be {expected_path!r}, got {self.data_path!r}")
+        validate_sha256_hex(self.content_hash, "content_hash")
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "id": self.section_id,
+            "category": self.category.value,
+            "title": self.title,
+            "status": self.status.value,
+            "updatedAt": format_iso_utc(self.updated_at),
+            "dataPath": self.data_path,
+            "contentHash": self.content_hash,
+            "summary": self.summary,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ManifestEntry:
+        return cls(
+            section_id=str(data["id"]),
+            category=SectionCategory(str(data["category"])),
+            title=str(data["title"]),
+            status=SectionStatus(str(data["status"])),
+            updated_at=parse_iso_utc(str(data["updatedAt"]), "updatedAt"),
+            data_path=str(data["dataPath"]),
+            content_hash=str(data["contentHash"]),
+            summary=str(data["summary"]),
+        )
+
+
+@dataclass(frozen=True)
+class SectionSnapshot:
+    """Complete published payload for `data/sections/<section_id>.json`."""
+
+    section_id: str
+    category: SectionCategory
+    title: str
+    generated_at: datetime
+    status: SectionStatus
+    summary: str
+    payload: Mapping[str, Any]
+    history: tuple[HistoryPoint, ...] = ()
+    freshness_max_age_seconds: int | None = None
+    schema_version: int = SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        _validate_section_meta(self.section_id, self.category, self.title, self.status, self.summary)
+        object.__setattr__(self, "generated_at", require_utc(self.generated_at, "generated_at"))
+        object.__setattr__(self, "payload", freeze_json_object(self.payload, "payload"))
+        history_tuple = tuple(self.history)
+        if not all(isinstance(pt, HistoryPoint) for pt in history_tuple):
+            raise ValueError("history items must be HistoryPoint instances")
+        object.__setattr__(self, "history", history_tuple)
+        if self.freshness_max_age_seconds is not None:
+            _require_positive_int(self.freshness_max_age_seconds, "freshness_max_age_seconds")
+        _require_positive_int(self.schema_version, "schema_version")
+
+    @property
+    def data_path(self) -> str:
+        return section_data_path(self.section_id)
+
+    @property
+    def content_hash(self) -> str:
+        return compute_content_hash(self.to_dict())
+
+    def to_manifest_entry(self) -> ManifestEntry:
+        """Derive the matching `ManifestEntry` directly from this snapshot."""
+        return ManifestEntry(
+            section_id=self.section_id,
+            category=self.category,
+            title=self.title,
+            status=self.status,
+            updated_at=self.generated_at,
+            data_path=self.data_path,
+            content_hash=self.content_hash,
+            summary=self.summary,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schemaVersion": self.schema_version,
+            "sectionId": self.section_id,
+            "category": self.category.value,
+            "title": self.title,
+            "generatedAt": format_iso_utc(self.generated_at),
+            "status": self.status.value,
+            "freshnessMaxAgeSeconds": self.freshness_max_age_seconds,
+            "summary": self.summary,
+            "payload": thaw_json(self.payload),
+            "history": [pt.to_dict() for pt in self.history],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SectionSnapshot:
+        raw_max_age = data.get("freshnessMaxAgeSeconds")
+        raw_history = data.get("history", ())
+        if not isinstance(raw_history, list):
+            raise ValueError("history must be a list")
+        return cls(
+            schema_version=data["schemaVersion"],
+            section_id=str(data["sectionId"]),
+            category=SectionCategory(str(data["category"])),
+            title=str(data["title"]),
+            generated_at=parse_iso_utc(str(data["generatedAt"]), "generatedAt"),
+            status=SectionStatus(str(data["status"])),
+            freshness_max_age_seconds=raw_max_age,
+            summary=str(data["summary"]),
+            payload=data["payload"],
+            history=tuple(HistoryPoint.from_dict(item) for item in raw_history),
         )
