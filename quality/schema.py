@@ -111,3 +111,85 @@ class Violation:
             line=data["line"],
             detail=str(data["detail"]),
         )
+
+
+@dataclass(frozen=True)
+class PackageExportMetric:
+    """Goodhart pincer tracking public export breadth per package `__init__.py`."""
+
+    package: str
+    public_export_count: int
+    has_explicit_all: bool
+
+    def __post_init__(self) -> None:
+        _req_str(self.package, "package")
+        _req_int(self.public_export_count, "public_export_count")
+        _req_bool(self.has_explicit_all, "has_explicit_all")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "package": self.package,
+            "publicExportCount": self.public_export_count,
+            "hasExplicitAll": self.has_explicit_all,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> PackageExportMetric:
+        return cls(str(data["package"]), data["publicExportCount"], data["hasExplicitAll"])
+
+
+@dataclass(frozen=True)
+class DagReport:
+    """Module import-graph, cycle, boundary, entrypoint, and export metrics."""
+
+    module_count: int
+    edge_count: int
+    cycles: tuple[tuple[str, ...], ...]
+    package_exports: tuple[PackageExportMetric, ...]
+    violations: tuple[Violation, ...]
+
+    def __post_init__(self) -> None:
+        _req_int(self.module_count, "module_count")
+        _req_int(self.edge_count, "edge_count")
+        object.__setattr__(self, "cycles", tuple(tuple(_req_str(m, "cycle_node") for m in c) for c in self.cycles))
+        object.__setattr__(self, "package_exports", tuple(self.package_exports))
+        object.__setattr__(self, "violations", tuple(self.violations))
+
+    def _count(self, kind: ViolationKind) -> int:
+        return sum(1 for v in self.violations if v.kind is kind)
+
+    @property
+    def cycle_count(self) -> int:
+        return len(self.cycles)
+
+    @property
+    def layer_violation_count(self) -> int:
+        return self._count(ViolationKind.LAYER_VIOLATION)
+
+    @property
+    def deep_import_count(self) -> int:
+        return self._count(ViolationKind.DEEP_IMPORT)
+
+    @property
+    def thin_entrypoint_count(self) -> int:
+        return self._count(ViolationKind.THIN_ENTRYPOINT)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "moduleCount": self.module_count,
+            "edgeCount": self.edge_count,
+            "cycleCount": self.cycle_count,
+            "layerViolationCount": self.layer_violation_count,
+            "deepImportCount": self.deep_import_count,
+            "thinEntrypointCount": self.thin_entrypoint_count,
+            "cycles": [list(c) for c in self.cycles],
+            "packageExports": [p.to_dict() for p in self.package_exports],
+            "violations": [v.to_dict() for v in self.violations],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> DagReport:
+        cycles = tuple(tuple(str(m) for m in _req_list(c, "cycle")) for c in _req_list(data["cycles"], "cycles"))
+        exports = tuple(PackageExportMetric.from_dict(p) for p in _req_list(data["packageExports"], "packageExports"))
+        violations = tuple(Violation.from_dict(v) for v in _req_list(data["violations"], "violations"))
+        return cls(data["moduleCount"], data["edgeCount"], cycles, exports, violations)

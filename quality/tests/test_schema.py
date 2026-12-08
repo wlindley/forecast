@@ -11,7 +11,14 @@ from __future__ import annotations
 
 import unittest
 
-from quality.schema import DEFAULT_MAX_FUNCTION_SLOC, SCHEMA_VERSION, Violation, ViolationKind
+from quality.schema import (
+    DEFAULT_MAX_FUNCTION_SLOC,
+    SCHEMA_VERSION,
+    DagReport,
+    PackageExportMetric,
+    Violation,
+    ViolationKind,
+)
 
 
 class CoreSchemaTest(unittest.TestCase):
@@ -35,6 +42,26 @@ class CoreSchemaTest(unittest.TestCase):
                 Violation(*bad_args)
         with self.assertRaises(ValueError):
             Violation.from_dict({"kind": "bogus", "path": "a.py", "symbol": "s", "line": 1, "detail": "d"})
+
+    def test_dag_report_roundtrips_and_validates(self) -> None:
+        dag = DagReport(
+            5,
+            4,
+            (("a", "b"),),
+            (PackageExportMetric("pkg", 3, True),),
+            (
+                Violation(ViolationKind.IMPORT_CYCLE, "a.py", "a -> b", 1, "cyc"),
+                Violation(ViolationKind.LAYER_VIOLATION, "a.py", "b", 2, "layer"),
+                Violation(ViolationKind.DEEP_IMPORT, "a.py", "b.c", 3, "deep"),
+                Violation(ViolationKind.THIN_ENTRYPOINT, "cli.py", "x.y.z", 4, "thin"),
+            ),
+        )
+        self.assertEqual((dag.cycle_count, dag.layer_violation_count, dag.deep_import_count, dag.thin_entrypoint_count), (1, 1, 1, 1))
+        self.assertEqual(DagReport.from_dict(dag.to_dict()), dag)
+        with self.assertRaises(ValueError):
+            DagReport(-1, 0, (), (), ())
+        with self.assertRaises(ValueError):
+            PackageExportMetric("pkg", -1, False)
 
 
 if __name__ == "__main__":
