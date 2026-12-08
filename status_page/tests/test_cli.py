@@ -1,0 +1,146 @@
+"""Boundary unit tests for `status_page.cli` (`build`, `validate`, `list-sections`)."""
+from __future__ import annotations
+
+import io
+import json
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+from status_page.boundaries.git import GitReadError, GitReader
+from status_page.cli import main
+from status_page.collectors.base import (
+    CollectionContext,
+    CollectionResult,
+    SectionCollector,
+    SectionDescriptor,
+)
+from status_page.models import GitMetadata, SectionCategory
+from status_page.registry import CollectorRegistry
+from status_page.tests.fakes import FakeClock, FakeGitReader
+
+_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+_SHORT = "a1b2c3d"
+_T0 = datetime(2026, 12, 8, 3, 0, 0, tzinfo=timezone.utc)
+_T1 = datetime(2026, 12, 8, 4, 0, 0, tzinfo=timezone.utc)
+
+
+class _ErrorGitReader(GitReader):
+    def read_head(self, repo_dir: Path) -> GitMetadata:
+        raise GitReadError("not a git repository")
+
+
+class _CrashCollector(SectionCollector):
+    @property
+    def descriptor(self) -> SectionDescriptor:
+        return SectionDescriptor(
+            section_id="crash",
+            category=SectionCategory.OPS,
+            title="Crash",
+            description="Always fails.",
+            mode="in_ci",
+        )
+
+    def collect(self, context: CollectionContext) -> CollectionResult:
+        raise RuntimeError("boom")
+
+
+class StatusPageCliTest(unittest.TestCase):
+    def test_build_and_validate_subcommands_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_dir = root / "dist"
+            hist_dir = root / "history"
+            out = io.StringIO()
+            err = io.StringIO()
+
+            code = main(
+                [
+                    "build",
+                    "--repo-dir",
+                    str(root),
+                    "--out-dir",
+                    str(out_dir),
+                    "--history-dir",
+                    str(hist_dir),
+                    "--trigger",
+                    "schedule",
+                    "--app-version",
+                    "2.0.0",
+                ],
+                clock=FakeClock(_T1),
+                git_reader=FakeGitReader(GitMetadata(_SHA, _SHORT, _T0)),
+                stream=out,
+                err_stream=err,
+            )
+            self.assertEqual(code, 0, err.getvalue())
+            self.assertIn("Built 6 sections", out.getvalue())
+            self.assertEqual(err.getvalue(), "")
+
+            val_out = io.StringIO()
+            val_err = io.StringIO()
+            val_code = main(["validate", "--out-dir", str(out_dir)], stream=val_out, err_stream=val_err)
+            self.assertEqual(val_code, 0, val_err.getvalue())
+            self.assertIn("Valid bundle: 6 sections", val_out.getvalue())
+
+    def test_validate_returns_nonzero_on_corrupted_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = io.StringIO()
+            err = io.StringIO()
+            code = main(["validate", "--out-dir", tmp], stream=out, err_stream=err)
+            self.assertEqual(code, 1)
+            self.assertIn("Missing manifest file", err.getvalue())
+
+    def test_build_returns_nonzero_on_git_error_and_strict_collector_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            err = io.StringIO()
+            code = main(
+                ["build", "--out-dir", str(root / "o"), "--history-dir", str(root / "h")],
+                clock=FakeClock(_T1),
+                git_reader=_ErrorGitReader(),
+                stream=io.StringIO(),
+                err_stream=err,
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("not a git repository", err.getvalue())
+
+            strict_err = io.StringIO()
+            strict_code = main(
+                [
+                    "build",
+                    "--out-dir",
+                    str(root / "o2"),
+                    "--history-dir",
+                    str(root / "h2"),
+                    "--strict",
+                ],
+                clock=FakeClock(_T1),
+                git_reader=FakeGitReader(GitMetadata(_SHA, _SHORT, _T0)),
+                registry=CollectorRegistry((_CrashCollector(),)),
+                stream=io.StringIO(),
+                err_stream=strict_err,
+            )
+            self.assertEqual(strict_code, 1)
+            self.assertIn("boom", strict_err.getvalue())
+
+    def test_list_sections_text_and_json_formats(self) -> None:
+        text_out = io.StringIO()
+        self.assertEqual(main(["list-sections"], stream=text_out, err_stream=io.StringIO()), 0)
+        lines = text_out.getvalue().strip().splitlines()
+        self.assertEqual(len(lines), 6)
+        self.assertTrue(lines[0].startswith("overview\toverview\tin_ci\t"))
+
+        json_out = io.StringIO()
+        self.assertEqual(
+            main(["list-sections", "--json"], stream=json_out, err_stream=io.StringIO()), 0
+        )
+        parsed = json.loads(json_out.getvalue())
+        self.assertEqual([item["id"] for item in parsed], [
+            "overview", "active_model", "models", "pipeline_health", "code_quality", "ops_harness"
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()
