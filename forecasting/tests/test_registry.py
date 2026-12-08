@@ -1,9 +1,12 @@
 """Boundary tests for `forecasting.registry` (`ForecasterRegistry` and `default_registry`)."""
 from __future__ import annotations
 
+import pathlib
+import tempfile
 import unittest
 
-from forecasting.artifact_store import InMemoryForecasterStore
+import forecasting
+from forecasting.artifact_store import InMemoryForecasterStore, LocalForecasterStore
 from forecasting.base import CodecLookup, Forecaster, TrainableForecaster
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
 from forecasting.models import ArtifactProvenance, ForecastContext, ForecasterSpec, HistorySpec, SeriesRef
@@ -82,6 +85,28 @@ class ForecasterRegistryTest(unittest.TestCase):
         reg.register_codec(codec)
         with self.assertRaises(ValueError):
             reg.register_codec(codec)
+
+    def test_public_exports_and_end_to_end_loader_predict_persist(self) -> None:
+        for symbol in forecasting.__all__:
+            self.assertTrue(hasattr(forecasting, symbol), symbol)
+        ref = SeriesRef("nz_emi", "network", "VECTOR")
+        loader = forecasting.InMemoryContextLoader((
+            forecasting.InMemorySeriesData(
+                ref, "Pacific/Auckland",
+                points=(forecasting.HistoryPoint(T0, 123.0, 2), forecasting.HistoryPoint(T0 + 300, None, 0)),
+            ),
+        ))
+        reg = forecasting.default_registry()
+        model = reg.create("persistence")
+        ctx = loader.load_context(ref, as_of_utc=T0 + 300, history_spec=model.spec.history)
+        req = forecasting.ForecastRequest(origin_utc=T0 + 300, horizon_seconds=3600)
+        fc1 = model.predict(ctx, req)
+        assert fc1 is not None and fc1.predicted_kw == 123.0
+        with tempfile.TemporaryDirectory() as tmp:
+            store = LocalForecasterStore(pathlib.Path(tmp), reg)
+            store.save(model, ArtifactProvenance("e2e-1", ref, T0 + 300, 3600, 0.999, T0 + 301))
+            fc2 = store.load("e2e-1").forecaster.predict(ctx, req)
+        self.assertEqual(fc2, fc1)
 
 
 if __name__ == "__main__":
