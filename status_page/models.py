@@ -42,6 +42,7 @@ __all__ = [
     "HistoryPoint",
     "ManifestEntry",
     "SectionSnapshot",
+    "SiteManifest",
     "canonical_json",
     "compute_content_hash",
     "format_iso_utc",
@@ -285,4 +286,57 @@ class SectionSnapshot:
             summary=str(data["summary"]),
             payload=data["payload"],
             history=tuple(HistoryPoint.from_dict(item) for item in raw_history),
+        )
+
+
+@dataclass(frozen=True)
+class SiteManifest:
+    """Top-level `data/manifest.json` polled by the SPA to detect updates."""
+
+    app_version: str
+    generated_at: datetime
+    trigger: str
+    git: GitMetadata
+    sections: tuple[ManifestEntry, ...]
+    schema_version: int = SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        require_non_empty_str(self.app_version, "app_version")
+        object.__setattr__(self, "generated_at", require_utc(self.generated_at, "generated_at"))
+        require_non_empty_str(self.trigger, "trigger")
+        if not isinstance(self.git, GitMetadata):
+            raise ValueError("git must be a GitMetadata instance")
+        entries = tuple(self.sections)
+        if not all(isinstance(item, ManifestEntry) for item in entries):
+            raise ValueError("sections items must be ManifestEntry instances")
+        seen: set[str] = set()
+        for entry in entries:
+            if entry.section_id in seen:
+                raise ValueError(f"Duplicate section_id in manifest: {entry.section_id!r}")
+            seen.add(entry.section_id)
+        object.__setattr__(self, "sections", entries)
+        _require_positive_int(self.schema_version, "schema_version")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schemaVersion": self.schema_version,
+            "appVersion": self.app_version,
+            "generatedAt": format_iso_utc(self.generated_at),
+            "trigger": self.trigger,
+            **self.git.to_dict(),
+            "sections": [entry.to_dict() for entry in self.sections],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SiteManifest:
+        raw_sections = data["sections"]
+        if not isinstance(raw_sections, list):
+            raise ValueError("sections must be a list")
+        return cls(
+            schema_version=data["schemaVersion"],
+            app_version=str(data["appVersion"]),
+            generated_at=parse_iso_utc(str(data["generatedAt"]), "generatedAt"),
+            trigger=str(data["trigger"]),
+            git=GitMetadata.from_dict(data),
+            sections=tuple(ManifestEntry.from_dict(item) for item in raw_sections),
         )

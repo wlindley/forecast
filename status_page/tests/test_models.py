@@ -10,8 +10,11 @@ from status_page.models import (
     SCHEMA_VERSION,
     GitMetadata,
     HistoryPoint,
+    ManifestEntry,
     SectionCategory,
+    SectionSnapshot,
     SectionStatus,
+    SiteManifest,
     compute_content_hash,
     format_iso_utc,
     parse_iso_utc,
@@ -84,6 +87,113 @@ class GitAndHistoryModelTest(unittest.TestCase):
             HistoryPoint(point_id="p1", timestamp=datetime(2026, 12, 8), metrics={})
         with self.assertRaises(ValueError):
             HistoryPoint(point_id="p1", timestamp=T0, metrics={"bad": float("nan")})
+
+
+class SnapshotAndManifestModelTest(unittest.TestCase):
+    def _make_snapshot(self, payload: dict[str, Any] | None = None) -> SectionSnapshot:
+        return SectionSnapshot(
+            section_id="overview",
+            category=SectionCategory.OVERVIEW,
+            title="System Overview",
+            generated_at=T0,
+            status=SectionStatus.OK,
+            summary="All systems nominal",
+            payload=payload if payload is not None else {"a": 1, "b": 2},
+            history=(HistoryPoint(point_id="b1", timestamp=T0, metrics={"ok": 1}),),
+            freshness_max_age_seconds=3600,
+        )
+
+    def test_snapshot_derived_properties_hash_stability_and_round_trip(self) -> None:
+        snap_a = self._make_snapshot({"a": 1, "b": {"x": True, "y": False}})
+        snap_b = self._make_snapshot({"b": {"y": False, "x": True}, "a": 1})
+        self.assertEqual(snap_a.data_path, "data/sections/overview.json")
+        self.assertEqual(snap_a.content_hash, snap_b.content_hash)
+        self.assertEqual(SectionSnapshot.from_dict(snap_a.to_dict()), snap_a)
+        entry = snap_a.to_manifest_entry()
+        self.assertEqual(entry.content_hash, snap_a.content_hash)
+        self.assertEqual(entry.data_path, snap_a.data_path)
+        self.assertEqual(ManifestEntry.from_dict(entry.to_dict()), entry)
+
+    def test_snapshot_rejects_invalid_fields(self) -> None:
+        with self.assertRaises(ValueError):
+            SectionSnapshot(
+                section_id="overview",
+                category=SectionCategory.OVERVIEW,
+                title="Overview",
+                generated_at=T0,
+                status=SectionStatus.OK,
+                summary="ok",
+                payload={},
+                freshness_max_age_seconds=0,
+            )
+        with self.assertRaises(ValueError):
+            SectionSnapshot(
+                section_id="overview",
+                category=SectionCategory.OVERVIEW,
+                title=" ",
+                generated_at=T0,
+                status=SectionStatus.OK,
+                summary="ok",
+                payload={},
+            )
+        with self.assertRaises(ValueError):
+            SectionSnapshot(
+                section_id="overview",
+                category=SectionCategory.OVERVIEW,
+                title="Overview",
+                generated_at=T0,
+                status=SectionStatus.OK,
+                summary="ok",
+                payload={},
+                schema_version=0,
+            )
+
+    def test_manifest_entry_validates_data_path_and_hash(self) -> None:
+        valid_hash = "0" * 64
+        with self.assertRaises(ValueError):
+            ManifestEntry(
+                section_id="overview",
+                category=SectionCategory.OVERVIEW,
+                title="Overview",
+                status=SectionStatus.OK,
+                updated_at=T0,
+                data_path="data/sections/other.json",
+                content_hash=valid_hash,
+                summary="ok",
+            )
+        with self.assertRaises(ValueError):
+            ManifestEntry(
+                section_id="overview",
+                category=SectionCategory.OVERVIEW,
+                title="Overview",
+                status=SectionStatus.OK,
+                updated_at=T0,
+                data_path="data/sections/overview.json",
+                content_hash="short",
+                summary="ok",
+            )
+
+    def test_site_manifest_round_trip_and_duplicate_section_rejection(self) -> None:
+        entry = self._make_snapshot().to_manifest_entry()
+        git = GitMetadata(sha=FULL_SHA, short_sha="a" * 7, commit_time=T0)
+        manifest = SiteManifest(
+            app_version="abc1234",
+            generated_at=T0,
+            trigger="push",
+            git=git,
+            sections=(entry,),
+        )
+        self.assertEqual(SiteManifest.from_dict(manifest.to_dict()), manifest)
+        with self.assertRaises(ValueError):
+            SiteManifest(
+                app_version="abc1234",
+                generated_at=T0,
+                trigger="push",
+                git=git,
+                sections=(entry, entry),
+            )
+        with self.assertRaises(ValueError):
+            SiteManifest(app_version="", generated_at=T0, trigger="push", git=git, sections=())
 
 
 if __name__ == "__main__":
