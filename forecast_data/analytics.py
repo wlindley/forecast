@@ -652,11 +652,11 @@ class AnalyticsService:
         with self._freshness_lock:
             if self._freshness_cache is not None and self._freshness_cache[0] == fp:
                 return self._freshness_cache[1]
-        with self._query_slot():
-            fresh = self._store.inspect_source_freshness(tuple(self._specs))
-        with self._freshness_lock:
+            # Hold `_freshness_lock` across cold recomputation so concurrent callers share one scan.
+            with self._query_slot():
+                fresh = self._store.inspect_source_freshness(tuple(self._specs))
             self._freshness_cache = (fp, fresh)
-        return fresh
+            return fresh
 
     def get_source_bounds(self, source: str) -> tuple[int | None, int | None, int]:
         """Return cached `(earliest_utc, latest_utc, now_utc)` for `source` without scanning Parquet."""
@@ -707,6 +707,7 @@ class AnalyticsService:
         with self._query_slot(), self._store.open_query_connection(
             source=query.source, start_utc=query.start_utc, end_utc=query.end_utc,
             include_covariates=resolved.covariate_spec is not None,
+            include_dimensions=(resolved.level == "fixed_cohort"),
         ) as con:
             spans = _maybe_prepare_hier_map(con, self._store, resolved, query.keys, query.start_utc, query.end_utc)
             base_sql, params = _base_5m_cte(resolved, query.start_utc, query.end_utc, hier_spans=spans)
@@ -748,7 +749,8 @@ class AnalyticsService:
         min_start, max_end = min(w[1] for w in win_ranges), max(w[2] for w in win_ranges)
         key_override = resolved.single_key_override(series_key)
         with self._query_slot(), self._store.open_query_connection(
-            source=query.source, start_utc=min_start, end_utc=max_end, include_covariates=False
+            source=query.source, start_utc=min_start, end_utc=max_end,
+            include_covariates=False, include_dimensions=(resolved.level == "fixed_cohort"),
         ) as con:
             spans = _maybe_prepare_hier_map(con, self._store, resolved, key_override, min_start, max_end)
             base_sql, base_params = _base_5m_cte(resolved, min_start, max_end, keys_override=key_override, hier_spans=spans)
@@ -774,7 +776,8 @@ class AnalyticsService:
         tz = resolved.spec.timezone
         key_override = resolved.single_key_override(series_key)
         with self._query_slot(), self._store.open_query_connection(
-            source=query.source, start_utc=query.start_utc, end_utc=query.end_utc, include_covariates=False
+            source=query.source, start_utc=query.start_utc, end_utc=query.end_utc,
+            include_covariates=False, include_dimensions=(resolved.level == "fixed_cohort"),
         ) as con:
             spans = _maybe_prepare_hier_map(con, self._store, resolved, key_override, query.start_utc, query.end_utc)
             base_sql, params = _base_5m_cte(

@@ -1,6 +1,7 @@
 """Boundary tests for `forecast_data.storage.duckdb_store` (v2 schema)."""
 from __future__ import annotations
 
+import concurrent.futures
 import pathlib
 import sqlite3
 import tempfile
@@ -207,8 +208,9 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             self.assertIn("256.0", str(con.execute("SELECT current_setting('memory_limit')").fetchone()[0]))
             self.assertFalse(bool(con.execute("SELECT current_setting('preserve_insertion_order')").fetchone()[0]))
             temp_dir = pathlib.Path(str(con.execute("SELECT current_setting('temp_directory')").fetchone()[0]))
-            self.assertEqual(temp_dir, self.data_dir / ".duckdb_tmp")
+            self.assertEqual(temp_dir.parent, self.data_dir / ".duckdb_tmp")
             self.assertTrue(temp_dir.is_dir())
+        self.assertFalse(temp_dir.exists())
 
     def test_streaming_compaction_mid_month_and_reconciled_only_preserves_schema(self) -> None:
         with StateDb(self.store.state_db_path) as db:
@@ -475,6 +477,49 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         self.assertEqual((fresh["heatpump"].earliest_utc, fresh["heatpump"].latest_utc, fresh["heatpump"].observation_count, fresh["heatpump"].entity_count), (TS_DEC, TS_DEC, 1, 1))
         scoped = self.store.inspect_source_freshness(sources=("heatpump",))
         self.assertEqual(set(scoped), {"heatpump"})
+
+    def test_concurrent_connections_isolate_temp_dirs_and_skip_unused_sqlite_attach(self) -> None:
+        self.store.write_observations([
+            Observation(TS_DEC, "nz_emi", "OTA2201", 110.0, False, Quality.RECONCILED),
+        ])
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_entities([Entity("nz_emi", "OTA2201", "Otahuhu")])
+            db.upsert_observations([Observation(TS_NOV, "nz_emi", "OTA2201", 90.0, False, Quality.LIVE)])
+
+        # Parquet-only window with include_dimensions=False skips ATTACH state_db completely.
+        with self.store.open_query_connection(
+            source="nz_emi", start_utc=TS_DEC, end_utc=TS_DEC2, include_covariates=False, include_dimensions=False
+        ) as con1:
+            dbs = {str(r[0]) for r in con1.execute("SELECT database_name FROM duckdb_databases()").fetchall()}
+            self.assertNotIn("state_db", dbs)
+            td1 = pathlib.Path(str(con1.execute("SELECT current_setting('temp_directory')").fetchone()[0]))
+            self.assertEqual(td1.parent, self.store.data_dir / ".duckdb_tmp")
+            self.assertTrue(td1.is_dir())
+            with self.store.open_query_connection(
+                source="nz_emi", start_utc=TS_NOV, end_utc=TS_NOV + 300, include_covariates=False, include_dimensions=False
+            ) as con2:
+                dbs2 = {str(r[0]) for r in con2.execute("SELECT database_name FROM duckdb_databases()").fetchall()}
+                self.assertIn("state_db", dbs2)
+                td2 = pathlib.Path(str(con2.execute("SELECT current_setting('temp_directory')").fetchone()[0]))
+                self.assertNotEqual(td1, td2)
+            self.assertFalse(td2.exists())
+        self.assertFalse(td1.exists())
+
+        # Concurrent spilling across two connections must never SIGSEGV or collide on temp files.
+        tight = DuckDbParquetStore(self.store.data_dir, memory_limit_mb=64, threads=2)
+
+        def _spill_query(_: int) -> int:
+            with tight.open_query_connection(
+                source="nz_emi", start_utc=TS_DEC, end_utc=TS_DEC2, include_covariates=False, include_dimensions=False
+            ) as con:
+                row = con.execute(
+                    "SELECT COUNT(*) FROM (SELECT i, repeat(CAST(i AS VARCHAR), 20) AS s "
+                    "FROM range(300000) t(i) ORDER BY s DESC)"
+                ).fetchone()
+                return int(row[0])
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(list(pool.map(_spill_query, range(2))), [300000, 300000])
 
 
 if __name__ == "__main__":

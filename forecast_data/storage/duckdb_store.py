@@ -35,6 +35,7 @@ import sqlite3
 import tempfile
 import threading
 import uuid
+import weakref
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -206,6 +207,39 @@ def _query_temp_dir(data_dir: pathlib.Path) -> pathlib.Path:
         except OSError:
             pass
     return pathlib.Path(tempfile.gettempdir())
+
+
+def _make_connection_temp_dir(data_dir: pathlib.Path, prefix: str) -> tempfile.TemporaryDirectory[str]:
+    # Concurrent DuckDB connections sharing one temp_directory segfault when spilling;
+    # give every connection its own subdirectory under `_query_temp_dir`.
+    return tempfile.TemporaryDirectory(prefix=prefix, dir=_query_temp_dir(data_dir))
+
+
+def _close_scoped_connection(con: duckdb.DuckDBPyConnection, tmp_dir: tempfile.TemporaryDirectory[str]) -> None:
+    try:
+        con.close()
+    finally:
+        tmp_dir.cleanup()
+
+
+class ScopedDuckDbConnection:
+    """DuckDB connection proxy owning an isolated per-connection spill directory."""
+
+    def __init__(self, con: duckdb.DuckDBPyConnection, tmp_dir: tempfile.TemporaryDirectory[str]) -> None:
+        self._con = con
+        self._finalizer = weakref.finalize(self, _close_scoped_connection, con, tmp_dir)
+
+    def close(self) -> None:
+        self._finalizer()
+
+    def __enter__(self) -> ScopedDuckDbConnection:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._con, name)
 
 
 def _month_bounds_utc(year: int, month: int) -> tuple[int, int]:
@@ -401,11 +435,35 @@ def _parquet_list_sql(paths: Sequence[pathlib.Path]) -> str:
     return "[" + ", ".join(f"'{_qpath(p)}'" for p in paths) + "]"
 
 
-def _table_live_ranges(con: sqlite3.Connection, table: str) -> dict[tuple[str, int, int], tuple[int, int]]:
+def _sqlite_scope_params(
+    source: str | None, start_utc: int | None, end_utc: int | None
+) -> tuple[str, list[object]]:
+    clauses: list[str] = []
+    params: list[object] = []
+    if source is not None:
+        clauses.append("source = ?")
+        params.append(source)
+    if start_utc is not None:
+        clauses.append("timestamp_utc >= ?")
+        params.append(start_utc)
+    if end_utc is not None:
+        clauses.append("timestamp_utc < ?")
+        params.append(end_utc)
+    return ("WHERE " + " AND ".join(clauses)) if clauses else "", params
+
+
+def _table_live_ranges(
+    con: sqlite3.Connection, table: str, *,
+    source: str | None = None, start_utc: int | None = None, end_utc: int | None = None,
+) -> dict[tuple[str, int, int], tuple[int, int]]:
+    if start_utc is not None and end_utc is not None and start_utc >= end_utc:
+        return {}
+    where_sql, params = _sqlite_scope_params(source, start_utc, end_utc)
     rows = con.execute(
         f"SELECT source, CAST(strftime('%Y', timestamp_utc, 'unixepoch') AS INTEGER) AS y, "
         f"CAST(strftime('%m', timestamp_utc, 'unixepoch') AS INTEGER) AS m, "
-        f"MIN(timestamp_utc), MAX(timestamp_utc) FROM {table} GROUP BY source, y, m"
+        f"MIN(timestamp_utc), MAX(timestamp_utc) FROM {table} {where_sql} GROUP BY source, y, m",
+        params,
     ).fetchall()
     return {(validate_source_id(str(r[0])), int(r[1]), int(r[2])): (int(r[3]), int(r[4])) for r in rows}
 
@@ -429,18 +487,6 @@ def _filter_parquet_files(
     return [p for p in files if (k := _parse_partition_key(p)) is None or _partition_overlaps_window(k, source, start_utc, end_utc)]
 
 
-def _filter_live_ranges(
-    live_ranges: dict[tuple[str, int, int], tuple[int, int]],
-    *, source: str | None, start_utc: int | None, end_utc: int | None,
-) -> dict[tuple[str, int, int], tuple[int, int]]:
-    if start_utc is not None and end_utc is not None and start_utc >= end_utc:
-        return {}
-    return {
-        k: r for k, r in live_ranges.items()
-        if (source is None or k[0] == source) and (start_utc is None or r[1] >= start_utc) and (end_utc is None or r[0] < end_utc)
-    }
-
-
 def _sqlite_scope_where(source: str | None, start_utc: int | None, end_utc: int | None) -> str:
     clauses = [c for c in (
         f"source = '{source}'" if source is not None else "",
@@ -451,11 +497,18 @@ def _sqlite_scope_where(source: str | None, start_utc: int | None, end_utc: int 
 
 
 def _inspect_sqlite_live_ranges(
-    db_path: pathlib.Path, *, include_covariates: bool = True
+    db_path: pathlib.Path, *,
+    source: str | None = None, start_utc: int | None = None, end_utc: int | None = None,
+    include_covariates: bool = True,
 ) -> tuple[dict[tuple[str, int, int], tuple[int, int]], dict[tuple[str, int, int], tuple[int, int]]]:
+    if start_utc is not None and end_utc is not None and start_utc >= end_utc:
+        return {}, {}
     with sqlite3.connect(db_path, timeout=30.0) as con:
-        obs_live = _table_live_ranges(con, "live_observations")
-        cov_live = _table_live_ranges(con, "live_covariates") if include_covariates else {}
+        obs_live = _table_live_ranges(con, "live_observations", source=source, start_utc=start_utc, end_utc=end_utc)
+        cov_live = (
+            _table_live_ranges(con, "live_covariates", source=source, start_utc=start_utc, end_utc=end_utc)
+            if include_covariates else {}
+        )
     return obs_live, cov_live
 
 
@@ -868,9 +921,12 @@ class DuckDbParquetStore:
                 self._verified_cov_schemas[path] = sig
         return cov_files
 
-    def _attach_state_views(self, con: duckdb.DuckDBPyConnection, has_sqlite: bool) -> None:
-        if has_sqlite:
+    def _attach_state_views(
+        self, con: duckdb.DuckDBPyConnection, *, attach_sqlite: bool, include_dimensions: bool
+    ) -> None:
+        if attach_sqlite:
             con.execute(f"ATTACH '{_qpath(self.state_db_path)}' AS state_db (TYPE SQLITE, READ_ONLY)")
+        if attach_sqlite and include_dimensions:
             con.execute("CREATE VIEW v_entities AS SELECT * FROM state_db.entities")
             con.execute("CREATE VIEW v_entity_hierarchy AS SELECT * FROM state_db.entity_hierarchy")
         else:
@@ -884,13 +940,12 @@ class DuckDbParquetStore:
         if not include_covariates:
             return _EMPTY_COV_SQL
         cov_files = self._list_verified_cov_files(con, source=source, start_utc=start_utc, end_utc=end_utc)
-        scoped_live = _filter_live_ranges(cov_live, source=source, start_utc=start_utc, end_utc=end_utc)
-        return _build_unified_view_sql(_COV_VIEW_SPEC, cov_files, scoped_live, sqlite_where=sqlite_where)
+        return _build_unified_view_sql(_COV_VIEW_SPEC, cov_files, cov_live, sqlite_where=sqlite_where)
 
     def open_query_connection(
         self, *, source: str | None = None, start_utc: int | None = None,
-        end_utc: int | None = None, include_covariates: bool = True,
-    ) -> duckdb.DuckDBPyConnection:
+        end_utc: int | None = None, include_covariates: bool = True, include_dimensions: bool = True,
+    ) -> ScopedDuckDbConnection:
         """Open an in-memory DuckDB connection exposing unified v2 Parquet + SQLite views."""
         src = None if source is None else validate_source_id(source)
         if start_utc is not None and end_utc is not None and start_utc > end_utc:
@@ -899,16 +954,20 @@ class DuckDbParquetStore:
         obs_live, cov_live = ({}, {})
         if has_sqlite:
             _verify_sqlite_v2(self.state_db_path)
-            obs_live, cov_live = _inspect_sqlite_live_ranges(self.state_db_path, include_covariates=include_covariates)
+            obs_live, cov_live = _inspect_sqlite_live_ranges(
+                self.state_db_path, source=src, start_utc=start_utc, end_utc=end_utc,
+                include_covariates=include_covariates,
+            )
         obs_files = _filter_parquet_files(
             self._glob_partitions(self.observations_dir, src), source=src, start_utc=start_utc, end_utc=end_utc
         )
-        obs_live = _filter_live_ranges(obs_live, source=src, start_utc=start_utc, end_utc=end_utc)
         sqlite_where = _sqlite_scope_where(src, start_utc, end_utc)
+        attach_sqlite = has_sqlite and (include_dimensions or bool(obs_live) or bool(cov_live))
+        tmp_dir = _make_connection_temp_dir(self.data_dir, "query_")
         con = duckdb.connect(":memory:")
         try:
-            _configure_duckdb(con, memory_limit_mb=self._memory_limit_mb, threads=self._threads, temp_dir=_query_temp_dir(self.data_dir))
-            self._attach_state_views(con, has_sqlite)
+            _configure_duckdb(con, memory_limit_mb=self._memory_limit_mb, threads=self._threads, temp_dir=pathlib.Path(tmp_dir.name))
+            self._attach_state_views(con, attach_sqlite=attach_sqlite, include_dimensions=include_dimensions)
             con.execute(f"CREATE VIEW v_observations AS {_build_unified_view_sql(_OBS_VIEW_SPEC, obs_files, obs_live, sqlite_where=sqlite_where)}")
             cov_sql = self._build_cov_view_sql(
                 con, cov_live, source=src, start_utc=start_utc, end_utc=end_utc,
@@ -916,9 +975,9 @@ class DuckDbParquetStore:
             )
             con.execute(f"CREATE VIEW v_covariates AS {cov_sql}")
         except Exception:
-            con.close()
+            _close_scoped_connection(con, tmp_dir)
             raise
-        return con
+        return ScopedDuckDbConnection(con, tmp_dir)
 
     def fingerprint_observation_store(self) -> tuple[tuple[str, int, int], ...]:
         """Return a fast `(path, mtime_ns, size)` fingerprint of observation Parquet + SQLite files."""
@@ -972,11 +1031,11 @@ class DuckDbParquetStore:
             for r in rows
         )
 
-    def _inspect_source_months(
+    def _inspect_clean_and_live(
         self, con: duckdb.DuckDBPyConnection | None, src: str, files: list[tuple[tuple[str, int, int], pathlib.Path]],
         live_ranges: dict[tuple[str, int, int], tuple[int, int]],
-        live_nm: dict[tuple[str, int, int], tuple[int, int, int]], entity_count: int,
-    ) -> SourceFreshnessStats:
+        live_nm: dict[tuple[str, int, int], tuple[int, int, int]],
+    ) -> tuple[tuple[int | None, int | None], int, list[tuple[str, int, int]]]:
         clean = [(k, p) for k, p in sorted(files) if k not in live_ranges]
         overlap_keys = [k for k, _ in sorted(files) if k in live_ranges]
         pq_keys = {k for k, _ in files}
@@ -993,13 +1052,20 @@ class DuckDbParquetStore:
             if k[0] == src and k not in pq_keys:
                 total += cnt
                 bounds = _merge_bounds(bounds, lo, hi)
+        return bounds, total, overlap_keys
+
+    def _inspect_overlap_months(
+        self, src: str, bounds: tuple[int | None, int | None], total: int, overlap_keys: Sequence[tuple[str, int, int]]
+    ) -> tuple[tuple[int | None, int | None], int]:
         for _, y, m in overlap_keys:
             m_start, m_end = _month_bounds_utc(y, m)
-            with self.open_query_connection(source=src, start_utc=m_start, end_utc=m_end, include_covariates=False) as ocon:
+            with self.open_query_connection(
+                source=src, start_utc=m_start, end_utc=m_end, include_covariates=False, include_dimensions=False
+            ) as ocon:
                 lo, hi, cnt = ocon.execute("SELECT MIN(timestamp_utc), MAX(timestamp_utc), COUNT(*) FROM v_observations WHERE NOT is_missing").fetchone()
             total += int(cnt)
             bounds = _merge_bounds(bounds, None if lo is None else int(lo), None if hi is None else int(hi))
-        return SourceFreshnessStats(src, bounds[0], bounds[1], total, entity_count)
+        return bounds, total
 
     def inspect_source_freshness(self, sources: Sequence[str] | None = None) -> dict[str, SourceFreshnessStats]:
         """Compute exact per-source bounds and non-missing counts using Parquet footers + boundary/overlap slices."""
@@ -1010,17 +1076,22 @@ class DuckDbParquetStore:
             key = _parse_partition_key(p)
             if key is not None and (wanted is None or key[0] in wanted):
                 by_src[key[0]].append((key, p))
-        all_srcs = set(wanted) if wanted is not None else (set(by_src) | set(ent_counts) | {k[0] for k in live_nm})
+        all_srcs = sorted(set(wanted) if wanted is not None else (set(by_src) | set(ent_counts) | {k[0] for k in live_nm}))
+        partials: dict[str, tuple[tuple[int | None, int | None], int, list[tuple[str, int, int]]]] = {}
+        # Close the footer connection before opening overlap-month connections so peak RAM stays at 1x limit.
+        if any(by_src.get(s) for s in all_srcs):
+            with _make_connection_temp_dir(self.data_dir, "fresh_") as fresh_tmp, duckdb.connect(":memory:") as con:
+                _configure_duckdb(con, memory_limit_mb=self._memory_limit_mb, threads=self._threads, temp_dir=pathlib.Path(fresh_tmp))
+                for src in all_srcs:
+                    partials[src] = self._inspect_clean_and_live(con, src, by_src.get(src, []), live_ranges, live_nm)
+        else:
+            for src in all_srcs:
+                partials[src] = self._inspect_clean_and_live(None, src, [], live_ranges, live_nm)
         result: dict[str, SourceFreshnessStats] = {}
-        con = duckdb.connect(":memory:") if any(by_src.get(s) for s in all_srcs) else None
-        try:
-            if con is not None:
-                _configure_duckdb(con, memory_limit_mb=self._memory_limit_mb, threads=self._threads, temp_dir=_query_temp_dir(self.data_dir))
-            for src in sorted(all_srcs):
-                result[src] = self._inspect_source_months(con, src, by_src.get(src, []), live_ranges, live_nm, ent_counts.get(src, 0))
-        finally:
-            if con is not None:
-                con.close()
+        for src in all_srcs:
+            bounds, total, overlap_keys = partials[src]
+            bounds, total = self._inspect_overlap_months(src, bounds, total, overlap_keys)
+            result[src] = SourceFreshnessStats(src, bounds[0], bounds[1], total, ent_counts.get(src, 0))
         return result
 
     def query_hierarchy_rollup(
@@ -1036,7 +1107,8 @@ class DuckDbParquetStore:
         if group_key is not None:
             params.append(group_key)
         with self.open_query_connection(
-            source=src, start_utc=start_utc, end_utc=end_utc, include_covariates=False
+            source=src, start_utc=start_utc, end_utc=end_utc,
+            include_covariates=False, include_dimensions=(lvl != "entity"),
         ) as con:
             rows = con.execute(sql, params).fetchall()
         return tuple(RollupPoint(int(r[0]), str(r[1]), r[2], int(r[3])) for r in rows)
@@ -1070,7 +1142,8 @@ class DuckDbParquetStore:
             raise ValueError("cohort_before_utc is required for fixed_cohort mode")
         agg = "AVG(o.load_kw)" if mode == "per_active_mean" else "SUM(o.load_kw)"
         with self.open_query_connection(
-            source=src, start_utc=start_utc, end_utc=end_utc, include_covariates=False
+            source=src, start_utc=start_utc, end_utc=end_utc,
+            include_covariates=False, include_dimensions=(mode == "fixed_cohort"),
         ) as con:
             if mode == "fixed_cohort":
                 assert cohort_before_utc is not None

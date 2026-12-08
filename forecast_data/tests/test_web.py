@@ -174,6 +174,14 @@ class WebAppTest(unittest.TestCase):
         )
         self.assertEqual(r_iso.status_code, 200)
         self.assertEqual(len(r_iso.json()["series"][0]["points"]), 2)
+        # Minute-precision UTC ISO (matching prepopulated UI inputs) works across all query endpoints.
+        for ep in ("/api/series", "/api/stats", "/api/profile"):
+            r_min = requests.get(
+                f"{self.base_url}{ep}",
+                params={"source": "nz_emi", "start": "2026-12-01T00:00Z", "end": "2026-12-01T00:10Z"},
+                timeout=5,
+            )
+            self.assertEqual(r_min.status_code, 200, f"{ep} failed: {r_min.text}")
         self.assertEqual(requests.get(f"{self.base_url}/api/unknown", timeout=5).status_code, 404)
         with self.assertRaises(ValueError):
             create_server(AnalyticsService(self.store, self.clock, self.specs), host="", port=0)
