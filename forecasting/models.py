@@ -18,6 +18,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from forecast_data.models import (
     INTERVAL_SECONDS,
@@ -55,6 +56,32 @@ def _require_finite_float(value: object, name: str) -> float:
     if not math.isfinite(result):
         raise ValueError(f"{name} must be finite, got {value!r}")
     return result
+
+
+def _require_timezone(value: object, name: str = "timezone") -> str:
+    tz = _require_trimmed_str(value, name)
+    try:
+        ZoneInfo(tz)
+    except (ZoneInfoNotFoundError, KeyError, ValueError) as exc:
+        raise ValueError(f"Invalid IANA {name}: {tz!r}") from exc
+    return tz
+
+
+def _validate_ordered_points(
+    points: object, expected_type: type[HistoryPoint] | type[CovariatePoint],
+    start_utc: int, as_of_utc: int, name: str,
+) -> None:
+    if not isinstance(points, tuple):
+        raise ValueError(f"{name} must be a tuple, got {type(points).__name__}")
+    prev_ts: int | None = None
+    for pt in points:
+        if not isinstance(pt, expected_type):
+            raise ValueError(f"{name} elements must be {expected_type.__name__}, got {pt!r}")
+        if pt.timestamp_utc < start_utc or pt.timestamp_utc > as_of_utc:
+            raise ValueError(f"{name} timestamp {pt.timestamp_utc} outside [{start_utc}, {as_of_utc}]")
+        if prev_ts is not None and pt.timestamp_utc <= prev_ts:
+            raise ValueError(f"{name} timestamps must be strictly ascending: {prev_ts} -> {pt.timestamp_utc}")
+        prev_ts = pt.timestamp_utc
 
 
 @dataclass(frozen=True)
@@ -210,3 +237,111 @@ class CovariatePoint:
     def __post_init__(self) -> None:
         validate_5m_timestamp(self.timestamp_utc)
         object.__setattr__(self, "value", _require_finite_float(self.value, "value"))
+
+
+@dataclass(frozen=True)
+class SeriesHistory:
+    """Point-in-time target and covariate history clamped to `[start_utc, as_of_utc]`."""
+
+    series: SeriesRef
+    start_utc: int
+    as_of_utc: int
+    points: tuple[HistoryPoint, ...]
+    covariates: tuple[tuple[str, tuple[CovariatePoint, ...]], ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.series, SeriesRef):
+            raise ValueError(f"series must be SeriesRef, got {self.series!r}")
+        validate_5m_timestamp(self.start_utc)
+        validate_5m_timestamp(self.as_of_utc)
+        if self.start_utc > self.as_of_utc + INTERVAL_SECONDS:
+            raise ValueError(f"start_utc ({self.start_utc}) cannot exceed as_of_utc + {INTERVAL_SECONDS}")
+        _validate_ordered_points(self.points, HistoryPoint, self.start_utc, self.as_of_utc, "points")
+        self._validate_covariates()
+
+    def _validate_covariates(self) -> None:
+        if not isinstance(self.covariates, tuple):
+            raise ValueError("covariates must be a tuple of (name, points) pairs")
+        seen: set[str] = set()
+        for entry in self.covariates:
+            if not isinstance(entry, tuple) or len(entry) != 2:
+                raise ValueError(f"Invalid covariate entry: {entry!r}")
+            name, cov_points = entry
+            validate_identifier(name, "covariate")
+            if name in seen:
+                raise ValueError(f"Duplicate covariate series: {name!r}")
+            seen.add(name)
+            _validate_ordered_points(cov_points, CovariatePoint, self.start_utc, self.as_of_utc, f"covariate {name!r}")
+
+    @property
+    def latest_valid(self) -> HistoryPoint | None:
+        for pt in reversed(self.points):
+            if pt.load_kw is not None:
+                return pt
+        return None
+
+    @property
+    def valid_count(self) -> int:
+        return sum(1 for pt in self.points if pt.load_kw is not None)
+
+    @property
+    def covariate_names(self) -> tuple[str, ...]:
+        return tuple(name for name, _ in self.covariates)
+
+    def covariate(self, name: str) -> tuple[CovariatePoint, ...]:
+        for cov_name, cov_points in self.covariates:
+            if cov_name == name:
+                return cov_points
+        raise KeyError(name)
+
+    def as_dense_grid(self) -> tuple[HistoryPoint, ...]:
+        """Materialize a uniform 5-minute grid with `HistoryPoint(ts, None, 0)` for gaps."""
+        if self.start_utc > self.as_of_utc:
+            return ()
+        by_ts = {pt.timestamp_utc: pt for pt in self.points}
+        return tuple(
+            by_ts.get(ts, HistoryPoint(ts, None, 0))
+            for ts in range(self.start_utc, self.as_of_utc + INTERVAL_SECONDS, INTERVAL_SECONDS)
+        )
+
+
+@dataclass(frozen=True)
+class ForecastContext:
+    """Immutable point-in-time inputs delivered to a forecaster (structurally leak-free)."""
+
+    series: SeriesRef
+    as_of_utc: int
+    timezone: str
+    target: SeriesHistory
+    children: tuple[SeriesHistory, ...] = ()
+    cohort_size: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.series, SeriesRef):
+            raise ValueError(f"series must be SeriesRef, got {self.series!r}")
+        validate_5m_timestamp(self.as_of_utc)
+        _require_timezone(self.timezone)
+        if not isinstance(self.target, SeriesHistory):
+            raise ValueError(f"target must be SeriesHistory, got {self.target!r}")
+        if self.target.series != self.series:
+            raise ValueError(f"target.series ({self.target.series}) != series ({self.series})")
+        if self.target.as_of_utc > self.as_of_utc:
+            raise ValueError(f"target.as_of_utc ({self.target.as_of_utc}) > as_of_utc ({self.as_of_utc})")
+        if self.cohort_size is not None:
+            _require_non_neg_int(self.cohort_size, "cohort_size")
+        self._validate_children()
+
+    def _validate_children(self) -> None:
+        if not isinstance(self.children, tuple):
+            raise ValueError("children must be a tuple of SeriesHistory")
+        seen: set[SeriesRef] = set()
+        for child in self.children:
+            if not isinstance(child, SeriesHistory):
+                raise ValueError(f"child must be SeriesHistory, got {child!r}")
+            if child.series.source != self.series.source or child.series.level != "entity":
+                raise ValueError(f"child must be an entity in {self.series.source!r}, got {child.series!r}")
+            if child.as_of_utc > self.as_of_utc:
+                raise ValueError(f"child.as_of_utc ({child.as_of_utc}) > as_of_utc ({self.as_of_utc})")
+            if child.series in seen:
+                raise ValueError(f"Duplicate child series: {child.series!r}")
+            seen.add(child.series)

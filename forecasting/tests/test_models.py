@@ -4,7 +4,15 @@ from __future__ import annotations
 import math
 import unittest
 
-from forecasting.models import CovariatePoint, HistoryPoint, HistorySpec, SeriesRef
+from forecast_data.models import INTERVAL_SECONDS
+from forecasting.models import (
+    CovariatePoint,
+    ForecastContext,
+    HistoryPoint,
+    HistorySpec,
+    SeriesHistory,
+    SeriesRef,
+)
 
 T0 = 1_764_547_200  # 2025-12-01T00:00:00Z (5m aligned)
 
@@ -89,6 +97,61 @@ class SeriesRefAndPointsTest(unittest.TestCase):
         for args in [(T0 + 1, 1.0), (T0, math.nan), (T0, True)]:
             with self.assertRaises(ValueError):
                 CovariatePoint(*args)  # type: ignore[arg-type]
+
+
+class SeriesHistoryAndContextTest(unittest.TestCase):
+    def test_series_history_helpers_and_empty_window(self) -> None:
+        ref = SeriesRef("nz_emi", "entity", "OTA2201")
+        p0, p2 = HistoryPoint(T0, -12.5, 1), HistoryPoint(T0 + 600, None, 0)
+        hist = SeriesHistory(
+            ref, T0, T0 + 600, (p0, p2), covariates=(("price_nzd", (CovariatePoint(T0, 42.0),)),)
+        )
+        self.assertEqual(hist.latest_valid, p0)
+        self.assertEqual(hist.valid_count, 1)
+        self.assertEqual(hist.covariate_names, ("price_nzd",))
+        self.assertEqual(hist.covariate("price_nzd"), (CovariatePoint(T0, 42.0),))
+        with self.assertRaises(KeyError):
+            hist.covariate("missing")
+        self.assertEqual(hist.as_dense_grid(), (p0, HistoryPoint(T0 + INTERVAL_SECONDS, None, 0), p2))
+
+        empty = SeriesHistory(ref, T0 + INTERVAL_SECONDS, T0, ())
+        self.assertIsNone(empty.latest_valid)
+        self.assertEqual(empty.as_dense_grid(), ())
+
+    def test_series_history_rejects_lookahead_and_ordering_violations(self) -> None:
+        ref = SeriesRef("nz_emi", "entity", "OTA2201")
+        bad_cases = [
+            dict(start_utc=T0, as_of_utc=T0, points=(HistoryPoint(T0 + 300, 1.0, 1),)),
+            dict(start_utc=T0, as_of_utc=T0 + 300, points=(HistoryPoint(T0 + 300, 1.0, 1), HistoryPoint(T0, 1.0, 1))),
+            dict(start_utc=T0 + 300, as_of_utc=T0 + 600, points=(HistoryPoint(T0, 1.0, 1),)),
+            dict(start_utc=T0 + 600, as_of_utc=T0, points=()),
+            dict(start_utc=T0 + 300, as_of_utc=T0, points=(HistoryPoint(T0, 1.0, 1),)),
+            dict(start_utc=T0, as_of_utc=T0, points=(), covariates=(("c", (CovariatePoint(T0 + 300, 1.0),)),)),
+            dict(start_utc=T0, as_of_utc=T0, points=(), covariates=(("c", ()), ("c", ()))),
+        ]
+        for kwargs in bad_cases:
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                SeriesHistory(series=ref, **kwargs)  # type: ignore[arg-type]
+
+    def test_forecast_context_enforces_timezone_children_and_as_of_bound(self) -> None:
+        net, c1 = SeriesRef("nz_emi", "network", "VECTOR"), SeriesRef("nz_emi", "entity", "OTA2201")
+        target = SeriesHistory(net, T0, T0, (HistoryPoint(T0, 100.0, 1),))
+        child = SeriesHistory(c1, T0, T0, (HistoryPoint(T0, 100.0, 1),))
+        ctx = ForecastContext(net, T0, "Pacific/Auckland", target, children=(child,))
+        self.assertEqual(ctx.children, (child,))
+        bad_cases = [
+            dict(series=net, as_of_utc=T0, timezone="Not/A_Zone", target=target),
+            dict(series=c1, as_of_utc=T0, timezone="UTC", target=target),
+            dict(series=net, as_of_utc=T0, timezone="UTC", target=SeriesHistory(net, T0, T0 + 300, ())),
+            dict(series=net, as_of_utc=T0, timezone="UTC", target=target, children=(SeriesHistory(c1, T0, T0 + 300, ()),)),
+            dict(series=net, as_of_utc=T0, timezone="UTC", target=target, children=(SeriesHistory(SeriesRef("heatpump", "entity", "HP1"), T0, T0, ()),)),
+            dict(series=net, as_of_utc=T0, timezone="UTC", target=target, children=(SeriesHistory(SeriesRef("nz_emi", "region", "A"), T0, T0, ()),)),
+            dict(series=net, as_of_utc=T0, timezone="UTC", target=target, children=(child, child)),
+            dict(series=net, as_of_utc=T0, timezone="UTC", target=target, cohort_size=-1),
+        ]
+        for kwargs in bad_cases:
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                ForecastContext(**kwargs)  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":
