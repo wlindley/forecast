@@ -15,9 +15,17 @@ from forecasting.registry import ForecasterRegistry, default_registry
 T0 = 1_764_547_200
 
 
-class _StubTrainable:
-    spec = ForecasterSpec("stub_trainable", "1", HistorySpec(300))
-    train_history = HistorySpec(3600)
+class _StubTrainable(TrainableForecaster):
+    _spec = ForecasterSpec("stub_trainable", "1", HistorySpec(300))
+    _train_history = HistorySpec(3600)
+
+    @property
+    def spec(self) -> ForecasterSpec:
+        return self._spec
+
+    @property
+    def train_history(self) -> HistorySpec:
+        return self._train_history
 
     def fit(self, training_context: ForecastContext, *, horizon_seconds: int, target_quantile: float = 0.999) -> Forecaster:
         del training_context, horizon_seconds, target_quantile

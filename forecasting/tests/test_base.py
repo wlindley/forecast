@@ -1,4 +1,4 @@
-"""Boundary tests for `forecasting.base` protocols, window math, and guards."""
+"""Boundary tests for `forecasting.base` ABCs, window math, and guards."""
 from __future__ import annotations
 
 import unittest
@@ -31,7 +31,7 @@ from forecasting.models import (
 T0 = 1_764_547_200
 
 
-class _DummyForecaster:
+class _DummyForecaster(Forecaster):
     @property
     def spec(self) -> ForecasterSpec:
         return ForecasterSpec("dummy", "1", HistorySpec(300))
@@ -41,7 +41,7 @@ class _DummyForecaster:
         return None
 
 
-class _DummyTrainable:
+class _DummyTrainable(TrainableForecaster):
     @property
     def spec(self) -> ForecasterSpec:
         return ForecasterSpec("trainable_dummy", "1", HistorySpec(300))
@@ -57,16 +57,40 @@ class _DummyTrainable:
         return _DummyForecaster()
 
 
-class BaseProtocolsAndGuardsTest(unittest.TestCase):
-    def test_forecaster_and_trainable_protocols_are_distinct(self) -> None:
+class _DuckTypedNotForecaster:
+    """Has matching methods without inheriting from `Forecaster`."""
+
+    @property
+    def spec(self) -> ForecasterSpec:
+        return ForecasterSpec("duck", "1", HistorySpec(300))
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        del context, request
+        return None
+
+
+class _IncompleteForecaster(Forecaster):
+    @property
+    def spec(self) -> ForecasterSpec:
+        return ForecasterSpec("incomplete", "1", HistorySpec(300))
+
+
+class BaseAbcsAndGuardsTest(unittest.TestCase):
+    def test_forecaster_and_trainable_abcs_are_distinct_and_nominal(self) -> None:
         fc = _DummyForecaster()
         tr = _DummyTrainable()
         self.assertIsInstance(fc, Forecaster)
         self.assertNotIsInstance(fc, TrainableForecaster)
         self.assertIsInstance(tr, TrainableForecaster)
         self.assertNotIsInstance(tr, Forecaster)
-        for proto in (ContextLoader, ForecasterCodec, CodecLookup, ForecasterStore):
-            self.assertNotIsInstance(object(), proto)
+        # Nominal ABCs reject duck-typed non-subclasses and incomplete subclasses.
+        self.assertNotIsInstance(_DuckTypedNotForecaster(), Forecaster)
+        with self.assertRaises(TypeError):
+            _IncompleteForecaster()  # type: ignore[abstract]
+        for abc_cls in (Forecaster, TrainableForecaster, ContextLoader, ForecasterCodec, CodecLookup, ForecasterStore):
+            self.assertNotIsInstance(object(), abc_cls)
+            with self.assertRaises(TypeError):
+                abc_cls()  # type: ignore[abstract]
 
     def test_history_window_bounds_semantics(self) -> None:
         self.assertEqual(history_window_bounds(T0, 0), (T0 + INTERVAL_SECONDS, T0 + INTERVAL_SECONDS))

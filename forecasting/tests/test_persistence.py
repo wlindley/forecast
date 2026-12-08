@@ -4,7 +4,7 @@ from __future__ import annotations
 import unittest
 
 from forecasting.artifact_store import InMemoryForecasterStore
-from forecasting.base import Forecaster, ForecasterCodec
+from forecasting.base import CodecLookup, Forecaster, ForecasterCodec
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
 from forecasting.models import (
     ArtifactProvenance,
@@ -18,7 +18,7 @@ from forecasting.models import (
 T0 = 1_764_547_200
 
 
-class _SingleCodecLookup:
+class _SingleCodecLookup(CodecLookup):
     def __init__(self, codec: ForecasterCodec) -> None:
         self._codec = codec
 
@@ -65,7 +65,7 @@ class PersistenceForecasterTest(unittest.TestCase):
     def test_rejects_lookahead_and_bad_params_and_codec_roundtrips(self) -> None:
         for bad in (-300, 150, True):
             with self.assertRaises(ValueError):
-                PersistenceForecaster(max_staleness_seconds=bad)  # type: ignore[arg-type]
+                PersistenceForecaster(max_staleness_seconds=bad)
         ref = SeriesRef("nz_emi", "network", "VECTOR")
         model = PersistenceForecaster(max_staleness_seconds=900)
         future_ctx = ForecastContext(ref, T0 + 300, "UTC", SeriesHistory(ref, T0 + 300, T0 + 300, ()))

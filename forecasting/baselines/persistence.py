@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 
 from forecast_data.models import INTERVAL_SECONDS
-from forecasting.base import Forecaster, validate_predict_inputs
+from forecasting.base import Forecaster, ForecasterCodec, validate_predict_inputs
 from forecasting.models import (
     ArtifactManifest,
     Forecast,
@@ -39,7 +39,7 @@ def _validate_max_staleness(value: object) -> int:
     return value
 
 
-class PersistenceForecaster:
+class PersistenceForecaster(Forecaster):
     """Stateless baseline predicting the latest valid load within `max_staleness_seconds`."""
 
     def __init__(self, max_staleness_seconds: int = 3600) -> None:
@@ -80,12 +80,20 @@ class PersistenceForecaster:
         )
 
 
-class PersistenceCodec:
+class PersistenceCodec(ForecasterCodec):
     """Versioned UTF-8 JSON codec for `PersistenceForecaster` (never pickle)."""
 
-    model_name = PERSISTENCE_MODEL_NAME
-    model_version = PERSISTENCE_MODEL_VERSION
-    format_version = PERSISTENCE_FORMAT_VERSION
+    @property
+    def model_name(self) -> str:
+        return PERSISTENCE_MODEL_NAME
+
+    @property
+    def model_version(self) -> str:
+        return PERSISTENCE_MODEL_VERSION
+
+    @property
+    def format_version(self) -> str:
+        return PERSISTENCE_FORMAT_VERSION
 
     def serialize(self, forecaster: Forecaster) -> bytes:
         if not isinstance(forecaster, PersistenceForecaster):

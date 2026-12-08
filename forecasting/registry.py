@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import TypeVar
 
-from forecasting.base import Forecaster, ForecasterCodec, TrainableForecaster
+from forecasting.base import CodecLookup, Forecaster, ForecasterCodec, TrainableForecaster
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
 from forecasting.models import ForecasterSpec
 
@@ -40,7 +40,7 @@ def _register_entry(
 
 def _create_entry(
     factories: dict[str, Callable[[Mapping[str, object]], _TModel]], name: str,
-    params: Mapping[str, object] | None, expected: type[_TModel],
+    params: Mapping[str, object] | None, expected: type[object],
 ) -> _TModel:
     if name not in factories:
         raise KeyError(name)
@@ -52,7 +52,7 @@ def _create_entry(
     return instance
 
 
-class ForecasterRegistry:
+class ForecasterRegistry(CodecLookup):
     """Ordered registry separating direct forecasters, trainable blueprints, and codecs."""
 
     def __init__(self) -> None:

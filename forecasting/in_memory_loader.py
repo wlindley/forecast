@@ -2,8 +2,8 @@
 
 User docs:
     Build immutable `InMemorySeriesData` records and pass them to
-    `InMemoryContextLoader(records, default_keys=...)` to satisfy the
-    `ContextLoader` protocol with zero DuckDB or filesystem dependencies.
+    `InMemoryContextLoader(records, default_keys=...)` to implement the
+    `ContextLoader` interface with zero DuckDB or filesystem dependencies.
 
 Maintainer docs:
     Depends only on stdlib, `forecast_data.models`, `forecasting.models`, and
@@ -20,7 +20,7 @@ from typing import TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from forecast_data.models import validate_5m_timestamp, validate_identifier, validate_source_id
-from forecasting.base import history_window_bounds
+from forecasting.base import ContextLoader, history_window_bounds
 from forecasting.models import (
     CovariatePoint,
     ForecastContext,
@@ -108,7 +108,7 @@ class InMemorySeriesData:
         return dict(self.covariates)
 
 
-class InMemoryContextLoader:
+class InMemoryContextLoader(ContextLoader):
     """Point-in-time `ContextLoader` backed by immutable in-memory series records."""
 
     def __init__(

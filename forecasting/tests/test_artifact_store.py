@@ -8,7 +8,7 @@ import unittest
 
 from forecasting.artifact_store import InMemoryForecasterStore, LocalForecasterStore
 from forecasting.base import (
-    Forecaster, ForecasterCodec, ForecasterStore, TrainableForecaster,
+    CodecLookup, Forecaster, ForecasterCodec, ForecasterStore, TrainableForecaster,
     validate_fit_inputs, validate_predict_inputs,
 )
 from forecasting.models import (
@@ -19,11 +19,15 @@ from forecasting.models import (
 T0 = 1_764_547_200
 
 
-class _FittedBiasModel:
-    spec = ForecasterSpec("bias_stub", "1", HistorySpec(600))
+class _FittedBiasModel(Forecaster):
+    _spec = ForecasterSpec("bias_stub", "1", HistorySpec(600))
 
     def __init__(self, bias_kw: float) -> None:
         self.bias_kw = float(bias_kw)
+
+    @property
+    def spec(self) -> ForecasterSpec:
+        return self._spec
 
     def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
         validate_predict_inputs(context, request)
@@ -36,12 +40,21 @@ class _FittedBiasModel:
         )
 
 
-class _BiasCodec:
-    model_name = "bias_stub"
-    model_version = "1"
-
+class _BiasCodec(ForecasterCodec):
     def __init__(self, format_version: str = "1") -> None:
-        self.format_version = format_version
+        self._format_version = format_version
+
+    @property
+    def model_name(self) -> str:
+        return "bias_stub"
+
+    @property
+    def model_version(self) -> str:
+        return "1"
+
+    @property
+    def format_version(self) -> str:
+        return self._format_version
 
     def serialize(self, forecaster: Forecaster) -> bytes:
         assert isinstance(forecaster, _FittedBiasModel)
@@ -52,7 +65,7 @@ class _BiasCodec:
         return _FittedBiasModel(float(json.loads(payload.decode("utf-8"))["bias_kw"]))
 
 
-class _SimpleCodecLookup:
+class _SimpleCodecLookup(CodecLookup):
     def __init__(self, codec: ForecasterCodec) -> None:
         self._codecs = {(codec.model_name, codec.model_version): codec}
 
@@ -60,9 +73,17 @@ class _SimpleCodecLookup:
         return self._codecs[(model_name, model_version)]
 
 
-class _TrainableBiasModel:
-    spec = ForecasterSpec("bias_stub", "1", HistorySpec(600))
-    train_history = HistorySpec(3600)
+class _TrainableBiasModel(TrainableForecaster):
+    _spec = ForecasterSpec("bias_stub", "1", HistorySpec(600))
+    _train_history = HistorySpec(3600)
+
+    @property
+    def spec(self) -> ForecasterSpec:
+        return self._spec
+
+    @property
+    def train_history(self) -> HistorySpec:
+        return self._train_history
 
     def fit(self, training_context: ForecastContext, *, horizon_seconds: int, target_quantile: float = 0.999) -> Forecaster:
         validate_fit_inputs(training_context, horizon_seconds=horizon_seconds, target_quantile=target_quantile)

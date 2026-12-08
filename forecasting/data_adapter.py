@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
+from typing import cast
 
 import duckdb
 
@@ -29,7 +30,7 @@ from forecast_data.models import (
     validate_source_id,
 )
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
-from forecasting.base import history_window_bounds
+from forecasting.base import ContextLoader, history_window_bounds
 from forecasting.models import CovariatePoint, ForecastContext, HistoryPoint, HistorySpec, SeriesHistory, SeriesRef
 
 
@@ -110,7 +111,7 @@ def _query_cohort_size(con: duckdb.DuckDBPyConnection, ref: SeriesRef) -> int | 
     return 0 if row is None else int(row[0])
 
 
-class DuckDbContextLoader:
+class DuckDbContextLoader(ContextLoader):
     """Point-in-time `ContextLoader` querying unified DuckDB views over Parquet + SQLite."""
 
     def __init__(self, store: DuckDbParquetStore, specs: Sequence[SourceSpec]) -> None:
@@ -155,7 +156,9 @@ class DuckDbContextLoader:
             raise ValueError(f"cohort_before_utc is only valid for fixed_cohort, got {level!r}")
         if level in ("fleet_total", "per_active_mean"):
             return (SeriesRef(source, level),)
-        with self._store.open_query_connection() as con:
+        with self._store.open_query_connection() as raw_con:
+            # ScopedDuckDbConnection proxies DuckDBPyConnection via __getattr__.
+            con = cast(duckdb.DuckDBPyConnection, raw_con)
             if level == "entity":
                 rows = con.execute("SELECT entity_id FROM v_entities WHERE source = ? ORDER BY entity_id", [source]).fetchall()
             else:
@@ -227,7 +230,8 @@ class DuckDbContextLoader:
             if cov not in spec.covariate_map:
                 raise ValueError(f"Unsupported covariate {cov!r} for source {spec.source_id!r}")
         start_utc, end_utc = history_window_bounds(as_of_utc, history_spec.lookback_seconds)
-        with self._store.open_query_connection() as con:
+        with self._store.open_query_connection() as raw_con:
+            con = cast(duckdb.DuckDBPyConnection, raw_con)
             points = self._query_points(con, spec, resolved, start_utc, end_utc)
             covs = self._query_covariates(con, spec, resolved, history_spec.covariates, start_utc, end_utc)
             children = self._query_children(con, spec, resolved, as_of_utc, history_spec)
@@ -239,6 +243,7 @@ class DuckDbContextLoader:
         resolved = self.resolve_series(series)
         validate_5m_timestamp(target_utc)
         spec = self._get_spec(resolved.source)
-        with self._store.open_query_connection() as con:
+        with self._store.open_query_connection() as raw_con:
+            con = cast(duckdb.DuckDBPyConnection, raw_con)
             pts = self._query_points(con, spec, resolved, target_utc, target_utc + INTERVAL_SECONDS)
         return pts[0] if pts else None

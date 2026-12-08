@@ -24,7 +24,7 @@ from collections.abc import Iterable
 from operator import attrgetter
 
 from forecast_data.models import validate_5m_timestamp
-from forecasting.base import CodecLookup, Forecaster, LoadedForecaster
+from forecasting.base import CodecLookup, Forecaster, ForecasterStore, LoadedForecaster
 from forecasting.models import ArtifactManifest, ArtifactProvenance, SeriesRef, validate_artifact_id
 
 
@@ -88,7 +88,7 @@ def _filter_manifests(
     return tuple(sorted(matched, key=attrgetter("trained_as_of_utc", "artifact_id")))
 
 
-class InMemoryForecasterStore:
+class InMemoryForecasterStore(ForecasterStore):
     """Zero-disk in-memory `ForecasterStore` for fast unit tests and backtests."""
 
     def __init__(self, codecs: CodecLookup) -> None:
@@ -149,7 +149,7 @@ def _swap_artifact_dir(stage_dir: pathlib.Path, target_dir: pathlib.Path, *, ove
     shutil.rmtree(backup_dir, ignore_errors=True)
 
 
-class LocalForecasterStore:
+class LocalForecasterStore(ForecasterStore):
     """Atomic filesystem-backed `ForecasterStore` (`manifest.json` + `payload.bin`)."""
 
     def __init__(self, root_dir: pathlib.Path | str, codecs: CodecLookup) -> None:

@@ -1,7 +1,7 @@
-"""Core forecasting protocols, `LoadedForecaster`, and shared input guards.
+"""Core forecasting abstract base classes, `LoadedForecaster`, and shared input guards.
 
 User docs:
-    Implement `Forecaster` for stateless/fitted models, `TrainableForecaster`
+    Subclass `Forecaster` for stateless/fitted models, `TrainableForecaster`
     for unfitted blueprints, `ContextLoader` for point-in-time data providers,
     `ForecasterCodec` for versioned model serialization, and `ForecasterStore`
     for artifact persistence. Call `validate_predict_inputs` in `predict()` and
@@ -9,13 +9,15 @@ User docs:
 
 Maintainer docs:
     Depends only on stdlib, `forecast_data.models`, and `forecasting.models`.
+    All interfaces use `abc.ABC` + `@abstractmethod` so both `mypy` (signatures
+    and overrides) and runtime instantiation enforce the contract explicitly.
     `TrainableForecaster` intentionally does not inherit `Forecaster` so an
     unfitted blueprint cannot be passed where a prediction-ready model is required.
 """
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
 
 from forecast_data.models import INTERVAL_SECONDS, validate_5m_timestamp
 from forecasting.models import (
@@ -31,66 +33,76 @@ from forecasting.models import (
 )
 
 
-@runtime_checkable
-class Forecaster(Protocol):
+class Forecaster(ABC):
     """Stateless or already-fitted single-series point/quantile forecaster."""
 
     @property
+    @abstractmethod
     def spec(self) -> ForecasterSpec: ...
 
+    @abstractmethod
     def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None: ...
 
 
-@runtime_checkable
-class TrainableForecaster(Protocol):
+class TrainableForecaster(ABC):
     """Unfitted model blueprint that fits on historical context to produce a `Forecaster`."""
 
     @property
+    @abstractmethod
     def spec(self) -> ForecasterSpec: ...
 
     @property
+    @abstractmethod
     def train_history(self) -> HistorySpec: ...
 
+    @abstractmethod
     def fit(
         self, training_context: ForecastContext, *, horizon_seconds: int, target_quantile: float = 0.999
     ) -> Forecaster: ...
 
 
-@runtime_checkable
-class ContextLoader(Protocol):
+class ContextLoader(ABC):
     """Point-in-time read-only data provider for forecasters, backtests, and runners."""
 
+    @abstractmethod
     def resolve_series(self, ref: SeriesRef) -> SeriesRef: ...
 
+    @abstractmethod
     def list_series(self, source: str, level: str, *, cohort_before_utc: int | None = None) -> tuple[SeriesRef, ...]: ...
 
+    @abstractmethod
     def load_context(self, series: SeriesRef, as_of_utc: int, history_spec: HistorySpec) -> ForecastContext: ...
 
+    @abstractmethod
     def load_actual(self, series: SeriesRef, target_utc: int) -> HistoryPoint | None: ...
 
 
-@runtime_checkable
-class ForecasterCodec(Protocol):
+class ForecasterCodec(ABC):
     """Versioned byte serializer/deserializer for one `(model_name, model_version)` (never pickle)."""
 
     @property
+    @abstractmethod
     def model_name(self) -> str: ...
 
     @property
+    @abstractmethod
     def model_version(self) -> str: ...
 
     @property
+    @abstractmethod
     def format_version(self) -> str: ...
 
+    @abstractmethod
     def serialize(self, forecaster: Forecaster) -> bytes: ...
 
+    @abstractmethod
     def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> Forecaster: ...
 
 
-@runtime_checkable
-class CodecLookup(Protocol):
-    """Read-only lookup of registered `ForecasterCodec`s (satisfied by `ForecasterRegistry`)."""
+class CodecLookup(ABC):
+    """Read-only lookup of registered `ForecasterCodec`s (implemented by `ForecasterRegistry`)."""
 
+    @abstractmethod
     def get_codec(self, model_name: str, model_version: str) -> ForecasterCodec: ...
 
 
@@ -108,18 +120,21 @@ class LoadedForecaster:
             raise TypeError(f"manifest must be ArtifactManifest, got {type(self.manifest).__name__}")
 
 
-@runtime_checkable
-class ForecasterStore(Protocol):
+class ForecasterStore(ABC):
     """Durable or in-memory persistence boundary for fitted `Forecaster` artifacts."""
 
+    @abstractmethod
     def save(
         self, forecaster: Forecaster, provenance: ArtifactProvenance, *, overwrite: bool = False
     ) -> ArtifactManifest: ...
 
+    @abstractmethod
     def load(self, artifact_id: str) -> LoadedForecaster: ...
 
+    @abstractmethod
     def get_manifest(self, artifact_id: str) -> ArtifactManifest: ...
 
+    @abstractmethod
     def list_manifests(
         self,
         *,
@@ -129,6 +144,7 @@ class ForecasterStore(Protocol):
         trained_as_of_max_utc: int | None = None,
     ) -> tuple[ArtifactManifest, ...]: ...
 
+    @abstractmethod
     def delete(self, artifact_id: str) -> None: ...
 
 
