@@ -43,10 +43,10 @@ class ValidationTest(unittest.TestCase):
 
         self.assertEqual(require_finite_float(3, "val"), 3.0)
         self.assertEqual(require_finite_float(-1.25, "val"), -1.25)
-        for bad in (math.nan, math.inf, -math.inf, True, False, "1.0", None):
-            with self.subTest(bad=bad):
+        for bad_float in (math.nan, math.inf, -math.inf, True, False, "1.0", None):
+            with self.subTest(bad=bad_float):
                 with self.assertRaisesRegex(ValueError, "val"):
-                    require_finite_float(bad, "val")
+                    require_finite_float(bad_float, "val")
 
     def test_require_timezone_validates_iana_names(self) -> None:
         self.assertEqual(require_timezone("UTC"), "UTC")

@@ -18,7 +18,9 @@ class SubprocessUtilTest(unittest.TestCase):
         p_empty = subprocess.CompletedProcess(args=["cmd"], returncode=7, stdout="", stderr="")
         self.assertEqual(format_process_error(p_empty), "exit 7")
 
-        p_none = subprocess.CompletedProcess(args=["cmd"], returncode=1, stdout=None, stderr=None)
+        p_none: subprocess.CompletedProcess[str] = subprocess.CompletedProcess(
+            args=["cmd"], returncode=1, stdout=None, stderr=None
+        )
         self.assertEqual(format_process_error(p_none), "exit 1")
 
     def test_run_command_alias_accepts_subprocess_run(self) -> None:
