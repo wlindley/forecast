@@ -30,8 +30,8 @@ from status_page.collectors.base import (
     SectionCollector,
     build_error_snapshot,
 )
-from status_page.history_store import HistoryStore
-from status_page.models import HistoryPoint, SectionSnapshot, SiteManifest
+from status_page.history_store import HistoryStore, merge_history_points
+from status_page.models import SectionSnapshot, SiteManifest
 from status_page.registry import CollectorRegistry
 from status_page.validator import MANIFEST_REL_PATH
 
@@ -144,19 +144,11 @@ class SiteBuilder:
                 self._history_store.append_history(section_id, result.history_point)
                 history = self._history_store.load_history(section_id)
             else:
-                history = _merge_history_point(snapshot.history, result.history_point)
+                history = merge_history_points(snapshot.history, (result.history_point,))
             snapshot = replace(snapshot, history=history)
         if write_history and result.persist_latest:
             self._history_store.save_latest(snapshot)
         return snapshot
-
-
-def _merge_history_point(
-    existing: tuple[HistoryPoint, ...], point: HistoryPoint
-) -> tuple[HistoryPoint, ...]:
-    if any(item.point_id == point.point_id for item in existing):
-        return existing
-    return tuple(sorted((*existing, point), key=lambda pt: (pt.timestamp, pt.point_id)))
 
 
 def _write_bundle(

@@ -7,7 +7,12 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from status_page.history_store import FileSystemHistoryStore, HistoryStoreError
+from status_page.history_store import (
+    FileSystemHistoryStore,
+    HistoryStoreError,
+    merge_history_points,
+    sync_history_dir,
+)
 from status_page.models import (
     SCHEMA_VERSION,
     HistoryPoint,
@@ -135,6 +140,46 @@ class InMemoryHistoryStoreTest(unittest.TestCase):
         self.assertEqual(store.load_history("overview"), (p1, p2))
         store.write_meta(T1)
         self.assertEqual(store.meta_updated_at, T1)
+
+
+class MergeAndSyncHistoryTest(unittest.TestCase):
+    def test_merge_history_points_deduplicates_and_orders_deterministically(self) -> None:
+        p1 = HistoryPoint("p1", T0, {"v": 1})
+        p2_old = HistoryPoint("p2", T2, {"v": 2})
+        p2_new = HistoryPoint("p2", T2, {"v": 99})
+        p3 = HistoryPoint("p3", T1, {"v": 3})
+
+        kept = merge_history_points((p2_old,), (p1, p2_new, p3))
+        self.assertEqual(kept, (p1, p3, p2_old))
+        overridden = merge_history_points((p2_old,), (p1, p2_new, p3), prefer_incoming=True)
+        self.assertEqual(overridden, (p1, p3, p2_new))
+
+    def test_sync_history_dir_merges_jsonl_skips_git_and_preserves_siblings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp) / "src", Path(tmp) / "dst"
+            src_store = FileSystemHistoryStore(src)
+            dst_store = FileSystemHistoryStore(dst)
+            p1 = HistoryPoint("p1", T0, {"n": 1})
+            p2 = HistoryPoint("p2", T1, {"n": 2})
+            p3 = HistoryPoint("p3", T2, {"n": 3})
+            dst_store.append_history("overview", p1)
+            dst_store.append_history("overview", p2)
+            dst_store.save_latest(_snapshot("active_model"))
+
+            src_store.append_history("overview", p1)
+            src_store.append_history("overview", p3)
+            src_store.write_meta(T2)
+            (src / ".git").mkdir()
+            (src / ".git" / "HEAD").write_text("ref: refs/heads/status-data\n", encoding="utf-8")
+
+            count = sync_history_dir(src, dst)
+            self.assertEqual(count, 2)
+            self.assertEqual(dst_store.load_history("overview"), (p1, p2, p3))
+            self.assertIsNotNone(dst_store.load_latest("active_model"))
+            self.assertFalse((dst / ".git").exists())
+
+            with self.assertRaises(HistoryStoreError):
+                sync_history_dir(Path(tmp) / "missing", dst)
 
 
 if __name__ == "__main__":

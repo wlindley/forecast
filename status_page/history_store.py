@@ -15,7 +15,9 @@ Maintainer docs:
 from __future__ import annotations
 
 import json
+import shutil
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 
@@ -90,13 +92,11 @@ class FileSystemHistoryStore(HistoryStore):
 
     def append_history(self, section_id: str, point: HistoryPoint) -> bool:
         path = self._section_dir(section_id) / "history.jsonl"
-        existing = list(self.load_history(section_id))
+        existing = self.load_history(section_id)
         if any(item.point_id == point.point_id for item in existing):
             return False
-        existing.append(point)
-        ordered = sorted(existing, key=lambda pt: (pt.timestamp, pt.point_id))
-        body = "".join(canonical_json(item.to_dict()) + "\n" for item in ordered)
-        atomic_write_text(path, body)
+        ordered = merge_history_points(existing, (point,))
+        _write_jsonl_points(path, ordered)
         return True
 
     def write_meta(self, updated_at: datetime) -> None:
@@ -121,3 +121,45 @@ def _read_jsonl_points(path: Path) -> list[HistoryPoint]:
         except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
             raise HistoryStoreError(f"Corrupted JSONL at {path}:{line_no}: {exc}") from exc
     return points
+
+
+def _write_jsonl_points(path: Path, points: Iterable[HistoryPoint]) -> None:
+    body = "".join(canonical_json(item.to_dict()) + "\n" for item in points)
+    atomic_write_text(path, body)
+
+
+def merge_history_points(
+    existing: Iterable[HistoryPoint],
+    incoming: Iterable[HistoryPoint],
+    *,
+    prefer_incoming: bool = False,
+) -> tuple[HistoryPoint, ...]:
+    """Deduplicate `HistoryPoint`s by `point_id` and return them sorted chronologically."""
+    merged: dict[str, HistoryPoint] = {pt.point_id: pt for pt in existing}
+    for pt in incoming:
+        if prefer_incoming or pt.point_id not in merged:
+            merged[pt.point_id] = pt
+    return tuple(sorted(merged.values(), key=lambda pt: (pt.timestamp, pt.point_id)))
+
+
+def sync_history_dir(src_dir: Path, dst_dir: Path) -> int:
+    """Sync snapshot files from `src_dir` into `dst_dir`, merging `history.jsonl` atomically."""
+    src_root = Path(src_dir).resolve()
+    dst_root = Path(dst_dir).resolve()
+    if not src_root.is_dir():
+        raise HistoryStoreError(f"Source history directory does not exist: {src_root}")
+    synced = 0
+    for src in sorted(p for p in src_root.rglob("*") if p.is_file()):
+        rel = src.relative_to(src_root)
+        if ".git" in rel.parts:
+            continue
+        dst = dst_root / rel
+        if src.name == "history.jsonl":
+            dst_points = _read_jsonl_points(dst) if dst.is_file() else []
+            merged = merge_history_points(dst_points, _read_jsonl_points(src), prefer_incoming=True)
+            _write_jsonl_points(dst, merged)
+        else:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+        synced += 1
+    return synced
