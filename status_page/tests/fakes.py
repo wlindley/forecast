@@ -8,7 +8,9 @@ from pathlib import Path
 
 from status_page.boundaries.clock import Clock
 from status_page.boundaries.git import GitReader
-from status_page.models import GitMetadata
+from status_page.codecs import require_utc, validate_section_id
+from status_page.history_store import HistoryStore
+from status_page.models import GitMetadata, HistoryPoint, SectionSnapshot
 
 
 class FakeClock(Clock):
@@ -69,3 +71,33 @@ class FakeRunCmd:
             stdout=self._stdout,
             stderr=self._stderr,
         )
+
+
+class InMemoryHistoryStore(HistoryStore):
+    """In-memory `HistoryStore` fake for fast unit tests of collectors and builder."""
+
+    def __init__(self) -> None:
+        self._latest: dict[str, SectionSnapshot] = {}
+        self._history: dict[str, list[HistoryPoint]] = {}
+        self.meta_updated_at: datetime | None = None
+
+    def load_latest(self, section_id: str) -> SectionSnapshot | None:
+        return self._latest.get(validate_section_id(section_id))
+
+    def save_latest(self, snapshot: SectionSnapshot) -> None:
+        self._latest[snapshot.section_id] = snapshot
+
+    def load_history(self, section_id: str) -> tuple[HistoryPoint, ...]:
+        points = self._history.get(validate_section_id(section_id), [])
+        return tuple(sorted(points, key=lambda pt: (pt.timestamp, pt.point_id)))
+
+    def append_history(self, section_id: str, point: HistoryPoint) -> bool:
+        safe_id = validate_section_id(section_id)
+        bucket = self._history.setdefault(safe_id, [])
+        if any(item.point_id == point.point_id for item in bucket):
+            return False
+        bucket.append(point)
+        return True
+
+    def write_meta(self, updated_at: datetime) -> None:
+        self.meta_updated_at = require_utc(updated_at, "updated_at")
