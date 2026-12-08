@@ -82,8 +82,10 @@ class CollectorBaseTest(unittest.TestCase):
             SectionDescriptor("overview", SectionCategory.OVERVIEW, "T", "D", "invalid")
         with self.assertRaises(ValueError):
             SectionDescriptor("overview", SectionCategory.OVERVIEW, "T", "D", "in_ci", 0)
+        with self.assertRaises(ValueError):
+            SectionDescriptor("overview", "bad", "T", "D", "in_ci")  # type: ignore[arg-type]
 
-    def test_collection_context_validates_timestamps_and_strings(self) -> None:
+    def test_collection_context_and_result_validate_types(self) -> None:
         store = InMemoryHistoryStore()
         with self.assertRaises(ValueError):
             _make_context(store, generated_at=datetime(2026, 12, 8, 4, 0, 0))
@@ -91,6 +93,17 @@ class CollectorBaseTest(unittest.TestCase):
             _make_context(store, trigger=" ")
         with self.assertRaises(ValueError):
             _make_context(store, app_version="")
+        with self.assertRaises(ValueError):
+            CollectionContext(Path("/tmp"), _T1, "push", "1", "bad", store)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            CollectionContext(Path("/tmp"), _T1, "push", "1", _make_git(), "bad")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            CollectionResult("bad")  # type: ignore[arg-type]
+        snap = OverviewCollector().collect(_make_context(store)).snapshot
+        with self.assertRaises(ValueError):
+            CollectionResult(snap, history_point="bad")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            CollectionResult(snap, persist_latest="yes")  # type: ignore[arg-type]
 
     def test_section_collector_abc_cannot_be_instantiated_directly(self) -> None:
         with self.assertRaises(TypeError):
