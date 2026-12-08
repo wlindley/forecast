@@ -169,8 +169,10 @@ conda-meta/
 # Rope project settings
 .ropeproject
 
-# mkdocs/Zensical documentation
-/site
+# Frontend status SPA build outputs and dependencies (`site/`)
+node_modules/
+site/dist/
+site/public/data/
 
 # mypy
 .mypy_cache/
