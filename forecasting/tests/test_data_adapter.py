@@ -6,7 +6,18 @@ import tempfile
 import unittest
 from datetime import date, datetime, timezone
 
-from forecast_data.models import Covariate, Entity, HierarchyEntry, Observation, Quality, to_epoch_utc
+from forecast_data.models import (
+    Covariate,
+    CovariateSpec,
+    Entity,
+    HierarchyEntry,
+    HierarchyLevel,
+    Observation,
+    Quality,
+    RollupAgg,
+    SourceSpec,
+    to_epoch_utc,
+)
 from forecast_data.sources.registry import default_source_specs
 from forecast_data.state import StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
@@ -117,6 +128,52 @@ class DuckDbContextLoaderCoreTest(unittest.TestCase):
         self.assertEqual(hp_mean.target.covariate("heat_kw"), (CovariatePoint(T0, 8.0),))
         with self.assertRaises(ValueError):
             self.loader.load_context(SeriesRef("nz_emi", "total"), T0, HistorySpec(300, covariates=("outside_temp_c",)))
+
+    def test_include_children_capped_lookback_and_third_source_extensibility(self) -> None:
+        self._seed_catalog()
+        self.store.write_observations([
+            Observation(T0, "nz_emi", "OTA2201", 100.0, False, Quality.RECONCILED),
+            Observation(T0 + 300, "nz_emi", "OTA2201", 110.0, False, Quality.LIVE),
+            Observation(T0 + 600, "nz_emi", "OTA2201", 999.0, False, Quality.LIVE),  # future leak sentinel
+            Observation(T0, "nz_emi", "ISL0661", 40.0, False, Quality.RECONCILED),
+            Observation(T0 + 300, "nz_emi", "ISL0661", 45.0, False, Quality.LIVE),
+            Observation(T0, "nz_emi", "EMB0111", 50.0, False, Quality.RECONCILED),  # excluded
+            Observation(T0, "heatpump", "HP1", 2.0, False, Quality.RECONCILED),
+            Observation(T0, "heatpump", "HP2", 4.0, False, Quality.RECONCILED),
+        ])
+        self.store.write_covariates([
+            Covariate(T0, "nz_emi", "OTA2201", "generation_kw", 10.0),
+            Covariate(T0 + 300, "nz_emi", "OTA2201", "generation_kw", 12.0),
+            Covariate(T0 + 600, "nz_emi", "OTA2201", "generation_kw", 888.0),
+        ])
+        spec = HistorySpec(lookback_seconds=600, covariates=("generation_kw",), include_children=True, children_lookback_seconds=300)
+        tot = self.loader.load_context(SeriesRef("nz_emi", "total"), T0 + 300, spec)
+        self.assertEqual([c.series.key for c in tot.children], ["ISL0661", "OTA2201"])
+        self.assertEqual(tot.children[0].points, (HistoryPoint(T0 + 300, 45.0, 1),))
+        self.assertEqual(tot.children[1].points, (HistoryPoint(T0 + 300, 110.0, 1),))
+        self.assertEqual(tot.children[1].covariate("generation_kw"), (CovariatePoint(T0 + 300, 12.0),))
+        # Leaf entity has no children even with include_children=True
+        leaf = self.loader.load_context(SeriesRef("nz_emi", "entity", "OTA2201"), T0 + 300, spec)
+        self.assertEqual(leaf.children, ())
+        # Fleet fixed_cohort includes only cohort members as children
+        coh = self.loader.load_context(
+            SeriesRef("heatpump", "fixed_cohort", cohort_before_utc=T0), T0, HistorySpec(300, include_children=True)
+        )
+        self.assertEqual([c.series.key for c in coh.children], ["HP1"])
+
+        # Synthetic 3rd SourceSpec proves zero hardcoded dataset assumptions
+        dc_spec = SourceSpec(
+            source_id="dc_sim", display_name="DC Sim", timezone="America/Los_Angeles", earliest_date=date(2026, 1, 1),
+            covariates=(CovariateSpec("ambient_c", "Ambient C", RollupAgg.AVG),),
+            hierarchy_levels=(HierarchyLevel("cluster", "Cluster"),), entity_level_label="Rack",
+        )
+        with StateDb(self.store.state_db_path) as db:
+            db.replace_entity_hierarchy("dc_sim", [HierarchyEntry("dc_sim", "RACK1", "cluster", "USW1", date(2026, 1, 1))])
+        self.store.write_observations([Observation(T0, "dc_sim", "RACK1", 250.0, False, Quality.RECONCILED)])
+        dc_loader = DuckDbContextLoader(self.store, (*default_source_specs(), dc_spec))
+        dc_ctx = dc_loader.load_context(SeriesRef("dc_sim", "cluster", "USW1"), T0, HistorySpec(300, include_children=True))
+        self.assertEqual(dc_ctx.target.points, (HistoryPoint(T0, 250.0, 1),))
+        self.assertEqual([c.series.key for c in dc_ctx.children], ["RACK1"])
 
 
 if __name__ == "__main__":
