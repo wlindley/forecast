@@ -72,7 +72,7 @@ install_app() {
   venv_dir="${ROOT_DIR}/venvs/${req_hash}"
   mkdir -p "${rel_dir}/infra/forecast-data/systemd"
   rsync -a --delete --exclude='__pycache__' --exclude='*.pyc' \
-    "${REPO_ROOT}/forecast_data" "${REPO_ROOT}/requirements.txt" "${rel_dir}/"
+    "${REPO_ROOT}/forecast_data" "${REPO_ROOT}/forecast_common" "${REPO_ROOT}/requirements.txt" "${rel_dir}/"
   rsync -a --delete "${HERE}/systemd/" "${rel_dir}/infra/forecast-data/systemd/"
   if [[ ! -f ${venv_dir}/.ready ]]; then
     rm -rf "${venv_dir}"

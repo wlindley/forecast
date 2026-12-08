@@ -56,6 +56,7 @@ class SetupScriptTest(unittest.TestCase):
         self.assertIn("${DEPLOY_USER} ALL=(root) NOPASSWD: ${APPLY_BIN} status", raw)
         self.assertIn('runuser -u "${DEPLOY_USER}"', raw)
         self.assertIn("sha256sum -c", raw)
+        self.assertIn("forecast_common", raw)
 
     def test_runner_arch_maps_linux_architectures_and_rejects_unknown(self) -> None:
         self.assertEqual(_source_and_run("runner_arch x86_64").stdout.strip(), "x64")
