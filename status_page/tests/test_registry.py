@@ -1,0 +1,64 @@
+"""Boundary unit tests for `status_page.registry`."""
+from __future__ import annotations
+
+import unittest
+
+from status_page.collectors.external import ExternalSnapshotCollector
+from status_page.collectors.overview import OverviewCollector
+from status_page.models import SectionCategory
+from status_page.registry import (
+    CollectorRegistry,
+    DuplicateCollectorError,
+    create_default_registry,
+)
+
+
+class CollectorRegistryTest(unittest.TestCase):
+    def test_register_lookup_order_and_duplicate_rejection(self) -> None:
+        overview = OverviewCollector()
+        models = ExternalSnapshotCollector(
+            "models", SectionCategory.FORECASTING, "Models", "Top-N models."
+        )
+        reg = CollectorRegistry([overview])
+        reg.register(models)
+
+        self.assertEqual(len(reg), 2)
+        self.assertIn("overview", reg)
+        self.assertNotIn("unknown", reg)
+        self.assertIs(reg.get("overview"), overview)
+        self.assertEqual(reg.section_ids(), ("overview", "models"))
+        self.assertEqual(reg.collectors(), (overview, models))
+        self.assertEqual(
+            [d.section_id for d in reg.descriptors()],
+            ["overview", "models"],
+        )
+
+        with self.assertRaises(DuplicateCollectorError):
+            reg.register(OverviewCollector())
+        with self.assertRaises(KeyError):
+            reg.get("missing")
+        with self.assertRaises(TypeError):
+            reg.register("not-a-collector")  # type: ignore[arg-type]
+
+    def test_default_registry_wires_overview_and_planned_roadmap_sections(self) -> None:
+        reg = create_default_registry()
+        self.assertEqual(
+            reg.section_ids(),
+            (
+                "overview",
+                "active_model",
+                "models",
+                "pipeline_health",
+                "code_quality",
+                "ops_harness",
+            ),
+        )
+        categories = {desc.category for desc in reg.descriptors()}
+        self.assertEqual(categories, set(SectionCategory))
+        self.assertEqual(reg.get("overview").descriptor.mode, "in_ci")
+        for external_id in ("active_model", "models", "pipeline_health", "code_quality", "ops_harness"):
+            self.assertEqual(reg.get(external_id).descriptor.mode, "external")
+
+
+if __name__ == "__main__":
+    unittest.main()
