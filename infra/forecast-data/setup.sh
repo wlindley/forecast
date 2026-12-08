@@ -11,10 +11,11 @@ REPO_ROOT=$(cd "${HERE}/../.." && pwd)
 source "${HERE}/lib.sh"
 
 SERVICE_USER=forecast-data
+DEPLOY_USER=forecast-deploy
 DATA_DIR=/var/lib/forecast-data
 CONFIG_DIR=/etc/forecast-data
-APP_DIR=/opt/forecast-data/app
-VENV_DIR=/opt/forecast-data/venv
+ROOT_DIR=/opt/forecast-data
+CURRENT_LINK=/opt/forecast-data/current
 
 parse_args() {
   if [[ $# -ne 1 ]]; then
@@ -48,7 +49,7 @@ ensure_user() {
 ensure_dirs() {
   install -d -o "${SERVICE_USER}" -g "${SERVICE_USER}" -m 750 "${DATA_DIR}"
   install -d -o root -g "${SERVICE_USER}" -m 750 "${CONFIG_DIR}"
-  install -d -o root -g root -m 755 /opt/forecast-data "${APP_DIR}"
+  install -d -o root -g root -m 755 "${ROOT_DIR}" "${ROOT_DIR}/releases" "${ROOT_DIR}/venvs"
   # Preserve an existing /etc/forecast-data/env containing NZ_EMI_API_KEY.
   if [[ ! -f ${CONFIG_DIR}/env ]]; then
     install -o "${SERVICE_USER}" -g "${SERVICE_USER}" -m 600 /dev/null "${CONFIG_DIR}/env"
@@ -65,14 +66,35 @@ write_config() {
 }
 
 install_app() {
+  local req_hash rel_dir venv_dir owner_spec
+  req_hash=$(sha256sum "${REPO_ROOT}/requirements.txt" | cut -c1-16)
+  rel_dir="${ROOT_DIR}/releases/bootstrap"
+  venv_dir="${ROOT_DIR}/venvs/${req_hash}"
+  mkdir -p "${rel_dir}/infra/forecast-data/systemd"
   rsync -a --delete --exclude='__pycache__' --exclude='*.pyc' \
-    "${REPO_ROOT}/forecast_data" "${REPO_ROOT}/requirements.txt" "${APP_DIR}/"
-  chown -R root:"${SERVICE_USER}" "${APP_DIR}"
-  chmod -R a+rX,go-w "${APP_DIR}"
-  if [[ ! -x ${VENV_DIR}/bin/python ]]; then
-    python3 -m venv "${VENV_DIR}"
+    "${REPO_ROOT}/forecast_data" "${REPO_ROOT}/requirements.txt" "${rel_dir}/"
+  rsync -a --delete "${HERE}/systemd/" "${rel_dir}/infra/forecast-data/systemd/"
+  if [[ ! -f ${venv_dir}/.ready ]]; then
+    rm -rf "${venv_dir}"
+    python3 -m venv "${venv_dir}"
+    "${venv_dir}/bin/pip" install --quiet --upgrade -r "${rel_dir}/requirements.txt"
+    printf 'ok\n' >"${venv_dir}/.ready"
   fi
-  "${VENV_DIR}/bin/pip" install --quiet --upgrade -r "${APP_DIR}/requirements.txt"
+  ln -sfn "../../venvs/${req_hash}" "${rel_dir}/venv"
+  printf '{"release_id":"bootstrap","sha":"bootstrap","deployed_at_utc":"%s","req_hash":"%s","units":[]}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${req_hash}" >"${rel_dir}/release.json"
+  owner_spec="root:${SERVICE_USER}"
+  if id -u "${DEPLOY_USER}" >/dev/null 2>&1; then
+    owner_spec="${DEPLOY_USER}:${DEPLOY_USER}"
+  fi
+  chown -R "${owner_spec}" "${ROOT_DIR}/releases" "${ROOT_DIR}/venvs"
+  chmod -R a+rX,go-w "${rel_dir}" "${venv_dir}"
+  ln -sfn releases/bootstrap "${ROOT_DIR}/.current.tmp"
+  mv -Tf "${ROOT_DIR}/.current.tmp" "${CURRENT_LINK}"
+  if [[ -d ${ROOT_DIR}/app && ! -L ${ROOT_DIR}/app ]]; then rm -rf "${ROOT_DIR}/app"; fi
+  if [[ -d ${ROOT_DIR}/venv && ! -L ${ROOT_DIR}/venv ]]; then rm -rf "${ROOT_DIR}/venv"; fi
+  ln -sfn current "${ROOT_DIR}/app"
+  ln -sfn current/venv "${ROOT_DIR}/venv"
 }
 
 install_systemd() {
@@ -85,7 +107,7 @@ install_systemd() {
               forecast-data-reconcile.timer forecast-data-backup.timer; do
     systemctl enable --now "${unit}"
   done
-  if [[ -f ${APP_DIR}/forecast_data/web/app.py ]]; then
+  if [[ -f ${CURRENT_LINK}/forecast_data/web/app.py ]]; then
     systemctl enable --now forecast-data-web.service
     systemctl restart forecast-data-web.service
   fi

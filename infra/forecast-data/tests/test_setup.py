@@ -95,6 +95,8 @@ class SystemdUnitsTest(unittest.TestCase):
                 self.assertEqual(svc["ProtectHome"], "true")
                 self.assertEqual(svc["NoNewPrivileges"], "true")
                 self.assertEqual(svc["ReadWritePaths"], "/var/lib/forecast-data")
+                self.assertEqual(svc["WorkingDirectory"], "/opt/forecast-data/current")
+                self.assertTrue(svc["ExecStart"].startswith("/opt/forecast-data/current/venv/bin/python -m "))
                 self.assertIn("EnvironmentFile=/etc/forecast-data/config.env\n", raw)
                 self.assertIn("EnvironmentFile=-/etc/forecast-data/env\n", raw)
 

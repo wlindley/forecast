@@ -50,7 +50,8 @@ class RenderConfigEnvTest(unittest.TestCase):
         self.assertIn("FORECAST_DATA_DIR=/var/lib/forecast-data\n", out)
         self.assertIn("FORECAST_BACKUP_BUCKET=gs://my-bucket\n", out)
         self.assertIn("CLOUDSDK_CONFIG=/var/lib/forecast-data/.gcloud\n", out)
-        self.assertIn("PYTHONPATH=/opt/forecast-data/app\n", out)
+        self.assertIn("PYTHONPATH=/opt/forecast-data/current\n", out)
+        self.assertIn("PATH=/opt/forecast-data/current/venv/bin:", out)
         self.assertIn("/snap/bin", out)
 
     def test_path_resolves_classic_snap_gcloud_before_snap_confine_wrapper(self):

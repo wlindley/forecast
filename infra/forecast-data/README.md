@@ -59,9 +59,12 @@ sudo bash "$REPO_DIR/infra/forecast-data/setup.sh" "$BUCKET"
 ```
 `setup.sh` is idempotent: it creates the non-sudo `forecast-data` user,
 preserves `/etc/forecast-data/env` (mode `600`, owned by
-`forecast-data:forecast-data`), syncs the package into `/opt/forecast-data/app`,
-refreshes `/opt/forecast-data/venv`, and enables the four timers plus
-`forecast-data-web.service` on `127.0.0.1:8080`.
+`forecast-data:forecast-data`), stages `/opt/forecast-data/releases/bootstrap`
+and its content-addressed venv under `/opt/forecast-data/venvs/`, points
+`/opt/forecast-data/current` (plus `app` and `venv` compatibility symlinks) at
+the active release, and enables the four timers plus `forecast-data-web.service`
+on `127.0.0.1:8080`. Subsequent updates on merge to `main` are deployed
+automatically by [`infra/deploy/`](../deploy/README.md).
 
 ### 4. Run initial historical backfill, manual backup, or disaster recovery
 From your OS Login shell on `agents-vm`, run manual CLI commands via
