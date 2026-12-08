@@ -15,6 +15,7 @@ Maintainer docs:
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -39,6 +40,21 @@ def _require_aligned_span(value: object, name: str, *, allow_zero: bool = False)
     if span % INTERVAL_SECONDS != 0:
         raise ValueError(f"{name} ({span}) must be a multiple of {INTERVAL_SECONDS}s")
     return span
+
+
+def _require_trimmed_str(value: object, name: str) -> str:
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise ValueError(f"{name} must be a non-empty trimmed string, got {value!r}")
+    return value
+
+
+def _require_finite_float(value: object, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number, got {value!r}")
+    result = float(value)
+    if not math.isfinite(result):
+        raise ValueError(f"{name} must be finite, got {value!r}")
+    return result
 
 
 @dataclass(frozen=True)
@@ -105,3 +121,92 @@ class HistorySpec:
             include_children=data["include_children"],  # type: ignore[arg-type]
             children_lookback_seconds=data.get("children_lookback_seconds"),  # type: ignore[arg-type]
         )
+
+
+@dataclass(frozen=True)
+class SeriesRef:
+    """Generic identifier targeting any series at any level in any source."""
+
+    source: str
+    level: str
+    key: str | None = None
+    cohort_before_utc: int | None = None
+
+    def __post_init__(self) -> None:
+        validate_source_id(self.source)
+        validate_identifier(self.level, "level")
+        if self.key is not None:
+            _require_trimmed_str(self.key, "key")
+        if self.cohort_before_utc is not None:
+            validate_5m_timestamp(self.cohort_before_utc)
+        self._validate_level_rules()
+
+    def _validate_level_rules(self) -> None:
+        if self.level == "entity":
+            if self.key is None or self.cohort_before_utc is not None:
+                raise ValueError("entity level requires key and forbids cohort_before_utc")
+        elif self.level == "fixed_cohort":
+            if self.cohort_before_utc is None or self.key is not None:
+                raise ValueError("fixed_cohort level requires cohort_before_utc and forbids key")
+        elif self.level in ("fleet_total", "per_active_mean"):
+            if self.key is not None or self.cohort_before_utc is not None:
+                raise ValueError(f"{self.level} level forbids key and cohort_before_utc")
+        elif self.cohort_before_utc is not None:
+            raise ValueError(f"cohort_before_utc is only valid for fixed_cohort, got level={self.level!r}")
+
+    @property
+    def canonical_id(self) -> str:
+        if self.key is not None:
+            return f"{self.source}/{self.level}/{self.key}"
+        if self.cohort_before_utc is not None:
+            return f"{self.source}/{self.level}/before:{self.cohort_before_utc}"
+        return f"{self.source}/{self.level}"
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "source": self.source,
+            "level": self.level,
+            "key": self.key,
+            "cohort_before_utc": self.cohort_before_utc,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, object]) -> SeriesRef:
+        return cls(
+            source=data["source"],  # type: ignore[arg-type]
+            level=data["level"],  # type: ignore[arg-type]
+            key=data.get("key"),  # type: ignore[arg-type]
+            cohort_before_utc=data.get("cohort_before_utc"),  # type: ignore[arg-type]
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryPoint:
+    """Single aligned 5-minute observation point (signed load_kw, raw None if missing)."""
+
+    timestamp_utc: int
+    load_kw: float | None
+    active_entities: int
+
+    def __post_init__(self) -> None:
+        validate_5m_timestamp(self.timestamp_utc)
+        _require_non_neg_int(self.active_entities, "active_entities")
+        if self.load_kw is None:
+            if self.active_entities != 0:
+                raise ValueError("active_entities must be 0 when load_kw is None")
+            return
+        if self.active_entities == 0:
+            raise ValueError("active_entities must be > 0 when load_kw is present")
+        object.__setattr__(self, "load_kw", _require_finite_float(self.load_kw, "load_kw"))
+
+
+@dataclass(frozen=True, slots=True)
+class CovariatePoint:
+    """Single aligned 5-minute numeric covariate point."""
+
+    timestamp_utc: int
+    value: float
+
+    def __post_init__(self) -> None:
+        validate_5m_timestamp(self.timestamp_utc)
+        object.__setattr__(self, "value", _require_finite_float(self.value, "value"))
