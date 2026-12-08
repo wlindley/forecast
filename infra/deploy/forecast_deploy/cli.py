@@ -61,6 +61,26 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _dispatch(args: argparse.Namespace, deployer_factory: DeployerFactory, out: TextIO) -> int:
+    paths = DeployPaths(args.root)
+    hcfg = HealthConfig(
+        url=getattr(args, "health_url", "http://127.0.0.1:8080/api/health"),
+        timeout_seconds=getattr(args, "health_timeout", 30.0),
+    )
+    deployer = deployer_factory(paths, hcfg, getattr(args, "keep", 5))
+    if args.command == "list-releases":
+        for rid in deployer.list_releases():
+            out.write(rid + "\n")
+        return 0
+    outcome = (
+        deployer.deploy(args.source, args.sha)
+        if args.command == "deploy"
+        else deployer.rollback(args.target_id)
+    )
+    out.write(json.dumps(asdict(outcome), indent=2) + "\n")
+    return 0 if outcome.ok else 1
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -74,29 +94,13 @@ def main(
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 2
     try:
-        paths = DeployPaths(args.root)
-        hcfg = HealthConfig(
-            url=getattr(args, "health_url", "http://127.0.0.1:8080/api/health"),
-            timeout_seconds=getattr(args, "health_timeout", 30.0),
-        )
-        deployer = deployer_factory(paths, hcfg, getattr(args, "keep", 5))
-        if args.command == "list-releases":
-            for rid in deployer.list_releases():
-                out.write(rid + "\n")
-            return 0
-        outcome = (
-            deployer.deploy(args.source, args.sha)
-            if args.command == "deploy"
-            else deployer.rollback(args.target_id)
-        )
+        return _dispatch(args, deployer_factory, out)
     except ValueError as exc:
         out.write(f"Validation error: {exc}\n")
         return 2
     except DeployError as exc:
         out.write(f"Deploy error: {exc}\n")
         return 1
-    out.write(json.dumps(asdict(outcome), indent=2) + "\n")
-    return 0 if outcome.ok else 1
 
 
 if __name__ == "__main__":
