@@ -7,7 +7,9 @@ import tempfile
 import unittest
 from datetime import date, datetime, timezone
 
-from forecast_data.analytics import AnalyticsService, SeriesQuery, choose_resolution
+from forecast_data.analytics import (
+    AnalyticsService, ResolvedHierarchySpan, SeriesQuery, choose_resolution, resolve_hierarchy_intervals,
+)
 from forecast_data.models import (
     Covariate, CovariateSpec, Entity, HierarchyEntry, HierarchyLevel,
     Observation, Quality, RollupAgg, SourceSpec, to_epoch_utc,
@@ -208,6 +210,34 @@ class AnalyticsServiceTest(unittest.TestCase):
         self.assertEqual((prof.weekend[0].count, prof.weekend[0].p50_kw), (2, 50.0))
         with self.assertRaises(ValueError):
             self.svc.get_profile(SeriesQuery("nz_emi", T0, T0 + 300, level="entity", keys=("NEG1",)), bins=0)
+
+    def test_resolve_hierarchy_intervals_dst_precedence_and_key_filtering(self) -> None:
+        # Pacific/Auckland spring-forward day 2026-09-27 is 23h; fall-back day 2026-04-05 is 25h.
+        spr_start = to_epoch_utc(datetime(2026, 9, 26, 12, 0, tzinfo=timezone.utc))
+        spr_mid = to_epoch_utc(datetime(2026, 9, 27, 11, 0, tzinfo=timezone.utc))
+        spr_end = to_epoch_utc(datetime(2026, 9, 28, 11, 0, tzinfo=timezone.utc))
+        entries = (
+            HierarchyEntry("nz_emi", "OTA", "region", "Auckland", date(2020, 1, 1)),
+            HierarchyEntry("nz_emi", "OTA", "region", "MetroB", date(2026, 9, 28)),
+            HierarchyEntry("nz_emi", "OTA", "region", "MetroA", date(2026, 9, 28)),
+            HierarchyEntry("nz_emi", "EMB", "region", "Auckland", date(2020, 1, 1), include_in_parent_rollup=False),
+        )
+        spans = resolve_hierarchy_intervals(entries, tz="Pacific/Auckland", start_utc=spr_start, end_utc=spr_end)
+        self.assertEqual(spans, (
+            ResolvedHierarchySpan("OTA", "Auckland", spr_start, spr_mid),
+            ResolvedHierarchySpan("OTA", "MetroA", spr_mid, spr_end),
+        ))
+        filtered = resolve_hierarchy_intervals(
+            entries, tz="Pacific/Auckland", start_utc=spr_start, end_utc=spr_end, keys=("Auckland",),
+        )
+        self.assertEqual(filtered, (ResolvedHierarchySpan("OTA", "Auckland", spr_start, spr_mid),))
+
+        fb_start = to_epoch_utc(datetime(2026, 4, 4, 11, 0, tzinfo=timezone.utc))
+        fb_end = to_epoch_utc(datetime(2026, 4, 5, 12, 0, tzinfo=timezone.utc))
+        fb_entries = (HierarchyEntry("nz_emi", "OTA", "region", "Auckland", date(2026, 4, 5), date(2026, 4, 5)),)
+        fb_spans = resolve_hierarchy_intervals(fb_entries, tz="Pacific/Auckland", start_utc=fb_start - 3600, end_utc=fb_end + 3600)
+        self.assertEqual(fb_spans, (ResolvedHierarchySpan("OTA", "Auckland", fb_start, fb_end),))
+        self.assertEqual(fb_end - fb_start, 25 * 3600)
 
 
 if __name__ == "__main__":
