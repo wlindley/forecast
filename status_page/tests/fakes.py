@@ -3,27 +3,14 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 
-from status_page.boundaries.clock import Clock
+from forecast_common.clock import require_utc
 from status_page.boundaries.git import GitReader
-from status_page.codecs import require_utc, validate_section_id
+from status_page.codecs import validate_section_id
 from status_page.history_store import HistoryStore
 from status_page.models import GitMetadata, HistoryPoint, SectionSnapshot
-
-
-class FakeClock(Clock):
-    """Deterministic UTC clock fake with manual advancement."""
-
-    def __init__(self, now: datetime) -> None:
-        self._now = now.astimezone(timezone.utc)
-
-    def now_utc(self) -> datetime:
-        return self._now
-
-    def advance(self, seconds: float) -> None:
-        self._now = self._now + timedelta(seconds=seconds)
 
 
 class FakeGitReader(GitReader):

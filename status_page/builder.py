@@ -16,23 +16,26 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime
 from pathlib import Path
 from types import MappingProxyType
 
-from status_page.boundaries.clock import Clock
+from forecast_common.clock import Clock, require_utc
+from forecast_common.files import atomic_write_text
+from forecast_common.validation import require_non_empty_str
 from status_page.boundaries.git import GitReader
-from status_page.codecs import canonical_json, require_non_empty_str, require_utc
-from status_page.collectors.base import CollectionContext, CollectionResult, SectionCollector
-from status_page.history_store import HistoryStore, atomic_write_text
-from status_page.models import HistoryPoint, SectionSnapshot, SectionStatus, SiteManifest
-from status_page.registry import CollectorRegistry
-from status_page.validator import MANIFEST_REL_PATH, ValidationError, validate_bundle
-
-__all__ = (
-    "BuildConfig", "BuildError", "BuildResult", "MANIFEST_REL_PATH",
-    "SiteBuilder", "ValidationError", "validate_bundle",
+from status_page.codecs import canonical_json
+from status_page.collectors.base import (
+    CollectionContext,
+    CollectionResult,
+    SectionCollector,
+    build_error_snapshot,
 )
+from status_page.history_store import HistoryStore
+from status_page.models import HistoryPoint, SectionSnapshot, SiteManifest
+from status_page.registry import CollectorRegistry
+from status_page.validator import MANIFEST_REL_PATH
+
+__all__ = ("BuildConfig", "BuildError", "BuildResult", "SiteBuilder")
 
 
 class BuildError(RuntimeError):
@@ -128,7 +131,7 @@ class SiteBuilder:
         except Exception as exc:
             if config.strict:
                 raise BuildError(f"Collector {collector.section_id!r} failed: {exc}") from exc
-            return _isolated_error_snapshot(collector, context.generated_at, exc), str(exc)
+            return build_error_snapshot(collector.descriptor, context.generated_at, "Collector failed", exc), str(exc)
         snapshot = self._apply_history(collector.section_id, result, config.write_history)
         return snapshot, None
 
@@ -154,22 +157,6 @@ def _merge_history_point(
     if any(item.point_id == point.point_id for item in existing):
         return existing
     return tuple(sorted((*existing, point), key=lambda pt: (pt.timestamp, pt.point_id)))
-
-
-def _isolated_error_snapshot(
-    collector: SectionCollector, generated_at: datetime, exc: Exception
-) -> SectionSnapshot:
-    return SectionSnapshot(
-        section_id=collector.section_id,
-        category=collector.category,
-        title=collector.title,
-        generated_at=generated_at,
-        status=SectionStatus.ERROR,
-        summary=f"Collector failed: {exc}",
-        payload={"error": str(exc), "errorType": type(exc).__name__},
-        history=(),
-        freshness_max_age_seconds=collector.freshness_max_age_seconds,
-    )
 
 
 def _write_bundle(

@@ -12,7 +12,8 @@ Maintainer docs:
 """
 from __future__ import annotations
 
-from status_page.codecs import format_iso_utc, require_non_empty_str
+from forecast_common.clock import format_iso_utc
+from forecast_common.validation import require_non_empty_str
 from status_page.collectors.base import (
     CollectionContext,
     CollectionResult,

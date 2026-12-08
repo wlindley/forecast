@@ -8,7 +8,8 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from status_page.boundaries.git import GitReadError, GitReader
+from forecast_common.testing import FakeClock
+from status_page.boundaries import GitReader, GitReadError
 from status_page.cli import main
 from status_page.collectors.base import (
     CollectionContext,
@@ -18,7 +19,7 @@ from status_page.collectors.base import (
 )
 from status_page.models import GitMetadata, SectionCategory
 from status_page.registry import CollectorRegistry
-from status_page.tests.fakes import FakeClock, FakeGitReader
+from status_page.tests.fakes import FakeGitReader
 
 _SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 _SHORT = "a1b2c3d"

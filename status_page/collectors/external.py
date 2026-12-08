@@ -21,6 +21,7 @@ from status_page.collectors.base import (
     CollectionResult,
     SectionCollector,
     SectionDescriptor,
+    build_error_snapshot,
 )
 from status_page.history_store import HistoryStoreError
 from status_page.models import (
@@ -63,7 +64,8 @@ class ExternalSnapshotCollector(SectionCollector):
             latest = context.history_store.load_latest(self.section_id)
             history = context.history_store.load_history(self.section_id)
         except HistoryStoreError as exc:
-            return CollectionResult(snapshot=self._error_snapshot(context, exc))
+            err_snap = build_error_snapshot(self.descriptor, context.generated_at, "Corrupt snapshot data", exc)
+            return CollectionResult(snapshot=err_snap)
         if latest is None:
             return CollectionResult(snapshot=self._pending_snapshot(context, history))
         return CollectionResult(snapshot=self._evaluated_snapshot(context, latest, history))
@@ -84,21 +86,6 @@ class ExternalSnapshotCollector(SectionCollector):
                 "description": self.description,
             },
             history=history,
-            freshness_max_age_seconds=self.freshness_max_age_seconds,
-        )
-
-    def _error_snapshot(
-        self, context: CollectionContext, exc: HistoryStoreError
-    ) -> SectionSnapshot:
-        return SectionSnapshot(
-            section_id=self.section_id,
-            category=self.category,
-            title=self.title,
-            generated_at=context.generated_at,
-            status=SectionStatus.ERROR,
-            summary=f"Corrupt snapshot data: {exc}",
-            payload={"error": str(exc), "errorType": type(exc).__name__},
-            history=(),
             freshness_max_age_seconds=self.freshness_max_age_seconds,
         )
 

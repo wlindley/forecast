@@ -15,13 +15,13 @@ Maintainer docs:
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from abc import ABC, abstractmethod
 from datetime import datetime
 from pathlib import Path
 
-from status_page.codecs import canonical_json, format_iso_utc, validate_section_id
+from forecast_common.clock import format_iso_utc
+from forecast_common.files import atomic_write_text
+from status_page.codecs import canonical_json, read_json_object, validate_section_id
 from status_page.models import SCHEMA_VERSION, HistoryPoint, SectionSnapshot
 
 
@@ -67,11 +67,9 @@ class FileSystemHistoryStore(HistoryStore):
         if not path.exists():
             return None
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(raw, dict):
-                raise HistoryStoreError(f"{path} must contain a JSON object")
+            raw = read_json_object(path, "latest snapshot")
             snapshot = SectionSnapshot.from_dict(raw)
-        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        except (KeyError, TypeError, ValueError) as exc:
             raise HistoryStoreError(f"Corrupted latest snapshot at {path}: {exc}") from exc
         if snapshot.section_id != section_id:
             raise HistoryStoreError(
@@ -123,17 +121,3 @@ def _read_jsonl_points(path: Path) -> list[HistoryPoint]:
         except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
             raise HistoryStoreError(f"Corrupted JSONL at {path}:{line_no}: {exc}") from exc
     return points
-
-
-def atomic_write_text(path: Path, content: str) -> None:
-    """Atomically write UTF-8 text via a same-directory temp file and `os.replace`."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(content)
-        os.replace(tmp_path, path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
