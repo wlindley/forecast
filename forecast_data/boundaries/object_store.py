@@ -1,4 +1,4 @@
-"""Object storage boundary protocol and thin `gcloud storage` CLI adapter.
+"""Object storage boundary ABC and thin `gcloud storage` CLI adapter.
 
 User docs:
     Construct `GcsCliObjectStore()` to run `gcloud storage` `rsync`, `cp`,
@@ -13,18 +13,23 @@ Maintainer docs:
 from __future__ import annotations
 
 import subprocess
+from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Callable, Protocol, runtime_checkable
+from typing import Callable
 
 
-@runtime_checkable
-class ObjectStore(Protocol):
+class ObjectStore(ABC):
+    @abstractmethod
     def rsync(self, src: str | Path, dst: str | Path, *, delete_unmatched: bool = False) -> None: ...
+
+    @abstractmethod
     def cp(self, src: str | Path, dst: str | Path) -> None: ...
+
+    @abstractmethod
     def ls(self, remote_prefix: str) -> tuple[str, ...]: ...
 
 
-class GcsCliObjectStore:
+class GcsCliObjectStore(ObjectStore):
     """Thin `gcloud storage` CLI wrapper implementing `ObjectStore`."""
 
     def __init__(

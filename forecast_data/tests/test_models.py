@@ -73,9 +73,9 @@ class TimeAndSlugHelpersTest(unittest.TestCase):
         self.assertAlmostEqual(mw_to_kw(-3.8), -3800.0)
         self.assertAlmostEqual(w_to_kw(2500), 2.5)
         for fn in (mw_to_kw, w_to_kw):
-            for bad in (True, False, math.nan, math.inf, -math.inf, "1.0"):
+            for bad_val in (True, False, math.nan, math.inf, -math.inf, "1.0"):
                 with self.assertRaises(ValueError):
-                    fn(bad)  # type: ignore[arg-type]
+                    fn(bad_val)  # type: ignore[arg-type]
         self.assertTrue(issubclass(SchemaVersionError, RuntimeError))
 
 
@@ -103,7 +103,7 @@ class RecordsAndSpecsTest(unittest.TestCase):
         cov = Covariate(self.TS, "nz_emi", "ARI1102", "generation_kw", 500.0, Quality.RECONCILED)
         self.assertFalse(hasattr(cov, "__dict__"))
         self.assertEqual((cov.year_month, cov.timestamp_dt.year), ((2026, 1), 2026))
-        for args in [
+        for cov_args in [
             (self.TS + 5, "nz_emi", "ARI1102", "generation_kw", 1.0, Quality.LIVE),
             (self.TS, "BAD", "ARI1102", "generation_kw", 1.0, Quality.LIVE),
             (self.TS, "nz_emi", "ARI1102", "BadName", 1.0, Quality.LIVE),
@@ -111,7 +111,7 @@ class RecordsAndSpecsTest(unittest.TestCase):
             (self.TS, "nz_emi", "ARI1102", "generation_kw", True, Quality.LIVE),
         ]:
             with self.assertRaises(ValueError):
-                Covariate(*args)  # type: ignore[arg-type]
+                Covariate(*cov_args)
 
     def test_entity_and_hierarchy_entry_validation(self) -> None:
         ent = Entity("heatpump", "42", "Bristol 5kW", (("hp_output", "5"),), first_seen_utc=600, last_seen_utc=900)

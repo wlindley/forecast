@@ -41,7 +41,13 @@ from forecast_data.models import (
     validate_5m_timestamp,
     validate_source_id,
 )
-from forecast_data.storage.duckdb_store import DuckDbParquetStore, SourceFreshnessStats
+from forecast_data.storage.duckdb_store import (
+    DuckDbParquetStore,
+    ScopedDuckDbConnection,
+    SourceFreshnessStats,
+)
+
+_QueryCon = duckdb.DuckDBPyConnection | ScopedDuckDbConnection
 
 RESOLUTION_SECONDS: dict[str, int] = {"5m": 300, "1h": 3600, "1d": 86400}
 AUTO_5M_MAX_SPAN = 14 * 86400
@@ -430,7 +436,7 @@ def resolve_hierarchy_intervals(
 
 
 def _prepare_hier_map(
-    con: duckdb.DuckDBPyConnection, store: DuckDbParquetStore, spec: SourceSpec, level: str,
+    con: _QueryCon, store: DuckDbParquetStore, spec: SourceSpec, level: str,
     keys: tuple[str, ...], start_utc: int, end_utc: int,
 ) -> tuple[ResolvedHierarchySpan, ...]:
     filter_keys = keys if (keys and spec.hierarchy_level_map[level].default_key is None) else ()
@@ -449,7 +455,7 @@ def _prepare_hier_map(
 
 
 def _maybe_prepare_hier_map(
-    con: duckdb.DuckDBPyConnection, store: DuckDbParquetStore, resolved: _ResolvedQuery,
+    con: _QueryCon, store: DuckDbParquetStore, resolved: _ResolvedQuery,
     keys: tuple[str, ...], start_utc: int, end_utc: int,
 ) -> tuple[ResolvedHierarchySpan, ...]:
     if not resolved.is_hierarchy:
@@ -572,7 +578,7 @@ def _covariate_cte(
     return _hier_cov_cte(resolved, hier_spans, agg)
 
 
-def _query_cohort_size(con: duckdb.DuckDBPyConnection, resolved: _ResolvedQuery) -> int | None:
+def _query_cohort_size(con: _QueryCon, resolved: _ResolvedQuery) -> int | None:
     if resolved.level != "fixed_cohort":
         return None
     row = con.execute(
@@ -810,7 +816,7 @@ def _build_stats_union_sql(windows: list[tuple[str, int, int]]) -> tuple[str, li
     return f"SELECT * FROM ({' UNION ALL '.join(unions)}) ORDER BY ord", params
 
 
-def _query_diurnal(con: duckdb.DuckDBPyConnection, tz: str) -> tuple[tuple[DiurnalBin, ...], tuple[DiurnalBin, ...]]:
+def _query_diurnal(con: _QueryCon, tz: str) -> tuple[tuple[DiurnalBin, ...], tuple[DiurnalBin, ...]]:
     tz_sql = tz.replace("'", "''")
     rows = con.execute(
         "WITH v AS (SELECT load_kw, "
@@ -829,7 +835,7 @@ def _query_diurnal(con: duckdb.DuckDBPyConnection, tz: str) -> tuple[tuple[Diurn
     )
 
 
-def _query_duration_curve(con: duckdb.DuckDBPyConnection) -> tuple[DurationPoint, ...]:
+def _query_duration_curve(con: _QueryCon) -> tuple[DurationPoint, ...]:
     probs = [round(1.0 - p / 100.0, 2) for p in range(101)]
     row = con.execute(
         f"SELECT quantile_cont(load_kw, {probs}) FROM _prof_base WHERE load_kw IS NOT NULL"
@@ -839,7 +845,7 @@ def _query_duration_curve(con: duckdb.DuckDBPyConnection) -> tuple[DurationPoint
     return tuple(DurationPoint(float(pct), float(val)) for pct, val in enumerate(row[0]))
 
 
-def _query_histogram(con: duckdb.DuckDBPyConnection, bins: int) -> tuple[HistogramBin, ...]:
+def _query_histogram(con: _QueryCon, bins: int) -> tuple[HistogramBin, ...]:
     bounds = con.execute(
         "SELECT MIN(load_kw), MAX(load_kw), COUNT(*) FROM _prof_base WHERE load_kw IS NOT NULL"
     ).fetchone()

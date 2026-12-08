@@ -51,8 +51,11 @@ class NzEmiCommonTest(unittest.TestCase):
 
         obs_by_key = {(o.timestamp_utc, o.entity_id): o for o in batch.observations}
         self.assertEqual(set(obs_by_key), {(t0, "ABY0111"), (t0, "ARI1102"), (t1, "ABY0111"), (t1, "ARI1102")})
-        self.assertAlmostEqual(obs_by_key[(t0, "ARI1102")].load_kw, 7461.0)
-        self.assertAlmostEqual(obs_by_key[(t0, "ABY0111")].load_kw, -3800.0)
+        ari_kw = obs_by_key[(t0, "ARI1102")].load_kw
+        aby_kw = obs_by_key[(t0, "ABY0111")].load_kw
+        assert ari_kw is not None and aby_kw is not None
+        self.assertAlmostEqual(ari_kw, 7461.0)
+        self.assertAlmostEqual(aby_kw, -3800.0)
         self.assertTrue(obs_by_key[(t1, "ABY0111")].is_missing)
         self.assertTrue(obs_by_key[(t1, "ARI1102")].is_missing)
         self.assertTrue(all(o.source == NZ_SOURCE_ID and o.quality == Quality.RECONCILED for o in batch.observations))

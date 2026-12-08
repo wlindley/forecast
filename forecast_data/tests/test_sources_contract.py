@@ -39,8 +39,8 @@ SYNTH_SPEC = SourceSpec(
 )
 
 
-class SyntheticIsoSource:
-    """Minimal 3rd `DataSource` proving plug-and-play protocol conformance."""
+class SyntheticIsoSource(DataSource):
+    """Minimal 3rd `DataSource` proving plug-and-play ABC conformance."""
 
     @property
     def spec(self) -> SourceSpec:

@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 
 import requests
+from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from forecast_data.boundaries.http import (
@@ -124,7 +125,7 @@ class RequestsHttpClientTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             RequestsHttpClient(pool_connections=0)
         with self.assertRaises(ValueError):
-            RequestsHttpClient(pool_maxsize=False)  # type: ignore[arg-type]
+            RequestsHttpClient(pool_maxsize=False)
 
         class _EchoHandler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
@@ -140,7 +141,12 @@ class RequestsHttpClientTest(unittest.TestCase):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), _EchoHandler)
         thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
-        self.addCleanup(lambda: (srv.shutdown(), srv.server_close(), thread.join(timeout=2.0)))
+        def _stop_server() -> None:
+            srv.shutdown()
+            srv.server_close()
+            thread.join(timeout=2.0)
+
+        self.addCleanup(_stop_server)
         base_url = f"http://127.0.0.1:{srv.server_port}"
 
         barrier = threading.Barrier(4)
@@ -151,7 +157,8 @@ class RequestsHttpClientTest(unittest.TestCase):
             s1 = client.current_session
             s2 = client.current_session
             adapter = s1.get_adapter("https://example.com")
-            return body, id(s1), id(s2), adapter._pool_connections, adapter._pool_maxsize
+            assert isinstance(adapter, HTTPAdapter)
+            return body, id(s1), id(s2), int(getattr(adapter, "_pool_connections")), int(getattr(adapter, "_pool_maxsize"))
 
         with RequestsHttpClient(pool_connections=12, pool_maxsize=20) as client:
             with ThreadPoolExecutor(max_workers=4) as pool:

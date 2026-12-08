@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from collections.abc import Sequence
 from datetime import date, datetime, timezone
 
 from forecast_data.analytics import (
@@ -19,7 +20,9 @@ from forecast_data.models import (
 )
 from forecast_data.sources.registry import default_source_specs
 from forecast_data.state import StateDb
-from forecast_data.storage.duckdb_store import DuckDbParquetStore
+from forecast_data.storage.duckdb_store import (
+    DuckDbParquetStore, ScopedDuckDbConnection, SourceFreshnessStats,
+)
 from forecast_data.tests.fakes import FakeClock
 
 T0 = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))  # Tue
@@ -52,17 +55,23 @@ class _TrackingStore(DuckDbParquetStore):
             self.fp_during_scan += 1
         return fp
 
-    def inspect_source_freshness(self, sources: object = None) -> dict[str, object]:  # type: ignore[override]
+    def inspect_source_freshness(self, sources: Sequence[str] | None = None) -> dict[str, SourceFreshnessStats]:
         self.freshness_calls += 1
         self._in_scan = True
         try:
-            return super().inspect_source_freshness(sources)  # type: ignore[arg-type]
+            return super().inspect_source_freshness(sources)
         finally:
             self._in_scan = False
 
-    def open_query_connection(self, **kwargs: object) -> object:  # type: ignore[override]
-        self.include_dim_args.append(bool(kwargs.get("include_dimensions", True)))
-        return super().open_query_connection(**kwargs)  # type: ignore[arg-type]
+    def open_query_connection(
+        self, *, source: str | None = None, start_utc: int | None = None,
+        end_utc: int | None = None, include_covariates: bool = True, include_dimensions: bool = True,
+    ) -> ScopedDuckDbConnection:
+        self.include_dim_args.append(include_dimensions)
+        return super().open_query_connection(
+            source=source, start_utc=start_utc, end_utc=end_utc,
+            include_covariates=include_covariates, include_dimensions=include_dimensions,
+        )
 
 
 class AnalyticsValidationTest(unittest.TestCase):
@@ -321,7 +330,9 @@ class AnalyticsServiceTest(unittest.TestCase):
         with self.store.open_query_connection(source="nz_emi", start_utc=t_day1, end_utc=t_day2 + 300, include_covariates=False) as con:
             spans = _prepare_hier_map(con, self.store, self.svc.get_spec("nz_emi"), "region", ("Auckland",), t_day1, t_day2 + 300)
             sql, params = _hier_obs_cte(self.svc.get_spec("nz_emi"), spans, t_day1, t_day2 + 300, keyed=True)
-            plan = str(con.execute(f"EXPLAIN {sql}", params).fetchone()[1])
+            row = con.execute(f"EXPLAIN {sql}", params).fetchone()
+            assert row is not None
+            plan = str(row[1])
         self.assertNotIn("WINDOW", plan)
 
     def test_concurrent_cold_health_is_single_flight_and_dimensions_scoped(self) -> None:

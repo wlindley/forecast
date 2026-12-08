@@ -1,4 +1,4 @@
-"""HTTP boundary protocol and thread-safe `requests` adapter with built-in retry.
+"""HTTP boundary ABC and thread-safe `requests` adapter with built-in retry.
 
 User docs:
     Construct `RequestsHttpClient()` and call `.get(url, headers=..., timeout_s=...)`
@@ -10,7 +10,7 @@ User docs:
 
 Maintainer docs:
     Leaf module in `forecast_data.boundaries`. `HttpClient` is a single-method
-    protocol so unit-test fakes stay minimal. `requests.Session` is not
+    ABC so unit-test fakes stay minimal. `requests.Session` is not
     documented as thread-safe, so `RequestsHttpClient` lazily creates one
     `requests.Session` per thread via `threading.local()` with configurable
     `HTTPAdapter` pool sizing, tracking all sessions so `close()` releases
@@ -19,7 +19,8 @@ Maintainer docs:
 from __future__ import annotations
 
 import threading
-from typing import Mapping, Protocol, runtime_checkable
+from abc import ABC, abstractmethod
+from typing import Mapping
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -51,8 +52,8 @@ def default_retry() -> Retry:
     )
 
 
-@runtime_checkable
-class HttpClient(Protocol):
+class HttpClient(ABC):
+    @abstractmethod
     def get(
         self,
         url: str,
@@ -62,7 +63,7 @@ class HttpClient(Protocol):
     ) -> bytes: ...
 
 
-class RequestsHttpClient:
+class RequestsHttpClient(HttpClient):
     """Thread-safe `requests.Session` wrapper implementing `HttpClient`."""
 
     def __init__(

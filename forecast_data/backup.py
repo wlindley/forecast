@@ -387,9 +387,11 @@ class BackupService:
             with store.open_query_connection() as con:
                 # Reference NOT NULL columns: DuckDB's sqlite_scanner maps bare COUNT(*) to ROWID,
                 # which fails on SQLite WITHOUT ROWID tables (`entities`, `live_observations`).
-                obs_rows = int(con.execute("SELECT COUNT(timestamp_utc) FROM v_observations").fetchone()[0])
+                obs_row = con.execute("SELECT COUNT(timestamp_utc) FROM v_observations").fetchone()
                 con.execute("SELECT COUNT(timestamp_utc) FROM v_covariates").fetchone()
-                entity_count = int(con.execute("SELECT COUNT(entity_id) FROM v_entities").fetchone()[0])
+                ent_row = con.execute("SELECT COUNT(entity_id) FROM v_entities").fetchone()
+                obs_rows = 0 if obs_row is None else int(obs_row[0])
+                entity_count = 0 if ent_row is None else int(ent_row[0])
         except (duckdb.Error, SchemaVersionError) as exc:
             raise BackupVerificationError(f"Unified DuckDB view query failed: {exc}") from exc
         return VerifyResult(True, pq_count, obs_rows, entity_count)

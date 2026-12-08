@@ -17,7 +17,7 @@ from forecast_data.models import (
     to_epoch_utc,
 )
 from forecast_data.sources.base import (
-    BackfillPlan, BackfillUnit, PollBatch, PollContext, ReconcileUnit, SourceAuthError,
+    BackfillPlan, BackfillUnit, DataSource, PollBatch, PollContext, ReconcileUnit, SourceAuthError,
 )
 from forecast_data.sources.heatpump import HeatpumpClient, HeatpumpSource
 from forecast_data.sources.nz_emi import NzEmiSource
@@ -35,7 +35,7 @@ _NSP_CSV = (
 ).encode("utf-8")
 
 
-class _FakeSource:
+class _FakeSource(DataSource):
     """Minimal fake `DataSource` proving `IngestService` is source-agnostic."""
 
     def __init__(
@@ -131,8 +131,11 @@ class IngestServiceTest(unittest.TestCase):
         # Fail-fast raises on d2 while preserving d1 checkpoint.
         with self.assertRaises(Exception):
             svc.backfill("grid_sim", d1, d2, fail_fast=True)
-        self.assertEqual(self.state.get_checkpoint("grid_sim", "backfill_day", "2026-12-01").status, "done")
-        self.assertEqual(self.state.get_checkpoint("grid_sim", "backfill_day", "2026-12-02").status, "failed")
+        cp1 = self.state.get_checkpoint("grid_sim", "backfill_day", "2026-12-01")
+        cp2 = self.state.get_checkpoint("grid_sim", "backfill_day", "2026-12-02")
+        assert cp1 is not None and cp2 is not None
+        self.assertEqual(cp1.status, "done")
+        self.assertEqual(cp2.status, "failed")
 
         # Second run skips d1 and completes d2 without refetching d1.
         src.fetched_units.clear()
@@ -303,7 +306,9 @@ class IngestServiceTest(unittest.TestCase):
         self.assertEqual(src.fetched_units, ["2026-11-01", "2026-11-02", "2026-11-03"])
         self.assertEqual(self.state.fetch_live_observations("grid_sim", 0, 2_000_000_000), ())
         with self.store.open_query_connection() as con:
-            self.assertEqual(con.execute("SELECT COUNT(*) FROM v_observations WHERE source = 'grid_sim'").fetchone()[0], 6)
+            row = con.execute("SELECT COUNT(*) FROM v_observations WHERE source = 'grid_sim'").fetchone()
+            assert row is not None
+            self.assertEqual(row[0], 6)
 
         # compact=False keeps rows staged in SQLite without writing Parquet.
         svc_noc = IngestService(self.state, self.store, self.clock, {"grid_sim": _FakeSource()})

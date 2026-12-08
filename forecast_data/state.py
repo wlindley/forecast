@@ -21,6 +21,7 @@ import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
+from typing import Any
 
 from forecast_data.models import (
     SCHEMA_VERSION,
@@ -170,7 +171,7 @@ class BackupRecord:
     manifest_sha256: str
 
 
-def _row_to_entity(row: tuple[object, ...]) -> Entity:
+def _row_to_entity(row: tuple[Any, ...]) -> Entity:
     meta = tuple(sorted((str(k), str(v)) for k, v in json.loads(str(row[3])).items()))
     return Entity(
         str(row[0]), str(row[1]), str(row[2]), meta,
@@ -240,7 +241,8 @@ class StateDb:
 
     def _write(self, sql: str, params: tuple[object, ...]) -> int:
         with self._con:
-            return int(self._con.execute(sql, params).lastrowid)
+            lastrowid = self._con.execute(sql, params).lastrowid
+            return 0 if lastrowid is None else int(lastrowid)
 
     def _executemany(self, sql: str, params: list[tuple[object, ...]]) -> int:
         if not params:

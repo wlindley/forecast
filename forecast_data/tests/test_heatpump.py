@@ -1,5 +1,6 @@
 import json
 import unittest
+from collections.abc import Mapping
 from datetime import date
 from urllib.parse import parse_qs, urlparse
 
@@ -71,7 +72,7 @@ class HeatpumpParserTest(unittest.TestCase):
             }
         })
         info = parse_available_feeds("1", raw)
-        self.assertIsNotNone(info)
+        assert info is not None and info.target_feed is not None
         self.assertTrue(info.has_target_feed)
         self.assertEqual(info.target_feed.start_utc, 1641911700)
         self.assertEqual(info.requested_feeds, ("heatpump_elec", "heatpump_heat", "heatpump_outsideT"))
@@ -88,7 +89,9 @@ class HeatpumpParserTest(unittest.TestCase):
         })
         batch = parse_timeseries("1", raw, start_utc=t0, end_utc=t0 + 900, quality=Quality.LIVE)
         self.assertEqual([o.timestamp_utc for o in batch.observations], [t0, t0 + 300, t0 + 600])
-        self.assertAlmostEqual(batch.observations[0].load_kw, 1.5)
+        first_kw = batch.observations[0].load_kw
+        assert first_kw is not None
+        self.assertAlmostEqual(first_kw, 1.5)
         self.assertEqual((batch.observations[0].is_missing, batch.observations[0].quality), (False, Quality.LIVE))
         self.assertTrue(batch.observations[1].is_missing and batch.observations[1].load_kw is None)
         self.assertTrue(batch.observations[2].is_missing and batch.observations[2].load_kw is None)
@@ -109,7 +112,7 @@ class HeatpumpClientTest(unittest.TestCase):
     def test_client_aligns_start_end_chunks_30d_and_fetches_catalog_and_feeds(self):
         t0 = 1704067200
         # 2-day range with chunk_days=1 -> 2 chunk requests, unaligned inputs aligned to 300s.
-        def handler(url: str, _hdrs: dict[str, str] | None) -> bytes:
+        def handler(url: str, _hdrs: Mapping[str, str] | None) -> bytes:
             parsed = urlparse(url)
             if parsed.path.endswith("/system/list/public.json"):
                 return json.dumps([{"id": 42, "location": "Bristol"}]).encode()
@@ -124,14 +127,18 @@ class HeatpumpClientTest(unittest.TestCase):
         http = FakeHttpClient(handler=handler)
         client = HeatpumpClient(http, base_url="https://hpm.test", chunk_days=1)
         self.assertEqual(client.fetch_catalog()[0].entity_id, "42")
-        self.assertTrue(client.fetch_available_feeds("42").has_target_feed)
+        avail = client.fetch_available_feeds("42")
+        assert avail is not None
+        self.assertTrue(avail.has_target_feed)
 
         batch = client.fetch_timeseries("42", t0 + 17, t0 + 86400 + 299)
         ts_calls = [c for c in http.calls if "/timeseries/data" in c.url]
         self.assertEqual(len(ts_calls), 2)
         self.assertEqual(len(batch.observations), 289)  # [t0, t0 + 86400 + 300) = 289 slots
-        self.assertAlmostEqual(batch.observations[0].load_kw, 1.0)
-        self.assertAlmostEqual(batch.observations[288].load_kw, 1.0)
+        kw0, kw288 = batch.observations[0].load_kw, batch.observations[288].load_kw
+        assert kw0 is not None and kw288 is not None
+        self.assertAlmostEqual(kw0, 1.0)
+        self.assertAlmostEqual(kw288, 1.0)
         self.assertEqual(client.fetch_timeseries("42", t0, t0 + 300, feeds=()).observations, ())
         with self.assertRaises(ValueError):
             HeatpumpClient(http, chunk_days=0)
@@ -140,7 +147,7 @@ class HeatpumpClientTest(unittest.TestCase):
         t0 = 1704067200  # 2024-01-01T00:00:00Z
         t_end = t0 + 45 * 86400
 
-        def handler(url: str, _hdrs: dict[str, str] | None) -> bytes:
+        def handler(url: str, _hdrs: Mapping[str, str] | None) -> bytes:
             if url.endswith("/system/list/public.json"):
                 return json.dumps([
                     {"id": 10, "location": "Sys10"},

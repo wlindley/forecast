@@ -36,6 +36,7 @@ from forecast_data.models import (
 from forecast_data.sources.base import (
     BackfillPlan,
     BackfillUnit,
+    DataSource,
     PollBatch,
     PollContext,
     ReconcileUnit,
@@ -112,7 +113,7 @@ def _iter_dates(start_date: date, end_date: date) -> tuple[date, ...]:
     return tuple(start_date + timedelta(days=i) for i in range(span))
 
 
-class NzEmiSource:
+class NzEmiSource(DataSource):
     """`DataSource` adapter for New Zealand EMI historical and live 5-minute RTD."""
 
     def __init__(
@@ -148,7 +149,8 @@ class NzEmiSource:
         return BackfillPlan("backfill_day", units)
 
     def fetch_backfill_unit(self, unit: BackfillUnit) -> SourceBatch:
-        day, wanted = unit.payload  # type: ignore[misc]
+        assert isinstance(unit.payload, tuple)
+        day, wanted = unit.payload
         batch = self._hist.fetch_dispatch_day(day)
         if wanted is None:
             return SourceBatch(batch.observations, batch.covariates)

@@ -223,15 +223,15 @@ class IngestService:
         in_flight: deque[Future[tuple[BackfillUnit, SourceBatch | None, Exception | None]]] = deque()
         try:
             for _ in range(workers * 2):
-                unit = next(it, None)
-                if unit is None:
+                nxt = next(it, None)
+                if nxt is None:
                     break
-                in_flight.append(pool.submit(_safe_fetch_unit, src, unit))
+                in_flight.append(pool.submit(_safe_fetch_unit, src, nxt))
             while in_flight:
                 res = in_flight.popleft().result()
-                unit = next(it, None)
-                if unit is not None:
-                    in_flight.append(pool.submit(_safe_fetch_unit, src, unit))
+                nxt = next(it, None)
+                if nxt is not None:
+                    in_flight.append(pool.submit(_safe_fetch_unit, src, nxt))
                 yield res
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
