@@ -94,15 +94,15 @@ class SeriesRefAndPointsTest(unittest.TestCase):
         self.assertEqual(HistoryPoint(T0, -5, 1).load_kw, -5.0)
         self.assertIsNone(HistoryPoint(T0, None, 0).load_kw)
         self.assertEqual(CovariatePoint(T0, 12).value, 12.0)
-        for args in [
+        for hp_args in [
             (T0 + 1, 1.0, 1), (T0, None, 1), (T0, 1.0, 0),
             (T0, math.nan, 1), (T0, math.inf, 1), (T0, True, 1), (T0, 1.0, True),
         ]:
             with self.assertRaises(ValueError):
-                HistoryPoint(*args)  # type: ignore[arg-type]
-        for args in [(T0 + 1, 1.0), (T0, math.nan), (T0, True)]:
+                HistoryPoint(*hp_args)
+        for cov_args in [(T0 + 1, 1.0), (T0, math.nan), (T0, True)]:
             with self.assertRaises(ValueError):
-                CovariatePoint(*args)  # type: ignore[arg-type]
+                CovariatePoint(*cov_args)
 
 
 class SeriesHistoryAndContextTest(unittest.TestCase):
@@ -190,14 +190,15 @@ class RequestForecastAndSpecTest(unittest.TestCase):
         spec = ForecasterSpec("persistence", "1.0", HistorySpec(3600), "baseline")
         self.assertEqual(spec.name, "persistence")
 
-        for kwargs in [
-            dict(predicted_kw=math.nan),
-            dict(predicted_kw=True),
-            dict(model_name="BAD"),
-            dict(model_version=""),
-            dict(metadata=(("k", "1"), ("k", "2"))),
-        ]:
-            base = dict(
+        bad_overrides: list[dict[str, object]] = [
+            {"predicted_kw": math.nan},
+            {"predicted_kw": True},
+            {"model_name": "BAD"},
+            {"model_version": ""},
+            {"metadata": (("k", "1"), ("k", "2"))},
+        ]
+        for kwargs in bad_overrides:
+            base: dict[str, object] = dict(
                 series=ref, origin_utc=T0, horizon_seconds=3600, target_quantile=0.999,
                 predicted_kw=1.0, model_name="persistence", model_version="1", metadata=(),
             )
@@ -216,7 +217,7 @@ class ArtifactModelsTest(unittest.TestCase):
         self.assertEqual(validate_artifact_id("model_v1.0-alpha"), "model_v1.0-alpha")
         for bad in ("", "..", "a..b", "../x", "a/b", ".hidden", "-dash", "a" * 129, 123):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                validate_artifact_id(bad)  # type: ignore[arg-type]
+                validate_artifact_id(bad)
 
     def test_provenance_and_manifest_roundtrip_and_validation(self) -> None:
         ref = SeriesRef("nz_emi", "network", "VECTOR")
