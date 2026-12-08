@@ -67,7 +67,7 @@ FORECAST_DATA_DIR=${data_dir}
 FORECAST_BACKUP_BUCKET=${bucket_uri}
 HOME=${data_dir}
 CLOUDSDK_CONFIG=${data_dir}/.gcloud
-PYTHONPATH=/opt/forecast-data/app
-PATH=/opt/forecast-data/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/google-cloud-cli/current/bin:/snap/google-cloud-sdk/current/bin:/snap/bin
+PYTHONPATH=/opt/forecast-data/current
+PATH=/opt/forecast-data/current/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/google-cloud-cli/current/bin:/snap/google-cloud-sdk/current/bin:/snap/bin
 EOF
 }
