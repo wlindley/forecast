@@ -1,14 +1,31 @@
+/*
+ * Light-mode design tokens and layout styles for the status page SPA.
+ *
+ * User docs:
+ *   Renders the status page in a light theme (`color-scheme: light`) with
+ *   high-contrast slate surfaces and WCAG AA+ semantic status accents.
+ *
+ * Maintainer docs:
+ *   Single source of truth for all colors lives in `:root` custom properties
+ *   (including tinted pill/badge backgrounds); keep raw hex/rgba literals out
+ *   of rules below. Contract verified by `src/styles.test.ts`.
+ */
 :root {
-  --bg: #0f172a;
-  --panel: #1e293b;
-  --panel-alt: #0b1220;
-  --border: #334155;
-  --text: #e2e8f0;
-  --muted: #94a3b8;
-  --accent: #38bdf8;
-  --ok: #34d399;
-  --warn: #fbbf24;
-  --err: #f87171;
+  color-scheme: light;
+  --bg: #f8fafc;
+  --panel: #ffffff;
+  --panel-alt: #f1f5f9;
+  --border: #cbd5e1;
+  --text: #0f172a;
+  --muted: #475569;
+  --accent: #0369a1;
+  --accent-bg: #f0f9ff;
+  --ok: #047857;
+  --ok-bg: #ecfdf5;
+  --warn: #b45309;
+  --warn-bg: #fffbeb;
+  --err: #b91c1c;
+  --err-bg: #fef2f2;
 }
 
 * { box-sizing: border-box; }
@@ -54,7 +71,7 @@ body {
   border-radius: 6px; padding: 0.45rem 0.65rem; font-size: 0.88rem; cursor: pointer;
 }
 .nav-item:hover { background: var(--panel); border-color: var(--border); }
-.nav-item--active { background: var(--panel); border-color: var(--accent); font-weight: 600; }
+.nav-item--active { background: var(--accent-bg); border-color: var(--accent); font-weight: 600; }
 
 .content { min-width: 0; }
 .stack { display: flex; flex-direction: column; gap: 1rem; }
@@ -70,18 +87,18 @@ h2 { margin: 0; font-size: 1rem; }
   background: var(--panel-alt); border: 1px solid var(--border); border-radius: 999px;
   padding: 0.2rem 0.65rem; font-size: 0.78rem; color: var(--text);
 }
-.pill--ok { border-color: var(--ok); color: var(--ok); }
-.pill--warn { border-color: var(--warn); color: var(--warn); }
-.pill--accent { border-color: var(--accent); color: var(--accent); }
+.pill--ok { border-color: var(--ok); color: var(--ok); background: var(--ok-bg); }
+.pill--warn { border-color: var(--warn); color: var(--warn); background: var(--warn-bg); }
+.pill--accent { border-color: var(--accent); color: var(--accent); background: var(--accent-bg); }
 
 .badge {
   display: inline-block; border-radius: 999px; padding: 0.15rem 0.55rem;
   font-size: 0.74rem; font-weight: 600; border: 1px solid var(--border);
 }
-.badge--ok { color: var(--ok); border-color: var(--ok); background: rgba(52, 211, 153, 0.1); }
-.badge--stale { color: var(--warn); border-color: var(--warn); background: rgba(251, 191, 36, 0.1); }
+.badge--ok { color: var(--ok); border-color: var(--ok); background: var(--ok-bg); }
+.badge--stale { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
 .badge--pending { color: var(--muted); border-color: var(--border); background: var(--panel-alt); }
-.badge--error { color: var(--err); border-color: var(--err); background: rgba(248, 113, 113, 0.12); }
+.badge--error { color: var(--err); border-color: var(--err); background: var(--err-bg); }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
 .dot--ok { background: var(--ok); }
@@ -93,7 +110,7 @@ h2 { margin: 0; font-size: 1rem; }
   background: var(--panel-alt); color: var(--text); border: 1px solid var(--border);
   border-radius: 6px; padding: 0.35rem 0.7rem; font-size: 0.82rem; cursor: pointer;
 }
-.btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.btn:hover:not(:disabled) { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .link-btn {
   background: none; border: 0; padding: 0; color: var(--accent);
