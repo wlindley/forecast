@@ -26,6 +26,7 @@ Maintainer docs:
 from __future__ import annotations
 
 import csv
+import json
 import os
 import pathlib
 import sqlite3
@@ -35,13 +36,13 @@ import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import duckdb
 
 from forecast_data.models import (
-    SCHEMA_VERSION, Covariate, Observation, SchemaVersionError,
+    SCHEMA_VERSION, Covariate, Entity, HierarchyEntry, Observation, SchemaVersionError,
     validate_identifier, validate_source_id,
 )
 
@@ -862,6 +863,58 @@ class DuckDbParquetStore:
             con.close()
             raise
         return con
+
+    def fingerprint_observation_store(self) -> tuple[tuple[str, int, int], ...]:
+        """Return a fast `(path, mtime_ns, size)` fingerprint of observation Parquet + SQLite files."""
+        candidates = [self.state_db_path, self.data_dir / "state.sqlite-wal", *self._glob_partitions(self.observations_dir, None)]
+        entries: list[tuple[str, int, int]] = []
+        for path in candidates:
+            try:
+                st = path.stat()
+            except FileNotFoundError:
+                continue
+            entries.append((str(path), st.st_mtime_ns, st.st_size))
+        return tuple(entries)
+
+    def read_entities(self, source: str) -> tuple[Entity, ...]:
+        """Read entity catalog rows directly from `state.sqlite` without opening DuckDB."""
+        src = validate_source_id(source)
+        if not self.state_db_path.is_file():
+            return ()
+        _verify_sqlite_v2(self.state_db_path)
+        with sqlite3.connect(self.state_db_path, timeout=30.0) as con:
+            rows = con.execute(
+                "SELECT entity_id, name, metadata_json, first_seen_utc, last_seen_utc "
+                "FROM entities WHERE source = ? ORDER BY entity_id", (src,),
+            ).fetchall()
+        return tuple(
+            Entity(
+                src, str(r[0]), str(r[1]),
+                tuple((str(k), str(v)) for k, v in (json.loads(str(r[2])) if r[2] else {}).items()),
+                None if r[3] is None else int(r[3]), None if r[4] is None else int(r[4]),
+            )
+            for r in rows
+        )
+
+    def read_entity_hierarchy(self, source: str, *, level: str | None = None) -> tuple[HierarchyEntry, ...]:
+        """Read effective-dated hierarchy rows directly from `state.sqlite` without opening DuckDB."""
+        src = validate_source_id(source)
+        lvl = None if level is None else validate_identifier(level, "level")
+        if not self.state_db_path.is_file():
+            return ()
+        _verify_sqlite_v2(self.state_db_path)
+        sql = "SELECT entity_id, level, group_key, start_date, end_date, include_in_parent_rollup FROM entity_hierarchy WHERE source = ?"
+        params: list[object] = [src]
+        if lvl is not None:
+            sql += " AND level = ?"
+            params.append(lvl)
+        with sqlite3.connect(self.state_db_path, timeout=30.0) as con:
+            rows = con.execute(sql + " ORDER BY level, entity_id, start_date, group_key", params).fetchall()
+        return tuple(
+            HierarchyEntry(src, str(r[0]), str(r[1]), str(r[2]), date.fromisoformat(str(r[3])),
+                           None if r[4] is None else date.fromisoformat(str(r[4])), bool(r[5]))
+            for r in rows
+        )
 
     def query_hierarchy_rollup(
         self, source: str, level: str, start_utc: int, end_utc: int,

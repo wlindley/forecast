@@ -422,6 +422,28 @@ class DuckDbParquetStoreTest(unittest.TestCase):
                 source="nz_emi", start_utc=TS_DEC, end_utc=TS_DEC2, include_covariates=True
             )
 
+    def test_direct_sqlite_dimension_readers_and_fingerprint(self) -> None:
+        self.assertEqual(self.store.read_entities("nz_emi"), ())
+        self.assertEqual(self.store.read_entity_hierarchy("nz_emi"), ())
+        fp0 = self.store.fingerprint_observation_store()
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_entities([
+                Entity("nz_emi", "OTA2201", "Otahuhu", (("island", "NI"),), TS_NOV, TS_DEC),
+                Entity("heatpump", "1", "Site 1", (), TS_DEC, TS_DEC2),
+            ])
+            db.replace_entity_hierarchy("nz_emi", [
+                HierarchyEntry("nz_emi", "OTA2201", "total", "NZ", date(2020, 1, 1)),
+                HierarchyEntry("nz_emi", "OTA2201", "island", "NI", date(2020, 1, 1), date(2026, 12, 31), False),
+            ])
+        ents = self.store.read_entities("nz_emi")
+        self.assertEqual(len(ents), 1)
+        self.assertEqual((ents[0].entity_id, ents[0].metadata_dict, ents[0].first_seen_utc), ("OTA2201", {"island": "NI"}, TS_NOV))
+        all_h = self.store.read_entity_hierarchy("nz_emi")
+        self.assertEqual(len(all_h), 2)
+        isl_h = self.store.read_entity_hierarchy("nz_emi", level="island")
+        self.assertEqual(isl_h, (HierarchyEntry("nz_emi", "OTA2201", "island", "NI", date(2020, 1, 1), date(2026, 12, 31), False),))
+        self.assertNotEqual(self.store.fingerprint_observation_store(), fp0)
+
 
 if __name__ == "__main__":
     unittest.main()
