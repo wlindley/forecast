@@ -16,6 +16,7 @@ Maintainer docs:
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -26,6 +27,9 @@ from forecast_data.models import (
     validate_identifier,
     validate_source_id,
 )
+
+
+_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 
 
 def _require_non_neg_int(value: object, name: str) -> int:
@@ -56,6 +60,37 @@ def _require_finite_float(value: object, name: str) -> float:
     if not math.isfinite(result):
         raise ValueError(f"{name} must be finite, got {value!r}")
     return result
+
+
+def _require_quantile(value: object, name: str = "target_quantile") -> float:
+    q = _require_finite_float(value, name)
+    if not (0.0 < q < 1.0):
+        raise ValueError(f"{name} must be strictly in (0, 1), got {q!r}")
+    return q
+
+
+def _require_version(value: object, name: str = "version") -> str:
+    if not isinstance(value, str) or not _VERSION_RE.match(value):
+        raise ValueError(f"{name} must match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,31}}$, got {value!r}")
+    return value
+
+
+def _require_kv_pairs(pairs: object, name: str) -> tuple[tuple[str, str], ...]:
+    if not isinstance(pairs, tuple):
+        raise ValueError(f"{name} must be a tuple of (key, value) pairs, got {pairs!r}")
+    seen: set[str] = set()
+    validated: list[tuple[str, str]] = []
+    for entry in pairs:
+        if not isinstance(entry, tuple) or len(entry) != 2:
+            raise ValueError(f"Invalid {name} entry: {entry!r}")
+        k, v = _require_trimmed_str(entry[0], f"{name} key"), entry[1]
+        if not isinstance(v, str):
+            raise ValueError(f"{name} value for {k!r} must be str, got {v!r}")
+        if k in seen:
+            raise ValueError(f"Duplicate {name} key: {k!r}")
+        seen.add(k)
+        validated.append((k, v))
+    return tuple(validated)
 
 
 def _require_timezone(value: object, name: str = "timezone") -> str:
@@ -345,3 +380,76 @@ class ForecastContext:
             if child.series in seen:
                 raise ValueError(f"Duplicate child series: {child.series!r}")
             seen.add(child.series)
+
+
+@dataclass(frozen=True)
+class ForecastRequest:
+    """Parameters for a single point/quantile forecast at `origin_utc + horizon_seconds`."""
+
+    origin_utc: int
+    horizon_seconds: int = 3600
+    target_quantile: float = 0.999
+
+    def __post_init__(self) -> None:
+        validate_5m_timestamp(self.origin_utc)
+        _require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
+        object.__setattr__(self, "target_quantile", _require_quantile(self.target_quantile))
+
+    @property
+    def target_utc(self) -> int:
+        return self.origin_utc + self.horizon_seconds
+
+    @property
+    def horizon_steps(self) -> int:
+        return self.horizon_seconds // INTERVAL_SECONDS
+
+
+@dataclass(frozen=True)
+class Forecast:
+    """Validated scalar forecast emitted for a single `(series, target_utc)` slot."""
+
+    series: SeriesRef
+    origin_utc: int
+    horizon_seconds: int
+    target_quantile: float
+    predicted_kw: float
+    model_name: str
+    model_version: str = "1"
+    metadata: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.series, SeriesRef):
+            raise ValueError(f"series must be SeriesRef, got {self.series!r}")
+        validate_5m_timestamp(self.origin_utc)
+        _require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
+        object.__setattr__(self, "target_quantile", _require_quantile(self.target_quantile))
+        object.__setattr__(self, "predicted_kw", _require_finite_float(self.predicted_kw, "predicted_kw"))
+        validate_identifier(self.model_name, "model_name")
+        _require_version(self.model_version, "model_version")
+        _require_kv_pairs(self.metadata, "metadata")
+
+    @property
+    def target_utc(self) -> int:
+        return self.origin_utc + self.horizon_seconds
+
+    @property
+    def metadata_dict(self) -> dict[str, str]:
+        return dict(self.metadata)
+
+
+@dataclass(frozen=True)
+class ForecasterSpec:
+    """Immutable declarative metadata describing a forecaster and its inference history."""
+
+    name: str
+    version: str
+    history: HistorySpec
+    description: str = ""
+
+    def __post_init__(self) -> None:
+        validate_identifier(self.name, "name")
+        _require_version(self.version, "version")
+        if not isinstance(self.history, HistorySpec):
+            raise ValueError(f"history must be HistorySpec, got {self.history!r}")
+        if not isinstance(self.description, str):
+            raise ValueError(f"description must be str, got {self.description!r}")

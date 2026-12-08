@@ -7,7 +7,10 @@ import unittest
 from forecast_data.models import INTERVAL_SECONDS
 from forecasting.models import (
     CovariatePoint,
+    Forecast,
     ForecastContext,
+    ForecasterSpec,
+    ForecastRequest,
     HistoryPoint,
     HistorySpec,
     SeriesHistory,
@@ -152,6 +155,57 @@ class SeriesHistoryAndContextTest(unittest.TestCase):
         for kwargs in bad_cases:
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 ForecastContext(**kwargs)  # type: ignore[arg-type]
+
+
+class RequestForecastAndSpecTest(unittest.TestCase):
+    def test_forecast_request_defaults_and_validation(self) -> None:
+        req = ForecastRequest(origin_utc=T0)
+        self.assertEqual(req.horizon_seconds, 3600)
+        self.assertEqual(req.horizon_steps, 12)
+        self.assertEqual(req.target_utc, T0 + 3600)
+        self.assertEqual(req.target_quantile, 0.999)
+        day_req = ForecastRequest(origin_utc=T0, horizon_seconds=86400, target_quantile=0.5)
+        self.assertEqual(day_req.target_utc, T0 + 86400)
+
+        for kwargs in [
+            dict(origin_utc=T0 + 1),
+            dict(origin_utc=T0, horizon_seconds=0),
+            dict(origin_utc=T0, horizon_seconds=150),
+            dict(origin_utc=T0, target_quantile=0.0),
+            dict(origin_utc=T0, target_quantile=1.0),
+            dict(origin_utc=T0, target_quantile=math.nan),
+            dict(origin_utc=T0, target_quantile=True),
+        ]:
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                ForecastRequest(**kwargs)  # type: ignore[arg-type]
+
+    def test_forecast_and_spec_validation(self) -> None:
+        ref = SeriesRef("nz_emi", "network", "VECTOR")
+        fc = Forecast(ref, T0, 3600, 0.999, -42.5, "persistence", "1", (("staleness_seconds", "0"),))
+        self.assertEqual(fc.target_utc, T0 + 3600)
+        self.assertEqual(fc.metadata_dict, {"staleness_seconds": "0"})
+        spec = ForecasterSpec("persistence", "1.0", HistorySpec(3600), "baseline")
+        self.assertEqual(spec.name, "persistence")
+
+        for kwargs in [
+            dict(predicted_kw=math.nan),
+            dict(predicted_kw=True),
+            dict(model_name="BAD"),
+            dict(model_version=""),
+            dict(metadata=(("k", "1"), ("k", "2"))),
+        ]:
+            base = dict(
+                series=ref, origin_utc=T0, horizon_seconds=3600, target_quantile=0.999,
+                predicted_kw=1.0, model_name="persistence", model_version="1", metadata=(),
+            )
+            base.update(kwargs)
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                Forecast(**base)  # type: ignore[arg-type]
+
+        with self.assertRaises(ValueError):
+            ForecasterSpec("BAD", "1", HistorySpec())
+        with self.assertRaises(ValueError):
+            ForecasterSpec("ok", "1", "not_a_spec")  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":
