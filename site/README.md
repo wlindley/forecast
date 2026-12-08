@@ -52,4 +52,5 @@ main.tsx ──▶ App.tsx ──▶ components/Layout.tsx
 ### Why Key Design Choices Exist
 - **Relative `base: "./"` + Hash Routing (`#/`, `#/<section>`)**: works identically under `https://wlindley.github.io/forecast/` and any future custom root domain without 404 hacks.
 - **Explicit `BrowserPorts` (`boundaries/browser.ts`)**: isolates every browser global so `RefreshController`, `DataClient`, and `HashRouter` achieve full deterministic test coverage with hand-written fakes (`testing/fakes.ts`) and zero mocking frameworks.
+- **Light-mode CSS custom properties (`src/styles.css`)**: centralizes all colors (including tinted badge/pill backgrounds) in `:root` with `color-scheme: light` and WCAG AA+ contrast verified by `src/styles.test.ts`.
 - **User-space Node 22 helper (`scripts/node_toolchain.py`)**: eliminates manual VM Node installs while acting as a zero-network no-op on GitHub Actions `ubuntu-latest` (where Node >= 20 is preinstalled).
