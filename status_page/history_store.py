@@ -81,7 +81,7 @@ class FileSystemHistoryStore(HistoryStore):
 
     def save_latest(self, snapshot: SectionSnapshot) -> None:
         path = self._section_dir(snapshot.section_id) / "latest.json"
-        _atomic_write_text(path, canonical_json(snapshot.to_dict()) + "\n")
+        atomic_write_text(path, canonical_json(snapshot.to_dict()) + "\n")
 
     def load_history(self, section_id: str) -> tuple[HistoryPoint, ...]:
         path = self._section_dir(section_id) / "history.jsonl"
@@ -98,12 +98,12 @@ class FileSystemHistoryStore(HistoryStore):
         existing.append(point)
         ordered = sorted(existing, key=lambda pt: (pt.timestamp, pt.point_id))
         body = "".join(canonical_json(item.to_dict()) + "\n" for item in ordered)
-        _atomic_write_text(path, body)
+        atomic_write_text(path, body)
         return True
 
     def write_meta(self, updated_at: datetime) -> None:
         payload = {"schemaVersion": SCHEMA_VERSION, "updatedAt": format_iso_utc(updated_at)}
-        _atomic_write_text(self._root / "meta.json", canonical_json(payload) + "\n")
+        atomic_write_text(self._root / "meta.json", canonical_json(payload) + "\n")
 
 
 def _read_jsonl_points(path: Path) -> list[HistoryPoint]:
@@ -125,7 +125,8 @@ def _read_jsonl_points(path: Path) -> list[HistoryPoint]:
     return points
 
 
-def _atomic_write_text(path: Path, content: str) -> None:
+def atomic_write_text(path: Path, content: str) -> None:
+    """Atomically write UTF-8 text via a same-directory temp file and `os.replace`."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     tmp_path = Path(tmp_name)
