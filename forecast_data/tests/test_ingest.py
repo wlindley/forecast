@@ -17,7 +17,7 @@ from forecast_data.models import (
     to_epoch_utc,
 )
 from forecast_data.sources.base import (
-    BackfillPlan, BackfillUnit, PollBatch, PollContext, ReconcileUnit, SourceAuthError,
+    BackfillPlan, BackfillUnit, DataSource, PollBatch, PollContext, ReconcileUnit, SourceAuthError,
 )
 from forecast_data.sources.heatpump import HeatpumpClient, HeatpumpSource
 from forecast_data.sources.nz_emi import NzEmiSource
@@ -35,7 +35,7 @@ _NSP_CSV = (
 ).encode("utf-8")
 
 
-class _FakeSource:
+class _FakeSource(DataSource):
     """Minimal fake `DataSource` proving `IngestService` is source-agnostic."""
 
     def __init__(

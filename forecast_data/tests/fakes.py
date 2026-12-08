@@ -6,7 +6,7 @@ User docs:
     without network or subprocess I/O.
 
 Maintainer docs:
-    Keep fakes minimal and faithful to their corresponding protocols in
+    Keep fakes minimal and faithful to their corresponding ABCs in
     `forecast_data.boundaries`.
 """
 from __future__ import annotations
@@ -19,8 +19,12 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
+from forecast_data.boundaries.clock import Clock
+from forecast_data.boundaries.http import HttpClient
+from forecast_data.boundaries.object_store import ObjectStore
 
-class FakeClock:
+
+class FakeClock(Clock):
     """Minimal deterministic `Clock` fake for unit tests."""
 
     def __init__(self, start_utc: datetime | None = None) -> None:
@@ -54,7 +58,7 @@ def make_http_error(status_code: int, url: str = "https://example.invalid") -> r
     return requests.HTTPError(f"{status_code} Client Error for url: {url}", response=resp)
 
 
-class FakeHttpClient:
+class FakeHttpClient(HttpClient):
     """Minimal deterministic `HttpClient` fake backed by a route map or handler."""
 
     def __init__(
@@ -100,7 +104,7 @@ def _missing_object_error(uri: str) -> subprocess.CalledProcessError:
     )
 
 
-class FakeObjectStore:
+class FakeObjectStore(ObjectStore):
     """In-memory `ObjectStore` fake faithful to `gcloud storage` `rsync`/`cp`/`ls`."""
 
     def __init__(self, initial: Mapping[str, bytes] | None = None) -> None:

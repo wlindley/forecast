@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from collections.abc import Sequence
 from datetime import date, datetime, timezone
 
 import requests
@@ -17,7 +18,9 @@ from forecast_data.cli import main
 from forecast_data.models import (
     CatalogBatch, Entity, Observation, Quality, SourceBatch, SourceSpec, to_epoch_utc,
 )
-from forecast_data.sources.base import BackfillPlan, BackfillUnit, PollBatch, PollContext, ReconcileUnit
+from forecast_data.sources.base import (
+    BackfillPlan, BackfillUnit, DataSource, PollBatch, PollContext, ReconcileUnit,
+)
 from forecast_data.sources.nz_emi_hist import DEFAULT_NSP_DIR_URL, dispatch_csv_url
 from forecast_data.sources.registry import SourceRegistry, default_registry
 from forecast_data.state import StateDb
@@ -36,7 +39,7 @@ _DISPATCH_CSV = (
 ).encode("utf-8")
 
 
-class _FailingObjectStore:
+class _FailingObjectStore(ObjectStore):
     """Minimal `ObjectStore` fake that raises a configured subprocess error on upload."""
 
     def __init__(self, error: subprocess.CalledProcessError) -> None:
@@ -245,7 +248,7 @@ class CliTest(unittest.TestCase):
         ts = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))
         spec = SourceSpec("caiso_sim", "CAISO Sim", "UTC", date(2026, 12, 1), supports_live=True)
 
-        class _SimSource:
+        class _SimSource(DataSource):
             @property
             def spec(self) -> SourceSpec:
                 return spec
@@ -253,7 +256,16 @@ class CliTest(unittest.TestCase):
             def fetch_catalog(self) -> CatalogBatch:
                 return CatalogBatch((Entity("caiso_sim", "S1", "Site 1"),))
 
-            def plan_backfill(self, start_date: date, end_date: date, **_kw: object) -> BackfillPlan:
+            def plan_backfill(
+                self,
+                start_date: date,
+                end_date: date,
+                *,
+                entity_ids: Sequence[str] | None = None,
+                workers: int = 1,
+                known_entities: Sequence[Entity] = (),
+            ) -> BackfillPlan:
+                del end_date, entity_ids, workers, known_entities
                 return BackfillPlan("day", (BackfillUnit(start_date.isoformat(), start_date),))
 
             def fetch_backfill_unit(self, unit: BackfillUnit) -> SourceBatch:

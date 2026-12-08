@@ -1,7 +1,7 @@
-"""Pluggable `DataSource` protocol and ingestion work-unit types.
+"""Pluggable `DataSource` ABC and ingestion work-unit types.
 
 User docs:
-    Implement `DataSource` when adding a new electrical load dataset. Each
+    Subclass `DataSource` when adding a new electrical load dataset. Each
     adapter declares a frozen `SourceSpec` and returns uniform `CatalogBatch`,
     `BackfillPlan`, `SourceBatch`, and `PollBatch` values so `IngestService`,
     `StateDb`, `DuckDbParquetStore`, `AnalyticsService`, CLI, and web UI need
@@ -9,15 +9,15 @@ User docs:
 
 Maintainer docs:
     Depends only on `forecast_data.models` and the Python standard library.
-    Keep protocol methods minimal and pure of storage/checkpoint concerns:
+    Keep abstract methods minimal and pure of storage/checkpoint concerns:
     `IngestService` owns checkpoints, retries, worker pools, and persistence.
 """
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Protocol, runtime_checkable
 
 from forecast_data.models import CatalogBatch, Entity, SourceBatch, SourceSpec
 
@@ -91,15 +91,17 @@ class ReconcileUnit:
             raise ValueError(f"start_utc ({self.start_utc}) must be < end_utc ({self.end_utc})")
 
 
-@runtime_checkable
-class DataSource(Protocol):
+class DataSource(ABC):
     """Common interface implemented by every pluggable electrical load data source."""
 
     @property
+    @abstractmethod
     def spec(self) -> SourceSpec: ...
 
+    @abstractmethod
     def fetch_catalog(self) -> CatalogBatch: ...
 
+    @abstractmethod
     def plan_backfill(
         self,
         start_date: date,
@@ -110,10 +112,14 @@ class DataSource(Protocol):
         known_entities: Sequence[Entity] = (),
     ) -> BackfillPlan: ...
 
+    @abstractmethod
     def fetch_backfill_unit(self, unit: BackfillUnit) -> SourceBatch: ...
 
+    @abstractmethod
     def fetch_live(self, ctx: PollContext) -> PollBatch: ...
 
+    @abstractmethod
     def plan_reconcile(self, now_utc: datetime, days_back: int) -> tuple[ReconcileUnit, ...]: ...
 
+    @abstractmethod
     def fetch_reconcile_unit(self, unit: ReconcileUnit) -> SourceBatch | None: ...

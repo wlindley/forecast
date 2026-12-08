@@ -47,6 +47,7 @@ from forecast_data.models import (
 from forecast_data.sources.base import (
     BackfillPlan,
     BackfillUnit,
+    DataSource,
     PollBatch,
     PollContext,
     ReconcileUnit,
@@ -319,7 +320,7 @@ def _filter_active_entities(
     ]
 
 
-class HeatpumpSource:
+class HeatpumpSource(DataSource):
     """`DataSource` adapter for HeatpumpMonitor.org catalog, backfill, and live polls."""
 
     def __init__(self, client: HeatpumpClient) -> None:
