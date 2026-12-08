@@ -48,6 +48,7 @@ class FileSystemHistoryStoreTest(unittest.TestCase):
             snap = _snapshot("overview")
             store.save_latest(snap)
 
+            self.assertEqual(store.root, root)
             self.assertEqual(store.load_latest("overview"), snap)
             section_dir = root / "snapshots" / "overview"
             self.assertEqual([p.name for p in section_dir.iterdir()], ["latest.json"])
@@ -87,6 +88,14 @@ class FileSystemHistoryStoreTest(unittest.TestCase):
             (sec_dir / "latest.json").write_text("not json", encoding="utf-8")
             with self.assertRaises(HistoryStoreError):
                 store.load_latest("overview")
+
+            (sec_dir / "latest.json").write_text("[]", encoding="utf-8")
+            with self.assertRaises(HistoryStoreError):
+                store.load_latest("overview")
+
+            (sec_dir / "history.jsonl").write_text("\n[]\n", encoding="utf-8")
+            with self.assertRaises(HistoryStoreError):
+                store.load_history("overview")
 
     def test_rejects_mismatched_section_id_in_latest_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

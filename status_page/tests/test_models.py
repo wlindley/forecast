@@ -47,7 +47,7 @@ class ValidationAndHashTest(unittest.TestCase):
         h2 = compute_content_hash({"a": [1, {"x": None, "y": True}], "b": 2})
         self.assertEqual(h1, h2)
         self.assertEqual(len(h1), 64)
-        bad_values: tuple[Any, ...] = ({"x": math.nan}, {"x": math.inf}, {"x": {1, 2}}, {1: "int-key"})
+        bad_values: tuple[Any, ...] = ({"x": math.nan}, {"x": math.inf}, {"x": {1, 2}}, {1: "int-key"}, ["not-object"])
         for bad in bad_values:
             with self.assertRaises(ValueError):
                 compute_content_hash(bad)
@@ -114,39 +114,22 @@ class SnapshotAndManifestModelTest(unittest.TestCase):
         self.assertEqual(entry.data_path, snap_a.data_path)
         self.assertEqual(ManifestEntry.from_dict(entry.to_dict()), entry)
 
+    def _base_snapshot_kwargs(self) -> dict[str, Any]:
+        return {
+            "section_id": "overview",
+            "category": SectionCategory.OVERVIEW,
+            "title": "Overview",
+            "generated_at": T0,
+            "status": SectionStatus.OK,
+            "summary": "ok",
+            "payload": {},
+        }
+
     def test_snapshot_rejects_invalid_fields(self) -> None:
-        with self.assertRaises(ValueError):
-            SectionSnapshot(
-                section_id="overview",
-                category=SectionCategory.OVERVIEW,
-                title="Overview",
-                generated_at=T0,
-                status=SectionStatus.OK,
-                summary="ok",
-                payload={},
-                freshness_max_age_seconds=0,
-            )
-        with self.assertRaises(ValueError):
-            SectionSnapshot(
-                section_id="overview",
-                category=SectionCategory.OVERVIEW,
-                title=" ",
-                generated_at=T0,
-                status=SectionStatus.OK,
-                summary="ok",
-                payload={},
-            )
-        with self.assertRaises(ValueError):
-            SectionSnapshot(
-                section_id="overview",
-                category=SectionCategory.OVERVIEW,
-                title="Overview",
-                generated_at=T0,
-                status=SectionStatus.OK,
-                summary="ok",
-                payload={},
-                schema_version=0,
-            )
+        base = self._base_snapshot_kwargs()
+        for overrides in ({"freshness_max_age_seconds": 0}, {"title": " "}, {"schema_version": 0}):
+            with self.assertRaises(ValueError):
+                SectionSnapshot(**{**base, **overrides})
 
     def test_manifest_entry_validates_data_path_and_hash(self) -> None:
         valid_hash = "0" * 64
@@ -194,6 +177,31 @@ class SnapshotAndManifestModelTest(unittest.TestCase):
             )
         with self.assertRaises(ValueError):
             SiteManifest(app_version="", generated_at=T0, trigger="push", git=git, sections=())
+
+    def test_rejects_invalid_types_and_non_list_collections(self) -> None:
+        snap = self._make_snapshot()
+        git = GitMetadata(sha=FULL_SHA, short_sha="a" * 7, commit_time=T0)
+        manifest = SiteManifest("v1", T0, "push", git, (snap.to_manifest_entry(),))
+        with self.assertRaises(ValueError):
+            SectionSnapshot.from_dict({**snap.to_dict(), "history": "not-a-list"})
+        with self.assertRaises(ValueError):
+            SiteManifest.from_dict({**manifest.to_dict(), "sections": "not-a-list"})
+        any_str: Any = "bad"
+        any_int: Any = 123
+        base = self._base_snapshot_kwargs()
+        for overrides in (
+            {"category": any_str},
+            {"status": any_str},
+            {"summary": any_int},
+            {"payload": any_str},
+            {"history": (any_str,)},
+        ):
+            with self.assertRaises(ValueError):
+                SectionSnapshot(**{**base, **overrides})
+        with self.assertRaises(ValueError):
+            SiteManifest(app_version="v1", generated_at=T0, trigger="push", git=any_str, sections=())
+        with self.assertRaises(ValueError):
+            SiteManifest(app_version="v1", generated_at=T0, trigger="push", git=git, sections=(any_str,))
 
 
 if __name__ == "__main__":
