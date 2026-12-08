@@ -42,132 +42,62 @@ def _hier_join_sql(tz: str) -> str:
     )
 
 
-def _target_obs_sql(spec: SourceSpec, ref: SeriesRef, start_utc: int, end_utc: int) -> tuple[str, list[object]]:
+def _scoped_rows_sql(
+    table: str, cols: str, spec: SourceSpec, ref: SeriesRef,
+    start_utc: int, end_utc: int, *, cov_name: str | None = None,
+) -> tuple[str, list[object]]:
+    name_clause = " AND o.name = ?" if cov_name is not None else ""
+    base = [spec.source_id, cov_name, start_utc, end_utc] if cov_name is not None else [spec.source_id, start_utc, end_utc]
+    where = f"WHERE o.source = ?{name_clause} AND o.timestamp_utc >= ? AND o.timestamp_utc < ?"
     if ref.level == "entity":
         assert ref.key is not None
-        return (
-            "SELECT timestamp_utc, SUM(load_kw) FILTER (WHERE NOT is_missing), "
-            "COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) FROM v_observations "
-            "WHERE source = ? AND entity_id = ? AND timestamp_utc >= ? AND timestamp_utc < ? "
-            "GROUP BY timestamp_utc ORDER BY timestamp_utc"
-        ), [spec.source_id, ref.key, start_utc, end_utc]
+        return f"SELECT {cols} FROM {table} o {where} AND o.entity_id = ?", [*base, ref.key]
     if ref.level == "fixed_cohort":
         assert ref.cohort_before_utc is not None
         return (
-            "SELECT o.timestamp_utc, SUM(o.load_kw) FILTER (WHERE NOT o.is_missing), "
-            "COUNT(DISTINCT o.entity_id) FILTER (WHERE NOT o.is_missing) "
-            "FROM v_observations o JOIN v_entities e ON o.source = e.source AND o.entity_id = e.entity_id "
-            "WHERE o.source = ? AND o.timestamp_utc >= ? AND o.timestamp_utc < ? "
-            "AND e.first_seen_utc IS NOT NULL AND e.first_seen_utc < ? "
-            "GROUP BY o.timestamp_utc ORDER BY o.timestamp_utc"
-        ), [spec.source_id, start_utc, end_utc, ref.cohort_before_utc]
+            f"SELECT {cols} FROM {table} o JOIN v_entities e ON o.source = e.source AND o.entity_id = e.entity_id "
+            f"{where} AND e.first_seen_utc IS NOT NULL AND e.first_seen_utc < ?"
+        ), [*base, ref.cohort_before_utc]
     if ref.level in ("fleet_total", "per_active_mean"):
-        agg = "AVG(load_kw)" if ref.level == "per_active_mean" else "SUM(load_kw)"
-        return (
-            f"SELECT timestamp_utc, {agg} FILTER (WHERE NOT is_missing), "
-            "COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) FROM v_observations "
-            "WHERE source = ? AND timestamp_utc >= ? AND timestamp_utc < ? "
-            "GROUP BY timestamp_utc ORDER BY timestamp_utc"
-        ), [spec.source_id, start_utc, end_utc]
+        return f"SELECT {cols} FROM {table} o {where}", base
     assert ref.key is not None
     return (
-        "SELECT timestamp_utc, SUM(load_kw) FILTER (WHERE NOT is_missing), "
-        "COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) FROM ("
-        f"SELECT o.timestamp_utc, o.entity_id, o.load_kw, o.is_missing, h.group_key FROM v_observations o {_hier_join_sql(spec.timezone)} "
-        "WHERE o.source = ? AND o.timestamp_utc >= ? AND o.timestamp_utc < ? AND h.include_in_parent_rollup = 1 "
+        f"SELECT {cols} FROM (SELECT {cols}, h.group_key FROM {table} o {_hier_join_sql(spec.timezone)} "
+        f"{where} AND h.include_in_parent_rollup = 1 "
         "QUALIFY row_number() OVER (PARTITION BY o.timestamp_utc, o.entity_id ORDER BY h.start_date DESC, h.group_key ASC) = 1"
-        ") WHERE group_key = ? GROUP BY timestamp_utc ORDER BY timestamp_utc"
-    ), [ref.level, spec.source_id, start_utc, end_utc, ref.key]
+        ") o WHERE group_key = ?"
+    ), [ref.level, *base, ref.key]
+
+
+def _target_obs_sql(spec: SourceSpec, ref: SeriesRef, start_utc: int, end_utc: int) -> tuple[str, list[object]]:
+    inner, params = _scoped_rows_sql("v_observations", "o.timestamp_utc, o.entity_id, o.load_kw, o.is_missing", spec, ref, start_utc, end_utc)
+    agg = "AVG(load_kw)" if ref.level == "per_active_mean" else "SUM(load_kw)"
+    return (
+        f"SELECT timestamp_utc, {agg} FILTER (WHERE NOT is_missing), "
+        f"COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) FROM ({inner}) "
+        "GROUP BY timestamp_utc ORDER BY timestamp_utc"
+    ), params
 
 
 def _target_cov_sql(
     spec: SourceSpec, ref: SeriesRef, cov_name: str, agg: str, start_utc: int, end_utc: int
 ) -> tuple[str, list[object]]:
-    if ref.level == "entity":
-        assert ref.key is not None
-        return (
-            f"SELECT timestamp_utc, {agg}(value) FROM v_covariates "
-            "WHERE source = ? AND name = ? AND entity_id = ? AND timestamp_utc >= ? AND timestamp_utc < ? "
-            "GROUP BY timestamp_utc ORDER BY timestamp_utc"
-        ), [spec.source_id, cov_name, ref.key, start_utc, end_utc]
-    if ref.level == "fixed_cohort":
-        assert ref.cohort_before_utc is not None
-        return (
-            f"SELECT o.timestamp_utc, {agg}(o.value) FROM v_covariates o "
-            "JOIN v_entities e ON o.source = e.source AND o.entity_id = e.entity_id "
-            "WHERE o.source = ? AND o.name = ? AND o.timestamp_utc >= ? AND o.timestamp_utc < ? "
-            "AND e.first_seen_utc IS NOT NULL AND e.first_seen_utc < ? "
-            "GROUP BY o.timestamp_utc ORDER BY o.timestamp_utc"
-        ), [spec.source_id, cov_name, start_utc, end_utc, ref.cohort_before_utc]
-    if ref.level in ("fleet_total", "per_active_mean"):
-        return (
-            f"SELECT timestamp_utc, {agg}(value) FROM v_covariates "
-            "WHERE source = ? AND name = ? AND timestamp_utc >= ? AND timestamp_utc < ? "
-            "GROUP BY timestamp_utc ORDER BY timestamp_utc"
-        ), [spec.source_id, cov_name, start_utc, end_utc]
-    assert ref.key is not None
-    return (
-        f"SELECT timestamp_utc, {agg}(value) FROM ("
-        f"SELECT o.timestamp_utc, o.entity_id, o.value, h.group_key FROM v_covariates o {_hier_join_sql(spec.timezone)} "
-        "WHERE o.source = ? AND o.name = ? AND o.timestamp_utc >= ? AND o.timestamp_utc < ? AND h.include_in_parent_rollup = 1 "
-        "QUALIFY row_number() OVER (PARTITION BY o.timestamp_utc, o.entity_id ORDER BY h.start_date DESC, h.group_key ASC) = 1"
-        ") WHERE group_key = ? GROUP BY timestamp_utc ORDER BY timestamp_utc"
-    ), [ref.level, spec.source_id, cov_name, start_utc, end_utc, ref.key]
+    inner, params = _scoped_rows_sql("v_covariates", "o.timestamp_utc, o.entity_id, o.value", spec, ref, start_utc, end_utc, cov_name=cov_name)
+    return f"SELECT timestamp_utc, {agg}(value) FROM ({inner}) GROUP BY timestamp_utc ORDER BY timestamp_utc", params
 
 
 def _child_obs_sql(spec: SourceSpec, ref: SeriesRef, start_utc: int, end_utc: int) -> tuple[str, list[object]]:
-    if ref.level == "fixed_cohort":
-        assert ref.cohort_before_utc is not None
-        return (
-            "SELECT o.entity_id, o.timestamp_utc, SUM(o.load_kw) FILTER (WHERE NOT o.is_missing), "
-            "COUNT(DISTINCT o.entity_id) FILTER (WHERE NOT o.is_missing) "
-            "FROM v_observations o JOIN v_entities e ON o.source = e.source AND o.entity_id = e.entity_id "
-            "WHERE o.source = ? AND o.timestamp_utc >= ? AND o.timestamp_utc < ? "
-            "AND e.first_seen_utc IS NOT NULL AND e.first_seen_utc < ? "
-            "GROUP BY o.entity_id, o.timestamp_utc ORDER BY o.entity_id, o.timestamp_utc"
-        ), [spec.source_id, start_utc, end_utc, ref.cohort_before_utc]
-    if ref.level in ("fleet_total", "per_active_mean"):
-        return (
-            "SELECT entity_id, timestamp_utc, SUM(load_kw) FILTER (WHERE NOT is_missing), "
-            "COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) FROM v_observations "
-            "WHERE source = ? AND timestamp_utc >= ? AND timestamp_utc < ? "
-            "GROUP BY entity_id, timestamp_utc ORDER BY entity_id, timestamp_utc"
-        ), [spec.source_id, start_utc, end_utc]
-    assert ref.key is not None
+    inner, params = _scoped_rows_sql("v_observations", "o.timestamp_utc, o.entity_id, o.load_kw, o.is_missing", spec, ref, start_utc, end_utc)
     return (
         "SELECT entity_id, timestamp_utc, SUM(load_kw) FILTER (WHERE NOT is_missing), "
-        "COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) FROM ("
-        f"SELECT o.timestamp_utc, o.entity_id, o.load_kw, o.is_missing, h.group_key FROM v_observations o {_hier_join_sql(spec.timezone)} "
-        "WHERE o.source = ? AND o.timestamp_utc >= ? AND o.timestamp_utc < ? AND h.include_in_parent_rollup = 1 "
-        "QUALIFY row_number() OVER (PARTITION BY o.timestamp_utc, o.entity_id ORDER BY h.start_date DESC, h.group_key ASC) = 1"
-        ") WHERE group_key = ? GROUP BY entity_id, timestamp_utc ORDER BY entity_id, timestamp_utc"
-    ), [ref.level, spec.source_id, start_utc, end_utc, ref.key]
+        f"COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) FROM ({inner}) "
+        "GROUP BY entity_id, timestamp_utc ORDER BY entity_id, timestamp_utc"
+    ), params
 
 
 def _child_cov_sql(spec: SourceSpec, ref: SeriesRef, cov_name: str, start_utc: int, end_utc: int) -> tuple[str, list[object]]:
-    if ref.level == "fixed_cohort":
-        assert ref.cohort_before_utc is not None
-        return (
-            "SELECT o.entity_id, o.timestamp_utc, AVG(o.value) FROM v_covariates o "
-            "JOIN v_entities e ON o.source = e.source AND o.entity_id = e.entity_id "
-            "WHERE o.source = ? AND o.name = ? AND o.timestamp_utc >= ? AND o.timestamp_utc < ? "
-            "AND e.first_seen_utc IS NOT NULL AND e.first_seen_utc < ? "
-            "GROUP BY o.entity_id, o.timestamp_utc ORDER BY o.entity_id, o.timestamp_utc"
-        ), [spec.source_id, cov_name, start_utc, end_utc, ref.cohort_before_utc]
-    if ref.level in ("fleet_total", "per_active_mean"):
-        return (
-            "SELECT entity_id, timestamp_utc, AVG(value) FROM v_covariates "
-            "WHERE source = ? AND name = ? AND timestamp_utc >= ? AND timestamp_utc < ? "
-            "GROUP BY entity_id, timestamp_utc ORDER BY entity_id, timestamp_utc"
-        ), [spec.source_id, cov_name, start_utc, end_utc]
-    assert ref.key is not None
-    return (
-        "SELECT entity_id, timestamp_utc, AVG(value) FROM ("
-        f"SELECT o.timestamp_utc, o.entity_id, o.value, h.group_key FROM v_covariates o {_hier_join_sql(spec.timezone)} "
-        "WHERE o.source = ? AND o.name = ? AND o.timestamp_utc >= ? AND o.timestamp_utc < ? AND h.include_in_parent_rollup = 1 "
-        "QUALIFY row_number() OVER (PARTITION BY o.timestamp_utc, o.entity_id ORDER BY h.start_date DESC, h.group_key ASC) = 1"
-        ") WHERE group_key = ? GROUP BY entity_id, timestamp_utc ORDER BY entity_id, timestamp_utc"
-    ), [ref.level, spec.source_id, cov_name, start_utc, end_utc, ref.key]
+    inner, params = _scoped_rows_sql("v_covariates", "o.timestamp_utc, o.entity_id, o.value", spec, ref, start_utc, end_utc, cov_name=cov_name)
+    return f"SELECT entity_id, timestamp_utc, AVG(value) FROM ({inner}) GROUP BY entity_id, timestamp_utc ORDER BY entity_id, timestamp_utc", params
 
 
 def _query_cohort_size(con: duckdb.DuckDBPyConnection, ref: SeriesRef) -> int | None:
