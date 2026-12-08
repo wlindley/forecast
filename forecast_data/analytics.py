@@ -648,11 +648,12 @@ class AnalyticsService:
         return _ResolvedQuery(spec, query, level, cov_spec)
 
     def _get_cached_freshness(self) -> dict[str, SourceFreshnessStats]:
-        fp = self._store.fingerprint_observation_store()
         with self._freshness_lock:
+            # Sample fingerprint under `_freshness_lock` so waiting callers never reuse a pre-scan
+            # or transient fingerprint and cold concurrent callers share a single scan.
+            fp = self._store.fingerprint_observation_store()
             if self._freshness_cache is not None and self._freshness_cache[0] == fp:
                 return self._freshness_cache[1]
-            # Hold `_freshness_lock` across cold recomputation so concurrent callers share one scan.
             with self._query_slot():
                 fresh = self._store.inspect_source_freshness(tuple(self._specs))
             self._freshness_cache = (fp, fresh)

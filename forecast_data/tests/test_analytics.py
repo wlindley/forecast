@@ -4,6 +4,7 @@ from __future__ import annotations
 import concurrent.futures
 import math
 import pathlib
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -34,6 +35,34 @@ CAISO_SPEC = SourceSpec(
     entity_level_label="Sub-LAP",
     attribution="CAISO Test",
 )
+
+
+class _TrackingStore(DuckDbParquetStore):
+    def __init__(self, data_dir: pathlib.Path) -> None:
+        super().__init__(data_dir)
+        self.freshness_calls = 0
+        self.fp_during_scan = 0
+        self.include_dim_args: list[bool] = []
+        self._in_scan = False
+
+    def fingerprint_observation_store(self) -> tuple[tuple[str, int, int], ...]:
+        overlap = self._in_scan
+        fp = super().fingerprint_observation_store()
+        if overlap or self._in_scan:
+            self.fp_during_scan += 1
+        return fp
+
+    def inspect_source_freshness(self, sources: object = None) -> dict[str, object]:  # type: ignore[override]
+        self.freshness_calls += 1
+        self._in_scan = True
+        try:
+            return super().inspect_source_freshness(sources)  # type: ignore[arg-type]
+        finally:
+            self._in_scan = False
+
+    def open_query_connection(self, **kwargs: object) -> object:  # type: ignore[override]
+        self.include_dim_args.append(bool(kwargs.get("include_dimensions", True)))
+        return super().open_query_connection(**kwargs)  # type: ignore[arg-type]
 
 
 class AnalyticsValidationTest(unittest.TestCase):
@@ -297,23 +326,6 @@ class AnalyticsServiceTest(unittest.TestCase):
 
     def test_concurrent_cold_health_is_single_flight_and_dimensions_scoped(self) -> None:
         self._seed_nz()
-
-        class _TrackingStore(DuckDbParquetStore):
-            def __init__(self, data_dir: pathlib.Path) -> None:
-                super().__init__(data_dir)
-                self.freshness_calls = 0
-                self.include_dim_args: list[bool] = []
-                self._started = threading.Event()
-
-            def inspect_source_freshness(self, sources: object = None) -> dict[str, object]:  # type: ignore[override]
-                self.freshness_calls += 1
-                self._started.set()
-                return super().inspect_source_freshness(sources)  # type: ignore[arg-type]
-
-            def open_query_connection(self, **kwargs: object) -> object:  # type: ignore[override]
-                self.include_dim_args.append(bool(kwargs.get("include_dimensions", True)))
-                return super().open_query_connection(**kwargs)  # type: ignore[arg-type]
-
         tracked = _TrackingStore(self.store.data_dir)
         svc = AnalyticsService(tracked, self.clock, default_source_specs(), max_concurrent_queries=2)
         barrier = threading.Barrier(4)
@@ -325,6 +337,15 @@ class AnalyticsServiceTest(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             counts = list(pool.map(_call_health, range(4)))
         self.assertEqual(counts, [5, 5, 5, 5])
+        self.assertEqual((tracked.freshness_calls, tracked.fp_during_scan), (1, 0))
+
+        # An open SQLite reader creates a 0-byte `-wal` file and must not invalidate cached health.
+        con = sqlite3.connect(self.store.state_db_path, timeout=30.0)
+        try:
+            con.execute("SELECT COUNT(*) FROM entities").fetchall()
+            self.assertEqual(svc.get_health().sources["nz_emi"].observation_count, 5)
+        finally:
+            con.close()
         self.assertEqual(tracked.freshness_calls, 1)
 
         tracked.include_dim_args.clear()
