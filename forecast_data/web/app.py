@@ -10,12 +10,16 @@ Maintainer docs:
     Depends only on `forecast_data.analytics`, `forecast_data.models`, and the
     Python stdlib (`http.server.ThreadingHTTPServer`) — zero concrete source
     imports. Binds `127.0.0.1` by default, enforces path-containment on
-    `/static/*`, sets `nosniff` and `no-store` headers on API responses, and
-    maps `ValueError` to HTTP 400.
+    `/static/*`, sets `nosniff` and `no-store` headers on API responses,
+    sanitizes non-finite floats before JSON serialization, maps `ValueError`
+    to HTTP 400 and unexpected errors to HTTP 500 JSON (never dropping the
+    TCP socket), and supports `/api/stats?windows=default|all|<list>`.
 """
 from __future__ import annotations
 
 import json
+import logging
+import math
 import mimetypes
 import pathlib
 from dataclasses import asdict
@@ -31,6 +35,20 @@ DEFAULT_STATIC_DIR = pathlib.Path(__file__).resolve().parent / "static"
 RANGE_PRESETS: dict[str, int] = {
     "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "90d": 90 * 86400, "1y": 365 * 86400,
 }
+_LOGGER = logging.getLogger(__name__)
+
+
+def _sanitize_json(value: object) -> object:
+    """Replace non-finite floats (`NaN`/`Inf`) with `None` so JSON serialization never crashes."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _sanitize_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_json(v) for v in value]
+    if isinstance(value, tuple):
+        return [_sanitize_json(v) for v in value]
+    return value
 
 
 def _first(params: dict[str, list[str]], name: str, default: str | None = None) -> str | None:
@@ -72,17 +90,18 @@ def _resolve_window(
     params: dict[str, list[str]], source_id: str, analytics: AnalyticsService
 ) -> tuple[int, int]:
     start_raw, end_raw = _first(params, "start"), _first(params, "end")
+    if start_raw is not None and end_raw is not None:
+        return _parse_utc_ts(start_raw, ceil_align=False), _parse_utc_ts(end_raw, ceil_align=True)
     preset = _first(params, "range", "7d") or "7d"
     if preset != "all" and preset not in RANGE_PRESETS:
         raise ValueError(f"Unsupported range preset: {preset!r}")
-    health = analytics.get_health()
-    fresh = health.sources[source_id]
-    default_end = (fresh.latest_utc + INTERVAL_SECONDS) if fresh.latest_utc is not None else align_5m_floor(health.now_utc)
+    earliest_utc, latest_utc, now_utc = analytics.get_source_bounds(source_id)
+    default_end = (latest_utc + INTERVAL_SECONDS) if latest_utc is not None else align_5m_floor(now_utc)
     end_utc = _parse_utc_ts(end_raw, ceil_align=True) if end_raw is not None else max(INTERVAL_SECONDS, default_end)
     if start_raw is not None:
         start_utc = _parse_utc_ts(start_raw, ceil_align=False)
-    elif preset == "all" and fresh.earliest_utc is not None:
-        start_utc = fresh.earliest_utc
+    elif preset == "all" and earliest_utc is not None:
+        start_utc = earliest_utc
     else:
         span = RANGE_PRESETS.get(preset, RANGE_PRESETS["7d"])
         start_utc = max(0, end_utc - span)
@@ -127,7 +146,8 @@ def _dispatch_api(path: str, params: dict[str, list[str]], analytics: AnalyticsS
         query = _parse_series_query(params, analytics)
         anchor_raw = _first(params, "anchor")
         anchor = _parse_utc_ts(anchor_raw, ceil_align=True) if anchor_raw is not None else None
-        return _stats_to_dict(analytics.get_stats(query, anchor_utc=anchor))
+        windows_raw = _first(params, "windows")
+        return _stats_to_dict(analytics.get_stats(query, anchor_utc=anchor, windows=windows_raw))
     if path == "/api/profile":
         query = _parse_series_query(params, analytics)
         bins_raw = _first(params, "bins", "30") or "30"
@@ -162,16 +182,20 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
             super().log_message(format, *args)
 
     def _send_bytes(self, status: int, body: bytes, content_type: str, *, cache_control: str) -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Cache-Control", cache_control)
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", cache_control)
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            # Client aborted an in-flight request (e.g. browser AbortController).
+            return
 
     def _send_json(self, status: int, payload: object) -> None:
-        raw = json.dumps(payload, allow_nan=False).encode("utf-8")
+        raw = json.dumps(_sanitize_json(payload), allow_nan=False).encode("utf-8")
         self._send_bytes(status, raw, "application/json; charset=utf-8", cache_control="no-store")
 
     def _serve_static(self, rel_path: str) -> None:
@@ -198,13 +222,16 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
             return
         try:
             payload = _dispatch_api(path, parse_qs(parsed.query, keep_blank_values=False), self.server.analytics)
+            if payload is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+                return
+            self._send_json(HTTPStatus.OK, payload)
         except ValueError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-            return
-        if payload is None:
-            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
-            return
-        self._send_json(HTTPStatus.OK, payload)
+        except Exception as exc:
+            if not self.server.quiet:
+                _LOGGER.exception("Unhandled error handling %s", self.path)
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"{type(exc).__name__}: {exc}"})
 
 
 def create_server(
