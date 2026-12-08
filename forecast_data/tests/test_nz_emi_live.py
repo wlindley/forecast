@@ -1,5 +1,6 @@
 import json
 import unittest
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlparse
 
@@ -75,8 +76,11 @@ class NzEmiLiveParserTest(unittest.TestCase):
         batch = parse_rtd_json(json.dumps({"value": payload}).encode("utf-8"))
         self.assertEqual(len(batch.observations), 3)
         by_poc = {o.entity_id: o for o in batch.observations}
-        self.assertAlmostEqual(by_poc["ARI1102"].load_kw, 7461.0)
-        self.assertAlmostEqual(by_poc["ABY0111"].load_kw, -3800.0)
+        ari_kw = by_poc["ARI1102"].load_kw
+        aby_kw = by_poc["ABY0111"].load_kw
+        assert ari_kw is not None and aby_kw is not None
+        self.assertAlmostEqual(ari_kw, 7461.0)
+        self.assertAlmostEqual(aby_kw, -3800.0)
         self.assertTrue(by_poc["OTA2201"].is_missing)
         self.assertEqual(by_poc["ARI1102"].quality, Quality.LIVE)
         self.assertEqual(by_poc["ARI1102"].source, NZ_SOURCE_ID)
@@ -111,7 +115,8 @@ class NzEmiLiveClientTest(unittest.TestCase):
             {"PointOfConnectionCode": "ARI1102", "FiveMinuteIntervalDatetime": "2026-04-05T02:00:00", "RunDateTime": "2026-04-04T12:59:00Z", "SPDLoadMegawatt": 5.5, "SPDGenerationMegawatt": 0.0, "DollarsPerMegawattHour": 30.0},
         ]
 
-        def handler(url: str, headers: dict[str, str] | None) -> bytes:
+        def handler(url: str, headers: Mapping[str, str] | None) -> bytes:
+            del headers
             qs = parse_qs(urlparse(url).query)
             skip = int(qs["$skip"][0])
             return json.dumps(page0 if skip == 0 else page1).encode()
@@ -125,13 +130,21 @@ class NzEmiLiveClientTest(unittest.TestCase):
         self.assertIn("PointOfConnectionCode eq 'ARI1102'", parse_qs(urlparse(http.calls[0].url).query)["$filter"][0])
         self.assertEqual(len(batch.observations), 1)
         self.assertEqual(batch.observations[0].timestamp_utc, t0)
-        self.assertAlmostEqual(batch.observations[0].load_kw, 7500.0)
+        obs_kw = batch.observations[0].load_kw
+        assert obs_kw is not None
+        self.assertAlmostEqual(obs_kw, 7500.0)
 
     def test_fetch_window_maps_401_and_403_to_auth_error_without_leaking_key(self):
         secret = "TOP-SECRET-NZ-KEY-999"
         t0 = to_epoch_utc(datetime(2026, 12, 4, 0, 0, tzinfo=timezone.utc))
+
+        def _failing(code: int) -> Callable[[str, Mapping[str, str] | None], bytes]:
+            def _raise(url: str, _h: Mapping[str, str] | None) -> bytes:
+                raise make_http_error(code, url)
+            return _raise
+
         for status in (401, 403):
-            http = FakeHttpClient(handler=lambda url, _h, code=status: (_ for _ in ()).throw(make_http_error(code, url)))
+            http = FakeHttpClient(handler=_failing(status))
             client = NzEmiLiveClient(http, secret, base_url="https://emi.test/rtd/")
             with self.subTest(status=status), self.assertRaises(NzEmiAuthError) as ctx:
                 client.fetch_window(t0, t0 + 300)
@@ -139,6 +152,6 @@ class NzEmiLiveClientTest(unittest.TestCase):
             self.assertNotIn(secret, str(ctx.exception))
 
         # Non-auth HTTP errors propagate unchanged.
-        http_500 = FakeHttpClient(handler=lambda url, _h: (_ for _ in ()).throw(make_http_error(500, url)))
+        http_500 = FakeHttpClient(handler=_failing(500))
         with self.assertRaises(requests.HTTPError):
             NzEmiLiveClient(http_500, secret, base_url="https://emi.test/rtd/").fetch_window(t0, t0 + 300)

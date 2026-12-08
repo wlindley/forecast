@@ -53,8 +53,11 @@ class NzEmiHistoricalParserTest(unittest.TestCase):
 
         t0 = to_epoch_utc(datetime(2026, 12, 3, 11, 0, tzinfo=timezone.utc))
         obs_by_key = {(o.timestamp_utc, o.entity_id): o for o in batch.observations}
-        self.assertAlmostEqual(obs_by_key[(t0, "ARI1102")].load_kw, 7461.0)
-        self.assertAlmostEqual(obs_by_key[(t0, "ABY0111")].load_kw, -3800.0)
+        ari_kw = obs_by_key[(t0, "ARI1102")].load_kw
+        aby_kw = obs_by_key[(t0, "ABY0111")].load_kw
+        assert ari_kw is not None and aby_kw is not None
+        self.assertAlmostEqual(ari_kw, 7461.0)
+        self.assertAlmostEqual(aby_kw, -3800.0)
         self.assertEqual(obs_by_key[(t0, "ARI1102")].quality, Quality.RECONCILED)
         self.assertEqual(obs_by_key[(t0, "ARI1102")].source, NZ_SOURCE_ID)
 
@@ -83,8 +86,11 @@ class NzEmiHistoricalParserTest(unittest.TestCase):
         t_nzdt = to_epoch_utc(datetime(2026, 4, 4, 13, 0, tzinfo=timezone.utc))
         t_nzst = to_epoch_utc(datetime(2026, 4, 4, 14, 0, tzinfo=timezone.utc))
         self.assertEqual(set(obs_by_ts), {t_nzdt, t_nzst})
-        self.assertAlmostEqual(obs_by_ts[t_nzdt].load_kw, 50000.0)
-        self.assertAlmostEqual(obs_by_ts[t_nzst].load_kw, 45000.0)
+        nzdt_kw = obs_by_ts[t_nzdt].load_kw
+        nzst_kw = obs_by_ts[t_nzst].load_kw
+        assert nzdt_kw is not None and nzst_kw is not None
+        self.assertAlmostEqual(nzdt_kw, 50000.0)
+        self.assertAlmostEqual(nzst_kw, 45000.0)
 
     def test_parse_dispatch_csv_handles_empty_or_non_rtd_only(self):
         csv_text = "\n".join([

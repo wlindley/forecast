@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import unittest
 from datetime import date, datetime, timezone
+from typing import Any
 
 import duckdb
 
@@ -20,7 +21,13 @@ from forecast_data.models import (
     to_epoch_utc,
 )
 from forecast_data.state import StateDb
-from forecast_data.storage.duckdb_store import DuckDbParquetStore
+from forecast_data.storage.duckdb_store import DuckDbParquetStore, ScopedDuckDbConnection
+
+
+def _one(con: ScopedDuckDbConnection, sql: str) -> tuple[Any, ...]:
+    row = con.execute(sql).fetchone()
+    assert row is not None
+    return row
 
 # 2026-11-30T11:00:00Z == 2026-12-01T00:00:00+13:00 (NZDT) -> NZ date 2026-12-01, UTC month 2026-11
 TS_NOV = to_epoch_utc(datetime(2026, 11, 30, 11, 0, tzinfo=timezone.utc))
@@ -40,10 +47,10 @@ class DuckDbParquetStoreTest(unittest.TestCase):
 
     def test_empty_store_opens_clean_views(self) -> None:
         with self.store.open_query_connection() as con:
-            self.assertEqual(con.execute("SELECT COUNT(*) FROM v_observations").fetchone()[0], 0)
-            self.assertEqual(con.execute("SELECT COUNT(*) FROM v_covariates").fetchone()[0], 0)
-            self.assertEqual(con.execute("SELECT COUNT(*) FROM v_entities").fetchone()[0], 0)
-            self.assertEqual(con.execute("SELECT COUNT(*) FROM v_entity_hierarchy").fetchone()[0], 0)
+            self.assertEqual(_one(con, "SELECT COUNT(*) FROM v_observations")[0], 0)
+            self.assertEqual(_one(con, "SELECT COUNT(*) FROM v_covariates")[0], 0)
+            self.assertEqual(_one(con, "SELECT COUNT(*) FROM v_entities")[0], 0)
+            self.assertEqual(_one(con, "SELECT COUNT(*) FROM v_entity_hierarchy")[0], 0)
 
     def test_atomic_parquet_write_idempotent_and_reconciled_wins(self) -> None:
         live = Observation(TS_DEC, "nz_emi", "OTA2201", 100.0, False, Quality.LIVE)
@@ -204,10 +211,10 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         bounded = DuckDbParquetStore(self.data_dir, memory_limit_mb=256, threads=1)
         self.assertEqual((bounded.memory_limit_mb, bounded.threads), (256, 1))
         with bounded.open_query_connection() as con:
-            self.assertEqual(int(con.execute("SELECT current_setting('threads')").fetchone()[0]), 1)
-            self.assertIn("256.0", str(con.execute("SELECT current_setting('memory_limit')").fetchone()[0]))
-            self.assertFalse(bool(con.execute("SELECT current_setting('preserve_insertion_order')").fetchone()[0]))
-            temp_dir = pathlib.Path(str(con.execute("SELECT current_setting('temp_directory')").fetchone()[0]))
+            self.assertEqual(int(_one(con, "SELECT current_setting('threads')")[0]), 1)
+            self.assertIn("256.0", str(_one(con, "SELECT current_setting('memory_limit')")[0]))
+            self.assertFalse(bool(_one(con, "SELECT current_setting('preserve_insertion_order')")[0]))
+            temp_dir = pathlib.Path(str(_one(con, "SELECT current_setting('temp_directory')")[0]))
             self.assertEqual(temp_dir.parent, self.data_dir / ".duckdb_tmp")
             self.assertTrue(temp_dir.is_dir())
         self.assertFalse(temp_dir.exists())
@@ -293,9 +300,9 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             db.upsert_observations([Observation(TS_DEC, "nz_emi", "OTA2201", 50.0, False, Quality.LIVE)])
             db.upsert_covariates([Covariate(TS_DEC, "nz_emi", "OTA2201", "generation_kw", 5.0, Quality.LIVE)])
         with self.store.open_query_connection() as con:
-            plan = str(con.execute("EXPLAIN SELECT COUNT(timestamp_utc) FROM v_observations").fetchone()[1])
+            plan = str(_one(con, "EXPLAIN SELECT COUNT(timestamp_utc) FROM v_observations")[1])
             self.assertNotIn("WINDOW", plan)
-            self.assertEqual(con.execute("SELECT COUNT(timestamp_utc) FROM v_observations").fetchone()[0], 1)
+            self.assertEqual(_one(con, "SELECT COUNT(timestamp_utc) FROM v_observations")[0], 1)
 
         # Compact into Parquet so SQLite live tables are empty: no WINDOW on obs or cov views.
         self.store.compact_from_sqlite(prune_sqlite=True)
@@ -313,21 +320,21 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             Covariate(ts_dec3, "nz_emi", "OTA2201", "generation_kw", 12.0, Quality.RECONCILED),
         ])
         with self.store.open_query_connection() as con:
-            obs_plan = str(con.execute("EXPLAIN SELECT COUNT(timestamp_utc) FROM v_observations").fetchone()[1])
-            cov_plan = str(con.execute("EXPLAIN SELECT COUNT(timestamp_utc) FROM v_covariates").fetchone()[1])
+            obs_plan = str(_one(con, "EXPLAIN SELECT COUNT(timestamp_utc) FROM v_observations")[1])
+            cov_plan = str(_one(con, "EXPLAIN SELECT COUNT(timestamp_utc) FROM v_covariates")[1])
             self.assertNotIn("WINDOW", obs_plan)
             self.assertNotIn("WINDOW", cov_plan)
-            self.assertEqual(con.execute("SELECT COUNT(timestamp_utc) FROM v_observations").fetchone()[0], 4)
-            self.assertEqual(con.execute("SELECT COUNT(timestamp_utc) FROM v_covariates").fetchone()[0], 5)
+            self.assertEqual(_one(con, "SELECT COUNT(timestamp_utc) FROM v_observations")[0], 4)
+            self.assertEqual(_one(con, "SELECT COUNT(timestamp_utc) FROM v_covariates")[0], 5)
 
         # Add disjoint SQLite month (Jan 2027): still zero overlap, so no WINDOW needed.
         with StateDb(self.store.state_db_path) as db:
             db.upsert_observations([Observation(ts_jan, "nz_emi", "OTA2201", 130.0, False, Quality.LIVE)])
             db.upsert_covariates([Covariate(ts_jan, "nz_emi", "OTA2201", "generation_kw", 13.0, Quality.LIVE)])
         with self.store.open_query_connection() as con:
-            obs_plan = str(con.execute("EXPLAIN SELECT COUNT(timestamp_utc) FROM v_observations").fetchone()[1])
+            obs_plan = str(_one(con, "EXPLAIN SELECT COUNT(timestamp_utc) FROM v_observations")[1])
             self.assertNotIn("WINDOW", obs_plan)
-            self.assertEqual(con.execute("SELECT COUNT(timestamp_utc) FROM v_observations").fetchone()[0], 5)
+            self.assertEqual(_one(con, "SELECT COUNT(timestamp_utc) FROM v_observations")[0], 5)
 
         # Add overlapping rows in Dec 2026 (TS_DEC2 only): verify before/after/overlap/disjoint all resolve cleanly.
         with StateDb(self.store.state_db_path) as db:
@@ -400,7 +407,7 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             source="nz_emi", start_utc=TS_DEC, end_utc=TS_DEC2, include_covariates=False
         ) as con:
             obs = con.execute("SELECT timestamp_utc, load_kw FROM v_observations").fetchall()
-            cov = con.execute("SELECT COUNT(*) FROM v_covariates").fetchone()[0]
+            cov = _one(con, "SELECT COUNT(*) FROM v_covariates")[0]
         self.assertEqual(obs, [(TS_DEC, 110.0)])
         self.assertEqual(cov, 0)
 
@@ -513,7 +520,7 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         ) as con1:
             dbs = {str(r[0]) for r in con1.execute("SELECT database_name FROM duckdb_databases()").fetchall()}
             self.assertNotIn("state_db", dbs)
-            td1 = pathlib.Path(str(con1.execute("SELECT current_setting('temp_directory')").fetchone()[0]))
+            td1 = pathlib.Path(str(_one(con1, "SELECT current_setting('temp_directory')")[0]))
             self.assertEqual(td1.parent, self.store.data_dir / ".duckdb_tmp")
             self.assertTrue(td1.is_dir())
             with self.store.open_query_connection(
@@ -521,7 +528,7 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             ) as con2:
                 dbs2 = {str(r[0]) for r in con2.execute("SELECT database_name FROM duckdb_databases()").fetchall()}
                 self.assertIn("state_db", dbs2)
-                td2 = pathlib.Path(str(con2.execute("SELECT current_setting('temp_directory')").fetchone()[0]))
+                td2 = pathlib.Path(str(_one(con2, "SELECT current_setting('temp_directory')")[0]))
                 self.assertNotEqual(td1, td2)
             self.assertFalse(td2.exists())
         self.assertFalse(td1.exists())
@@ -533,10 +540,11 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             with tight.open_query_connection(
                 source="nz_emi", start_utc=TS_DEC, end_utc=TS_DEC2, include_covariates=False, include_dimensions=False
             ) as con:
-                row = con.execute(
+                row = _one(
+                    con,
                     "SELECT COUNT(*) FROM (SELECT i, repeat(CAST(i AS VARCHAR), 20) AS s "
-                    "FROM range(300000) t(i) ORDER BY s DESC)"
-                ).fetchone()
+                    "FROM range(300000) t(i) ORDER BY s DESC)",
+                )
                 return int(row[0])
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
