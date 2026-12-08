@@ -1,9 +1,11 @@
 """Boundary tests for registry-driven `forecast_data.analytics` (hand-written fakes only)."""
 from __future__ import annotations
 
+import concurrent.futures
 import math
 import pathlib
 import tempfile
+import threading
 import unittest
 from datetime import date, datetime, timezone
 
@@ -292,6 +294,45 @@ class AnalyticsServiceTest(unittest.TestCase):
             sql, params = _hier_obs_cte(self.svc.get_spec("nz_emi"), spans, t_day1, t_day2 + 300, keyed=True)
             plan = str(con.execute(f"EXPLAIN {sql}", params).fetchone()[1])
         self.assertNotIn("WINDOW", plan)
+
+    def test_concurrent_cold_health_is_single_flight_and_dimensions_scoped(self) -> None:
+        self._seed_nz()
+
+        class _TrackingStore(DuckDbParquetStore):
+            def __init__(self, data_dir: pathlib.Path) -> None:
+                super().__init__(data_dir)
+                self.freshness_calls = 0
+                self.include_dim_args: list[bool] = []
+                self._started = threading.Event()
+
+            def inspect_source_freshness(self, sources: object = None) -> dict[str, object]:  # type: ignore[override]
+                self.freshness_calls += 1
+                self._started.set()
+                return super().inspect_source_freshness(sources)  # type: ignore[arg-type]
+
+            def open_query_connection(self, **kwargs: object) -> object:  # type: ignore[override]
+                self.include_dim_args.append(bool(kwargs.get("include_dimensions", True)))
+                return super().open_query_connection(**kwargs)  # type: ignore[arg-type]
+
+        tracked = _TrackingStore(self.store.data_dir)
+        svc = AnalyticsService(tracked, self.clock, default_source_specs(), max_concurrent_queries=2)
+        barrier = threading.Barrier(4)
+
+        def _call_health(_: int) -> int:
+            barrier.wait()
+            return svc.get_health().sources["nz_emi"].observation_count
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            counts = list(pool.map(_call_health, range(4)))
+        self.assertEqual(counts, [5, 5, 5, 5])
+        self.assertEqual(tracked.freshness_calls, 1)
+
+        tracked.include_dim_args.clear()
+        svc.get_series(SeriesQuery("nz_emi", T0, T0 + 600, level="total"))
+        svc.get_stats(SeriesQuery("nz_emi", T0, T0 + 600, level="total"))
+        svc.get_profile(SeriesQuery("nz_emi", T0, T0 + 600, level="total"))
+        svc.get_series(SeriesQuery("heatpump", T0, T0 + 600, level="fixed_cohort", cohort_before_utc=T0))
+        self.assertEqual(tracked.include_dim_args, [False, False, False, True])
 
 
 if __name__ == "__main__":
