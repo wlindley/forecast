@@ -1,0 +1,181 @@
+"""Boundary unit tests for `status_page.builder` (`SiteBuilder` and `validate_bundle`)."""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+from status_page.builder import (
+    BuildConfig,
+    BuildError,
+    SiteBuilder,
+    ValidationError,
+    validate_bundle,
+)
+from status_page.collectors.base import (
+    CollectionContext,
+    CollectionResult,
+    SectionCollector,
+    SectionDescriptor,
+)
+from status_page.collectors.overview import OverviewCollector
+from status_page.history_store import FileSystemHistoryStore
+from status_page.models import GitMetadata, SectionCategory, SectionStatus
+from status_page.registry import CollectorRegistry, create_default_registry
+from status_page.tests.fakes import FakeClock, FakeGitReader, InMemoryHistoryStore
+
+_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+_SHORT = "a1b2c3d"
+_T0 = datetime(2026, 12, 8, 3, 0, 0, tzinfo=timezone.utc)
+_T1 = datetime(2026, 12, 8, 4, 0, 0, tzinfo=timezone.utc)
+
+
+class _FailingCollector(SectionCollector):
+    def __init__(self, section_id: str = "broken") -> None:
+        self._descriptor = SectionDescriptor(
+            section_id=section_id,
+            category=SectionCategory.QUALITY,
+            title="Broken Section",
+            description="Always raises for isolation testing.",
+            mode="in_ci",
+        )
+
+    @property
+    def descriptor(self) -> SectionDescriptor:
+        return self._descriptor
+
+    def collect(self, context: CollectionContext) -> CollectionResult:
+        raise RuntimeError("collector exploded")
+
+
+class SiteBuilderTest(unittest.TestCase):
+    def test_end_to_end_build_persists_history_and_validates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            history_dir = root / "history"
+            out_dir = root / "site-dist"
+            clock = FakeClock(_T1)
+            git = FakeGitReader(GitMetadata(_SHA, _SHORT, _T0))
+            store = FileSystemHistoryStore(history_dir)
+            builder = SiteBuilder(create_default_registry(), store, clock, git)
+
+            cfg = BuildConfig(
+                repo_dir=root / "repo",
+                out_dir=out_dir,
+                trigger="push",
+                app_version="1.2.3",
+            )
+            first = builder.build(cfg)
+
+            self.assertEqual(first.manifest_path, out_dir / "data" / "manifest.json")
+            self.assertEqual(len(first.snapshots), 6)
+            self.assertEqual(first.collector_errors, {})
+            self.assertEqual(len(store.load_history("overview")), 1)
+            self.assertEqual(len(first.snapshots[0].history), 1)
+            self.assertTrue((history_dir / "meta.json").is_file())
+            self.assertFalse(list(out_dir.rglob("*.tmp")))
+
+            validated = validate_bundle(out_dir)
+            self.assertEqual(validated, first.manifest)
+
+            # Second build at later timestamp appends a second history point.
+            clock.advance(3600)
+            second = builder.build(cfg)
+            self.assertEqual(len(store.load_history("overview")), 2)
+            self.assertEqual(len(second.snapshots[0].history), 2)
+            self.assertNotEqual(
+                first.manifest.sections[0].content_hash,
+                second.manifest.sections[0].content_hash,
+            )
+
+    def test_collector_exception_isolates_unless_strict(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "out"
+            clock = FakeClock(_T1)
+            git = FakeGitReader(GitMetadata(_SHA, _SHORT, _T0))
+            store = InMemoryHistoryStore()
+            reg = CollectorRegistry((OverviewCollector(), _FailingCollector()))
+            builder = SiteBuilder(reg, store, clock, git)
+
+            res = builder.build(BuildConfig(repo_dir=Path(tmp), out_dir=out_dir))
+            self.assertIn("broken", res.collector_errors)
+            by_id = {snap.section_id: snap for snap in res.snapshots}
+            self.assertEqual(by_id["overview"].status, SectionStatus.OK)
+            self.assertEqual(by_id["broken"].status, SectionStatus.ERROR)
+            self.assertEqual(by_id["broken"].payload["errorType"], "RuntimeError")
+            self.assertIsNone(store.load_latest("broken"))
+            validate_bundle(out_dir)
+
+            strict_out = Path(tmp) / "strict-out"
+            with self.assertRaises(BuildError):
+                builder.build(BuildConfig(repo_dir=Path(tmp), out_dir=strict_out, strict=True))
+            self.assertFalse((strict_out / "data" / "manifest.json").exists())
+
+    def test_write_history_false_leaves_store_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "out"
+            store = InMemoryHistoryStore()
+            builder = SiteBuilder(
+                CollectorRegistry((OverviewCollector(),)),
+                store,
+                FakeClock(_T1),
+                FakeGitReader(GitMetadata(_SHA, _SHORT, _T0)),
+            )
+
+            res = builder.build(
+                BuildConfig(repo_dir=Path(tmp), out_dir=out_dir, write_history=False)
+            )
+            self.assertEqual(len(res.snapshots[0].history), 1)
+            self.assertEqual(store.load_history("overview"), ())
+            self.assertIsNone(store.load_latest("overview"))
+            self.assertIsNone(store.meta_updated_at)
+
+
+class ValidateBundleTest(unittest.TestCase):
+    def _build_valid(self, out_dir: Path) -> None:
+        builder = SiteBuilder(
+            CollectorRegistry((OverviewCollector(),)),
+            InMemoryHistoryStore(),
+            FakeClock(_T1),
+            FakeGitReader(GitMetadata(_SHA, _SHORT, _T0)),
+        )
+        builder.build(BuildConfig(repo_dir=out_dir, out_dir=out_dir))
+
+    def test_rejects_missing_manifest_and_missing_section_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            with self.assertRaises(ValidationError):
+                validate_bundle(out_dir)
+
+            self._build_valid(out_dir)
+            (out_dir / "data" / "sections" / "overview.json").unlink()
+            with self.assertRaises(ValidationError) as ctx:
+                validate_bundle(out_dir)
+            self.assertTrue(any("Missing section file" in err for err in ctx.exception.errors))
+
+    def test_rejects_hash_mismatch_and_schema_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            self._build_valid(out_dir)
+            sec_path = out_dir / "data" / "sections" / "overview.json"
+            raw = json.loads(sec_path.read_text(encoding="utf-8"))
+            raw["summary"] = "tampered summary"
+            sec_path.write_text(json.dumps(raw), encoding="utf-8")
+
+            with self.assertRaises(ValidationError) as ctx:
+                validate_bundle(out_dir)
+            self.assertTrue(any("Content hash mismatch" in err for err in ctx.exception.errors))
+
+            manifest_path = out_dir / "data" / "manifest.json"
+            m_raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+            m_raw["schemaVersion"] = 999
+            manifest_path.write_text(json.dumps(m_raw), encoding="utf-8")
+            with self.assertRaises(ValidationError) as ctx2:
+                validate_bundle(out_dir)
+            self.assertTrue(any("schemaVersion" in err for err in ctx2.exception.errors))
+
+
+if __name__ == "__main__":
+    unittest.main()
