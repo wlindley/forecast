@@ -24,26 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: issue_agent
-        run: python3 -m unittest discover -v -s tools/issue_agent/tests -t tools
-      - name: agents-vm
-        run: python3 -m unittest discover -v -s infra/agents-vm/tests
-      - name: github ruleset
-        run: python3 -m unittest discover -v -s infra/github/tests
-      - name: budget-guard
-        run: python3 -m unittest discover -v -s infra/budget-guard/tests -t infra/budget-guard
-      - name: forecast_data deps
+      - name: install deps
         run: pip install -r requirements.txt
-      - name: forecast_data
-        run: python3 -m unittest discover -v -s forecast_data/tests -t .
-      - name: forecast-data infra
-        run: |
-          if [ -d infra/forecast-data/tests ]; then
-            python3 -m unittest discover -v -s infra/forecast-data/tests
-          fi
-      - name: webhook-dispatch
-        run: python3 -m unittest discover -v -s infra/webhook-dispatch/tests -t infra/webhook-dispatch
+      - name: run all unit tests
+        run: python3 tools/run_tests.py

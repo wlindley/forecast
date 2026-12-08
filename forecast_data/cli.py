@@ -231,6 +231,14 @@ def _execute(
         return _dispatch(args, svc, store, clk)
 
 
+def _format_cli_error(exc: Exception) -> str:
+    if isinstance(exc, subprocess.CalledProcessError):
+        # Subprocess calls use capture_output=True, so str(exc) omits stderr/stdout.
+        detail = (exc.stderr or exc.stdout or "").strip()
+        return f"{exc}: {detail}" if detail else str(exc)
+    return str(exc)
+
+
 def main(
     argv: Sequence[str] | None = None, *, http: HttpClient | None = None,
     object_store: ObjectStore | None = None, clock: Clock | None = None,
@@ -252,7 +260,7 @@ def main(
             serve_runner=serve_runner,
         )
     except (SourceAuthError, SchemaVersionError, BackupVerificationError, subprocess.CalledProcessError) as exc:
-        print(f"error: {exc}", file=err)
+        print(f"error: {_format_cli_error(exc)}", file=err)
         return 1
     except ValueError as exc:
         print(f"error: {exc}", file=err)
