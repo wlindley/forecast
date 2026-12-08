@@ -5,14 +5,19 @@ import unittest
 
 from forecast_data.models import INTERVAL_SECONDS
 from forecasting.base import (
+    CodecLookup,
     ContextLoader,
     Forecaster,
+    ForecasterCodec,
+    ForecasterStore,
+    LoadedForecaster,
     TrainableForecaster,
     history_window_bounds,
     validate_fit_inputs,
     validate_predict_inputs,
 )
 from forecasting.models import (
+    ArtifactManifest,
     Forecast,
     ForecastContext,
     ForecasterSpec,
@@ -60,7 +65,8 @@ class BaseProtocolsAndGuardsTest(unittest.TestCase):
         self.assertNotIsInstance(fc, TrainableForecaster)
         self.assertIsInstance(tr, TrainableForecaster)
         self.assertNotIsInstance(tr, Forecaster)
-        self.assertNotIsInstance(object(), ContextLoader)
+        for proto in (ContextLoader, ForecasterCodec, CodecLookup, ForecasterStore):
+            self.assertNotIsInstance(object(), proto)
 
     def test_history_window_bounds_semantics(self) -> None:
         self.assertEqual(history_window_bounds(T0, 0), (T0 + INTERVAL_SECONDS, T0 + INTERVAL_SECONDS))
@@ -86,6 +92,14 @@ class BaseProtocolsAndGuardsTest(unittest.TestCase):
         for kwargs in [dict(horizon_seconds=0), dict(horizon_seconds=150), dict(horizon_seconds=3600, target_quantile=1.0)]:
             with self.assertRaises(ValueError):
                 validate_fit_inputs(ctx, **kwargs)  # type: ignore[arg-type]
+
+        manifest = ArtifactManifest("m1", "dummy", "1", "1", ref, T0, 3600, 0.999, HistorySpec(300), T0, "0" * 64, 2)
+        loaded = LoadedForecaster(_DummyForecaster(), manifest)
+        self.assertEqual(loaded.manifest, manifest)
+        with self.assertRaises(TypeError):
+            LoadedForecaster(_DummyTrainable(), manifest)  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            LoadedForecaster(_DummyForecaster(), "bad")  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

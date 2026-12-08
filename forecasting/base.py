@@ -14,10 +14,13 @@ Maintainer docs:
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from forecast_data.models import INTERVAL_SECONDS, validate_5m_timestamp
 from forecasting.models import (
+    ArtifactManifest,
+    ArtifactProvenance,
     Forecast,
     ForecastContext,
     ForecasterSpec,
@@ -64,6 +67,69 @@ class ContextLoader(Protocol):
     def load_context(self, series: SeriesRef, as_of_utc: int, history_spec: HistorySpec) -> ForecastContext: ...
 
     def load_actual(self, series: SeriesRef, target_utc: int) -> HistoryPoint | None: ...
+
+
+@runtime_checkable
+class ForecasterCodec(Protocol):
+    """Versioned byte serializer/deserializer for one `(model_name, model_version)` (never pickle)."""
+
+    @property
+    def model_name(self) -> str: ...
+
+    @property
+    def model_version(self) -> str: ...
+
+    @property
+    def format_version(self) -> str: ...
+
+    def serialize(self, forecaster: Forecaster) -> bytes: ...
+
+    def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> Forecaster: ...
+
+
+@runtime_checkable
+class CodecLookup(Protocol):
+    """Read-only lookup of registered `ForecasterCodec`s (satisfied by `ForecasterRegistry`)."""
+
+    def get_codec(self, model_name: str, model_version: str) -> ForecasterCodec: ...
+
+
+@dataclass(frozen=True)
+class LoadedForecaster:
+    """Immutable pair of a verified deserialized `Forecaster` and its `ArtifactManifest`."""
+
+    forecaster: Forecaster
+    manifest: ArtifactManifest
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.forecaster, Forecaster):
+            raise TypeError(f"forecaster must implement Forecaster, got {type(self.forecaster).__name__}")
+        if not isinstance(self.manifest, ArtifactManifest):
+            raise TypeError(f"manifest must be ArtifactManifest, got {type(self.manifest).__name__}")
+
+
+@runtime_checkable
+class ForecasterStore(Protocol):
+    """Durable or in-memory persistence boundary for fitted `Forecaster` artifacts."""
+
+    def save(
+        self, forecaster: Forecaster, provenance: ArtifactProvenance, *, overwrite: bool = False
+    ) -> ArtifactManifest: ...
+
+    def load(self, artifact_id: str) -> LoadedForecaster: ...
+
+    def get_manifest(self, artifact_id: str) -> ArtifactManifest: ...
+
+    def list_manifests(
+        self,
+        *,
+        series: SeriesRef | None = None,
+        model_name: str | None = None,
+        horizon_seconds: int | None = None,
+        trained_as_of_max_utc: int | None = None,
+    ) -> tuple[ArtifactManifest, ...]: ...
+
+    def delete(self, artifact_id: str) -> None: ...
 
 
 def history_window_bounds(as_of_utc: int, lookback_seconds: int) -> tuple[int, int]:
