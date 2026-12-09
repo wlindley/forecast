@@ -74,17 +74,48 @@ export function makeSampleCodeQualityPayload(overrides: Record<string, unknown> 
 }
 
 describe("parseCodeQualityPayload", () => {
-  it("accepts a valid code_quality payload", () => {
-    const parsed = parseCodeQualityPayload(makeSampleCodeQualityPayload());
-    expect(parsed.toolVersions.versionTag).toBe("q1-py3.12-cov7.6.10-a1b2c3d4");
-    expect(parsed.hotspots.entries[0]?.weaklyTested).toBe(true);
-    expect(parsed.moduleDag.edges[0]?.violationKinds).toEqual(["deep_import"]);
+  it("accepts a valid code_quality payload with and without optional mutation fields", () => {
+    const legacy = parseCodeQualityPayload(makeSampleCodeQualityPayload());
+    expect(legacy.toolVersions.versionTag).toBe("q1-py3.12-cov7.6.10-a1b2c3d4");
+    expect(legacy.hotspots.entries[0]?.weaklyTested).toBe(true);
+    expect(legacy.hotspots.entries[0]?.mutationScorePct).toBeNull();
+    expect(legacy.mutation).toBeUndefined();
+    expect(legacy.moduleDag.edges[0]?.violationKinds).toEqual(["deep_import"]);
+
+    const withMut = parseCodeQualityPayload(makeSampleCodeQualityPayload({
+      hotspots: {
+        windowDays: 30, maxWindowDays: 90, halfLifeDays: 14, isShallow: false, totalFilesAnalyzed: 40,
+        entries: [{
+          path: "forecast_data/store.py", package: "forecast_data", sloc: 320, revisions: 8,
+          weightedRevisions: 4.5, addedLines: 400, deletedLines: 120, relativeChurn: 1.625,
+          hotspotRank: 0.85, branchCoveragePct: 88.0, weaklyTested: true,
+          mutationScorePct: 62.5, survivedCount: 3, mutationEvaluatedAt: "2026-12-07T10:00:00Z",
+        }],
+      },
+      mutation: {
+        available: true, status: "ok", reason: null, asOf: "2026-12-09T10:00:00Z",
+        snapshotGeneratedAt: "2026-12-09T09:30:00Z", toolName: "cosmic-ray", toolVersion: "8.3.9",
+        eligibleModuleCount: 40, measuredModuleCount: 10, coveragePct: 25.0, modulesEvaluatedNow: 4,
+        elapsedSeconds: 180.5, timeBudgetReached: false, totalKilled: 70, totalSurvived: 10,
+        totalTimeout: 2, totalMutants: 82, overallMutationScorePct: 87.8,
+        modules: [{
+          path: "forecast_data/store.py", package: "forecast_data",
+          evaluatedSha: "0123456789abcdef0123456789abcdef01234567", evaluatedAt: "2026-12-07T10:00:00Z",
+          killed: 5, survived: 3, timeout: 0, total: 8, mutationScorePct: 62.5,
+          survivors: [{ line: 90, operator: "core/ReplaceGtWithGtE", summary: "- a > b | + a >= b" }],
+        }],
+      },
+    }));
+    expect(withMut.hotspots.entries[0]?.mutationScorePct).toBe(62.5);
+    expect(withMut.mutation?.overallMutationScorePct).toBe(87.8);
+    expect(withMut.mutation?.modules[0]?.survivors[0]?.line).toBe(90);
   });
 
-  it("rejects malformed SHA, negative counts, and missing sub-sections", () => {
+  it("rejects malformed SHA, negative counts, bad mutation payloads, and missing sub-sections", () => {
     expect(() => parseCodeQualityPayload(null)).toThrow(SchemaValidationError);
     expect(() => parseCodeQualityPayload(makeSampleCodeQualityPayload({ evaluatedSha: "not-a-sha" }))).toThrow(SchemaValidationError);
     expect(() => parseCodeQualityPayload(makeSampleCodeQualityPayload({ conformance: {} }))).toThrow(SchemaValidationError);
     expect(() => parseCodeQualityPayload(makeSampleCodeQualityPayload({ hotspots: "bad" }))).toThrow(SchemaValidationError);
+    expect(() => parseCodeQualityPayload(makeSampleCodeQualityPayload({ mutation: { available: false, status: "bogus" } }))).toThrow(SchemaValidationError);
   });
 });

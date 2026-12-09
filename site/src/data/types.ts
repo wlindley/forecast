@@ -256,6 +256,9 @@ export interface HotspotEntry {
   readonly hotspotRank: number;
   readonly branchCoveragePct: number | null;
   readonly weaklyTested: boolean;
+  readonly mutationScorePct?: number | null;
+  readonly survivedCount?: number | null;
+  readonly mutationEvaluatedAt?: string | null;
 }
 
 export interface HotspotsSummary {
@@ -265,6 +268,50 @@ export interface HotspotsSummary {
   readonly isShallow: boolean;
   readonly totalFilesAnalyzed: number;
   readonly entries: readonly HotspotEntry[];
+}
+
+export const MUTATION_STATUSES = ["ok", "stale", "pending", "unavailable"] as const;
+export type MutationStatus = (typeof MUTATION_STATUSES)[number];
+
+export interface SurvivingMutantSummary {
+  readonly line: number;
+  readonly operator: string;
+  readonly summary: string;
+}
+
+export interface MutationModuleSummary {
+  readonly path: string;
+  readonly package: string;
+  readonly evaluatedSha: string;
+  readonly evaluatedAt: string;
+  readonly killed: number;
+  readonly survived: number;
+  readonly timeout: number;
+  readonly total: number;
+  readonly mutationScorePct: number | null;
+  readonly survivors: readonly SurvivingMutantSummary[];
+}
+
+export interface MutationSummary {
+  readonly available: boolean;
+  readonly status: MutationStatus;
+  readonly reason: string | null;
+  readonly asOf: string | null;
+  readonly snapshotGeneratedAt: string | null;
+  readonly toolName: string | null;
+  readonly toolVersion: string | null;
+  readonly eligibleModuleCount: number;
+  readonly measuredModuleCount: number;
+  readonly coveragePct: number | null;
+  readonly modulesEvaluatedNow: number;
+  readonly elapsedSeconds: number | null;
+  readonly timeBudgetReached: boolean;
+  readonly totalKilled: number;
+  readonly totalSurvived: number;
+  readonly totalTimeout: number;
+  readonly totalMutants: number;
+  readonly overallMutationScorePct: number | null;
+  readonly modules: readonly MutationModuleSummary[];
 }
 
 export interface CodeQualityPayload {
@@ -277,6 +324,7 @@ export interface CodeQualityPayload {
   readonly testSpeed: TestSpeedSummary;
   readonly commitHygiene: CommitHygieneSummary;
   readonly hotspots: HotspotsSummary;
+  readonly mutation?: MutationSummary;
 }
 
 export type CodeReviewDimensionId =
