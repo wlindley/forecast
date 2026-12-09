@@ -15,7 +15,8 @@ from __future__ import annotations
 import subprocess
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Callable
+
+from forecast_common.subprocess_util import RunCommand
 
 
 class ObjectStore(ABC):
@@ -36,7 +37,7 @@ class GcsCliObjectStore(ObjectStore):
         self,
         *,
         gcloud_bin: str = "gcloud",
-        run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+        run: RunCommand = subprocess.run,
     ) -> None:
         self._gcloud = gcloud_bin
         self._run_cmd = run

@@ -27,7 +27,7 @@
           <select id="source-select"></select>
         </label>
 
-        <label id="level-wrap">Grouping / Level
+        <label>Grouping / Level
           <select id="level-select"></select>
         </label>
 
@@ -85,7 +85,7 @@
 
     <section class="card">
       <div class="card-head">
-        <h2 id="series-title">Electrical Load Time Series</h2>
+        <h2>Electrical Load Time Series</h2>
         <span id="series-meta" class="meta"></span>
       </div>
       <div id="series-chart" class="chart-tall"></div>
@@ -95,12 +95,12 @@
       <div class="card-head">
         <h2>Native 5-Minute Summary Statistics</h2>
         <div class="card-actions">
-          <span id="stats-meta" class="meta">Always computed on native 5m slots; missing slots excluded from quantiles &amp; counted in completeness %.</span>
+          <span class="meta">Always computed on native 5m slots; missing slots excluded from quantiles &amp; counted in completeness %.</span>
           <button id="load-ext-stats-btn" type="button">Load 30d / 90d / 1y</button>
         </div>
       </div>
       <div class="table-wrap">
-        <table id="stats-table">
+        <table>
           <thead>
             <tr>
               <th>Window</th><th>Min (kW)</th><th>p05</th><th>p50</th><th>Mean</th><th>Std</th>

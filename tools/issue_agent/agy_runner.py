@@ -21,8 +21,9 @@ from __future__ import annotations
 
 import json
 import subprocess
-from dataclasses import dataclass, field
-from typing import Callable, Mapping, Protocol
+from typing import Callable, Mapping
+
+from issue_agent.boundaries import AgentRunner, RunResult
 
 Exec = Callable[[list[str], str, float], subprocess.CompletedProcess]
 EnvFactory = Callable[[], Mapping[str, str]]
@@ -30,18 +31,7 @@ EnvFactory = Callable[[], Mapping[str, str]]
 # Grace on top of agy's own --print-timeout so agy can report its timeout itself.
 _KILL_GRACE_S = 30
 
-
-@dataclass(frozen=True)
-class RunResult:
-    ok: bool
-    error: str = ""
-    usage: Mapping = field(default_factory=dict)
-    output: str = ""
-    model: str | None = None
-
-
-class AgentRunner(Protocol):
-    def run(self, prompt: str, cwd: str, model: str | None = None) -> RunResult: ...
+__all__ = ["AgentRunner", "AgyRunner", "EnvFactory", "Exec", "RunResult", "make_subprocess_exec", "subprocess_exec"]
 
 
 def subprocess_exec(

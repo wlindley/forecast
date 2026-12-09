@@ -25,7 +25,8 @@ from forecast_data.sources.nz_emi_hist import DEFAULT_NSP_DIR_URL, NzEmiHistoric
 from forecast_data.sources.nz_emi_live import NzEmiLiveClient
 from forecast_data.state import StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
-from forecast_data.tests.fakes import FakeClock, FakeHttpClient, make_http_error
+from forecast_common.testing import FakeClock
+from forecast_data.tests.fakes import FakeHttpClient, make_http_error
 
 _NSP_DIR_HTML = b'<a href="20261204_NetworkSupplyPointsTable.csv">nsp</a>'
 _NSP_CSV = (

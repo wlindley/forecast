@@ -14,6 +14,8 @@ from forecast_data.boundaries.http import (
     RequestsHttpClient,
     default_retry,
 )
+from forecast_data.boundaries.object_store import ObjectStore
+from forecast_data.sources.base import DataSource
 
 
 class _ScriptedHandler(BaseHTTPRequestHandler):
@@ -172,3 +174,8 @@ class RequestsHttpClientTest(unittest.TestCase):
         # Closing clears tracked thread-local sessions so a fresh session is built if reused.
         self.assertIsNot(client.current_session, before_close)
         client.close()
+
+    def test_boundary_abcs_cannot_be_instantiated(self) -> None:
+        for abc_cls in (HttpClient, ObjectStore, DataSource):
+            with self.assertRaises(TypeError):
+                abc_cls()  # type: ignore[abstract]

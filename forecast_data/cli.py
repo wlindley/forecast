@@ -31,9 +31,9 @@ from dataclasses import asdict
 from datetime import date, timedelta
 from typing import TextIO
 
+from forecast_common.clock import Clock, SystemClock
 from forecast_data.analytics import AnalyticsService
 from forecast_data.backup import BackupService, BackupVerificationError
-from forecast_data.boundaries.clock import Clock, SystemClock
 from forecast_data.boundaries.http import HttpClient, RequestsHttpClient
 from forecast_data.boundaries.object_store import GcsCliObjectStore, ObjectStore
 from forecast_data.ingest import IngestService

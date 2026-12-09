@@ -28,13 +28,11 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-from forecast_data.analytics import AnalyticsService, SeriesQuery, StatsResponse
+from forecast_data.analytics import EXTENDED_STATS_WINDOWS, AnalyticsService, SeriesQuery, StatsResponse
 from forecast_data.models import INTERVAL_SECONDS, align_5m_ceil, align_5m_floor, to_epoch_utc
 
 DEFAULT_STATIC_DIR = pathlib.Path(__file__).resolve().parent / "static"
-RANGE_PRESETS: dict[str, int] = {
-    "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "90d": 90 * 86400, "1y": 365 * 86400,
-}
+RANGE_PRESETS: dict[str, int] = dict(EXTENDED_STATS_WINDOWS)
 _LOGGER = logging.getLogger(__name__)
 
 

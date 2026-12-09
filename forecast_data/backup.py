@@ -14,7 +14,8 @@ User docs:
       optional `catch_up` hook.
 
 Maintainer docs:
-    Depends only on `boundaries/{clock,object_store}`, `models`, `state`,
+    Depends only on `forecast_common/{clock,files,validation}`,
+    `boundaries/object_store`, `models`, `state`,
     `storage/duckdb_store`, `duckdb`, and Python stdlib (never imports
     `ingest` or `cli`, preserving the strict one-way DAG). Staging happens
     inside `data_dir` so swaps stay atomic on the same filesystem even when
@@ -36,15 +37,16 @@ from dataclasses import dataclass
 
 import duckdb
 
-from forecast_data.boundaries.clock import Clock
+from forecast_common.clock import Clock
+from forecast_common.files import sha256_file as _common_sha256_file
+from forecast_common.validation import require_non_neg_int, validate_path_id, validate_sha256_hex
 from forecast_data.boundaries.object_store import ObjectStore
 from forecast_data.models import SCHEMA_VERSION, SchemaVersionError, align_5m_floor, to_epoch_utc
 from forecast_data.state import BackupRecord, StateDb
 from forecast_data.storage.duckdb_store import CompactionSummary, DuckDbParquetStore
+from forecast_data.storage.query_helpers import sql_quote
 
 _BUCKET_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$")
-_SNAPSHOT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _REQUIRED_TABLES = frozenset({
     "schema_meta", "live_observations", "live_covariates", "entities",
     "entity_hierarchy", "checkpoints", "reconciliation_audit", "backup_history",
@@ -72,9 +74,7 @@ def validate_snapshot_id(snapshot_id: str) -> str:
     """Validate `latest` or a safe snapshot identifier without path separators."""
     if snapshot_id == "latest":
         return snapshot_id
-    if not _SNAPSHOT_ID_RE.match(snapshot_id) or ".." in snapshot_id:
-        raise ValueError(f"Invalid snapshot_id: {snapshot_id!r}")
-    return snapshot_id
+    return validate_path_id(snapshot_id, "snapshot_id", max_len=64)
 
 
 def _validate_manifest_rel_path(rel_path: str) -> str:
@@ -94,13 +94,7 @@ def _validate_manifest_rel_path(rel_path: str) -> str:
 
 def sha256_file(path: pathlib.Path) -> tuple[str, int]:
     """Return `(sha256_hex, size_bytes)` by streaming `path` in 64 KiB chunks."""
-    digest = hashlib.sha256()
-    total = 0
-    with path.open("rb") as fh:
-        while chunk := fh.read(65536):
-            digest.update(chunk)
-            total += len(chunk)
-    return digest.hexdigest(), total
+    return _common_sha256_file(path), path.stat().st_size
 
 
 @dataclass(frozen=True)
@@ -113,8 +107,10 @@ class ManifestEntry:
         _validate_manifest_rel_path(self.rel_path)
         if self.size_bytes < 0:
             raise BackupVerificationError(f"Negative size_bytes for {self.rel_path!r}")
-        if not _SHA256_RE.match(self.sha256):
-            raise BackupVerificationError(f"Invalid sha256 for {self.rel_path!r}")
+        try:
+            validate_sha256_hex(self.sha256, f"sha256 for {self.rel_path!r}")
+        except ValueError as exc:
+            raise BackupVerificationError(str(exc)) from exc
 
 
 @dataclass(frozen=True)
@@ -221,13 +217,12 @@ def _verify_sqlite(db_path: pathlib.Path) -> None:
             if not integrity or integrity[0] != "ok":
                 raise BackupVerificationError(f"SQLite integrity_check failed: {integrity!r}")
             tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            missing = _REQUIRED_TABLES - tables
+            if missing:
+                raise BackupVerificationError(f"SQLite missing required tables: {sorted(missing)}")
+            ver_row = con.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
     except sqlite3.DatabaseError as exc:
         raise BackupVerificationError(f"Unreadable SQLite database: {exc}") from exc
-    missing = _REQUIRED_TABLES - tables
-    if missing:
-        raise BackupVerificationError(f"SQLite missing required tables: {sorted(missing)}")
-    with sqlite3.connect(db_path, timeout=30.0) as con:
-        ver_row = con.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
     found = None if ver_row is None else str(ver_row[0])
     if found != str(SCHEMA_VERSION):
         raise BackupVerificationError(
@@ -240,7 +235,7 @@ def _verify_parquet_dir(parquet_dir: pathlib.Path) -> int:
     try:
         with duckdb.connect(":memory:") as con:
             for path in files:
-                quoted = str(path).replace("'", "''")
+                quoted = sql_quote(path)
                 con.execute(f"SELECT COUNT(*) FROM read_parquet('{quoted}')").fetchone()
     except duckdb.Error as exc:
         raise BackupVerificationError(f"Unreadable Parquet file: {exc}") from exc
@@ -293,6 +288,8 @@ def _rollback_swap(live_dir: pathlib.Path, old_dir: pathlib.Path) -> None:
 
 
 def _swap_into_live_dir(stage_dir: pathlib.Path, live_dir: pathlib.Path, *, has_parquet: bool) -> None:
+    # Coordinate `parquet/` and `state.sqlite` under one shared rollback directory rather than
+    # independent directory swaps so a failure moving `state.sqlite` still rolls back `parquet/`.
     old_dir = live_dir / f".restore-old-{uuid.uuid4().hex}"
     old_dir.mkdir(parents=True, exist_ok=True)
     try:
@@ -353,8 +350,7 @@ class BackupService:
     def backup(self, bucket_uri: str, *, compact: bool = True, buffer_hours: int = 48) -> BackupResult:
         """Compact, snapshot SQLite, write SHA-256 manifest, and upload to GCS."""
         base_uri = validate_bucket_uri(bucket_uri)
-        if buffer_hours < 0:
-            raise ValueError(f"buffer_hours must be >= 0, got {buffer_hours!r}")
+        require_non_neg_int(buffer_hours, "buffer_hours")
         now = self._clock.now_utc()
         snapshot_id, created_utc = now.strftime("%Y%m%dT%H%M%SZ"), to_epoch_utc(now)
         comp = self._compact_if_requested(compact, buffer_hours)

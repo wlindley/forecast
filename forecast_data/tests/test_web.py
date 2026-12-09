@@ -17,7 +17,7 @@ from forecast_data.models import (
 from forecast_data.sources.registry import default_source_specs
 from forecast_data.state import StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
-from forecast_data.tests.fakes import FakeClock
+from forecast_common.testing import FakeClock
 from forecast_data.web.app import create_server
 
 T0 = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))

@@ -24,7 +24,8 @@ from forecast_data.sources.base import (
 from forecast_data.sources.nz_emi_hist import DEFAULT_NSP_DIR_URL, dispatch_csv_url
 from forecast_data.sources.registry import SourceRegistry, default_registry
 from forecast_data.state import StateDb
-from forecast_data.tests.fakes import FakeClock, FakeHttpClient, FakeObjectStore, make_http_error
+from forecast_common.testing import FakeClock
+from forecast_data.tests.fakes import FakeHttpClient, FakeObjectStore, make_http_error
 
 _NSP_HTML = b'<a href="20261204_NetworkSupplyPointsTable.csv">nsp</a>'
 _NSP_CSV = (

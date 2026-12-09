@@ -9,7 +9,7 @@ User docs:
 Maintainer docs:
     Depends only on `forecast_data.sources.base`, `forecast_data.models`,
     `forecast_data.state`, `forecast_data.storage.duckdb_store`,
-    `forecast_data.boundaries.clock`, and `requests.RequestException` — zero
+    `forecast_common.clock`, and `requests.RequestException` — zero
     concrete source imports. Multi-worker backfill HTTP fetches run on a
     bounded in-flight sliding window (`workers * 2`) yielded in submission
     order over `ThreadPoolExecutor`. When `compact=True`, historical backfill
@@ -20,14 +20,15 @@ Maintainer docs:
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
 
 import requests
 
-from forecast_data.boundaries.clock import Clock
+from forecast_common.clock import Clock
+from forecast_common.validation import require_non_neg_int, require_pos_int
 from forecast_data.models import Entity, Observation, SourceBatch, align_5m_floor, to_epoch_utc
 from forecast_data.sources.base import BackfillUnit, DataSource, PollContext, ReconcileUnit
 from forecast_data.state import ReconciliationAudit, StateDb
@@ -80,10 +81,8 @@ def _compute_parity_audit(
 
 
 def _validate_backfill_args(workers: int, compact_every_rows: int) -> None:
-    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
-        raise ValueError(f"workers must be >= 1, got {workers!r}")
-    if isinstance(compact_every_rows, bool) or not isinstance(compact_every_rows, int) or compact_every_rows < 0:
-        raise ValueError(f"compact_every_rows must be an int >= 0, got {compact_every_rows!r}")
+    require_pos_int(workers, "workers")
+    require_non_neg_int(compact_every_rows, "compact_every_rows")
 
 
 def _safe_fetch_unit(source: DataSource, unit: BackfillUnit) -> tuple[BackfillUnit, SourceBatch | None, Exception | None]:
@@ -247,41 +246,45 @@ class IngestService:
             self._state.finish_ingest_run(run_id, self._now_epoch(), "failed", rows, str(err))
             raise err
 
-    def _run_backfill_units(
-        self, src: DataSource, scope: str, pending: Sequence[BackfillUnit],
-        workers: int, run_id: int, fail_fast: bool, *, compact: bool, compact_every_rows: int,
-    ) -> tuple[int, int, int]:
-        if not compact:
-            return self._run_backfill_to_sqlite(src, scope, pending, workers, run_id, fail_fast)
-        ok = failed = rows = 0
-        sid = src.spec.source_id
-        with self._store.open_backfill_writer() as writer:
-            committer = _DirectBackfillCommitter(self._state, writer, sid, scope, compact_every_rows)
-            for unit, batch, err in self._iter_unit_results(src, pending, workers):
-                if err is not None or batch is None:
-                    failed += 1
-                    self._handle_unit_failure(sid, scope, unit, err, run_id, rows, fail_fast, committer)
-                    continue
-                rows += committer.record(unit.cursor_key, batch, self._now_epoch())
-                ok += 1
-            committer.flush_all()
-        return ok, failed, rows
-
-    def _run_backfill_to_sqlite(
+    def _run_backfill_loop(
         self, src: DataSource, scope: str, pending: Sequence[BackfillUnit],
         workers: int, run_id: int, fail_fast: bool,
+        *, committer: _DirectBackfillCommitter | None,
+        on_batch: Callable[[str, SourceBatch, int], int],
     ) -> tuple[int, int, int]:
         ok = failed = rows = 0
         sid = src.spec.source_id
         for unit, batch, err in self._iter_unit_results(src, pending, workers):
             if err is not None or batch is None:
                 failed += 1
-                self._handle_unit_failure(sid, scope, unit, err, run_id, rows, fail_fast, None)
+                self._handle_unit_failure(sid, scope, unit, err, run_id, rows, fail_fast, committer)
                 continue
-            rows += self._persist_batch(batch)
-            self._state.set_checkpoint(sid, scope, unit.cursor_key, "done", self._now_epoch())
+            rows += on_batch(unit.cursor_key, batch, self._now_epoch())
             ok += 1
         return ok, failed, rows
+
+    def _record_sqlite_batch(self, sid: str, scope: str, cursor_key: str, batch: SourceBatch, now_utc: int) -> int:
+        written = self._persist_batch(batch)
+        self._state.set_checkpoint(sid, scope, cursor_key, "done", now_utc)
+        return written
+
+    def _run_backfill_units(
+        self, src: DataSource, scope: str, pending: Sequence[BackfillUnit],
+        workers: int, run_id: int, fail_fast: bool, *, compact: bool, compact_every_rows: int,
+    ) -> tuple[int, int, int]:
+        sid = src.spec.source_id
+        if not compact:
+            return self._run_backfill_loop(
+                src, scope, pending, workers, run_id, fail_fast, committer=None,
+                on_batch=lambda key, batch, now: self._record_sqlite_batch(sid, scope, key, batch, now),
+            )
+        with self._store.open_backfill_writer() as writer:
+            committer = _DirectBackfillCommitter(self._state, writer, sid, scope, compact_every_rows)
+            result = self._run_backfill_loop(
+                src, scope, pending, workers, run_id, fail_fast, committer=committer, on_batch=committer.record,
+            )
+            committer.flush_all()
+        return result
 
     def backfill(
         self, source_id: str, start_date: date, end_date: date, *,
@@ -333,9 +336,7 @@ class IngestService:
         src = self.get_source(source_id)
         if not src.spec.supports_live:
             raise ValueError(f"Source {source_id!r} does not support live polling")
-        eff_workers = src.spec.default_workers if workers is None else workers
-        if eff_workers < 1:
-            raise ValueError(f"workers must be >= 1, got {eff_workers!r}")
+        eff_workers = require_pos_int(src.spec.default_workers if workers is None else workers, "workers")
         now = self._now_epoch()
         ctx = self._build_poll_context(
             source_id, now, overlap_minutes, lookback_minutes, active_within_days, eff_workers, entity_ids,
@@ -392,8 +393,8 @@ class IngestService:
         source_ids: Sequence[str] | None = None,
     ) -> ReconcileSummary:
         """Refresh catalogs, reconcile recent days with parity audit, and compact to Parquet."""
-        if days_back < 0 or buffer_hours < 0:
-            raise ValueError("days_back and buffer_hours must be >= 0")
+        require_non_neg_int(days_back, "days_back")
+        require_non_neg_int(buffer_hours, "buffer_hours")
         targets = tuple(self._sources) if source_ids is None else tuple(source_ids)
         for sid in targets:
             self.get_source(sid)

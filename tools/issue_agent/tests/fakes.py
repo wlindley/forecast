@@ -4,10 +4,10 @@ from __future__ import annotations
 import threading
 from collections.abc import Iterable, Mapping
 
-from issue_agent.agy_runner import RunResult
+from issue_agent.boundaries import AgentRunner, RunResult
 
 
-class ModelFakeRunner:
+class ModelFakeRunner(AgentRunner):
     """`AgentRunner` fake returning a canned `RunResult` per requested model slug."""
 
     def __init__(self, results: Mapping[str | None, RunResult]) -> None:
@@ -19,7 +19,7 @@ class ModelFakeRunner:
         return self._results[model]
 
 
-class SequenceFakeRunner:
+class SequenceFakeRunner(AgentRunner):
     """Thread-safe `AgentRunner` fake yielding scripted `RunResult`s in sequence."""
 
     def __init__(self, results: Iterable[RunResult], *, events: list[str] | None = None) -> None:
