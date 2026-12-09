@@ -23,14 +23,20 @@ Maintainer docs:
 from __future__ import annotations
 
 import argparse
+import importlib.util
+import json
 import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+import tempfile
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
+
+COVERAGE_OMIT = "*/tests/*,site/node_modules/*,*/__pycache__/*"
 
 IGNORED_DIRS: frozenset[str] = frozenset(
     {"__pycache__", "node_modules", "venv", "env", "build", "dist"}
@@ -72,9 +78,18 @@ class TestSuite:
         ):
             raise ValueError(f"top_level_dir must be None or relative: {self.top_level_dir!r}")
 
-    def command(self, python_bin: str = sys.executable, *, verbose: bool = True) -> tuple[str, ...]:
-        """Build the exact `python -m unittest discover` argv tuple."""
-        args = [python_bin, "-m", "unittest", "discover"]
+    def command(
+        self,
+        python_bin: str = sys.executable,
+        *,
+        verbose: bool = True,
+        coverage: bool = False,
+    ) -> tuple[str, ...]:
+        """Build the exact `unittest discover` (or `coverage run --branch`) argv tuple."""
+        args = [python_bin]
+        if coverage:
+            args.extend(("-m", "coverage", "run", "--branch", "--parallel-mode", "--source=.", f"--omit={COVERAGE_OMIT}"))
+        args.extend(("-m", "unittest", "discover"))
         if verbose:
             args.append("-v")
         args.extend(("-s", self.start_dir))
@@ -140,6 +155,18 @@ def parse_tests_run(output: str) -> int | None:
 
 
 @dataclass(frozen=True)
+class CoverageOutcome:
+    """Status of optional `coverage.py` branch collection across suites."""
+
+    available: bool
+    reason: str | None = None
+    json_path: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"available": self.available, "reason": self.reason, "jsonPath": self.json_path}
+
+
+@dataclass(frozen=True)
 class SuiteResult:
     """Outcome of running one discovered `TestSuite` subprocess."""
 
@@ -147,6 +174,7 @@ class SuiteResult:
     returncode: int
     tests_run: int | None
     output: str
+    duration_seconds: float = 0.0
 
     @property
     def passed(self) -> bool:
@@ -162,6 +190,15 @@ class SuiteResult:
             return "0 tests executed"
         return None
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "startDir": self.suite.start_dir,
+            "testsRun": self.tests_run,
+            "durationSeconds": round(self.duration_seconds, 3),
+            "passed": self.passed,
+            "failureReason": self.failure_reason,
+        }
+
 
 @dataclass(frozen=True)
 class RunReport:
@@ -169,10 +206,15 @@ class RunReport:
 
     results: tuple[SuiteResult, ...]
     missing_required: tuple[str, ...] = ()
+    coverage: CoverageOutcome | None = None
 
     @property
     def total_tests(self) -> int:
         return sum(r.tests_run or 0 for r in self.results)
+
+    @property
+    def total_duration_seconds(self) -> float:
+        return round(sum(r.duration_seconds for r in self.results), 3)
 
     @property
     def failed_suites(self) -> tuple[SuiteResult, ...]:
@@ -182,6 +224,21 @@ class RunReport:
     def ok(self) -> bool:
         return not self.missing_required and bool(self.results) and not self.failed_suites
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "totalTests": self.total_tests,
+            "totalDurationSeconds": self.total_duration_seconds,
+            "missingRequired": list(self.missing_required),
+            "suites": [r.to_dict() for r in self.results],
+            "coverage": self.coverage.to_dict() if self.coverage is not None else None,
+        }
+
+
+def coverage_is_installed() -> bool:
+    """Return True when `coverage` is importable in the active Python environment."""
+    return importlib.util.find_spec("coverage") is not None
+
 
 def run_suite(
     suite: TestSuite,
@@ -190,19 +247,26 @@ def run_suite(
     python_bin: str = sys.executable,
     run_cmd: RunCommand = subprocess.run,
     verbose: bool = True,
+    coverage: bool = False,
+    env: Mapping[str, str] | None = None,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> SuiteResult:
     """Execute one `TestSuite` in an isolated subprocess from `repo_root`."""
-    cmd = suite.command(python_bin=python_bin, verbose=verbose)
-    proc = run_cmd(
-        cmd,
-        cwd=repo_root.resolve(),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        check=False,
-    )
+    cmd = suite.command(python_bin=python_bin, verbose=verbose, coverage=coverage)
+    start = monotonic()
+    kwargs: dict[str, Any] = {
+        "cwd": repo_root.resolve(),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "text": True,
+        "check": False,
+    }
+    if env is not None:
+        kwargs["env"] = dict(env)
+    proc = run_cmd(cmd, **kwargs)
+    duration = max(0.0, monotonic() - start)
     output = proc.stdout or ""
-    return SuiteResult(suite, proc.returncode, parse_tests_run(output), output)
+    return SuiteResult(suite, proc.returncode, parse_tests_run(output), output, duration)
 
 
 def select_suites(suites: Sequence[TestSuite], filters: Sequence[str]) -> tuple[TestSuite, ...]:
@@ -218,27 +282,78 @@ def select_suites(suites: Sequence[TestSuite], filters: Sequence[str]) -> tuple[
     return selected
 
 
-def run_all_suites(
+def _finalize_coverage(
+    repo_root: Path,
+    cov_env: Mapping[str, str],
+    out_json: Path,
+    python_bin: str,
+    run_cmd: RunCommand,
+) -> CoverageOutcome:
+    root = repo_root.resolve()
+    out_json.parent.mkdir(parents=True, exist_ok=True)
+    for step, args in (
+        ("combine", (python_bin, "-m", "coverage", "combine")),
+        ("json", (python_bin, "-m", "coverage", "json", "-o", str(out_json))),
+    ):
+        proc = run_cmd(
+            args, cwd=root, env=dict(cov_env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False
+        )
+        if proc.returncode != 0:
+            detail = (proc.stdout or "").strip() or f"exit {proc.returncode}"
+            return CoverageOutcome(False, f"coverage {step} failed: {detail}")
+    return CoverageOutcome(True, None, str(out_json))
+
+
+def _execute_suites(
+    selected: Sequence[TestSuite],
     repo_root: Path,
     *,
-    required_suites: frozenset[str] = REQUIRED_SUITES,
-    filters: Sequence[str] = (),
-    python_bin: str = sys.executable,
-    run_cmd: RunCommand = subprocess.run,
-    verbose: bool = True,
+    python_bin: str,
+    run_cmd: RunCommand,
+    verbose: bool,
+    coverage: bool,
+    env: Mapping[str, str] | None,
+    monotonic: Callable[[], float],
+    on_result: Callable[[int, int, SuiteResult], None] | None,
+) -> tuple[SuiteResult, ...]:
+    results: list[SuiteResult] = []
+    for index, suite in enumerate(selected, start=1):
+        res = run_suite(
+            suite, repo_root, python_bin=python_bin, run_cmd=run_cmd,
+            verbose=verbose, coverage=coverage, env=env, monotonic=monotonic,
+        )
+        results.append(res)
+        if on_result is not None:
+            on_result(index, len(selected), res)
+    return tuple(results)
+
+
+def run_all_suites(
+    repo_root: Path, *, required_suites: frozenset[str] = REQUIRED_SUITES,
+    filters: Sequence[str] = (), python_bin: str = sys.executable, run_cmd: RunCommand = subprocess.run,
+    verbose: bool = True, coverage: bool = False, coverage_json: Path | None = None,
+    has_coverage: Callable[[], bool] = coverage_is_installed, monotonic: Callable[[], float] = time.monotonic,
     on_result: Callable[[int, int, SuiteResult], None] | None = None,
 ) -> RunReport:
     """Discover, validate, and run all selected suites without short-circuiting."""
     discovered = discover_suites(repo_root)
     missing = () if filters else tuple(sorted(required_suites - {s.start_dir for s in discovered}))
     selected = select_suites(discovered, filters)
-    results: list[SuiteResult] = []
-    for index, suite in enumerate(selected, start=1):
-        result = run_suite(suite, repo_root, python_bin=python_bin, run_cmd=run_cmd, verbose=verbose)
-        results.append(result)
-        if on_result is not None:
-            on_result(index, len(selected), result)
-    return RunReport(results=tuple(results), missing_required=missing)
+    if coverage and has_coverage():
+        with tempfile.TemporaryDirectory() as tmp:
+            cov_env = {**os.environ, "COVERAGE_FILE": str(Path(tmp) / ".coverage")}
+            results = _execute_suites(
+                selected, repo_root, python_bin=python_bin, run_cmd=run_cmd,
+                verbose=verbose, coverage=True, env=cov_env, monotonic=monotonic, on_result=on_result,
+            )
+            outcome = _finalize_coverage(repo_root, cov_env, coverage_json or (repo_root.resolve() / "coverage.json"), python_bin, run_cmd)
+        return RunReport(results, missing, outcome)
+    results = _execute_suites(
+        selected, repo_root, python_bin=python_bin, run_cmd=run_cmd,
+        verbose=verbose, coverage=False, env=None, monotonic=monotonic, on_result=on_result,
+    )
+    outcome = CoverageOutcome(False, "coverage package not installed") if coverage else None
+    return RunReport(results, missing, outcome)
 
 
 def _format_suite_result(index: int, total: int, result: SuiteResult) -> str:
@@ -262,6 +377,9 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run all repository unittest suites.")
     parser.add_argument("--list", action="store_true", help="List discovered suites and exit.")
     parser.add_argument("--quiet", action="store_true", help="Omit -v from unittest discover.")
+    parser.add_argument("--coverage", action="store_true", help="Collect branch coverage via coverage.py if installed.")
+    parser.add_argument("--coverage-json", type=Path, default=None, help="Output path for combined coverage JSON.")
+    parser.add_argument("--json-report", type=Path, default=None, help="Write structured JSON run report to path.")
     parser.add_argument("filters", nargs="*", help="Optional suite paths or prefixes to run.")
     return parser.parse_args(argv)
 
@@ -271,32 +389,39 @@ def _emit_result(out: TextIO, index: int, total: int, result: SuiteResult) -> No
     out.flush()
 
 
+def _write_json_report(path: Path | None, report: RunReport) -> None:
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report.to_dict(), indent=2) + "\n", encoding="utf-8")
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
     repo_root: Path | None = None,
     stream: TextIO | None = None,
     run_cmd: RunCommand = subprocess.run,
+    has_coverage: Callable[[], bool] = coverage_is_installed,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> int:
     """Thin CLI entrypoint; returns 0 on pass, 1 on test failure, 2 on bad filter."""
-    args = _parse_args(argv)
-    root = repo_root or Path(__file__).resolve().parents[1]
-    out = stream or sys.stdout
+    args, root, out = _parse_args(argv), repo_root or Path(__file__).resolve().parents[1], stream or sys.stdout
     try:
         if args.list:
             for suite in select_suites(discover_suites(root), args.filters):
                 out.write(f"{suite.start_dir}: {' '.join(suite.command(verbose=not args.quiet))}\n")
             return 0
         report = run_all_suites(
-            root,
-            filters=args.filters,
-            run_cmd=run_cmd,
-            verbose=not args.quiet,
+            root, filters=args.filters, run_cmd=run_cmd, verbose=not args.quiet,
+            coverage=args.coverage, coverage_json=args.coverage_json,
+            has_coverage=has_coverage, monotonic=monotonic,
             on_result=lambda i, n, res: _emit_result(out, i, n, res),
         )
     except ValueError as exc:
         out.write(f"Error: {exc}\n")
         return 2
+    _write_json_report(args.json_report, report)
     out.write(_format_summary(report))
     out.flush()
     return 0 if report.ok else 1
