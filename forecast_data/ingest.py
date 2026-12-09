@@ -9,7 +9,7 @@ User docs:
 Maintainer docs:
     Depends only on `forecast_data.sources.base`, `forecast_data.models`,
     `forecast_data.state`, `forecast_data.storage.duckdb_store`,
-    `forecast_data.boundaries.clock`, and `requests.RequestException` — zero
+    `forecast_common.clock`, and `requests.RequestException` — zero
     concrete source imports. Multi-worker backfill HTTP fetches run on a
     bounded in-flight sliding window (`workers * 2`) yielded in submission
     order over `ThreadPoolExecutor`. When `compact=True`, historical backfill
@@ -27,7 +27,8 @@ from datetime import date
 
 import requests
 
-from forecast_data.boundaries.clock import Clock
+from forecast_common.clock import Clock
+from forecast_common.validation import require_non_neg_int, require_pos_int
 from forecast_data.models import Entity, Observation, SourceBatch, align_5m_floor, to_epoch_utc
 from forecast_data.sources.base import BackfillUnit, DataSource, PollContext, ReconcileUnit
 from forecast_data.state import ReconciliationAudit, StateDb
@@ -80,10 +81,8 @@ def _compute_parity_audit(
 
 
 def _validate_backfill_args(workers: int, compact_every_rows: int) -> None:
-    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
-        raise ValueError(f"workers must be >= 1, got {workers!r}")
-    if isinstance(compact_every_rows, bool) or not isinstance(compact_every_rows, int) or compact_every_rows < 0:
-        raise ValueError(f"compact_every_rows must be an int >= 0, got {compact_every_rows!r}")
+    require_pos_int(workers, "workers")
+    require_non_neg_int(compact_every_rows, "compact_every_rows")
 
 
 def _safe_fetch_unit(source: DataSource, unit: BackfillUnit) -> tuple[BackfillUnit, SourceBatch | None, Exception | None]:

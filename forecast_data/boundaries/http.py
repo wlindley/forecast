@@ -26,16 +26,12 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from forecast_common.validation import require_pos_int
+
 DEFAULT_USER_AGENT = "forecast-data/0.1 (+https://github.com/wlindley/forecast)"
 DEFAULT_RETRY_STATUSES = (429, 500, 502, 503, 504)
 DEFAULT_POOL_CONNECTIONS = 16
 DEFAULT_POOL_MAXSIZE = 16
-
-
-def _validate_pool_size(value: int, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ValueError(f"{name} must be a positive int, got {value!r}")
-    return value
 
 
 def default_retry() -> Retry:
@@ -78,8 +74,8 @@ class RequestsHttpClient(HttpClient):
         self._headers: dict[str, str] = {"User-Agent": DEFAULT_USER_AGENT}
         if default_headers:
             self._headers.update(default_headers)
-        self._pool_connections = _validate_pool_size(pool_connections, "pool_connections")
-        self._pool_maxsize = _validate_pool_size(pool_maxsize, "pool_maxsize")
+        self._pool_connections = require_pos_int(pool_connections, "pool_connections")
+        self._pool_maxsize = require_pos_int(pool_maxsize, "pool_maxsize")
         self._local = threading.local()
         self._lock = threading.Lock()
         self._sessions: list[requests.Session] = []

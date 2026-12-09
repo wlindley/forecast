@@ -18,12 +18,19 @@ Maintainer docs:
 """
 from __future__ import annotations
 
-import math
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from enum import Enum
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from forecast_common.clock import require_utc
+from forecast_common.validation import (
+    require_finite_float,
+    require_non_empty_str,
+    require_non_neg_int,
+    require_pos_int,
+    require_timezone,
+)
 
 INTERVAL_SECONDS = 300
 SCHEMA_VERSION = 2
@@ -46,40 +53,6 @@ class RollupAgg(str, Enum):
     """Aggregation rule when rolling up a covariate across multiple entities."""
     SUM = "sum"
     AVG = "avg"
-
-
-def _require_non_neg_int(value: object, name: str) -> int:
-    # Fast-path exact int (excludes bool, which subclasses int).
-    if type(value) is int and value >= 0:
-        return value
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError(f"{name} must be a non-negative int, got {value!r}")
-    return value
-
-
-def _require_pos_int(value: object, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ValueError(f"{name} must be a positive int, got {value!r}")
-    return value
-
-
-def _require_finite_float(value: object, name: str) -> float:
-    if type(value) is float:
-        if math.isfinite(value):
-            return value
-        raise ValueError(f"{name} must be finite, got {value!r}")
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{name} must be a finite number, got {value!r}")
-    result = float(value)
-    if not math.isfinite(result):
-        raise ValueError(f"{name} must be finite, got {value!r}")
-    return result
-
-
-def _require_non_empty(value: object, name: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} must be a non-empty string, got {value!r}")
-    return value
 
 
 def _require_enum(value: object, enum_type: type[Enum], name: str) -> None:
@@ -109,21 +82,14 @@ def validate_source_id(value: object) -> str:
     return validate_identifier(value, "source")
 
 
-def require_utc(dt: datetime) -> datetime:
-    """Convert a timezone-aware datetime to UTC; reject naive datetimes."""
-    if not isinstance(dt, datetime) or dt.tzinfo is None or dt.utcoffset() is None:
-        raise ValueError(f"Expected timezone-aware datetime, got {dt!r}")
-    return dt.astimezone(timezone.utc)
-
-
 def to_epoch_utc(dt: datetime) -> int:
     """Return non-negative integer UTC epoch seconds for an aware datetime."""
     epoch = int(require_utc(dt).timestamp())
-    return _require_non_neg_int(epoch, "timestamp_utc")
+    return require_non_neg_int(epoch, "timestamp_utc")
 
 
 def _to_raw_epoch(ts: int | datetime) -> int:
-    return to_epoch_utc(ts) if isinstance(ts, datetime) else _require_non_neg_int(ts, "timestamp_utc")
+    return to_epoch_utc(ts) if isinstance(ts, datetime) else require_non_neg_int(ts, "timestamp_utc")
 
 
 def align_5m_floor(ts: int | datetime) -> int:
@@ -141,7 +107,7 @@ def align_5m_ceil(ts: int | datetime) -> int:
 
 def validate_5m_timestamp(ts: int) -> int:
     """Ensure `ts` is a non-negative integer multiple of 300 UTC seconds."""
-    epoch = _require_non_neg_int(ts, "timestamp_utc")
+    epoch = require_non_neg_int(ts, "timestamp_utc")
     if epoch % INTERVAL_SECONDS != 0:
         raise ValueError(f"timestamp_utc {epoch} is not aligned to {INTERVAL_SECONDS}s")
     return epoch
@@ -157,12 +123,12 @@ def utc_grid_5m(start_utc: int, end_utc: int) -> tuple[int, ...]:
 
 def mw_to_kw(mw: float) -> float:
     """Convert megawatts to kilowatts, preserving signed values."""
-    return _require_finite_float(mw, "mw") * 1000.0
+    return require_finite_float(mw, "mw") * 1000.0
 
 
 def w_to_kw(watts: float) -> float:
     """Convert watts to kilowatts, preserving signed values."""
-    return _require_finite_float(watts, "watts") / 1000.0
+    return require_finite_float(watts, "watts") / 1000.0
 
 
 def _epoch_year_month(timestamp_utc: int) -> tuple[int, int]:
@@ -183,14 +149,14 @@ class Observation:
     def __post_init__(self) -> None:
         validate_5m_timestamp(self.timestamp_utc)
         validate_source_id(self.source)
-        _require_non_empty(self.entity_id, "entity_id")
+        require_non_empty_str(self.entity_id, "entity_id")
         _require_enum(self.quality, Quality, "quality")
         if not isinstance(self.is_missing, bool):
             raise ValueError(f"is_missing must be bool, got {self.is_missing!r}")
         if self.is_missing and self.load_kw is not None:
             raise ValueError("Missing observation must have load_kw=None")
         if not self.is_missing:
-            object.__setattr__(self, "load_kw", _require_finite_float(self.load_kw, "load_kw"))
+            object.__setattr__(self, "load_kw", require_finite_float(self.load_kw, "load_kw"))
 
     @property
     def timestamp_dt(self) -> datetime:
@@ -214,9 +180,9 @@ class Covariate:
     def __post_init__(self) -> None:
         validate_5m_timestamp(self.timestamp_utc)
         validate_source_id(self.source)
-        _require_non_empty(self.entity_id, "entity_id")
+        require_non_empty_str(self.entity_id, "entity_id")
         validate_identifier(self.name, "name")
-        object.__setattr__(self, "value", _require_finite_float(self.value, "value"))
+        object.__setattr__(self, "value", require_finite_float(self.value, "value"))
         _require_enum(self.quality, Quality, "quality")
 
     @property
@@ -240,16 +206,16 @@ class Entity:
 
     def __post_init__(self) -> None:
         validate_source_id(self.source)
-        _require_non_empty(self.entity_id, "entity_id")
-        _require_non_empty(self.name, "name")
+        require_non_empty_str(self.entity_id, "entity_id")
+        require_non_empty_str(self.name, "name")
         if self.first_seen_utc is not None:
-            _require_non_neg_int(self.first_seen_utc, "first_seen_utc")
+            require_non_neg_int(self.first_seen_utc, "first_seen_utc")
         if self.last_seen_utc is not None:
-            _require_non_neg_int(self.last_seen_utc, "last_seen_utc")
+            require_non_neg_int(self.last_seen_utc, "last_seen_utc")
         if (self.first_seen_utc is not None and self.last_seen_utc is not None
                 and self.first_seen_utc > self.last_seen_utc):
             raise ValueError("first_seen_utc must be <= last_seen_utc")
-        pairs = tuple((_require_non_empty(k, "metadata key"), str(v)) for k, v in self.metadata)
+        pairs = tuple((require_non_empty_str(k, "metadata key"), str(v)) for k, v in self.metadata)
         object.__setattr__(self, "metadata", pairs)
 
     @property
@@ -270,11 +236,11 @@ class HierarchyEntry:
 
     def __post_init__(self) -> None:
         validate_source_id(self.source)
-        _require_non_empty(self.entity_id, "entity_id")
+        require_non_empty_str(self.entity_id, "entity_id")
         validate_identifier(self.level, "level")
         if self.level in RESERVED_LEVELS:
             raise ValueError(f"Hierarchy level cannot use reserved name: {self.level!r}")
-        _require_non_empty(self.group_key, "group_key")
+        require_non_empty_str(self.group_key, "group_key")
         _require_date(self.start_date, "start_date")
         if self.end_date is not None:
             _require_date(self.end_date, "end_date")
@@ -297,7 +263,7 @@ class CovariateSpec:
 
     def __post_init__(self) -> None:
         validate_identifier(self.name, "name")
-        _require_non_empty(self.label, "label")
+        require_non_empty_str(self.label, "label")
         _require_enum(self.rollup, RollupAgg, "rollup")
         if not isinstance(self.plot_enabled, bool):
             raise ValueError("plot_enabled must be bool")
@@ -314,9 +280,9 @@ class HierarchyLevel:
         validate_identifier(self.name, "name")
         if self.name in RESERVED_LEVELS:
             raise ValueError(f"HierarchyLevel name cannot use reserved name: {self.name!r}")
-        _require_non_empty(self.label, "label")
+        require_non_empty_str(self.label, "label")
         if self.default_key is not None:
-            _require_non_empty(self.default_key, "default_key")
+            require_non_empty_str(self.default_key, "default_key")
 
 
 @dataclass(frozen=True)
@@ -337,15 +303,11 @@ class SourceSpec:
 
     def __post_init__(self) -> None:
         validate_source_id(self.source_id)
-        _require_non_empty(self.display_name, "display_name")
-        _require_non_empty(self.timezone, "timezone")
-        try:
-            ZoneInfo(self.timezone)
-        except (ZoneInfoNotFoundError, KeyError, ValueError) as exc:
-            raise ValueError(f"Invalid IANA timezone: {self.timezone!r}") from exc
+        require_non_empty_str(self.display_name, "display_name")
+        require_timezone(self.timezone, "timezone")
         _require_date(self.earliest_date, "earliest_date")
-        _require_non_empty(self.entity_level_label, "entity_level_label")
-        _require_pos_int(self.default_workers, "default_workers")
+        require_non_empty_str(self.entity_level_label, "entity_level_label")
+        require_pos_int(self.default_workers, "default_workers")
         for flag in ("supports_fleet_modes", "supports_live", "supports_reconcile"):
             if not isinstance(getattr(self, flag), bool):
                 raise ValueError(f"{flag} must be bool")

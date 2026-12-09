@@ -14,7 +14,8 @@ User docs:
       optional `catch_up` hook.
 
 Maintainer docs:
-    Depends only on `boundaries/{clock,object_store}`, `models`, `state`,
+    Depends only on `forecast_common/{clock,files,validation}`,
+    `boundaries/object_store`, `models`, `state`,
     `storage/duckdb_store`, `duckdb`, and Python stdlib (never imports
     `ingest` or `cli`, preserving the strict one-way DAG). Staging happens
     inside `data_dir` so swaps stay atomic on the same filesystem even when
@@ -36,15 +37,15 @@ from dataclasses import dataclass
 
 import duckdb
 
-from forecast_data.boundaries.clock import Clock
+from forecast_common.clock import Clock
+from forecast_common.files import sha256_file as _common_sha256_file
+from forecast_common.validation import validate_path_id, validate_sha256_hex
 from forecast_data.boundaries.object_store import ObjectStore
 from forecast_data.models import SCHEMA_VERSION, SchemaVersionError, align_5m_floor, to_epoch_utc
 from forecast_data.state import BackupRecord, StateDb
 from forecast_data.storage.duckdb_store import CompactionSummary, DuckDbParquetStore
 
 _BUCKET_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$")
-_SNAPSHOT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _REQUIRED_TABLES = frozenset({
     "schema_meta", "live_observations", "live_covariates", "entities",
     "entity_hierarchy", "checkpoints", "reconciliation_audit", "backup_history",
@@ -72,9 +73,7 @@ def validate_snapshot_id(snapshot_id: str) -> str:
     """Validate `latest` or a safe snapshot identifier without path separators."""
     if snapshot_id == "latest":
         return snapshot_id
-    if not _SNAPSHOT_ID_RE.match(snapshot_id) or ".." in snapshot_id:
-        raise ValueError(f"Invalid snapshot_id: {snapshot_id!r}")
-    return snapshot_id
+    return validate_path_id(snapshot_id, "snapshot_id", max_len=64)
 
 
 def _validate_manifest_rel_path(rel_path: str) -> str:
@@ -94,13 +93,7 @@ def _validate_manifest_rel_path(rel_path: str) -> str:
 
 def sha256_file(path: pathlib.Path) -> tuple[str, int]:
     """Return `(sha256_hex, size_bytes)` by streaming `path` in 64 KiB chunks."""
-    digest = hashlib.sha256()
-    total = 0
-    with path.open("rb") as fh:
-        while chunk := fh.read(65536):
-            digest.update(chunk)
-            total += len(chunk)
-    return digest.hexdigest(), total
+    return _common_sha256_file(path), path.stat().st_size
 
 
 @dataclass(frozen=True)
@@ -113,8 +106,10 @@ class ManifestEntry:
         _validate_manifest_rel_path(self.rel_path)
         if self.size_bytes < 0:
             raise BackupVerificationError(f"Negative size_bytes for {self.rel_path!r}")
-        if not _SHA256_RE.match(self.sha256):
-            raise BackupVerificationError(f"Invalid sha256 for {self.rel_path!r}")
+        try:
+            validate_sha256_hex(self.sha256, f"sha256 for {self.rel_path!r}")
+        except ValueError as exc:
+            raise BackupVerificationError(str(exc)) from exc
 
 
 @dataclass(frozen=True)
