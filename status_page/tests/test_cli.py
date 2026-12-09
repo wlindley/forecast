@@ -76,14 +76,14 @@ class StatusPageCliTest(unittest.TestCase):
                 err_stream=err,
             )
             self.assertEqual(code, 0, err.getvalue())
-            self.assertIn("Built 6 sections", out.getvalue())
+            self.assertIn("Built 7 sections", out.getvalue())
             self.assertEqual(err.getvalue(), "")
 
             val_out = io.StringIO()
             val_err = io.StringIO()
             val_code = main(["validate", "--out-dir", str(out_dir)], stream=val_out, err_stream=val_err)
             self.assertEqual(val_code, 0, val_err.getvalue())
-            self.assertIn("Valid bundle: 6 sections", val_out.getvalue())
+            self.assertIn("Valid bundle: 7 sections", val_out.getvalue())
 
     def test_validate_returns_nonzero_on_corrupted_bundle(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -130,7 +130,7 @@ class StatusPageCliTest(unittest.TestCase):
         text_out = io.StringIO()
         self.assertEqual(main(["list-sections"], stream=text_out, err_stream=io.StringIO()), 0)
         lines = text_out.getvalue().strip().splitlines()
-        self.assertEqual(len(lines), 6)
+        self.assertEqual(len(lines), 7)
         self.assertTrue(lines[0].startswith("overview\toverview\tin_ci\t"))
 
         json_out = io.StringIO()
@@ -139,7 +139,7 @@ class StatusPageCliTest(unittest.TestCase):
         )
         parsed = json.loads(json_out.getvalue())
         self.assertEqual([item["id"] for item in parsed], [
-            "overview", "active_model", "models", "pipeline_health", "code_quality", "ops_harness"
+            "overview", "active_model", "models", "pipeline_health", "code_quality", "code_review", "ops_harness"
         ])
 
     def test_merge_history_subcommand_syncs_and_reports_errors(self) -> None:
