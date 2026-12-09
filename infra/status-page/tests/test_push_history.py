@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
-import shutil
 import stat
 import subprocess
 import tempfile
@@ -12,39 +10,13 @@ import unittest
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from forecast_common.testing import assert_bash_syntax_and_shellcheck
+from git_helpers import git_ok as _git_ok
+from git_helpers import init_repo_pair as _init_repo_pair
+from git_helpers import run_git as _git
+
 INFRA_DIR = Path(__file__).resolve().parents[1]
 PUSH_SCRIPT = INFRA_DIR / "push_history.sh"
-
-
-def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Test Author", "GIT_AUTHOR_EMAIL": "test@example.com",
-        "GIT_COMMITTER_NAME": "Test Author", "GIT_COMMITTER_EMAIL": "test@example.com",
-    }
-    return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=False)
-
-
-def _git_ok(cwd: Path, *args: str) -> str:
-    res = _git(cwd, *args)
-    if res.returncode != 0:
-        raise AssertionError(f"git {args} failed: {res.stderr or res.stdout}")
-    return res.stdout.strip()
-
-
-def _init_repo_pair(root: Path) -> tuple[Path, Path]:
-    """Create a bare origin remote and a working clone with an initial main commit."""
-    bare = root / "origin.git"
-    work = root / "work"
-    bare.mkdir()
-    _git_ok(bare, "init", "--bare", "--initial-branch=main")
-    _git_ok(root, "clone", str(bare), str(work))
-    _git_ok(work, "checkout", "-B", "main")
-    (work / "README.md").write_text("# forecast\n", encoding="utf-8")
-    _git_ok(work, "add", "README.md")
-    _git_ok(work, "commit", "-m", "Initial commit")
-    _git_ok(work, "push", "-u", "origin", "main")
-    return bare, work
 
 
 def _write_history(history_dir: Path, points: Sequence[Mapping[str, object]], updated_at: str) -> None:
@@ -97,12 +69,7 @@ def _prepare_concurrent_commit(root: Path, bare: Path, point: Mapping[str, objec
 
 class PushHistoryStaticAndArgsTest(unittest.TestCase):
     def test_script_parses_and_passes_shellcheck(self) -> None:
-        self.assertEqual(subprocess.run(["bash", "-n", str(PUSH_SCRIPT)], check=False).returncode, 0)
-        if shutil.which("shellcheck"):
-            res = subprocess.run(
-                ["shellcheck", "-x", PUSH_SCRIPT.name], cwd=INFRA_DIR, capture_output=True, text=True, check=False
-            )
-            self.assertEqual(res.returncode, 0, res.stdout)
+        assert_bash_syntax_and_shellcheck(self, [PUSH_SCRIPT])
 
     def test_rejects_missing_or_invalid_arguments(self) -> None:
         self.assertEqual(_run_push().returncode, 2)

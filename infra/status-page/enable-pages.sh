@@ -3,28 +3,24 @@
 #
 # Usage:
 #   bash infra/status-page/enable-pages.sh \
-#     [--repo wlindley/forecast] [--branch main] [--remote origin] [--dry-run]
+#     [--repo wlindley/forecast] [--repo-dir <dir>] [--dry-run]
 #
-# Why this script exists: `forecast-agent` intentionally cannot modify
-# `.github/workflows/` or hold repo-admin `pages: write` permissions. Running
-# this script once locally configures Pages (`build_type=workflow`), copies
-# `infra/status-page/status-page.yml` into `.github/workflows/status-page.yml`,
-# and pushes to `main` to trigger the initial deploy.
+# Why this script exists: `forecast-agent` intentionally does not hold
+# repo-admin `pages: write` permissions. Running this script once verifies
+# `.github/workflows/status-page.yml` is present and configures GitHub Pages
+# (`build_type=workflow`).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_DIR=$(cd "${HERE}/../.." && pwd)
 REPO="wlindley/forecast"
-BRANCH="main"
-REMOTE="origin"
 DRY_RUN=0
 
 log() { printf '[status-page/enable-pages] %s\n' "$*" >&2; }
 
 usage() {
   cat >&2 <<'EOF'
-usage: enable-pages.sh [--repo <owner/name>] [--repo-dir <dir>]
-                       [--branch <name>] [--remote <name>] [--dry-run]
+usage: enable-pages.sh [--repo <owner/name>] [--repo-dir <dir>] [--dry-run]
 EOF
 }
 
@@ -33,8 +29,6 @@ parse_args() {
     case "$1" in
       --repo) REPO=${2:-}; shift 2 ;;
       --repo-dir) REPO_DIR=${2:-}; shift 2 ;;
-      --branch) BRANCH=${2:-}; shift 2 ;;
-      --remote) REMOTE=${2:-}; shift 2 ;;
       --dry-run) DRY_RUN=1; shift ;;
       -h|--help) usage; exit 0 ;;
       *) log "error: unknown argument '$1'"; usage; exit 2 ;;
@@ -47,28 +41,16 @@ validate_args() {
     log "error: --repo must be in 'owner/name' format (got '${REPO}')"
     exit 2
   fi
-  if [[ ! -f ${REPO_DIR}/infra/status-page/status-page.yml ]]; then
-    log "error: workflow template missing at ${REPO_DIR}/infra/status-page/status-page.yml"
+  local workflow="${REPO_DIR}/.github/workflows/status-page.yml"
+  if [[ ! -f ${workflow} ]]; then
+    log "error: workflow missing at ${workflow}"
     exit 2
   fi
 }
 
 check_prerequisites() {
-  local current_branch dirty
   command -v gh >/dev/null 2>&1 || { log "error: 'gh' CLI is required"; exit 1; }
-  command -v git >/dev/null 2>&1 || { log "error: 'git' CLI is required"; exit 1; }
   gh auth status >/dev/null 2>&1 || { log "error: run 'gh auth login' first"; exit 1; }
-
-  current_branch=$(git -C "${REPO_DIR}" rev-parse --abbrev-ref HEAD)
-  if [[ ${current_branch} != "${BRANCH}" ]]; then
-    log "error: repository must be on branch '${BRANCH}' (currently '${current_branch}')"
-    exit 1
-  fi
-  dirty=$(git -C "${REPO_DIR}" status --porcelain)
-  if [[ -n ${dirty} ]]; then
-    log "error: working tree must be clean before installing the workflow"
-    exit 1
-  fi
 }
 
 ensure_pages_workflow_source() {
@@ -99,31 +81,11 @@ ensure_pages_workflow_source() {
   log "enabled GitHub Pages (build_type=workflow) on ${REPO}"
 }
 
-install_workflow_file() {
-  local src="${REPO_DIR}/infra/status-page/status-page.yml"
-  local dst="${REPO_DIR}/.github/workflows/status-page.yml"
-  if [[ -f ${dst} ]] && cmp -s "${src}" "${dst}"; then
-    log "workflow already up to date at .github/workflows/status-page.yml"
-    return 0
-  fi
-  if [[ ${DRY_RUN} -eq 1 ]]; then
-    log "[dry-run] would copy ${src} -> ${dst}, commit, and push to ${REMOTE}/${BRANCH}"
-    return 0
-  fi
-  mkdir -p "$(dirname "${dst}")"
-  cp "${src}" "${dst}"
-  git -C "${REPO_DIR}" add .github/workflows/status-page.yml
-  git -C "${REPO_DIR}" commit -m "Enable GitHub Pages status-page workflow" >/dev/null
-  git -C "${REPO_DIR}" push "${REMOTE}" "${BRANCH}" >/dev/null
-  log "installed .github/workflows/status-page.yml and pushed to ${REMOTE}/${BRANCH}"
-}
-
 main() {
   parse_args "$@"
   validate_args
   check_prerequisites
   ensure_pages_workflow_source
-  install_workflow_file
   local owner="${REPO%%/*}" name="${REPO#*/}"
   log "done. Status page URL: https://${owner}.github.io/${name}/"
 }
