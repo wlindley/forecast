@@ -175,6 +175,32 @@ class DuckDbContextLoaderCoreTest(unittest.TestCase):
         self.assertEqual(dc_ctx.target.points, (HistoryPoint(T0, 250.0, 1),))
         self.assertEqual([c.series.key for c in dc_ctx.children], ["RACK1"])
 
+    def test_hierarchy_mid_window_reassignment_and_scoped_partition_pruning(self) -> None:
+        # 2026-12-01T11:00Z == 2026-12-02T00:00+13:00 (NZDT boundary).
+        t_day1 = to_epoch_utc(datetime(2026, 12, 1, 10, 55, tzinfo=timezone.utc))
+        t_day2 = to_epoch_utc(datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc))
+        t_nov = to_epoch_utc(datetime(2026, 11, 15, 0, 0, tzinfo=timezone.utc))
+        with StateDb(self.store.state_db_path) as db:
+            db.replace_entity_hierarchy("nz_emi", [
+                HierarchyEntry("nz_emi", "OTA2201", "region", "Auckland", date(2020, 1, 1), date(2026, 12, 1)),
+                HierarchyEntry("nz_emi", "OTA2201", "region", "AucklandMetro", date(2026, 12, 2)),
+            ])
+        self.store.write_observations([
+            Observation(t_nov, "nz_emi", "OTA2201", 50.0, False, Quality.RECONCILED),
+            Observation(t_day1, "nz_emi", "OTA2201", 100.0, False, Quality.RECONCILED),
+            Observation(t_day2, "nz_emi", "OTA2201", 200.0, False, Quality.RECONCILED),
+        ])
+        # Corrupt the out-of-window Nov partition; scoped load_context/load_actual must prune it.
+        self.store.partition_path("observations", "nz_emi", 2026, 11).write_bytes(b"corrupt")
+        akl = self.loader.load_context(SeriesRef("nz_emi", "region", "Auckland"), t_day2, HistorySpec(600))
+        metro = self.loader.load_context(SeriesRef("nz_emi", "region", "AucklandMetro"), t_day2, HistorySpec(600))
+        empty = self.loader.load_context(SeriesRef("nz_emi", "region", "MissingRegion"), t_day2, HistorySpec(600))
+        self.assertEqual(akl.target.points, (HistoryPoint(t_day1, 100.0, 1),))
+        self.assertEqual(metro.target.points, (HistoryPoint(t_day2, 200.0, 1),))
+        self.assertEqual(empty.target.points, ())
+        self.assertEqual(self.loader.load_actual(SeriesRef("nz_emi", "region", "AucklandMetro"), t_day2), HistoryPoint(t_day2, 200.0, 1))
+        self.assertIsNone(self.loader.load_actual(SeriesRef("nz_emi", "region", "Auckland"), t_day2))
+
 
 if __name__ == "__main__":
     unittest.main()
