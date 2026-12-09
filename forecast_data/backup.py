@@ -39,7 +39,7 @@ import duckdb
 
 from forecast_common.clock import Clock
 from forecast_common.files import sha256_file as _common_sha256_file
-from forecast_common.validation import validate_path_id, validate_sha256_hex
+from forecast_common.validation import require_non_neg_int, validate_path_id, validate_sha256_hex
 from forecast_data.boundaries.object_store import ObjectStore
 from forecast_data.models import SCHEMA_VERSION, SchemaVersionError, align_5m_floor, to_epoch_utc
 from forecast_data.state import BackupRecord, StateDb
@@ -217,13 +217,12 @@ def _verify_sqlite(db_path: pathlib.Path) -> None:
             if not integrity or integrity[0] != "ok":
                 raise BackupVerificationError(f"SQLite integrity_check failed: {integrity!r}")
             tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            missing = _REQUIRED_TABLES - tables
+            if missing:
+                raise BackupVerificationError(f"SQLite missing required tables: {sorted(missing)}")
+            ver_row = con.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
     except sqlite3.DatabaseError as exc:
         raise BackupVerificationError(f"Unreadable SQLite database: {exc}") from exc
-    missing = _REQUIRED_TABLES - tables
-    if missing:
-        raise BackupVerificationError(f"SQLite missing required tables: {sorted(missing)}")
-    with sqlite3.connect(db_path, timeout=30.0) as con:
-        ver_row = con.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
     found = None if ver_row is None else str(ver_row[0])
     if found != str(SCHEMA_VERSION):
         raise BackupVerificationError(
@@ -289,6 +288,8 @@ def _rollback_swap(live_dir: pathlib.Path, old_dir: pathlib.Path) -> None:
 
 
 def _swap_into_live_dir(stage_dir: pathlib.Path, live_dir: pathlib.Path, *, has_parquet: bool) -> None:
+    # Coordinate `parquet/` and `state.sqlite` under one shared rollback directory rather than
+    # independent directory swaps so a failure moving `state.sqlite` still rolls back `parquet/`.
     old_dir = live_dir / f".restore-old-{uuid.uuid4().hex}"
     old_dir.mkdir(parents=True, exist_ok=True)
     try:
@@ -349,8 +350,7 @@ class BackupService:
     def backup(self, bucket_uri: str, *, compact: bool = True, buffer_hours: int = 48) -> BackupResult:
         """Compact, snapshot SQLite, write SHA-256 manifest, and upload to GCS."""
         base_uri = validate_bucket_uri(bucket_uri)
-        if buffer_hours < 0:
-            raise ValueError(f"buffer_hours must be >= 0, got {buffer_hours!r}")
+        require_non_neg_int(buffer_hours, "buffer_hours")
         now = self._clock.now_utc()
         snapshot_id, created_utc = now.strftime("%Y%m%dT%H%M%SZ"), to_epoch_utc(now)
         comp = self._compact_if_requested(compact, buffer_hours)
