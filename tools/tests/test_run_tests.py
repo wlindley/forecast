@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import subprocess
 import tempfile
 import unittest
@@ -10,6 +11,7 @@ from pathlib import Path
 
 from run_tests import (
     REQUIRED_SUITES,
+    CoverageOutcome,
     RunReport,
     SuiteResult,
     TestSuite,
@@ -99,8 +101,18 @@ class FakeRunner:
 
     def __call__(self, cmd: tuple[str, ...], *, cwd: Path, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         self.calls.append((tuple(cmd), cwd))
-        rc, output = self._responses[cmd[cmd.index("-s") + 1]]
-        return subprocess.CompletedProcess(cmd, rc, stdout=output, stderr="")
+        if "-s" in cmd:
+            rc, output = self._responses[cmd[cmd.index("-s") + 1]]
+            return subprocess.CompletedProcess(cmd, rc, stdout=output, stderr="")
+        if "combine" in cmd:
+            rc, output = self._responses.get("coverage:combine", (0, ""))
+            return subprocess.CompletedProcess(cmd, rc, stdout=output, stderr="")
+        if "json" in cmd:
+            rc, output = self._responses.get("coverage:json", (0, ""))
+            if rc == 0 and "-o" in cmd:
+                Path(cmd[cmd.index("-o") + 1]).write_text('{"files": {}, "totals": {}}\n', encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, rc, stdout=output, stderr="")
+        raise KeyError(f"Unexpected command: {cmd!r}")
 
 
 class RunnerGuardTest(unittest.TestCase):
@@ -154,6 +166,46 @@ class RunnerGuardTest(unittest.TestCase):
         result = SuiteResult(TestSuite("a/tests"), returncode=0, tests_run=None, output="unexpected")
         self.assertFalse(result.passed)
         self.assertIn("summary", (result.failure_reason or "").lower())
+
+    def test_coverage_mode_wraps_commands_combines_and_writes_json_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _touch(root / "a" / "tests" / "test_a.py")
+            cov_json = root / "out" / "cov.json"
+            report_json = root / "out" / "report.json"
+            fake = FakeRunner({"a/tests": (0, "Ran 3 tests in 0.01s\nOK\n")})
+            ticks = iter([10.0, 11.25])
+            buf = io.StringIO()
+            rc = main(
+                ["--coverage", "--coverage-json", str(cov_json), "--json-report", str(report_json), "a/tests"],
+                repo_root=root,
+                stream=buf,
+                run_cmd=fake,
+                has_coverage=lambda: True,
+                monotonic=lambda: next(ticks),
+            )
+            self.assertEqual(rc, 0)
+            self.assertTrue(cov_json.is_file())
+            payload = json.loads(report_json.read_text(encoding="utf-8"))
+        self.assertEqual(len(fake.calls), 3)
+        self.assertIn("--branch", fake.calls[0][0])
+        self.assertIn("--parallel-mode", fake.calls[0][0])
+        self.assertIn("combine", fake.calls[1][0])
+        self.assertIn("json", fake.calls[2][0])
+        self.assertEqual(payload["suites"][0]["durationSeconds"], 1.25)
+        self.assertTrue(payload["coverage"]["available"])
+
+    def test_coverage_mode_degrades_gracefully_when_coverage_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _touch(root / "a" / "tests" / "test_a.py")
+            fake = FakeRunner({"a/tests": (0, "Ran 2 tests in 0.01s\nOK\n")})
+            report = run_all_suites(
+                root, required_suites=frozenset(), run_cmd=fake, coverage=True, has_coverage=lambda: False
+            )
+        self.assertTrue(report.ok)
+        self.assertEqual(report.coverage, CoverageOutcome(False, "coverage package not installed", None))
+        self.assertNotIn("coverage", fake.calls[0][0])
 
 
 class CliAndEndToEndTest(unittest.TestCase):
