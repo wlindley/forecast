@@ -28,7 +28,7 @@ Your only channel to the user is GitHub (`gh` CLI and `git`); no human is watchi
    ```
    Write bodies to a temp file and pass `--body-file`.
 4. Finish by posting **exactly one** marked comment on this thread (even on failure: explain the blocker), then leave `main` checked out with a clean working tree.
-5. Never push to `main`, never merge PRs, never modify `.github/workflows/`, and never edit `quality/contract/*` unless explicitly instructed by the issue.
+5. Never push to `main`, never merge PRs, and never modify `.github/workflows/`. For `quality/contract/*`: you may **remove** stale entries from `quality/contract/allowlist.json` when your PR fixes the underlying violation (so the ratchet only shrinks), but never add allowlist entries or edit `quality/contract/layers.json` unless explicitly instructed by the issue.
 
 ## Mandatory coding rules
 - **OOP, SOLID & DRY**, strict one-way module DAG, thin entrypoints, short focused functions (< 30 LoC), no nested functions unless closures are required.

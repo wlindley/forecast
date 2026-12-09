@@ -2,10 +2,24 @@
   "schemaVersion": 1,
   "packages": [
     {
+      "name": "forecast_common",
+      "root": "forecast_common",
+      "importRoots": ["forecast_common"],
+      "allowedDependencies": [],
+      "publicEntrypoints": [
+        "forecast_common",
+        "forecast_common.clock",
+        "forecast_common.files",
+        "forecast_common.subprocess_util",
+        "forecast_common.validation"
+      ],
+      "entrypoints": []
+    },
+    {
       "name": "forecast_data",
       "root": "forecast_data",
       "importRoots": ["forecast_data"],
-      "allowedDependencies": [],
+      "allowedDependencies": ["forecast_common"],
       "publicEntrypoints": ["forecast_data"],
       "entrypoints": ["forecast_data/cli.py", "forecast_data/web/app.py"]
     },
@@ -13,7 +27,7 @@
       "name": "forecasting",
       "root": "forecasting",
       "importRoots": ["forecasting"],
-      "allowedDependencies": ["forecast_data"],
+      "allowedDependencies": ["forecast_common", "forecast_data"],
       "publicEntrypoints": ["forecasting"],
       "entrypoints": []
     },
@@ -29,7 +43,7 @@
       "name": "status_page",
       "root": "status_page",
       "importRoots": ["status_page"],
-      "allowedDependencies": ["quality"],
+      "allowedDependencies": ["forecast_common", "quality"],
       "publicEntrypoints": ["status_page"],
       "entrypoints": ["status_page/cli.py", "status_page/__main__.py"]
     },
@@ -37,7 +51,7 @@
       "name": "tools",
       "root": "tools",
       "importRoots": ["tools", "issue_agent"],
-      "allowedDependencies": [],
+      "allowedDependencies": ["forecast_common"],
       "publicEntrypoints": ["issue_agent"],
       "entrypoints": ["tools/run_tests.py", "tools/issue_agent/dispatch.py", "tools/issue_agent/smoke.py"]
     },

@@ -33,12 +33,9 @@
     {"key": "stray_fake:site/tests/test_node_toolchain.py:_FakeEnv", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
     {"key": "stray_fake:tools/issue_agent/tests/test_agy_runner.py:FakeExec", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
     {"key": "stray_fake:tools/issue_agent/tests/test_dispatch.py:FakeClock", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:tools/issue_agent/tests/test_dispatch.py:FakeRunner", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
     {"key": "stray_fake:tools/issue_agent/tests/test_dispatch.py:FakeSource", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
     {"key": "stray_fake:tools/issue_agent/tests/test_dispatch.py:FakeWorkspace", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
     {"key": "stray_fake:tools/issue_agent/tests/test_github_source.py:FakeGh", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:tools/issue_agent/tests/test_model_policy.py:FakeRunner", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:tools/issue_agent/tests/test_smoke.py:FakeRunner", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
     {"key": "stray_fake:tools/issue_agent/tests/test_workspace.py:FakeGit", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
     {"key": "stray_fake:tools/tests/test_run_tests.py:FakeRunner", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
     {"key": "thin_entrypoint:forecast_data/cli.py:forecast_data.boundaries.clock", "reason": "Pre-existing main baseline CLI reaching past subpackage __init__.py facade."},
@@ -48,7 +45,6 @@
     {"key": "thin_entrypoint:forecast_data/cli.py:forecast_data.sources.registry", "reason": "Pre-existing main baseline CLI reaching past subpackage __init__.py facade."},
     {"key": "thin_entrypoint:forecast_data/cli.py:forecast_data.storage.duckdb_store", "reason": "Pre-existing main baseline CLI reaching past subpackage __init__.py facade."},
     {"key": "thin_entrypoint:forecast_data/cli.py:forecast_data.web.app", "reason": "Pre-existing main baseline CLI reaching past subpackage __init__.py facade."},
-    {"key": "thin_entrypoint:status_page/cli.py:status_page.boundaries.clock", "reason": "Pre-existing main baseline CLI reaching past subpackage __init__.py facade."},
     {"key": "thin_entrypoint:status_page/cli.py:status_page.boundaries.git", "reason": "Pre-existing main baseline CLI reaching past subpackage __init__.py facade."}
   ]
 }
