@@ -68,7 +68,8 @@ gcloud functions logs read webhook-dispatch --gen2 --project=agents-wlindley --r
   installation approval, or rotate `github-app-private-key`.
 
 ## Maintainer notes
-- **DAG** `main.py → {handler.py → webhook.py, github_dispatch.py}`:
+- **DAG** `main.py → {handler.py → webhook.py, github_dispatch.py} → validation.py`:
+  - `validation.py`: self-contained stdlib input validators shared across config classes.
   - `webhook.py`: pure HMAC-SHA256 verification and review-event filter.
   - `github_dispatch.py`: App JWT (`cryptography` imported lazily) + REST calls.
   - `handler.py`: HTTP method/size guards, `Settings.from_env`, `Dispatcher` Protocol.

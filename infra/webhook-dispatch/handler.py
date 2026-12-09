@@ -17,6 +17,12 @@ import logging
 from dataclasses import dataclass
 from typing import Mapping, Protocol
 
+from validation import (
+    parse_positive_int,
+    require_git_ref,
+    require_non_empty,
+    require_workflow_name,
+)
 from webhook import Action, WebhookConfig, decide
 
 MAX_BODY_BYTES = 1024 * 1024
@@ -41,12 +47,9 @@ class Settings:
     private_key_pem: str
 
     def __post_init__(self) -> None:
-        if not self.workflow or "/" in self.workflow or any(c.isspace() for c in self.workflow):
-            raise ValueError("WORKFLOW must be a single filename without whitespace")
-        if not self.ref or any(c.isspace() for c in self.ref):
-            raise ValueError("REF must be non-empty without whitespace")
-        if not self.private_key_pem:
-            raise ValueError("APP_PRIVATE_KEY must be non-empty")
+        require_workflow_name(self.workflow, "WORKFLOW")
+        require_git_ref(self.ref, "REF")
+        require_non_empty(self.private_key_pem, "APP_PRIVATE_KEY")
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Settings:
@@ -55,22 +58,12 @@ class Settings:
             raise ValueError(f"missing environment variables: {', '.join(missing)}")
         return cls(
             webhook=WebhookConfig(env["REPO"], env["OWNER"], env["WEBHOOK_SECRET"]),
-            app_id=_positive_int(env["APP_ID"], "APP_ID"),
-            installation_id=_positive_int(env["INSTALLATION_ID"], "INSTALLATION_ID"),
+            app_id=parse_positive_int(env["APP_ID"], "APP_ID"),
+            installation_id=parse_positive_int(env["INSTALLATION_ID"], "INSTALLATION_ID"),
             workflow=env["WORKFLOW"],
             ref=env["REF"],
             private_key_pem=env["APP_PRIVATE_KEY"],
         )
-
-
-def _positive_int(raw: str, name: str) -> int:
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be a positive integer") from exc
-    if value <= 0:
-        raise ValueError(f"{name} must be a positive integer")
-    return value
 
 
 def handle(method: str, event: str, sig: str, body: bytes,

@@ -22,6 +22,14 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Callable, Mapping
 
+from validation import (
+    require_git_ref,
+    require_non_empty,
+    require_positive_int,
+    require_repo_slug,
+    require_workflow_name,
+)
+
 _JWT_SKEW_S, _JWT_LIFETIME_S, _HTTP_TIMEOUT_S = 60, 540, 20
 _API_ROOT, _API_VERSION = "https://api.github.com", "2022-11-28"
 
@@ -43,18 +51,12 @@ class DispatchConfig:
     private_key_pem: str
 
     def __post_init__(self) -> None:
-        for name, val in (("app_id", self.app_id), ("installation_id", self.installation_id)):
-            if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
-                raise ValueError(f"{name} must be a positive integer")
-        parts = self.repo.split("/")
-        if len(parts) != 2 or not all(p and p == p.strip() for p in parts):
-            raise ValueError("repo must be in 'owner/name' format")
-        if not self.workflow or "/" in self.workflow or any(c.isspace() for c in self.workflow):
-            raise ValueError("workflow must be a single filename without whitespace")
-        if not self.ref or any(c.isspace() for c in self.ref):
-            raise ValueError("ref must be non-empty without whitespace")
-        if not self.private_key_pem:
-            raise ValueError("private_key_pem must be non-empty")
+        require_positive_int(self.app_id, "app_id")
+        require_positive_int(self.installation_id, "installation_id")
+        require_repo_slug(self.repo)
+        require_workflow_name(self.workflow)
+        require_git_ref(self.ref)
+        require_non_empty(self.private_key_pem, "private_key_pem")
 
 
 def _b64url(data: bytes) -> str:
