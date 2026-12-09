@@ -72,10 +72,9 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
   (`parquet/{observations,covariates}/source=.../year=.../month=.../part.parquet`,
   covariates sorted by `(name, entity_id, timestamp_utc)`) atomically via
   temp-file + `os.replace`, supports direct disk-staged monthly backfill
-  flushes (`open_backfill_writer`) and streaming SQLite compaction, exposes
+  flushes (`open_backfill_writer`) and streaming SQLite compaction, and exposes
   unified DuckDB views (`v_observations`, `v_covariates`, `v_entities`,
-  `v_entity_hierarchy`), and queries generic hierarchy rollups
-  (`query_hierarchy_rollup`) and fleet aggregates (`query_fleet_aggregate`).
+  `v_entity_hierarchy`).
 - `ingest` (`IngestService`): source-agnostic checkpointed `backfill` (streams
   completed months directly to Parquet before committing checkpoints, keeping
   `state.sqlite` small), live `poll`, and daily `reconcile` (refreshes

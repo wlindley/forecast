@@ -143,66 +143,6 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         with self.assertRaises(SchemaVersionError):
             pq_store.write_covariates([Covariate(TS_DEC, "nz_emi", "OTA", "generation_kw", 10.0)])
 
-    def test_generic_hierarchy_rollup_excludes_embedded_and_uses_effective_dates(self) -> None:
-        with StateDb(self.store.state_db_path) as db:
-            db.replace_entity_hierarchy("nz_emi", [
-                HierarchyEntry("nz_emi", "OTA2201", "total", "NZ", date(2020, 1, 1)),
-                HierarchyEntry("nz_emi", "OTA2201", "island", "NI", date(2020, 1, 1)),
-                HierarchyEntry("nz_emi", "OTA2201", "region", "Auckland", date(2020, 1, 1), date(2026, 12, 1)),
-                HierarchyEntry("nz_emi", "OTA2201", "region", "AucklandMetro", date(2026, 12, 2)),
-                HierarchyEntry("nz_emi", "EMB0111", "total", "NZ", date(2020, 1, 1), include_in_parent_rollup=False),
-                HierarchyEntry("nz_emi", "EMB0111", "region", "Auckland", date(2020, 1, 1), include_in_parent_rollup=False),
-                HierarchyEntry("nz_emi", "ISL0661", "total", "NZ", date(2020, 1, 1)),
-                HierarchyEntry("nz_emi", "ISL0661", "region", "Canterbury", date(2020, 1, 1)),
-            ])
-        self.store.write_observations([
-            Observation(TS_NOV, "nz_emi", "OTA2201", 1000.0, False, Quality.RECONCILED),
-            Observation(TS_NOV, "nz_emi", "EMB0111", 250.0, False, Quality.RECONCILED),
-            Observation(TS_NOV, "nz_emi", "ISL0661", 400.0, False, Quality.RECONCILED),
-            Observation(TS_DEC, "nz_emi", "OTA2201", 1200.0, False, Quality.RECONCILED),
-        ])
-
-        nz_tot = self.store.query_hierarchy_rollup("nz_emi", "total", TS_NOV, TS_DEC + 300, timezone="Pacific/Auckland")
-        self.assertEqual([(r.timestamp_utc, r.group_key, r.load_kw) for r in nz_tot], [
-            (TS_NOV, "NZ", 1400.0), (TS_DEC, "NZ", 1200.0),
-        ])
-        regions = self.store.query_hierarchy_rollup("nz_emi", "region", TS_NOV, TS_DEC + 300, timezone="Pacific/Auckland")
-        self.assertEqual([(r.timestamp_utc, r.group_key, r.load_kw) for r in regions], [
-            (TS_NOV, "Auckland", 1000.0), (TS_NOV, "Canterbury", 400.0), (TS_DEC, "AucklandMetro", 1200.0),
-        ])
-        emb = self.store.query_hierarchy_rollup("nz_emi", "entity", TS_NOV, TS_DEC, group_key="EMB0111")
-        self.assertEqual([(r.timestamp_utc, r.group_key, r.load_kw) for r in emb], [(TS_NOV, "EMB0111", 250.0)])
-
-    def test_generic_fleet_aggregates_and_invalid_arguments(self) -> None:
-        early = to_epoch_utc(datetime(2024, 6, 1, 0, 0, tzinfo=timezone.utc))
-        cutoff = to_epoch_utc(datetime(2025, 1, 1, 0, 0, tzinfo=timezone.utc))
-        late = to_epoch_utc(datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc))
-        with StateDb(self.store.state_db_path) as db:
-            db.upsert_entities([
-                Entity("heatpump", "1", "Old1", first_seen_utc=early, last_seen_utc=TS_DEC2),
-                Entity("heatpump", "2", "Old2", first_seen_utc=early, last_seen_utc=TS_DEC2),
-                Entity("heatpump", "3", "New3", first_seen_utc=late, last_seen_utc=TS_DEC2),
-            ])
-        self.store.write_observations([
-            Observation(TS_DEC, "heatpump", "1", 2.0, False, Quality.RECONCILED),
-            Observation(TS_DEC, "heatpump", "2", None, True, Quality.RECONCILED),
-            Observation(TS_DEC, "heatpump", "3", 4.0, False, Quality.RECONCILED),
-        ])
-
-        fleet = self.store.query_fleet_aggregate("heatpump", "fleet_total", TS_DEC, TS_DEC2)
-        self.assertEqual([(r.load_kw, r.active_entities) for r in fleet], [(6.0, 2)])
-        mean = self.store.query_fleet_aggregate("heatpump", "per_active_mean", TS_DEC, TS_DEC2)
-        self.assertEqual([(r.load_kw, r.active_entities) for r in mean], [(3.0, 2)])
-        cohort = self.store.query_fleet_aggregate("heatpump", "fixed_cohort", TS_DEC, TS_DEC2, cohort_before_utc=cutoff)
-        self.assertEqual([(r.load_kw, r.active_entities, r.cohort_size) for r in cohort], [(2.0, 1, 2)])
-
-        with self.assertRaises(ValueError):
-            self.store.query_hierarchy_rollup("nz_emi", "total", TS_DEC, TS_DEC2, timezone="Bad/TZ")
-        with self.assertRaises(ValueError):
-            self.store.query_fleet_aggregate("heatpump", "bogus", TS_DEC, TS_DEC2)
-        with self.assertRaises(ValueError):
-            self.store.query_fleet_aggregate("heatpump", "fixed_cohort", TS_DEC, TS_DEC2)
-
     def test_duckdb_memory_limit_threads_and_temp_directory_configuration(self) -> None:
         with self.assertRaises(ValueError):
             DuckDbParquetStore(self.data_dir, memory_limit_mb=32)

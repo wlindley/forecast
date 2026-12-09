@@ -7,9 +7,8 @@ User docs:
     monthly backfill flushes), compact rows from `state.sqlite`
     (`compact_from_sqlite`), open scoped unified in-memory DuckDB views
     (`open_query_connection`), read catalog tables directly from SQLite
-    (`read_entities`, `read_entity_hierarchy`), inspect per-source freshness
-    from Parquet footers (`inspect_source_freshness`), and query source-
-    agnostic hierarchy rollups or fleet aggregates.
+    (`read_entities`, `read_entity_hierarchy`), and inspect per-source freshness
+    from Parquet footers (`inspect_source_freshness`).
 
 Maintainer docs:
     Depends only on `forecast_data.models`, `duckdb`, and Python stdlib
@@ -41,7 +40,6 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import duckdb
 
@@ -91,22 +89,6 @@ class CompactionSummary:
     observations_compacted: int
     covariates_compacted: int
     partitions_written: int
-
-
-@dataclass(frozen=True)
-class RollupPoint:
-    timestamp_utc: int
-    group_key: str
-    load_kw: float | None
-    active_entities: int
-
-
-@dataclass(frozen=True)
-class FleetAggregatePoint:
-    timestamp_utc: int
-    load_kw: float | None
-    active_entities: int
-    cohort_size: int | None = None
 
 
 @dataclass(frozen=True)
@@ -268,14 +250,6 @@ class _MonthLookup:
         self._ym = (dt.year, dt.month)
         self._start, self._end = _month_bounds_utc(dt.year, dt.month)
         return self._ym
-
-
-def _validate_tz(tz: str) -> str:
-    try:
-        ZoneInfo(tz)
-    except (ZoneInfoNotFoundError, KeyError, ValueError) as exc:
-        raise ValueError(f"Invalid IANA timezone: {tz!r}") from exc
-    return tz.replace("'", "''")
 
 
 def _verify_sqlite_v2(db_path: pathlib.Path) -> None:
@@ -670,31 +644,6 @@ def _build_unified_view_sql(
             f"UNION ALL SELECT {spec.sqlite_select} FROM state_db.{spec.sqlite_table} {sqlite_where}"
         )
     return _build_overlap_branches(spec, clean_files, overlap, unknown_files, live_ranges, sqlite_where)
-
-
-def _hierarchy_rollup_sql(level: str, tz_sql: str, has_key: bool) -> str:
-    if level == "entity":
-        key_filter = "AND entity_id = ? " if has_key else ""
-        return (
-            "SELECT timestamp_utc, entity_id AS group_key, "
-            "SUM(load_kw) FILTER (WHERE NOT is_missing) AS load_kw, "
-            "COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) AS active_entities "
-            f"FROM v_observations WHERE source = ? AND timestamp_utc >= ? AND timestamp_utc < ? {key_filter}"
-            "GROUP BY timestamp_utc, entity_id ORDER BY timestamp_utc, entity_id"
-        )
-    key_filter = "WHERE group_key = ? " if has_key else ""
-    return (
-        "WITH matched AS (SELECT o.timestamp_utc, o.entity_id, o.load_kw, o.is_missing, h.group_key "
-        "FROM v_observations o JOIN v_entity_hierarchy h ON o.source = h.source AND o.entity_id = h.entity_id "
-        "AND h.level = ? "
-        f"AND CAST((to_timestamp(o.timestamp_utc) AT TIME ZONE '{tz_sql}') AS DATE) >= CAST(h.start_date AS DATE) "
-        f"AND (h.end_date IS NULL OR CAST((to_timestamp(o.timestamp_utc) AT TIME ZONE '{tz_sql}') AS DATE) <= CAST(h.end_date AS DATE)) "
-        "WHERE o.source = ? AND o.timestamp_utc >= ? AND o.timestamp_utc < ? AND h.include_in_parent_rollup = 1 "
-        "QUALIFY row_number() OVER (PARTITION BY o.timestamp_utc, o.entity_id ORDER BY h.start_date DESC, h.group_key ASC) = 1) "
-        f"SELECT timestamp_utc, group_key, SUM(load_kw) FILTER (WHERE NOT is_missing), "
-        f"COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) FROM matched {key_filter}"
-        "GROUP BY timestamp_utc, group_key ORDER BY timestamp_utc, group_key"
-    )
 
 
 class ParquetBackfillWriter:
@@ -1112,67 +1061,3 @@ class DuckDbParquetStore:
             bounds, total = self._inspect_overlap_months(src, bounds, total, overlap_keys)
             result[src] = SourceFreshnessStats(src, bounds[0], bounds[1], total, ent_counts.get(src, 0))
         return result
-
-    def query_hierarchy_rollup(
-        self, source: str, level: str, start_utc: int, end_utc: int,
-        *, timezone: str = "UTC", group_key: str | None = None,
-    ) -> tuple[RollupPoint, ...]:
-        """Aggregate load at `entity` or any effective-dated hierarchy `level` over `[start, end)`."""
-        src = validate_source_id(source)
-        lvl = validate_identifier(level, "level")
-        tz_sql = _validate_tz(timezone)
-        sql = _hierarchy_rollup_sql(lvl, tz_sql, group_key is not None)
-        params: list[object] = [src, start_utc, end_utc] if lvl == "entity" else [lvl, src, start_utc, end_utc]
-        if group_key is not None:
-            params.append(group_key)
-        with self.open_query_connection(
-            source=src, start_utc=start_utc, end_utc=end_utc,
-            include_covariates=False, include_dimensions=(lvl != "entity"),
-        ) as con:
-            rows = con.execute(sql, params).fetchall()
-        return tuple(RollupPoint(int(r[0]), str(r[1]), r[2], int(r[3])) for r in rows)
-
-    def _query_fixed_cohort(
-        self, con: duckdb.DuckDBPyConnection | ScopedDuckDbConnection,
-        source: str, start_utc: int, end_utc: int, cohort_before_utc: int,
-    ) -> tuple[FleetAggregatePoint, ...]:
-        row = con.execute(
-            "SELECT COUNT(entity_id) FROM v_entities WHERE source = ? "
-            "AND first_seen_utc IS NOT NULL AND first_seen_utc < ?", [source, cohort_before_utc],
-        ).fetchone()
-        cohort_size = 0 if row is None else int(row[0])
-        rows = con.execute(
-            "SELECT o.timestamp_utc, SUM(o.load_kw) FILTER (WHERE NOT o.is_missing), "
-            "COUNT(DISTINCT o.entity_id) FILTER (WHERE NOT o.is_missing) "
-            "FROM v_observations o JOIN v_entities e ON o.source = e.source AND o.entity_id = e.entity_id "
-            "WHERE o.source = ? AND o.timestamp_utc >= ? AND o.timestamp_utc < ? "
-            "AND e.first_seen_utc IS NOT NULL AND e.first_seen_utc < ? "
-            "GROUP BY o.timestamp_utc ORDER BY o.timestamp_utc",
-            [source, start_utc, end_utc, cohort_before_utc],
-        ).fetchall()
-        return tuple(FleetAggregatePoint(int(r[0]), r[1], int(r[2]), cohort_size) for r in rows)
-
-    def query_fleet_aggregate(
-        self, source: str, mode: str, start_utc: int, end_utc: int, *, cohort_before_utc: int | None = None
-    ) -> tuple[FleetAggregatePoint, ...]:
-        """Compute `fleet_total`, `per_active_mean`, or `fixed_cohort` series for any source."""
-        src = validate_source_id(source)
-        if mode not in ("fleet_total", "per_active_mean", "fixed_cohort"):
-            raise ValueError(f"Unsupported fleet aggregate mode: {mode!r}")
-        if mode == "fixed_cohort" and cohort_before_utc is None:
-            raise ValueError("cohort_before_utc is required for fixed_cohort mode")
-        agg = "AVG(o.load_kw)" if mode == "per_active_mean" else "SUM(o.load_kw)"
-        with self.open_query_connection(
-            source=src, start_utc=start_utc, end_utc=end_utc,
-            include_covariates=False, include_dimensions=(mode == "fixed_cohort"),
-        ) as con:
-            if mode == "fixed_cohort":
-                assert cohort_before_utc is not None
-                return self._query_fixed_cohort(con, src, start_utc, end_utc, cohort_before_utc)
-            rows = con.execute(
-                f"SELECT o.timestamp_utc, {agg} FILTER (WHERE NOT o.is_missing), "
-                "COUNT(DISTINCT o.entity_id) FILTER (WHERE NOT o.is_missing) "
-                "FROM v_observations o WHERE o.source = ? AND o.timestamp_utc >= ? AND o.timestamp_utc < ? "
-                "GROUP BY o.timestamp_utc ORDER BY o.timestamp_utc", [src, start_utc, end_utc],
-            ).fetchall()
-        return tuple(FleetAggregatePoint(int(r[0]), r[1], int(r[2])) for r in rows)

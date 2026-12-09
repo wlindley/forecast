@@ -56,7 +56,6 @@ DEFAULT_STATS_WINDOWS: tuple[tuple[str, int], ...] = (("24h", 86400), ("7d", 7 *
 EXTENDED_STATS_WINDOWS: tuple[tuple[str, int], ...] = (
     ("24h", 86400), ("7d", 7 * 86400), ("30d", 30 * 86400), ("90d", 90 * 86400), ("1y", 365 * 86400),
 )
-STATS_WINDOWS: tuple[tuple[str, int], ...] = EXTENDED_STATS_WINDOWS
 _STATS_WINDOW_MAP: dict[str, int] = dict(EXTENDED_STATS_WINDOWS)
 
 
@@ -75,6 +74,8 @@ def resolve_stats_windows(windows: str | Sequence[str] | None = None) -> tuple[t
             raise ValueError(f"Unsupported stats window: {name!r}")
         out.append((name, _STATS_WINDOW_MAP[name]))
     return tuple(out)
+
+
 FLEET_MODES: tuple[str, ...] = ("fleet_total", "per_active_mean", "fixed_cohort")
 FLEET_MODE_LABELS: dict[str, str] = {
     "fleet_total": "Fleet Total",
