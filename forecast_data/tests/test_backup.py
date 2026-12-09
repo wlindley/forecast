@@ -18,7 +18,8 @@ from forecast_data.backup import (
 from forecast_data.models import Entity, Observation, Quality, to_epoch_utc
 from forecast_data.state import StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
-from forecast_data.tests.fakes import FakeClock, FakeObjectStore
+from forecast_common.testing import FakeClock
+from forecast_data.tests.fakes import FakeObjectStore
 
 _BUCKET = "gs://test-forecast-bucket"
 

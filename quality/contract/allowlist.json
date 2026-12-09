@@ -38,7 +38,6 @@
     {"key": "stray_fake:tools/issue_agent/tests/test_github_source.py:FakeGh", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
     {"key": "stray_fake:tools/issue_agent/tests/test_workspace.py:FakeGit", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
     {"key": "stray_fake:tools/tests/test_run_tests.py:FakeRunner", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "thin_entrypoint:forecast_data/cli.py:forecast_data.boundaries.clock", "reason": "Pre-existing main baseline CLI reaching past subpackage __init__.py facade."},
     {"key": "thin_entrypoint:forecast_data/cli.py:forecast_data.boundaries.http", "reason": "Pre-existing main baseline CLI reaching past subpackage __init__.py facade."},
     {"key": "thin_entrypoint:forecast_data/cli.py:forecast_data.boundaries.object_store", "reason": "Pre-existing main baseline CLI reaching past subpackage __init__.py facade."},
     {"key": "thin_entrypoint:forecast_data/cli.py:forecast_data.sources.base", "reason": "Pre-existing main baseline CLI reaching past subpackage __init__.py facade."},

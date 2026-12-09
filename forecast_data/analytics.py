@@ -30,7 +30,7 @@ from zoneinfo import ZoneInfo
 
 import duckdb
 
-from forecast_data.boundaries.clock import Clock
+from forecast_common.clock import Clock
 from forecast_data.models import (
     INTERVAL_SECONDS,
     CovariateSpec,

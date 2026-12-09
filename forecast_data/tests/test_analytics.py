@@ -23,7 +23,7 @@ from forecast_data.state import StateDb
 from forecast_data.storage.duckdb_store import (
     DuckDbParquetStore, ScopedDuckDbConnection, SourceFreshnessStats,
 )
-from forecast_data.tests.fakes import FakeClock
+from forecast_common.testing import FakeClock
 
 T0 = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))  # Tue
 T_SAT = to_epoch_utc(datetime(2026, 12, 5, 0, 0, tzinfo=timezone.utc))  # Sat
