@@ -72,6 +72,8 @@ class SiteBuildAndTestSuite(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bundle_dir = Path(tmp) / "bundle"
             history_dir = Path(tmp) / "history"
+            # Why set recursion guard: prevents status_page build -> run_tests -> site/tests loop.
+            build_env = {**env, "STATUS_PAGE_SKIP_CODE_QUALITY_TESTS": "1"}
             _run_checked(
                 [
                     sys.executable, "-m", "status_page", "build",
@@ -82,7 +84,7 @@ class SiteBuildAndTestSuite(unittest.TestCase):
                     "--no-write-history",
                 ],
                 cwd=_REPO_ROOT,
-                env=env,
+                env=build_env,
                 label="status_page build",
             )
             env["STATUS_PAGE_CONTRACT_DIR"] = str(bundle_dir)
