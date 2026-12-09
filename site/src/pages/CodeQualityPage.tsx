@@ -14,6 +14,7 @@
 import type { ReactElement } from "react";
 import { CoverageSpeedHygieneSection, HotspotsCard, githubBlobUrl } from "../components/HotspotsAndCoverageCards";
 import { ModuleDagView } from "../components/ModuleDagView";
+import { MutationTestingCard } from "../components/MutationTestingCard";
 import { QualityTrendChart } from "../components/QualityTrendChart";
 import { StatusBadge } from "../components/StatusBadge";
 import type { CodeQualityPayload, HistoryPoint } from "../data/types";
@@ -129,6 +130,7 @@ export function CodeQualityPage({ entry, snapshot }: PageProps): ReactElement {
       <ModuleDagView dag={data.moduleDag} />
       <HotspotsCard data={data} />
       <CoverageSpeedHygieneSection data={data} />
+      <MutationTestingCard data={data} />
     </div>
   );
 }

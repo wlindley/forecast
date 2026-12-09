@@ -172,3 +172,6 @@ th { color: var(--muted); font-size: 0.74rem; text-transform: uppercase; letter-
   .bar-row { grid-template-columns: 1fr 56px; }
   .bar-track, .bar-detail { grid-column: 1 / -1; }
 }
+
+.survivor-details > summary { cursor: pointer; color: var(--accent); font-weight: 500; }
+.survivor-list { margin: 0.35rem 0 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.78rem; }
