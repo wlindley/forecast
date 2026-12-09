@@ -184,5 +184,42 @@ describe("PageRegistry and pages", () => {
     );
     expect(degradedHtml).toContain("Unavailable — coverage not installed");
     expect(degradedHtml).toContain("Shallow git checkout");
+
+    const commonSnap: SectionSnapshot = {
+      ...cqSnap,
+      payload: makeSampleCodeQualityPayload({
+        moduleDag: {
+          packages: [
+            { name: "forecast_common", layerBand: 0, moduleCount: 5, allowedDependencies: [] },
+            { name: "forecast_data", layerBand: 1, moduleCount: 10, allowedDependencies: ["forecast_common"] },
+            { name: "status_page", layerBand: 1, moduleCount: 12, allowedDependencies: ["forecast_common"] },
+            { name: "forecasting", layerBand: 2, moduleCount: 6, allowedDependencies: ["forecast_common", "forecast_data"] },
+          ],
+          nodes: [
+            { module: "forecast_common.clock", path: "forecast_common/clock.py", package: "forecast_common", layerBand: 0, isPackage: false, isEntrypoint: false },
+            { module: "forecasting.models", path: "forecasting/models.py", package: "forecasting", layerBand: 2, isPackage: false, isEntrypoint: false },
+          ],
+          edges: [
+            { source: "forecasting.models", target: "forecast_common.clock", sourcePackage: "forecasting", targetPackage: "forecast_common", crossPackage: true, violationKinds: [] },
+            { source: "forecast_common.clock", target: "status_page.builder", sourcePackage: "forecast_common", targetPackage: "status_page", crossPackage: true, violationKinds: ["layer_violation"] },
+          ],
+        },
+        coverage: {
+          available: true, reason: null, overallBranchCoveragePct: 92.0,
+          totalStatements: 500, coveredStatements: 460, totalBranches: 100, coveredBranches: 92,
+          packages: [
+            { package: "forecast_common", branchCoveragePct: 98.5, coveredLines: 197, totalLines: 200, coveredBranches: 39, totalBranches: 40 },
+          ],
+          diffCoverage: { available: false, reason: "no parent", commitSha: null, commitShortSha: null, commitSubject: null, isMergeCommit: false, changedExecutableLines: 0, coveredChangedLines: 0, changedBranches: 0, coveredChangedBranches: 0, diffBranchCoveragePct: null },
+        },
+      }),
+    };
+    const commonHtml = renderToStaticMarkup(
+      <CodeQualityPage manifest={MANIFEST} entry={cqEntry} snapshot={commonSnap} onNavigate={() => {}} />,
+    );
+    expect(commonHtml).toContain("forecast_common");
+    expect(commonHtml).toContain("B2");
+    expect(commonHtml).toContain("98.5%");
+    expect(commonHtml).toContain("forecasting -&gt; forecast_common (1 edge)");
   });
 });
