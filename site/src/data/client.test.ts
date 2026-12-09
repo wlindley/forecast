@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { FetchPort, FetchResponseLike } from "../boundaries/browser";
+import { jsonOk, makeFakeFetch } from "../testing/fakes";
 import { SchemaValidationError } from "./types";
 import { DataClient, DataFetchError, MANIFEST_PATH, fetchManifest, fetchSection } from "./client";
 
@@ -40,31 +40,11 @@ const SAMPLE_SECTION = {
   history: [],
 };
 
-interface FakeCall {
-  readonly url: string;
-  readonly cache?: RequestCache;
-}
-
-function makeFakeFetch(responses: Record<string, FetchResponseLike | Error>): {
-  readonly calls: FakeCall[];
-  readonly port: FetchPort;
-} {
-  const calls: FakeCall[] = [];
-  const port: FetchPort = async (url, init) => {
-    calls.push({ url, cache: init?.cache });
-    const resp = responses[url];
-    if (!resp) return { ok: false, status: 404, json: async () => ({}) };
-    if (resp instanceof Error) throw resp;
-    return resp;
-  };
-  return { calls, port };
-}
-
 describe("DataClient", () => {
   it("fetches manifest and section with cache: no-store", async () => {
     const fake = makeFakeFetch({
-      [MANIFEST_PATH]: { ok: true, status: 200, json: async () => SAMPLE_MANIFEST },
-      "data/sections/overview.json": { ok: true, status: 200, json: async () => SAMPLE_SECTION },
+      [MANIFEST_PATH]: jsonOk(SAMPLE_MANIFEST),
+      "data/sections/overview.json": jsonOk(SAMPLE_SECTION),
     });
     const client = new DataClient(fake.port);
     const manifest = await client.fetchManifest();
@@ -92,7 +72,7 @@ describe("DataClient", () => {
   });
 
   it("rejects schema-invalid responses and unsafe section paths", async () => {
-    const badSchema = makeFakeFetch({ [MANIFEST_PATH]: { ok: true, status: 200, json: async () => ({ bad: 1 }) } });
+    const badSchema = makeFakeFetch({ [MANIFEST_PATH]: jsonOk({ bad: 1 }) });
     await expect(fetchManifest(badSchema.port)).rejects.toThrow(SchemaValidationError);
 
     const unused = makeFakeFetch({});
