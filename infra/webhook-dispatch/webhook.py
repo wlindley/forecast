@@ -19,6 +19,8 @@ import json
 from dataclasses import dataclass
 from enum import Enum
 
+from validation import require_non_empty, require_repo_slug
+
 _SIG_PREFIX = "sha256="
 # Actionable webhook events -> (allowed payload actions, object key holding "body").
 _EVENT_RULES: dict[str, tuple[frozenset[str], str]] = {
@@ -40,13 +42,10 @@ class WebhookConfig:
     webhook_secret: str
 
     def __post_init__(self) -> None:
-        parts = self.repo.split("/")
-        if len(parts) != 2 or not all(p and p == p.strip() for p in parts):
-            raise ValueError("repo must be in 'owner/name' format")
+        require_repo_slug(self.repo)
         if not self.owner or self.owner != self.owner.strip():
             raise ValueError("owner must be non-empty")
-        if not self.webhook_secret:
-            raise ValueError("webhook_secret must be non-empty")
+        require_non_empty(self.webhook_secret, "webhook_secret")
 
 
 @dataclass(frozen=True)

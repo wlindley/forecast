@@ -8,13 +8,13 @@
  *   workarounds and survives future custom-domain changes unchanged.
  *
  * Maintainer docs:
- *   Depends only on `../boundaries/browser`. Unsafe or empty slugs normalize
- *   to `DEFAULT_SECTION_ID` (`"overview"`).
+ *   Depends only on `../boundaries/browser` and `../data/types`. Unsafe or empty
+ *   slugs normalize to `DEFAULT_SECTION_ID` (`"overview"`).
  */
 import type { LocationHashPort } from "../boundaries/browser";
+import { SECTION_ID_RE } from "../data/types";
 
 export const DEFAULT_SECTION_ID = "overview";
-const SECTION_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 export interface ParsedRoute {
   readonly sectionId: string;
@@ -36,12 +36,12 @@ export function parseHashRoute(rawHash: string): ParsedRoute {
   const queryIdx = stripped.indexOf("?");
   const rawPath = (queryIdx >= 0 ? stripped.slice(0, queryIdx) : stripped).replace(/^\/+/, "").replace(/\/+$/, "");
   const rawQuery = queryIdx >= 0 ? stripped.slice(queryIdx + 1) : "";
-  const sectionId = SECTION_SLUG_RE.test(rawPath) ? rawPath : DEFAULT_SECTION_ID;
+  const sectionId = SECTION_ID_RE.test(rawPath) ? rawPath : DEFAULT_SECTION_ID;
   return { sectionId, query: parseQueryString(rawQuery) };
 }
 
 export function formatHashRoute(route: ParsedRoute): string {
-  const slug = SECTION_SLUG_RE.test(route.sectionId) ? route.sectionId : DEFAULT_SECTION_ID;
+  const slug = SECTION_ID_RE.test(route.sectionId) ? route.sectionId : DEFAULT_SECTION_ID;
   const base = slug === DEFAULT_SECTION_ID ? "#/" : `#/${slug}`;
   const keys = Object.keys(route.query).sort();
   if (keys.length === 0) return base;

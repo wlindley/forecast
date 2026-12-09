@@ -45,10 +45,6 @@ export class PageRegistry {
     return this.pages.get(sectionId) ?? this.fallback;
   }
 
-  has(sectionId: string): boolean {
-    return this.pages.has(sectionId);
-  }
-
   registeredIds(): readonly string[] {
     return [...this.pages.keys()];
   }

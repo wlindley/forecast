@@ -6,7 +6,58 @@
  *   fake clock, fake visibility/interaction emitters, fake storage/scroll, and
  *   scripted fetch responses.
  */
-import type { BrowserPorts, FetchResponseLike, ScrollPosition, TimerHandle } from "../boundaries/browser";
+import type {
+  BrowserPorts,
+  FetchPort,
+  FetchResponseLike,
+  LocationHashPort,
+  ScrollPosition,
+  TimerHandle,
+} from "../boundaries/browser";
+
+export interface FakeFetchCall {
+  readonly url: string;
+  readonly cache?: RequestCache;
+}
+
+export function makeFakeFetch(responses: Record<string, FetchResponseLike | Error>): {
+  readonly calls: FakeFetchCall[];
+  readonly port: FetchPort;
+} {
+  const calls: FakeFetchCall[] = [];
+  const port: FetchPort = async (url, init) => {
+    calls.push({ url, cache: init?.cache });
+    const resp = responses[url];
+    if (!resp) return { ok: false, status: 404, json: async () => ({}) };
+    if (resp instanceof Error) throw resp;
+    return resp;
+  };
+  return { calls, port };
+}
+
+export class FakeLocationHash implements LocationHashPort {
+  private hash: string;
+  private readonly listeners = new Set<(hash: string) => void>();
+
+  constructor(initialHash = "#/") {
+    this.hash = initialHash;
+  }
+
+  getHash(): string {
+    return this.hash;
+  }
+
+  setHash(next: string): void {
+    if (this.hash === next) return;
+    this.hash = next;
+    for (const listener of this.listeners) listener(next);
+  }
+
+  subscribe(listener: (hash: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+}
 
 interface ScheduledTask {
   readonly id: TimerHandle;
@@ -26,8 +77,7 @@ export class FakeBrowserEnv {
   private hidden = false;
   private readonly visListeners = new Set<(hidden: boolean) => void>();
   private readonly interactListeners = new Set<() => void>();
-  private readonly hashListeners = new Set<(hash: string) => void>();
-  private hash = "#/";
+  private readonly locationHashPort = new FakeLocationHash("#/");
   private scrollPos: ScrollPosition = { x: 0, y: 0 };
   readonly storageMap = new Map<string, string>();
   readonly scrollCalls: ScrollPosition[] = [];
@@ -77,18 +127,7 @@ export class FakeBrowserEnv {
           return () => this.interactListeners.delete(fn);
         },
       },
-      locationHash: {
-        getHash: () => this.hash,
-        setHash: (next) => {
-          if (this.hash === next) return;
-          this.hash = next;
-          for (const fn of this.hashListeners) fn(next);
-        },
-        subscribe: (fn) => {
-          this.hashListeners.add(fn);
-          return () => this.hashListeners.delete(fn);
-        },
-      },
+      locationHash: this.locationHashPort,
     };
   }
 
@@ -107,10 +146,6 @@ export class FakeBrowserEnv {
 
   emitInteraction(): void {
     for (const fn of this.interactListeners) fn();
-  }
-
-  activeTimerCount(): number {
-    return this.tasks.size;
   }
 
   async advanceMs(deltaMs: number): Promise<void> {

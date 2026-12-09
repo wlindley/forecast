@@ -1,8 +1,7 @@
-"""Contract and security-invariant tests for infra/status-page/status-page.yml."""
+"""Contract and security-invariant tests for live .github/workflows/status-page.yml."""
 
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 import sys
@@ -10,9 +9,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from git_helpers import git_ok, init_repo_pair
+
 INFRA_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = INFRA_DIR.parents[1]
-WORKFLOW_PATH = INFRA_DIR / "status-page.yml"
+WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "status-page.yml"
 PUSH_SCRIPT = INFRA_DIR / "push_history.sh"
 
 
@@ -81,64 +82,42 @@ class StatusPageWorkflowContractTest(unittest.TestCase):
         self.assertLess(pos["actions/upload-pages-artifact@v3"], pos["actions/deploy-pages@v4"])
 
 
+def _run_checked(case: unittest.TestCase, cmd: list[str], *, cwd: Path | None = None) -> None:
+    res = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False)
+    case.assertEqual(res.returncode, 0, res.stderr or res.stdout)
+
+
 class StatusPagePipelineIntegrationTest(unittest.TestCase):
     def test_build_validate_and_push_history_end_to_end(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            bare, work = root / "origin.git", root / "work"
-            bare.mkdir()
-            env = {
-                **os.environ,
-                "GIT_AUTHOR_NAME": "CI", "GIT_AUTHOR_EMAIL": "ci@example.com",
-                "GIT_COMMITTER_NAME": "CI", "GIT_COMMITTER_EMAIL": "ci@example.com",
-            }
-            for cwd, args in [
-                (bare, ["init", "--bare", "--initial-branch=main"]),
-                (root, ["clone", str(bare), str(work)]),
-                (work, ["checkout", "-B", "main"]),
-            ]:
-                self.assertEqual(
-                    subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, check=False).returncode, 0
-                )
-            (work / "README.md").write_text("# test\n", encoding="utf-8")
-            for args in [["add", "README.md"], ["commit", "-m", "init"], ["push", "-u", "origin", "main"]]:
-                self.assertEqual(
-                    subprocess.run(["git", *args], cwd=work, env=env, capture_output=True, check=False).returncode, 0
-                )
-
+            bare, work = init_repo_pair(root, readme_text="# test\n")
             out_dir, hist_dir = root / "dist", root / "history"
             hist_dir.mkdir()
-            build = subprocess.run(
+            _run_checked(
+                self,
                 [
                     sys.executable, "-m", "status_page", "build",
                     "--repo-dir", str(work), "--out-dir", str(out_dir),
                     "--history-dir", str(hist_dir), "--trigger", "schedule",
                     "--app-version", "deadbeef01234567",
                 ],
-                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+                cwd=REPO_ROOT,
             )
-            self.assertEqual(build.returncode, 0, build.stderr)
-
-            validate = subprocess.run(
+            _run_checked(
+                self,
                 [sys.executable, "-m", "status_page", "validate", "--out-dir", str(out_dir)],
-                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+                cwd=REPO_ROOT,
             )
-            self.assertEqual(validate.returncode, 0, validate.stderr)
-
-            push = subprocess.run(
+            _run_checked(
+                self,
                 [
                     "bash", str(PUSH_SCRIPT),
                     "--repo-dir", str(work), "--history-dir", str(hist_dir),
                     "--branch", "status-data", "--remote", "origin", "--retry-delay", "0",
                 ],
-                capture_output=True, text=True, check=False,
             )
-            self.assertEqual(push.returncode, 0, push.stderr)
-            meta = subprocess.run(
-                ["git", "show", "status-data:meta.json"], cwd=bare, capture_output=True, text=True, check=False
-            )
-            self.assertEqual(meta.returncode, 0, meta.stderr)
-            self.assertIn('"schemaVersion":1', meta.stdout)
+            self.assertIn('"schemaVersion":1', git_ok(bare, "show", "status-data:meta.json"))
 
 
 if __name__ == "__main__":

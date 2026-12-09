@@ -2,67 +2,26 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { makeSampleCodeQualityPayload } from "../data/codeQualityValidator.test";
 import { makeSampleCodeReviewPayload } from "../data/codeReviewValidator.test";
-import type { ManifestEntry, SectionSnapshot, SiteManifest } from "../data/types";
+import type { SectionSnapshot } from "../data/types";
+import { makeManifest, makeManifestEntry, makeOverviewPayload, makeSectionSnapshot } from "../testing/fixtures";
 import { CodeQualityPage } from "./CodeQualityPage";
 import { CodeReviewPage } from "./CodeReviewPage";
 import { DuplicatePageError, PageRegistry, createDefaultPageRegistry } from "./registry";
 import { OverviewPage } from "./OverviewPage";
 import { SectionPlaceholderPage } from "./SectionPlaceholderPage";
 
-const HASH = "a".repeat(64);
-
-const OVERVIEW_ENTRY: ManifestEntry = {
-  id: "overview",
-  category: "overview",
-  title: "System Overview",
-  status: "ok",
-  updatedAt: "2026-12-08T04:00:00Z",
-  dataPath: "data/sections/overview.json",
-  contentHash: HASH,
-  summary: "Build 0123456 (push)",
-};
-
-const MODELS_ENTRY: ManifestEntry = {
+const OVERVIEW_ENTRY = makeManifestEntry();
+const MODELS_ENTRY = makeManifestEntry({
   id: "models",
   category: "forecasting",
   title: "Model Performance",
   status: "pending",
-  updatedAt: "2026-12-08T04:00:00Z",
-  dataPath: "data/sections/models.json",
-  contentHash: HASH,
   summary: "Awaiting first Model Performance snapshot.",
-};
-
-const MANIFEST: SiteManifest = {
-  schemaVersion: 1,
-  appVersion: "0123456",
-  generatedAt: "2026-12-08T04:00:00Z",
-  trigger: "push",
-  gitSha: "0123456789abcdef0123456789abcdef01234567",
-  gitShortSha: "0123456",
-  gitCommitTime: "2026-12-08T03:59:00Z",
-  sections: [OVERVIEW_ENTRY, MODELS_ENTRY],
-};
-
-const OVERVIEW_SNAPSHOT: SectionSnapshot = {
-  schemaVersion: 1,
-  sectionId: "overview",
-  category: "overview",
-  title: "System Overview",
-  generatedAt: "2026-12-08T04:00:00Z",
-  status: "ok",
-  freshnessMaxAgeSeconds: 129600,
-  summary: "Build 0123456 (push)",
-  payload: {
-    repository: "wlindley/forecast",
-    trigger: "push",
-    appVersion: "0123456",
-    git: {
-      gitSha: MANIFEST.gitSha,
-      gitShortSha: MANIFEST.gitShortSha,
-      gitCommitTime: MANIFEST.gitCommitTime,
-    },
-    sections: [
+});
+const MANIFEST = makeManifest({ appVersion: "0123456", sections: [OVERVIEW_ENTRY, MODELS_ENTRY] });
+const OVERVIEW_SNAPSHOT = makeSectionSnapshot({
+  payload: makeOverviewPayload(
+    [
       {
         id: "overview", category: "overview", title: "System Overview",
         description: "Build metadata.", mode: "in_ci", freshnessMaxAgeSeconds: 129600,
@@ -72,7 +31,8 @@ const OVERVIEW_SNAPSHOT: SectionSnapshot = {
         description: "Top-N leaderboard.", mode: "external", freshnessMaxAgeSeconds: 129600,
       },
     ],
-  },
+    { appVersion: "0123456" },
+  ) as unknown as Readonly<Record<string, unknown>>,
   history: [
     {
       pointId: "2026-12-08T04:00:00Z-0123456-push",
@@ -80,7 +40,7 @@ const OVERVIEW_SNAPSHOT: SectionSnapshot = {
       metrics: { gitShortSha: "0123456", trigger: "push", appVersion: "0123456" },
     },
   ],
-};
+});
 
 describe("PageRegistry and pages", () => {
   it("resolves overview and code_quality pages, unknown IDs to placeholder, and rejects duplicates", () => {
@@ -133,14 +93,18 @@ describe("PageRegistry and pages", () => {
   });
 
   it("renders CodeQualityPage with all 5 views, version markers, violating edges, blob links, and graceful fallbacks", () => {
-    const cqEntry: ManifestEntry = {
-      id: "code_quality", category: "quality", title: "Code Quality", status: "ok",
-      updatedAt: "2026-12-09T04:00:00Z", dataPath: "data/sections/code_quality.json",
-      contentHash: HASH, summary: "Conformance pass · 4 allowlisted · 1 >30 SLOC · 88.5% branch cov",
-    };
-    const cqSnap: SectionSnapshot = {
-      schemaVersion: 1, sectionId: "code_quality", category: "quality", title: "Code Quality",
-      generatedAt: "2026-12-09T04:00:00Z", status: "ok", freshnessMaxAgeSeconds: 129600,
+    const cqEntry = makeManifestEntry({
+      id: "code_quality",
+      category: "quality",
+      title: "Code Quality",
+      updatedAt: "2026-12-09T04:00:00Z",
+      summary: "Conformance pass · 4 allowlisted · 1 >30 SLOC · 88.5% branch cov",
+    });
+    const cqSnap = makeSectionSnapshot({
+      sectionId: "code_quality",
+      category: "quality",
+      title: "Code Quality",
+      generatedAt: "2026-12-09T04:00:00Z",
       summary: cqEntry.summary,
       payload: makeSampleCodeQualityPayload(),
       history: [
@@ -159,7 +123,7 @@ describe("PageRegistry and pages", () => {
           },
         },
       ],
-    };
+    });
     const html = renderToStaticMarkup(
       <CodeQualityPage manifest={MANIFEST} entry={cqEntry} snapshot={cqSnap} onNavigate={() => {}} />,
     );
@@ -227,11 +191,13 @@ describe("PageRegistry and pages", () => {
   });
 
   it("renders CodeReviewPage pending state and live 4-view advisory dashboard", () => {
-    const crEntry: ManifestEntry = {
-      id: "code_review", category: "quality", title: "Qualitative Code Review", status: "ok",
-      updatedAt: "2026-12-09T09:00:00Z", dataPath: "data/sections/code_review.json",
-      contentHash: HASH, summary: "2/68 modules reviewed · rubric v1.0.0 · 96% grounded",
-    };
+    const crEntry = makeManifestEntry({
+      id: "code_review",
+      category: "quality",
+      title: "Qualitative Code Review",
+      updatedAt: "2026-12-09T09:00:00Z",
+      summary: "2/68 modules reviewed · rubric v1.0.0 · 96% grounded",
+    });
     const pendingHtml = renderToStaticMarkup(
       <CodeReviewPage
         manifest={MANIFEST}
@@ -242,16 +208,19 @@ describe("PageRegistry and pages", () => {
     );
     expect(pendingHtml).toContain("Awaiting first Qualitative Code Review snapshot.");
 
-    const crSnap: SectionSnapshot = {
-      schemaVersion: 1, sectionId: "code_review", category: "quality", title: "Qualitative Code Review",
-      generatedAt: "2026-12-09T09:00:00Z", status: "ok", freshnessMaxAgeSeconds: 172800,
+    const crSnap = makeSectionSnapshot({
+      sectionId: "code_review",
+      category: "quality",
+      title: "Qualitative Code Review",
+      generatedAt: "2026-12-09T09:00:00Z",
+      freshnessMaxAgeSeconds: 172800,
       summary: crEntry.summary,
       payload: makeSampleCodeReviewPayload(),
       history: [
         { pointId: "r1", timestamp: "2026-11-09T09:00:00Z", metrics: { versionTag: "r1.0.0@claude-sonnet-5-5-medium", d1Median: 3, d2Median: 4, d3Median: 4, d4Median: 4 } },
         { pointId: "r2", timestamp: "2026-12-09T09:00:00Z", metrics: { versionTag: "r1.0.0@claude-opus-5-5-medium", d1Median: 4, d2Median: 4, d3Median: 4, d4Median: 4 } },
       ],
-    };
+    });
     const html = renderToStaticMarkup(
       <CodeReviewPage manifest={MANIFEST} entry={crEntry} snapshot={crSnap} onNavigate={() => {}} />,
     );

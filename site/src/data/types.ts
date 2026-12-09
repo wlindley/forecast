@@ -13,6 +13,10 @@
 export const SECTION_STATUSES = ["ok", "stale", "pending", "error"] as const;
 export type SectionStatus = (typeof SECTION_STATUSES)[number];
 
+/** Canonical section-slug pattern mirrored from `status_page/codecs.py`. */
+export const SECTION_ID_SOURCE = "[a-z0-9][a-z0-9_-]{0,63}";
+export const SECTION_ID_RE = new RegExp(`^${SECTION_ID_SOURCE}$`);
+
 export const SECTION_CATEGORIES = ["overview", "forecasting", "pipeline", "quality", "ops"] as const;
 export type SectionCategory = (typeof SECTION_CATEGORIES)[number];
 

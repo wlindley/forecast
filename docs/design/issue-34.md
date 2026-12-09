@@ -1,6 +1,6 @@
 # Issue #34: Electrical Load Explorer Speed, Reliability & Reasonable Defaults
 
-Status: **approved — implemented**
+Status: **implemented**
 
 ## 1. Root-Cause Diagnosis
 

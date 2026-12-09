@@ -1,7 +1,7 @@
 # Issue #1: Event-driven issue agent (GitHub Actions + Antigravity CLI)
 
-Status: **rev 8** (rev 7 implemented and live; rev 8 adds §14 for the GitHub App
-webhook → Cloud Run → `workflow_dispatch` PR-review trigger, pending approval).
+Status: **implemented and live** (rev 8, including §14 GitHub App webhook →
+Cloud Run → `workflow_dispatch` PR-review trigger).
 Region is `us-west1`, zone `us-west1-c`. §8 answers: dedicated project,
 e2-medium, no egress lock yet, `main` ruleset. Autonomy (§9) becomes its own
 follow-up issue.

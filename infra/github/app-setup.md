@@ -6,8 +6,9 @@ One-time setup for the agent's GitHub identity (design: [`docs/design/issue-1.md
 Go to **GitHub → Settings → Developer settings → GitHub Apps → New GitHub App**:
 - **GitHub App name:** `forecast-agent` (if taken globally, pick a unique slug like `wlindley-forecast-agent` — note the exact slug, because its bot login will be `<slug>[bot]`).
 - **Homepage URL:** `https://github.com/wlindley/forecast`
-- **Webhook:** uncheck **Active** (not needed; Actions triggers the runner).
+- **Webhook:** enabled and pointed at the Cloud Run `webhook-dispatch` endpoint for PR review wakeups (see [`infra/webhook-dispatch/README.md`](../webhook-dispatch/README.md)).
 - **Repository permissions:**
+  - **Actions:** Read and write (used by `webhook-dispatch` for `workflow_dispatch` on `issue-agent.yml`)
   - **Contents:** Read and write
   - **Issues:** Read and write
   - **Pull requests:** Read and write
@@ -39,4 +40,4 @@ gcloud compute ssh agents-vm --project=$PROJECT --zone=$ZONE --tunnel-through-ia
 Delete the local `.pem` download from your laptop once verified.
 
 ## 5. Record the non-secret IDs
-Reply on issue #1 with the **App slug** (so we know the exact `<slug>[bot]` login), **App ID**, and **Installation ID**. None of those three are secret; PR 4 will commit them to `tools/issue_agent/app.json` and wire `issue-agent.yml`.
+Non-secret App metadata (`app_id`, `installation_id`, and bot login) is committed in `tools/issue_agent/app.json`. If you ever recreate the App, update `tools/issue_agent/app.json` and the `APP_ID`/`INSTALLATION_ID` env vars on `infra/webhook-dispatch/`.

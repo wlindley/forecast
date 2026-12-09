@@ -11,6 +11,7 @@
  */
 import {
   SECTION_CATEGORIES,
+  SECTION_ID_RE,
   SECTION_STATUSES,
   SchemaValidationError,
   type HistoryPoint,
@@ -21,7 +22,6 @@ import {
   type SiteManifest,
 } from "./types";
 
-const SECTION_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/;
 

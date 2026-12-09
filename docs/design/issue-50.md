@@ -1,6 +1,6 @@
 # Issue #50: Code Quality (Phase 1a) — Deterministic Conformance Analyzers & Ratchet Gates
 
-Status: **approved** (owner confirmed choices on 2026-12-08)
+Status: **implemented** (PR #55)
 
 ## 1. Goals & Scope
 
