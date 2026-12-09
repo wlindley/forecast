@@ -78,6 +78,7 @@ export interface CodeQualitySummary {
     dag: SectionSummary;
     hotspots: SectionSummary;
     coverage: SectionSummary;
+    mutation: SectionSummary;
   }>;
 }
 
@@ -94,7 +95,7 @@ function collectFindings(data: CodeQualityPayload): QualityFinding[] {
   const c = data.conformance;
   const weakHotspots = data.hotspots.entries.filter((e) => e.weaklyTested).length;
   if (weakHotspots > 0) {
-    findings.push({ id: "hot_weak", severity: "critical", label: "Hot & weakly tested files", count: weakHotspots, detail: "High churn files with <80% branch coverage" });
+    findings.push({ id: "hot_weak", severity: "critical", label: "Hot & weakly tested files", count: weakHotspots, detail: "High churn files with <80% branch coverage or <70% mutation score" });
   }
   if (c.newViolationCount > 0) {
     findings.push({ id: "new_viol", severity: "critical", label: "New conformance violations", count: c.newViolationCount, detail: "Not in ratchet allowlist — blocks CI" });
@@ -177,6 +178,23 @@ function summarizeCoverageSection(data: CodeQualityPayload): SectionSummary {
   return { severity: worstSeverity(sevList), headline: `${covText} · ${spdText}` };
 }
 
+function summarizeMutationSection(data: CodeQualityPayload): SectionSummary {
+  const mut = data.mutation;
+  if (!mut || !mut.available) {
+    return mut?.status === "unavailable"
+      ? { severity: "warning", headline: "snapshot unavailable" }
+      : { severity: "info", headline: "awaiting first nightly run" };
+  }
+  const sevList: FindingSeverity[] = [];
+  if (mut.status === "stale") sevList.push("warning");
+  if (mut.overallMutationScorePct !== null && mut.overallMutationScorePct < 70) sevList.push("warning");
+  const scoreTxt = mut.overallMutationScorePct !== null ? `${mut.overallMutationScorePct.toFixed(1)}% score` : "no mutants";
+  return {
+    severity: worstSeverity(sevList),
+    headline: `${scoreTxt} · ${mut.measuredModuleCount}/${mut.eligibleModuleCount} modules · ${mut.totalSurvived} survivors`,
+  };
+}
+
 export function summarizeCodeQuality(data: CodeQualityPayload): CodeQualitySummary {
   const findings = collectFindings(data);
   const counts = {
@@ -190,7 +208,10 @@ export function summarizeCodeQuality(data: CodeQualityPayload): CodeQualitySumma
     dag: summarizeDagSection(data),
     hotspots: summarizeHotspotsSection(data),
     coverage: summarizeCoverageSection(data),
+    mutation: summarizeMutationSection(data),
   };
+  const activeMutationSeverity: readonly FindingSeverity[] =
+    data.mutation?.available || data.mutation?.status === "unavailable" ? [sections.mutation.severity] : [];
   const overallSeverity = worstSeverity([
     ...findings.map((f) => f.severity),
     sections.conformance.severity,
@@ -198,6 +219,7 @@ export function summarizeCodeQuality(data: CodeQualityPayload): CodeQualitySumma
     sections.dag.severity,
     sections.hotspots.severity,
     sections.coverage.severity,
+    ...activeMutationSeverity,
   ]);
   return { overallSeverity, counts, findings, sections };
 }
