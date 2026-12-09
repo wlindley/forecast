@@ -77,6 +77,35 @@ class DagAnalyzerTest(unittest.TestCase):
         self.assertEqual(exports["core"], (1, False))
         self.assertEqual(exports["app"], (1, True))
 
+    def test_emits_layer_bands_nodes_and_tagged_edges(self) -> None:
+        contract = LayerContract((
+            PackageSpec("base", "base", ("base",), (), ("base",)),
+            PackageSpec("mid", "mid", ("mid",), ("base",), ("mid",)),
+            PackageSpec("top", "top", ("top",), ("mid",), ("top",), ("top/cli.py",)),
+        ))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / "base" / "__init__.py", "from base.impl import X\n")
+            _write(root / "base" / "impl.py", "import mid\nX = 1\n")
+            _write(root / "mid" / "__init__.py", "from base import X\n")
+            _write(root / "top" / "__init__.py", "")
+            _write(root / "top" / "cli.py", "from mid import X\nfrom base.impl import X as Y\n")
+            report = analyze_dag(discover_repo(root, contract), contract)
+
+        nodes = {n.module: n for n in report.nodes}
+        self.assertEqual(nodes["base"].layer_band, 0)
+        self.assertEqual(nodes["mid"].layer_band, 1)
+        self.assertEqual(nodes["top.cli"].layer_band, 2)
+        self.assertTrue(nodes["top.cli"].is_entrypoint)
+        edges = {(e.source, e.target): e for e in report.edges}
+        self.assertEqual(edges[("top.cli", "mid")].violation_kinds, ())
+        self.assertTrue(edges[("top.cli", "mid")].cross_package)
+        self.assertIn(ViolationKind.IMPORT_CYCLE, edges[("mid", "base")].violation_kinds)
+        self.assertIn(ViolationKind.LAYER_VIOLATION, edges[("base.impl", "mid")].violation_kinds)
+        self.assertIn(ViolationKind.IMPORT_CYCLE, edges[("base.impl", "mid")].violation_kinds)
+        self.assertIn(ViolationKind.DEEP_IMPORT, edges[("top.cli", "base.impl")].violation_kinds)
+        self.assertIn(ViolationKind.THIN_ENTRYPOINT, edges[("top.cli", "base.impl")].violation_kinds)
+
 
 if __name__ == "__main__":
     unittest.main()

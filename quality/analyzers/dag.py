@@ -18,7 +18,7 @@ from pathlib import Path
 
 from quality.contract import LayerContract, PackageSpec
 from quality.discovery import DiscoveredFile, DiscoveredRepo
-from quality.schema import DagReport, PackageExportMetric, Violation, ViolationKind
+from quality.schema import DagEdge, DagNode, DagReport, PackageExportMetric, Violation, ViolationKind
 
 
 @dataclass(frozen=True)
@@ -215,6 +215,55 @@ def _record_file_edges(
         _check_import_rules(src, ref, src_pkg, target_pkg, contract, pkg_modules, violations)
 
 
+_EDGE_RULE_KINDS: tuple[ViolationKind, ...] = (
+    ViolationKind.LAYER_VIOLATION,
+    ViolationKind.DEEP_IMPORT,
+    ViolationKind.THIN_ENTRYPOINT,
+)
+
+
+def _compute_layer_bands(contract: LayerContract) -> dict[str, int]:
+    """Compute topological layer band (0 = foundation, 1+ = higher layers)."""
+    by_name = {pkg.name: pkg for pkg in contract.packages}
+    bands: dict[str, int] = {}
+    while len(bands) < len(by_name):
+        for name, pkg in sorted(by_name.items()):
+            if name in bands:
+                continue
+            if all(dep in bands for dep in pkg.allowed_dependencies):
+                bands[name] = 0 if not pkg.allowed_dependencies else 1 + max(bands[dep] for dep in pkg.allowed_dependencies)
+    return bands
+
+
+def _build_dag_nodes(files: tuple[DiscoveredFile, ...], contract: LayerContract, bands: dict[str, int]) -> tuple[DagNode, ...]:
+    nodes = [
+        DagNode(f.module_name, f.rel_path, f.package, bands[f.package], f.is_package, contract.is_entrypoint(f.rel_path))
+        for f in files
+    ]
+    return tuple(sorted(nodes, key=lambda n: (n.layer_band, n.package, n.module)))
+
+
+def _build_dag_edges(
+    by_mod: dict[str, DiscoveredFile],
+    adj: dict[str, set[str]],
+    cycles: tuple[tuple[str, ...], ...],
+    violations: dict[tuple[ViolationKind, str, str], Violation],
+) -> tuple[DagEdge, ...]:
+    scc_id: dict[str, int] = {mod: idx for idx, comp in enumerate(cycles) for mod in comp}
+    edges: list[DagEdge] = []
+    for src_mod in sorted(adj):
+        src_file = by_mod[src_mod]
+        for dst_mod in sorted(adj[src_mod]):
+            dst_file = by_mod[dst_mod]
+            kinds = [k for k in _EDGE_RULE_KINDS if (k, src_file.rel_path, dst_mod) in violations]
+            if src_mod in scc_id and scc_id.get(dst_mod) == scc_id[src_mod]:
+                kinds.append(ViolationKind.IMPORT_CYCLE)
+            edges.append(
+                DagEdge(src_mod, dst_mod, src_file.package, dst_file.package, src_file.package != dst_file.package, tuple(kinds))
+            )
+    return tuple(edges)
+
+
 def analyze_dag(repo: DiscoveredRepo, contract: LayerContract) -> DagReport:
     """Build static import graph and check cycles, layers, deep imports, and exports."""
     files = repo.production_files
@@ -233,6 +282,7 @@ def analyze_dag(repo: DiscoveredRepo, contract: LayerContract) -> DagReport:
         violations[(ViolationKind.IMPORT_CYCLE, first.rel_path, sym)] = Violation(
             ViolationKind.IMPORT_CYCLE, first.rel_path, sym, 1, f"import cycle: {sym}"
         )
-    edge_count = sum(len(targets) for targets in adj.values())
     ordered = tuple(sorted(violations.values(), key=lambda v: (v.kind.value, v.path, v.symbol, v.line)))
-    return DagReport(len(files), edge_count, cycles, _measure_package_exports(files, trees, contract), ordered)
+    nodes = _build_dag_nodes(files, contract, _compute_layer_bands(contract))
+    edges = _build_dag_edges(by_mod, adj, cycles, violations)
+    return DagReport(len(files), len(edges), cycles, _measure_package_exports(files, trees, contract), ordered, nodes, edges)

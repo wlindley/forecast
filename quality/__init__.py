@@ -15,6 +15,8 @@ from quality.runner import default_contract_paths, run_quality_analysis
 from quality.schema import (
     DEFAULT_MAX_FUNCTION_SLOC,
     SCHEMA_VERSION,
+    DagEdge,
+    DagNode,
     QualityReport,
     RatchetResult,
     Violation,
@@ -24,6 +26,8 @@ from quality.schema import (
 __all__ = [
     "AllowlistContract",
     "DEFAULT_MAX_FUNCTION_SLOC",
+    "DagEdge",
+    "DagNode",
     "LayerContract",
     "QualityReport",
     "RatchetResult",
