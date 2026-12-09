@@ -31,6 +31,8 @@ describe("Python-to-TypeScript status_page JSON contract", () => {
         expect(cq.repository).toBe("wlindley/forecast");
         expect(cq.moduleDag.packages.length).toBeGreaterThanOrEqual(1);
         expect(cq.toolVersions.versionTag.length).toBeGreaterThan(0);
+        expect(cq.mutation?.available).toBe(true);
+        expect(cq.mutation?.modules.length).toBeGreaterThanOrEqual(1);
       }
       if (entry.id === "code_review" && snap.status !== "pending") {
         const cr = parseCodeReviewPayload(snap.payload);
