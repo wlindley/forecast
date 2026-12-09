@@ -165,6 +165,24 @@ th { color: var(--muted); font-size: 0.74rem; text-transform: uppercase; letter-
 .ext-link:hover { text-decoration: underline; }
 .split-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
 
+.accordion-card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
+.accordion-summary {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem;
+  padding: 0.85rem 1.15rem; cursor: pointer; list-style: none; user-select: none;
+}
+.accordion-summary::-webkit-details-marker { display: none; }
+.accordion-summary:hover { background: var(--panel-alt); border-radius: 8px; }
+.accordion-title-group { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.accordion-title { font-size: 0.96rem; font-weight: 600; color: var(--text); }
+.accordion-chevron::before { content: "▸"; display: inline-block; width: 0.9rem; color: var(--muted); }
+.accordion-card[open] > .accordion-summary .accordion-chevron::before { content: "▾"; }
+.accordion-body { padding: 0.9rem 1.15rem 1.1rem; border-top: 1px solid var(--border); }
+.accordion-body > .card { border: 0; padding: 0; }
+.severity-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
+  padding: 0.45rem 0.65rem; background: var(--panel-alt); border: 1px solid var(--border); border-radius: 6px; font-size: 0.85rem;
+}
+
 @media (max-width: 820px) {
   .workspace { grid-template-columns: 1fr; }
   .sidebar { flex-direction: row; flex-wrap: wrap; gap: 0.75rem; }
