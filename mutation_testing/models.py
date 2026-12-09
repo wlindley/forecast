@@ -162,8 +162,8 @@ class ModuleMutationRecord:
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> ModuleMutationRecord:
         raw_survivors = raw.get("survivors", ())
-        if not isinstance(raw_survivors, list):
-            raise ValueError("survivors must be a list")
+        if not isinstance(raw_survivors, (list, tuple)):
+            raise ValueError("survivors must be a list or tuple")
         survivors = tuple(SurvivingMutant.from_dict(item) for item in raw_survivors[:MAX_SURVIVORS_PER_MODULE])
         return cls(
             path=raw["path"], package=raw["package"], evaluated_sha=raw["evaluatedSha"],
