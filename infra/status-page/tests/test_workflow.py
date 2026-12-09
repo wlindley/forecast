@@ -55,6 +55,8 @@ class StatusPageWorkflowContractTest(unittest.TestCase):
 
     def test_build_validate_history_push_and_pages_deploy_order(self) -> None:
         required_fragments = [
+            "fetch-depth: 0",
+            "pip install -r requirements.txt",
             "npm --prefix site ci",
             "npm --prefix site run build",
             "site/dist/data/*",
@@ -73,8 +75,10 @@ class StatusPageWorkflowContractTest(unittest.TestCase):
             idx = self.text.find(fragment)
             self.assertNotEqual(idx, -1, f"Missing expected workflow fragment: {fragment!r}")
             positions.append((fragment, idx))
-        # Verify validate runs before history push and Pages upload/deploy.
+        # Verify dependencies install before build, and validate runs before push/deploy.
         pos = dict(positions)
+        self.assertLess(pos["fetch-depth: 0"], pos["python3 -m status_page build"])
+        self.assertLess(pos["pip install -r requirements.txt"], pos["python3 -m status_page build"])
         self.assertLess(pos["python3 -m status_page build"], pos["python3 -m status_page validate --out-dir site/dist"])
         self.assertLess(pos["python3 -m status_page validate --out-dir site/dist"], pos["bash infra/status-page/push_history.sh"])
         self.assertLess(pos["bash infra/status-page/push_history.sh"], pos["actions/upload-pages-artifact@v3"])
