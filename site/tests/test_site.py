@@ -57,6 +57,27 @@ def _ensure_node_modules(tc: NodeToolchain) -> None:
     _LOCK_STAMP.write_text(expected + "\n", encoding="utf-8")
 
 
+def _seed_code_review_snapshot(history_dir: Path, env: dict[str, str]) -> None:
+    """Emit a real Python `code_review` snapshot into `history_dir` for TS contract testing."""
+    script = (
+        "from datetime import datetime, timezone; from pathlib import Path; "
+        "from code_review import DIMENSION_IDS, DimensionScore, Finding, ModuleProxies, ModuleReview, Polarity, QuotaUsage, load_default_rubric; "
+        "from code_review.proxies import D1Proxy, D2Proxy, D3Proxy, D4Proxy; "
+        "from code_review.snapshot_builder import build_code_review_snapshot, make_judge_health; "
+        "from status_page import FileSystemHistoryStore, GitMetadata; "
+        "now = datetime.now(timezone.utc); rubric = load_default_rubric(); "
+        "git = GitMetadata('0123456789abcdef0123456789abcdef01234567', '0123456', now); "
+        "f = Finding('code_review/rubrics.py', 1, 1, 'x', 'clean', Polarity.STRENGTH); "
+        "scores = {d: DimensionScore(4, rubric.dimension(d).label_for(4), (f,)) for d in DIMENSION_IDS}; "
+        "proxies = ModuleProxies(D1Proxy(8.0, 4, 0, 0), D2Proxy(120, 0.5, 2.0, 0.4, 0), D3Proxy('code_review/tests/test_rubrics.py', 4, 95.0, 0, 0, 0), D4Proxy(10, 2, 0, 1.0, True)); "
+        "rev = ModuleReview('code_review/rubrics.py', 'code_review', git.sha, now, 'claude-opus-5-5-medium', rubric.version, 0.5, 120, scores, proxies); "
+        "health = make_judge_health(active_model_id='claude-opus-5-5-medium', rubric=rubric, grounded_citations=4, total_citations=4, flip_rate_30d_pct=5.0, audit_comparisons_30d=20, cache_hits=10, cache_misses=2, quota=QuotaUsage(18.0, 5.0), max_claude_quota_pct=75.0, quota_capped=False, monthly_spend_usd=1.25, monthly_budget_usd=25.0, budget_capped=False); "
+        "snap, pt = build_code_review_snapshot(repository='wlindley/forecast', git=git, generated_at=now, rubric=rubric, eligible_count=12, reviews=[rev], history=[], health=health); "
+        "store = FileSystemHistoryStore(Path(r'" + str(history_dir) + "')); store.save_latest(snap); store.append_history('code_review', pt)"
+    )
+    _run_checked([sys.executable, "-c", script], cwd=_REPO_ROOT, env=env, label="seed code_review snapshot")
+
+
 class SiteBuildAndTestSuite(unittest.TestCase):
     _toolchain: NodeToolchain
 
@@ -72,6 +93,8 @@ class SiteBuildAndTestSuite(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bundle_dir = Path(tmp) / "bundle"
             history_dir = Path(tmp) / "history"
+            # Seed a live Python-emitted `code_review` snapshot so contract.test.ts validates it end-to-end.
+            _seed_code_review_snapshot(history_dir, env)
             # Why set recursion guard: prevents status_page build -> run_tests -> site/tests loop.
             build_env = {**env, "STATUS_PAGE_SKIP_CODE_QUALITY_TESTS": "1"}
             _run_checked(

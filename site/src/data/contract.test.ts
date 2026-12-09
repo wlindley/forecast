@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   parseCodeQualityPayload,
+  parseCodeReviewPayload,
   parseManifest,
   parseOverviewPayload,
   parseSectionSnapshot,
@@ -30,6 +31,12 @@ describe("Python-to-TypeScript status_page JSON contract", () => {
         expect(cq.repository).toBe("wlindley/forecast");
         expect(cq.moduleDag.packages.length).toBeGreaterThanOrEqual(1);
         expect(cq.toolVersions.versionTag.length).toBeGreaterThan(0);
+      }
+      if (entry.id === "code_review" && snap.status !== "pending") {
+        const cr = parseCodeReviewPayload(snap.payload);
+        expect(cr.repository).toBe("wlindley/forecast");
+        expect(cr.dimensions).toHaveLength(4);
+        expect(cr.versionTag.length).toBeGreaterThan(0);
       }
     }
   });
