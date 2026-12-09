@@ -2,13 +2,11 @@
 # Shared helpers for the agents-vm scripts. Source it; don't execute it.
 #
 # Consumer: `source lib.sh`, then call the functions below. All are pure
-# (print or return a status) except `log`/`die`, which write to stderr.
+# (print or return a status) except `log`, which writes to stderr.
 # Maintainer: keep these free of side effects so tests can call them
 # without root (see tests/test_lib.py).
 
 log() { printf '[agents-vm] %s\n' "$*" >&2; }
-
-die() { log "error: $*"; exit 1; }
 
 # Fails (status 1) unless the effective user is root.
 require_root() {

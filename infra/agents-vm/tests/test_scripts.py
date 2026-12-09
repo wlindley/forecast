@@ -5,34 +5,25 @@ change: static checks (bash -n, shellcheck) and argument/root validation.
 """
 
 import os
-import shutil
 import subprocess
 import unittest
+from pathlib import Path
 
-VM_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SCRIPTS = sorted(f for f in os.listdir(VM_DIR) if f.endswith(".sh"))
+from forecast_common.testing import assert_bash_syntax_and_shellcheck
+
+VM_DIR = Path(__file__).resolve().parents[1]
+SCRIPTS = sorted(VM_DIR.glob("*.sh"))
 NON_ROOT = unittest.skipIf(os.geteuid() == 0, "needs a non-root user")
 
 
 def run_script(name, *args):
-    return subprocess.run(["bash", os.path.join(VM_DIR, name), *args],
+    return subprocess.run(["bash", str(VM_DIR / name), *args],
                           capture_output=True, text=True)
 
 
 class StaticChecksTest(unittest.TestCase):
-    def test_scripts_parse(self):
-        for script in SCRIPTS:
-            with self.subTest(script=script):
-                path = os.path.join(VM_DIR, script)
-                self.assertEqual(subprocess.run(["bash", "-n", path]).returncode, 0)
-
-    @unittest.skipUnless(shutil.which("shellcheck"), "shellcheck not installed")
-    def test_scripts_pass_shellcheck(self):
-        for script in SCRIPTS:
-            with self.subTest(script=script):
-                result = subprocess.run(["shellcheck", "-x", script], cwd=VM_DIR,
-                                        capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stdout)
+    def test_scripts_parse_and_pass_shellcheck(self):
+        assert_bash_syntax_and_shellcheck(self, SCRIPTS, script_dir=VM_DIR)
 
 
 class AddAgentArgumentsTest(unittest.TestCase):
