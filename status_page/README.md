@@ -42,9 +42,11 @@ Useful flags on `build`:
 
 ### Adding a New Section
 - **External snapshot (e.g. pushed from `agents-vm` to `status-data`):**
-  register an `ExternalSnapshotCollector(...)` in `create_default_registry()`.
-  Missing files automatically emit `status="pending"`, overdue snapshots emit
-  `status="stale"`, and corrupted files emit `status="error"`.
+  register an `ExternalSnapshotCollector(...)` in `create_default_registry()`
+  (such as `code_review`, refreshed nightly by `code_review/` with a 48h
+  freshness window). Missing files automatically emit `status="pending"`,
+  overdue snapshots emit `status="stale"`, and corrupted files emit
+  `status="error"`.
 - **In-CI metric collector (e.g. code quality):**
   subclass `SectionCollector`, expose a frozen `SectionDescriptor`, return a
   `CollectionResult(snapshot, history_point, persist_latest=True)` from
