@@ -276,12 +276,12 @@ Deduplicated by `pointId = f"{format_iso_utc(generated_at)}-{git.short_sha}-{tri
 
 ---
 
-## 5. Workflow Template Update (`infra/status-page/status-page.yml`)
+## 5. Workflow Alignment (`.github/workflows/status-page.yml`)
 
-Update `infra/status-page/status-page.yml` (and assert the new invariants in `infra/status-page/tests/test_workflow.py`):
-- Add `fetch-depth: 0` under `actions/checkout@v4` in the `build` job so git hotspots (90-day window) and commit-size hygiene (7-day window) have full history.
-- Add a `pip install -r requirements.txt` step after `actions/setup-python@v5` (with `cache: pip`) so `CodeQualityCollector` has `duckdb`, `requests`, `mypy`, and `coverage` installed for `tools/run_tests.py --coverage`.
-- Preserve all security invariants (no `pull_request*` triggers, `ubuntu-latest` only, `cancel-in-progress: false`, least-privilege job permissions, build → validate → push_history → upload/deploy order).
+In alignment with `#51` PR 4 (which deletes the redundant `infra/status-page/status-page.yml` template and validates `.github/workflows/status-page.yml` directly), PR #57 does **not** edit `infra/status-page/status-page.yml` or add template-only assertions to `infra/status-page/tests/test_workflow.py`.
+- `coverage>=7.6,<8` is pinned in root `requirements.txt`.
+- `wlindley` will apply `fetch-depth: 0` (under `actions/checkout@v4`) and `pip install -r requirements.txt` directly to `.github/workflows/status-page.yml` by hand.
+- Until then, `CodeQualityCollector` degrades gracefully (marking shallow history and unavailable coverage/diff-coverage without failing the build).
 
 ---
 
@@ -334,8 +334,9 @@ After approval, implement on branch `issue-56-code-quality-collector`:
 
 ---
 
-## 9. Confirmed Design Choices
+## 9. Confirmed Design Choices & `#51` Alignment
 
 1. **Hotspot file scope**: All non-test production code files (`.py`, `.ts`, `.tsx`, `.sh`, `.css` — excluding tests, `*.md`, lockfiles, JSON/YAML/templates) where Python files join with `coverage.py` branch coverage and non-Python files display `—`.
-2. **`coverage` dependency placement**: Add `coverage>=7.6,<8` to root `requirements.txt` and have `infra/status-page/status-page.yml` run `pip install -r requirements.txt`.
+2. **`coverage` dependency placement**: Add `coverage>=7.6,<8` to root `requirements.txt`; workflow updates (`fetch-depth: 0` + `pip install -r requirements.txt`) are applied directly to `.github/workflows/status-page.yml` by `wlindley` rather than editing the retiring `infra/status-page/status-page.yml` template.
 3. **Hotspot "weakly tested" highlight threshold**: Highlight Top-15 rows as *"hot, large, and weakly tested"* when `branchCoveragePct < 80%` and `hotspotRank >= 0.5`.
+4. **`forecast_common` reuse & DAG/coverage handling**: `status_page` code-quality modules and `tools/run_tests.py` reuse `forecast_common.{clock,files,subprocess_util,validation,testing}`. `LayerContract.layer_bands()` is single-sourced in `quality/contract.py`, `CodeQualityCollector` includes top-level Python packages (including `forecast_common` both before and after `#51` registers it in `layers.json`) in per-package coverage bars, and `ModuleDagView` dynamically scales width and edge routing across 3+ layer bands.
