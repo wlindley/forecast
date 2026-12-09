@@ -326,10 +326,13 @@ class AnalyticsServiceTest(unittest.TestCase):
         self.assertEqual(by_key, {"Auckland": [(t_day1, 100.0)], "AucklandMetro": [(t_day2, 200.0)]})
 
         # Confirm the DuckDB plan for hierarchy queries uses zero WINDOW operator.
-        from forecast_data.analytics import _prepare_hier_map, _hier_obs_cte
+        from forecast_data.analytics import _hier_obs_cte
+        spec = self.svc.get_spec("nz_emi")
         with self.store.open_query_connection(source="nz_emi", start_utc=t_day1, end_utc=t_day2 + 300, include_covariates=False) as con:
-            spans = _prepare_hier_map(con, self.store, self.svc.get_spec("nz_emi"), "region", ("Auckland",), t_day1, t_day2 + 300)
-            sql, params = _hier_obs_cte(self.svc.get_spec("nz_emi"), spans, t_day1, t_day2 + 300, keyed=True)
+            spans = self.store.prepare_hierarchy_map(
+                con, "nz_emi", "region", tz=spec.timezone, start_utc=t_day1, end_utc=t_day2 + 300, keys=("Auckland",),
+            )
+            sql, params = _hier_obs_cte(spec, spans, t_day1, t_day2 + 300, keyed=True)
             row = con.execute(f"EXPLAIN {sql}", params).fetchone()
             assert row is not None
             plan = str(row[1])

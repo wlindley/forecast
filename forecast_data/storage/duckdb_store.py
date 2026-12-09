@@ -47,6 +47,14 @@ from forecast_data.models import (
     SCHEMA_VERSION, Covariate, Entity, HierarchyEntry, Observation, SchemaVersionError,
     validate_identifier, validate_source_id,
 )
+from forecast_data.storage.query_helpers import (
+    ResolvedHierarchySpan,
+    hier_join_clauses,
+    load_hier_map,
+    query_cohort_size,
+    resolve_hierarchy_intervals,
+    sql_quote,
+)
 
 DEFAULT_DUCKDB_MEMORY_LIMIT_MB = 512
 DEFAULT_DUCKDB_THREADS = 2
@@ -154,8 +162,7 @@ _COV_VIEW_SPEC = _UnifiedViewSpec(
 )
 
 
-def _qpath(path: pathlib.Path | str) -> str:
-    return str(path).replace("'", "''")
+_qpath = sql_quote
 
 
 def _validate_duckdb_limits(memory_limit_mb: int, threads: int) -> tuple[int, int]:
@@ -990,6 +997,16 @@ class DuckDbParquetStore:
                            None if r[4] is None else date.fromisoformat(str(r[4])), bool(r[5]))
             for r in rows
         )
+
+    def prepare_hierarchy_map(
+        self, con: duckdb.DuckDBPyConnection | ScopedDuckDbConnection,
+        source: str, level: str, *, tz: str, start_utc: int, end_utc: int, keys: Sequence[str] = (),
+    ) -> tuple[ResolvedHierarchySpan, ...]:
+        """Resolve effective-dated hierarchy rows into disjoint UTC spans and load `_hier_map`."""
+        entries = self.read_entity_hierarchy(source, level=level)
+        spans = resolve_hierarchy_intervals(entries, tz=tz, start_utc=start_utc, end_utc=end_utc, keys=keys)
+        load_hier_map(con, spans)
+        return spans
 
     def _inspect_clean_and_live(
         self, con: duckdb.DuckDBPyConnection | None, src: str, files: list[tuple[tuple[str, int, int], pathlib.Path]],

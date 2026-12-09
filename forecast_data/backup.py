@@ -44,6 +44,7 @@ from forecast_data.boundaries.object_store import ObjectStore
 from forecast_data.models import SCHEMA_VERSION, SchemaVersionError, align_5m_floor, to_epoch_utc
 from forecast_data.state import BackupRecord, StateDb
 from forecast_data.storage.duckdb_store import CompactionSummary, DuckDbParquetStore
+from forecast_data.storage.query_helpers import sql_quote
 
 _BUCKET_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$")
 _REQUIRED_TABLES = frozenset({
@@ -235,7 +236,7 @@ def _verify_parquet_dir(parquet_dir: pathlib.Path) -> int:
     try:
         with duckdb.connect(":memory:") as con:
             for path in files:
-                quoted = str(path).replace("'", "''")
+                quoted = sql_quote(path)
                 con.execute(f"SELECT COUNT(*) FROM read_parquet('{quoted}')").fetchone()
     except duckdb.Error as exc:
         raise BackupVerificationError(f"Unreadable Parquet file: {exc}") from exc

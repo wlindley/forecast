@@ -25,8 +25,6 @@ import threading
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
-from zoneinfo import ZoneInfo
 
 import duckdb
 
@@ -34,7 +32,6 @@ from forecast_common.clock import Clock
 from forecast_data.models import (
     INTERVAL_SECONDS,
     CovariateSpec,
-    HierarchyEntry,
     RollupAgg,
     SourceSpec,
     to_epoch_utc,
@@ -45,6 +42,14 @@ from forecast_data.storage.duckdb_store import (
     DuckDbParquetStore,
     ScopedDuckDbConnection,
     SourceFreshnessStats,
+)
+from forecast_data.storage.query_helpers import (
+    ResolvedHierarchySpan,
+    hier_join_clauses,
+    in_placeholders,
+    query_cohort_size,
+    resolve_hierarchy_intervals,
+    sql_quote,
 )
 
 _QueryCon = duckdb.DuckDBPyConnection | ScopedDuckDbConnection
@@ -355,128 +360,17 @@ def _spec_to_metadata(spec: SourceSpec) -> SourceMetadata:
     )
 
 
-@dataclass(frozen=True, slots=True)
-class ResolvedHierarchySpan:
-    """Disjoint half-open UTC `[eff_start_utc, eff_end_utc)` entity-to-group mapping."""
-    entity_id: str
-    group_key: str
-    eff_start_utc: int
-    eff_end_utc: int
-
-
-def _in_placeholders(keys: Sequence[str]) -> str:
-    return ", ".join("?" for _ in keys)
-
-
-def _local_midnight_utc(day: date, zone: ZoneInfo) -> int:
-    return int(datetime(day.year, day.month, day.day, 0, 0, tzinfo=zone, fold=0).timestamp())
-
-
-def _clip_entry_to_window(
-    entry: HierarchyEntry, zone: ZoneInfo, win_start_date: date, win_end_date: date, start_utc: int, end_utc: int
-) -> tuple[int, int] | None:
-    if not entry.include_in_parent_rollup or entry.start_date > win_end_date:
-        return None
-    if entry.end_date is not None and entry.end_date < win_start_date:
-        return None
-    lo = start_utc if entry.start_date <= win_start_date else max(start_utc, _local_midnight_utc(entry.start_date, zone))
-    hi = (
-        end_utc
-        if (entry.end_date is None or entry.end_date >= win_end_date)
-        else min(end_utc, _local_midnight_utc(entry.end_date + timedelta(days=1), zone))
-    )
-    return (lo, hi) if lo < hi else None
-
-
-def _resolve_entity_spans(
-    entity_id: str, candidates: list[tuple[date, str, int, int]], start_utc: int, end_utc: int
-) -> list[ResolvedHierarchySpan]:
-    # Precedence matches `ORDER BY start_date DESC, group_key ASC`; higher-priority rows claim UTC slices first.
-    ordered = sorted(candidates, key=lambda c: (-c[0].toordinal(), c[1]))
-    uncovered: list[tuple[int, int]] = [(start_utc, end_utc)]
-    won: list[ResolvedHierarchySpan] = []
-    for _, group_key, c_lo, c_hi in ordered:
-        if not uncovered:
-            break
-        next_uncovered: list[tuple[int, int]] = []
-        for u_lo, u_hi in uncovered:
-            ov_lo, ov_hi = max(c_lo, u_lo), min(c_hi, u_hi)
-            if ov_lo < ov_hi:
-                won.append(ResolvedHierarchySpan(entity_id, group_key, ov_lo, ov_hi))
-                if u_lo < ov_lo:
-                    next_uncovered.append((u_lo, ov_lo))
-                if ov_hi < u_hi:
-                    next_uncovered.append((ov_hi, u_hi))
-            else:
-                next_uncovered.append((u_lo, u_hi))
-        uncovered = next_uncovered
-    return sorted(won, key=lambda s: s.eff_start_utc)
-
-
-def resolve_hierarchy_intervals(
-    entries: Sequence[HierarchyEntry], *, tz: str, start_utc: int, end_utc: int, keys: Sequence[str] = ()
-) -> tuple[ResolvedHierarchySpan, ...]:
-    """Resolve effective-dated hierarchy entries into guaranteed-disjoint UTC spans over `[start_utc, end_utc)`."""
-    if start_utc >= end_utc or not entries:
-        return ()
-    zone = ZoneInfo(tz)
-    win_start_date = datetime.fromtimestamp(start_utc, tz=zone).date()
-    win_end_date = datetime.fromtimestamp(end_utc - 1, tz=zone).date()
-    by_entity: dict[str, list[tuple[date, str, int, int]]] = defaultdict(list)
-    for entry in entries:
-        clipped = _clip_entry_to_window(entry, zone, win_start_date, win_end_date, start_utc, end_utc)
-        if clipped is not None:
-            by_entity[entry.entity_id].append((entry.start_date, entry.group_key, clipped[0], clipped[1]))
-    key_set = set(keys)
-    spans: list[ResolvedHierarchySpan] = []
-    for entity_id in sorted(by_entity):
-        for span in _resolve_entity_spans(entity_id, by_entity[entity_id], start_utc, end_utc):
-            if not key_set or span.group_key in key_set:
-                spans.append(span)
-    return tuple(spans)
-
-
-def _prepare_hier_map(
-    con: _QueryCon, store: DuckDbParquetStore, spec: SourceSpec, level: str,
-    keys: tuple[str, ...], start_utc: int, end_utc: int,
-) -> tuple[ResolvedHierarchySpan, ...]:
-    filter_keys = keys if (keys and spec.hierarchy_level_map[level].default_key is None) else ()
-    entries = store.read_entity_hierarchy(spec.source_id, level=level)
-    spans = resolve_hierarchy_intervals(entries, tz=spec.timezone, start_utc=start_utc, end_utc=end_utc, keys=filter_keys)
-    con.execute(
-        "CREATE OR REPLACE TEMP TABLE _hier_map "
-        "(entity_id VARCHAR, group_key VARCHAR, eff_start_utc BIGINT, eff_end_utc BIGINT)"
-    )
-    if spans:
-        con.executemany(
-            "INSERT INTO _hier_map VALUES (?, ?, ?, ?)",
-            [(s.entity_id, s.group_key, s.eff_start_utc, s.eff_end_utc) for s in spans],
-        )
-    return spans
-
-
 def _maybe_prepare_hier_map(
     con: _QueryCon, store: DuckDbParquetStore, resolved: _ResolvedQuery,
     keys: tuple[str, ...], start_utc: int, end_utc: int,
 ) -> tuple[ResolvedHierarchySpan, ...]:
     if not resolved.is_hierarchy:
         return ()
-    return _prepare_hier_map(con, store, resolved.spec, resolved.level, keys, start_utc, end_utc)
-
-
-def _hier_join_clauses(
-    spans: Sequence[ResolvedHierarchySpan], start_utc: int, end_utc: int, *, keyed: bool
-) -> tuple[str, str, list[object]]:
-    full_window = all(s.eff_start_utc == start_utc and s.eff_end_utc == end_utc for s in spans)
-    join_sql = (
-        "JOIN _hier_map h ON o.entity_id = h.entity_id"
-        if full_window
-        else "JOIN _hier_map h ON o.entity_id = h.entity_id AND o.timestamp_utc >= h.eff_start_utc AND o.timestamp_utc < h.eff_end_utc"
+    filter_keys = resolved.hier_filter_keys(keys)
+    return store.prepare_hierarchy_map(
+        con, resolved.spec.source_id, resolved.level,
+        tz=resolved.spec.timezone, start_utc=start_utc, end_utc=end_utc, keys=filter_keys,
     )
-    if not keyed:
-        return join_sql, "", []
-    entity_ids = sorted({s.entity_id for s in spans})
-    return join_sql, f"AND o.entity_id IN ({_in_placeholders(entity_ids)}) ", list(entity_ids)
 
 
 def _hier_obs_cte(
@@ -487,7 +381,7 @@ def _hier_obs_cte(
             "SELECT CAST(NULL AS BIGINT) AS timestamp_utc, CAST(NULL AS VARCHAR) AS group_key, "
             "CAST(NULL AS DOUBLE) AS load_kw, CAST(0 AS BIGINT) AS active_entities WHERE FALSE"
         ), []
-    join_sql, ent_where, ent_params = _hier_join_clauses(spans, start_utc, end_utc, keyed=keyed)
+    join_sql, ent_where, ent_params = hier_join_clauses(spans, start_utc, end_utc, keyed=keyed)
     # `(source, entity_id, timestamp_utc)` is unique and `_hier_map` spans are disjoint, so COUNT(*) is exact.
     return (
         f"SELECT o.timestamp_utc, h.group_key, SUM(o.load_kw) FILTER (WHERE NOT o.is_missing) AS load_kw, "
@@ -509,7 +403,7 @@ def _base_5m_cte(
             "SELECT timestamp_utc, entity_id AS group_key, SUM(load_kw) FILTER (WHERE NOT is_missing) AS load_kw, "
             "COUNT(*) FILTER (WHERE NOT is_missing) AS active_entities "
             "FROM v_observations WHERE source = ? AND timestamp_utc >= ? AND timestamp_utc < ? "
-            f"AND entity_id IN ({_in_placeholders(keys)}) GROUP BY timestamp_utc, entity_id"
+            f"AND entity_id IN ({in_placeholders(keys)}) GROUP BY timestamp_utc, entity_id"
         ), [spec.source_id, start_utc, end_utc, *keys]
     if level == "fixed_cohort":
         assert resolved.query.cohort_before_utc is not None
@@ -541,7 +435,7 @@ def _hier_cov_cte(
             "CAST(NULL AS DOUBLE) AS cov_val WHERE FALSE"
         ), []
     keyed = bool(resolved.hier_filter_keys(q.keys))
-    join_sql, ent_where, ent_params = _hier_join_clauses(spans, q.start_utc, q.end_utc, keyed=keyed)
+    join_sql, ent_where, ent_params = hier_join_clauses(spans, q.start_utc, q.end_utc, keyed=keyed)
     return (
         f"SELECT o.timestamp_utc, h.group_key, {agg}(o.value) AS cov_val "
         f"FROM v_covariates o {join_sql} "
@@ -561,7 +455,7 @@ def _covariate_cte(
         return (
             f"SELECT timestamp_utc, entity_id AS group_key, {agg}(value) AS cov_val FROM v_covariates "
             "WHERE source = ? AND name = ? AND timestamp_utc >= ? AND timestamp_utc < ? "
-            f"AND entity_id IN ({_in_placeholders(q.keys)}) GROUP BY timestamp_utc, entity_id"
+            f"AND entity_id IN ({in_placeholders(q.keys)}) GROUP BY timestamp_utc, entity_id"
         ), [spec.source_id, cov.name, q.start_utc, q.end_utc, *q.keys]
     if level == "fixed_cohort":
         assert q.cohort_before_utc is not None
@@ -582,12 +476,8 @@ def _covariate_cte(
 def _query_cohort_size(con: _QueryCon, resolved: _ResolvedQuery) -> int | None:
     if resolved.level != "fixed_cohort":
         return None
-    row = con.execute(
-        "SELECT COUNT(entity_id) FROM v_entities WHERE source = ? "
-        "AND first_seen_utc IS NOT NULL AND first_seen_utc < ?",
-        [resolved.spec.source_id, resolved.query.cohort_before_utc],
-    ).fetchone()
-    return 0 if row is None else int(row[0])
+    assert resolved.query.cohort_before_utc is not None
+    return query_cohort_size(con, resolved.spec.source_id, resolved.query.cohort_before_utc)
 
 
 class AnalyticsService:
@@ -818,7 +708,7 @@ def _build_stats_union_sql(windows: list[tuple[str, int, int]]) -> tuple[str, li
 
 
 def _query_diurnal(con: _QueryCon, tz: str) -> tuple[tuple[DiurnalBin, ...], tuple[DiurnalBin, ...]]:
-    tz_sql = tz.replace("'", "''")
+    tz_sql = sql_quote(tz)
     rows = con.execute(
         "WITH v AS (SELECT load_kw, "
         f"EXTRACT(HOUR FROM (to_timestamp(timestamp_utc) AT TIME ZONE '{tz_sql}'))::INTEGER AS hr, "
