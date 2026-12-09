@@ -11,14 +11,14 @@ import {
 const CONTRACT_DIR = process.env.STATUS_PAGE_CONTRACT_DIR;
 
 describe("Python-to-TypeScript status_page JSON contract", () => {
-  it("parses a live bundle emitted by `python3 -m status_page build`", () => {
-    if (!CONTRACT_DIR) return;
-    const rawManifest = JSON.parse(readFileSync(join(CONTRACT_DIR, "data/manifest.json"), "utf8"));
+  it.skipIf(!CONTRACT_DIR)("parses a live bundle emitted by `python3 -m status_page build`", () => {
+    const contractDir = CONTRACT_DIR as string;
+    const rawManifest = JSON.parse(readFileSync(join(contractDir, "data/manifest.json"), "utf8"));
     const manifest = parseManifest(rawManifest);
     expect(manifest.sections.length).toBeGreaterThanOrEqual(1);
 
     for (const entry of manifest.sections) {
-      const rawSnap = JSON.parse(readFileSync(join(CONTRACT_DIR, entry.dataPath), "utf8"));
+      const rawSnap = JSON.parse(readFileSync(join(contractDir, entry.dataPath), "utf8"));
       const snap = parseSectionSnapshot(rawSnap);
       expect(snap.sectionId).toBe(entry.id);
       if (entry.id === "overview") {

@@ -37,10 +37,10 @@ python3 tools/run_tests.py site/tests
 ```text
 main.tsx ──▶ App.tsx ──▶ components/Layout.tsx
                │  │  └──▶ pages/registry.ts ──▶ pages/{OverviewPage,SectionPlaceholderPage}.tsx ──▶ pages/pageProps.ts
-               │  └─────▶ state/refreshController.ts ──▶ state/{navStateStorage,reloadScheduler}.ts
+               │  └─────▶ state/refreshController.ts ──▶ state/{navStateStorage,reloadScheduler,router}.ts
                │             ├──▶ data/client.ts ──▶ data/validators.ts ──▶ data/types.ts
                │             └──▶ boundaries/browser.ts
-               └────────▶ state/router.ts ──▶ boundaries/browser.ts
+               └────────▶ state/router.ts ──▶ {boundaries/browser.ts, data/types.ts}
 ```
 
 ### Adding a New Page (Follow-Up Issues)

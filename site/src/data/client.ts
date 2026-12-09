@@ -11,11 +11,11 @@
  *   Rejects non-canonical section paths before issuing network requests.
  */
 import type { FetchPort } from "../boundaries/browser";
-import type { SectionSnapshot, SiteManifest } from "./types";
+import { SECTION_ID_SOURCE, type SectionSnapshot, type SiteManifest } from "./types";
 import { parseManifest, parseSectionSnapshot } from "./validators";
 
 export const MANIFEST_PATH = "data/manifest.json";
-const SAFE_SECTION_PATH_RE = /^data\/sections\/[a-z0-9][a-z0-9_-]{0,63}\.json$/;
+const SAFE_SECTION_PATH_RE = new RegExp(`^data/sections/${SECTION_ID_SOURCE}\\.json$`);
 
 export class DataFetchError extends Error {
   readonly url: string;
