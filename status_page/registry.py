@@ -90,6 +90,9 @@ _DEFAULT_EXTERNAL_SPECS: tuple[tuple[str, SectionCategory, str, str], ...] = (
 )
 
 
+DEFAULT_CODE_REVIEW_FRESHNESS_SECONDS = 48 * 3600
+
+
 def create_default_registry(*, repository: str = "wlindley/forecast") -> CollectorRegistry:
     """Create the default `wlindley/forecast` status-page section registry."""
     pre_quality = _DEFAULT_EXTERNAL_SPECS[:3]
@@ -97,5 +100,14 @@ def create_default_registry(*, repository: str = "wlindley/forecast") -> Collect
     collectors: list[SectionCollector] = [OverviewCollector(repository=repository)]
     collectors.extend(ExternalSnapshotCollector(*spec) for spec in pre_quality)
     collectors.append(CodeQualityCollector(repository=repository))
+    collectors.append(
+        ExternalSnapshotCollector(
+            "code_review",
+            SectionCategory.QUALITY,
+            "Qualitative Code Review",
+            "Advisory nightly BARS LLM review across module depth, cohesion, tests, and ergonomics.",
+            freshness_max_age_seconds=DEFAULT_CODE_REVIEW_FRESHNESS_SECONDS,
+        )
+    )
     collectors.extend(ExternalSnapshotCollector(*spec) for spec in post_quality)
     return CollectorRegistry(collectors)

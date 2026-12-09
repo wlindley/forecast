@@ -50,6 +50,7 @@ class CollectorRegistryTest(unittest.TestCase):
                 "models",
                 "pipeline_health",
                 "code_quality",
+                "code_review",
                 "ops_harness",
             ),
         )
@@ -57,8 +58,9 @@ class CollectorRegistryTest(unittest.TestCase):
         self.assertEqual(categories, set(SectionCategory))
         self.assertEqual(reg.get("overview").descriptor.mode, "in_ci")
         self.assertEqual(reg.get("code_quality").descriptor.mode, "in_ci")
-        for external_id in ("active_model", "models", "pipeline_health", "ops_harness"):
+        for external_id in ("active_model", "models", "pipeline_health", "code_review", "ops_harness"):
             self.assertEqual(reg.get(external_id).descriptor.mode, "external")
+        self.assertEqual(reg.get("code_review").descriptor.freshness_max_age_seconds, 48 * 3600)
 
 
 if __name__ == "__main__":

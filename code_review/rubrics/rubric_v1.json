@@ -1,0 +1,83 @@
+{
+  "rubricVersion": "1.0.0",
+  "antiVerbosityRules": [
+    "Verbosity, comment length, docstring length, and extra indirection are NOT quality.",
+    "Never reward pass-through wrappers, boilerplate getters, or redundant comments.",
+    "Cite at most 3 concrete findings per dimension BEFORE choosing an anchor level.",
+    "Levels 2 and 4 mean strictly between behavioral anchors 1-3 and 3-5 respectively."
+  ],
+  "dimensions": [
+    {
+      "id": "d1_module_depth",
+      "shortLabel": "D1 · Module Depth",
+      "title": "Module Depth & Information Hiding",
+      "authority": "Ousterhout",
+      "anchorLabels": {
+        "1": "Shallow",
+        "2": "Thin",
+        "3": "Adequate",
+        "4": "Solid",
+        "5": "Deep"
+      },
+      "anchorDescriptions": {
+        "1": "Pass-through wrappers with thin interfaces proportional to implementation, leaked storage or transport types (e.g., DuckDB rows, raw dicts, subprocess details), temporal decomposition, or hidden caller ordering constraints.",
+        "3": "Clear primary responsibility with a mostly clean interface, but minor implementation leakage, a few shallow wrappers, or occasional callers reaching into structural details.",
+        "5": "Narrow, cohesive public interface hiding rich implementation complexity with zero storage/transport leakage, strong information hiding, and clean caller ergonomics seen from external call sites."
+      }
+    },
+    {
+      "id": "d2_cohesion_stamina",
+      "shortLabel": "D2 · Cohesion & Stamina",
+      "title": "Cohesion, Change Locality & Design Stamina",
+      "authority": "Beck / Fowler",
+      "anchorLabels": {
+        "1": "Tangled",
+        "2": "Fragmented",
+        "3": "Cohesive",
+        "4": "Clean",
+        "5": "Enduring"
+      },
+      "anchorDescriptions": {
+        "1": "Repeated domain rules across branches or files, stored derived state that can drift out of sync, or growing if/elif type-tag ladders piling up instead of clean polymorphism or lookup tables.",
+        "3": "Mostly localized responsibilities and single source of truth, with minor duplication, occasional procedural branching, or moderate coupling across sibling concerns.",
+        "5": "High cohesion and change locality: single source of truth, derived values computed via properties, clean polymorphic or data-driven extension points, and crisp small helpers that sustain change speed."
+      }
+    },
+    {
+      "id": "d3_test_discipline",
+      "shortLabel": "D3 · Test Discipline",
+      "title": "Test Meaningfulness & Boundary Discipline",
+      "authority": "Feathers / GEMINI.md",
+      "anchorLabels": {
+        "1": "Brittle",
+        "2": "Coupled",
+        "3": "Behavioral",
+        "4": "Resilient",
+        "5": "Exemplary"
+      },
+      "anchorDescriptions": {
+        "1": "Tests mirror internal structure, reach into private attributes or helpers, assert trivial plumbing, use over-specified stubs or mocks, or fail whenever internals are refactored without behavior change.",
+        "3": "Tests primarily exercise public APIs with hand-written boundary fakes and check meaningful behavior, with occasional structure-sensitive assertions or overly broad multi-behavior test methods.",
+        "5": "Single-behavior domain-named tests exercising strictly public contracts through boundary-only fakes, covering edge/error invariants cleanly and remaining completely insensitive to internal refactors."
+      }
+    },
+    {
+      "id": "d4_interface_ergonomics",
+      "shortLabel": "D4 · Interface Ergonomics",
+      "title": "Interface Ergonomics & Invalid-State Prevention",
+      "authority": "Hyrum / GEMINI.md",
+      "anchorLabels": {
+        "1": "Stringly",
+        "2": "Permissive",
+        "3": "Typed",
+        "4": "Ergonomic",
+        "5": "Type-Safe"
+      },
+      "anchorDescriptions": {
+        "1": "Stringly-typed dicts or magic strings across public boundaries, spreading Optional fields that force defensive None checks downstream, missing entry-boundary validation, or multiple conflicting ways per operation.",
+        "3": "Typed primary interfaces and dataclasses with reasonable defaults, but minor loosely-typed pockets, incomplete boundary validation, or slight ergonomic friction for external callers.",
+        "5": "Frozen dataclasses, enums, and value objects make invalid states unrepresentable; strict validation runs once at entry boundaries; every operation has one obvious, hard-to-misuse public path."
+      }
+    }
+  ]
+}

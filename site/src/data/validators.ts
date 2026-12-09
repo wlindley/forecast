@@ -161,6 +161,7 @@ function parseOverviewDescriptor(item: unknown): OverviewSectionDescriptor {
 }
 
 export { parseCodeQualityPayload } from "./codeQualityValidator";
+export { parseCodeReviewPayload } from "./codeReviewValidator";
 
 export function parseOverviewPayload(raw: unknown): OverviewPayload {
   const obj = asObject(raw, "overview payload");

@@ -278,3 +278,120 @@ export interface CodeQualityPayload {
   readonly commitHygiene: CommitHygieneSummary;
   readonly hotspots: HotspotsSummary;
 }
+
+export type CodeReviewDimensionId =
+  | "d1_module_depth"
+  | "d2_cohesion_stamina"
+  | "d3_test_discipline"
+  | "d4_interface_ergonomics";
+
+export interface CodeReviewFinding {
+  readonly path: string;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly quote: string;
+  readonly claim: string;
+  readonly polarity: "strength" | "concern";
+}
+
+export interface CodeReviewDimensionScore {
+  readonly level: number | null;
+  readonly anchorLabel: string;
+  readonly findings: readonly CodeReviewFinding[];
+}
+
+export interface CodeReviewProxies {
+  readonly d1: {
+    readonly depthRatio: number;
+    readonly publicSymbolCount: number;
+    readonly passThroughCount: number;
+    readonly boundaryViolationCount: number;
+  };
+  readonly d2: {
+    readonly sloc: number;
+    readonly hotspotRank: number;
+    readonly weightedRevisions: number;
+    readonly relativeChurn: number;
+    readonly overLimitFunctionCount: number;
+  };
+  readonly d3: {
+    readonly testPath: string | null;
+    readonly testMethodCount: number;
+    readonly branchCoveragePct: number | null;
+    readonly testHygieneViolationCount: number;
+    readonly zeroAssertionTestCount: number;
+    readonly privateAttrAccessCount: number;
+  };
+  readonly d4: {
+    readonly publicSignatureWeight: number;
+    readonly frozenDataclassCount: number;
+    readonly enumCount: number;
+    readonly typedPublicRatio: number;
+    readonly hasExplicitAll: boolean;
+  };
+}
+
+export interface CodeReviewModule {
+  readonly path: string;
+  readonly package: string;
+  readonly evaluatedSha: string;
+  readonly evaluatedAt: string;
+  readonly modelId: string;
+  readonly rubricVersion: string;
+  readonly hotspotRank: number;
+  readonly sloc: number;
+  readonly scores: Readonly<Record<CodeReviewDimensionId, CodeReviewDimensionScore>>;
+  readonly proxies: CodeReviewProxies;
+}
+
+export interface CodeReviewDimensionSummary {
+  readonly id: CodeReviewDimensionId;
+  readonly shortLabel: string;
+  readonly title: string;
+  readonly authority: string;
+  readonly anchorLabels: Readonly<Record<string, string>>;
+  readonly anchorDescriptions: Readonly<Record<string, string>>;
+  readonly distribution: Readonly<Record<string, number>>;
+  readonly distributionDelta30d: Readonly<Record<string, number>> | null;
+  readonly medianLevel: number | null;
+  readonly medianLabel: string;
+  readonly medianDelta30d: number | null;
+}
+
+export interface CodeReviewJudgeHealth {
+  readonly activeModelId: string;
+  readonly rubricVersion: string;
+  readonly rubricHash: string;
+  readonly citationGroundingPct: number | null;
+  readonly groundedCitations: number;
+  readonly totalCitations: number;
+  readonly flipRate30dPct: number | null;
+  readonly auditComparisons30d: number;
+  readonly cacheHitRatePct: number | null;
+  readonly cacheHits: number;
+  readonly cacheMisses: number;
+  readonly claudeWeeklyUsedPct: number | null;
+  readonly claudeFiveHourUsedPct: number | null;
+  readonly maxClaudeQuotaPct: number;
+  readonly quotaCapped: boolean;
+  readonly monthlySpendUsd: number;
+  readonly monthlyBudgetUsd: number;
+  readonly budgetCapped: boolean;
+}
+
+export interface CodeReviewPayload {
+  readonly repository: string;
+  readonly evaluatedSha: string;
+  readonly rubricVersion: string;
+  readonly rubricHash: string;
+  readonly activeModelId: string;
+  readonly versionTag: string;
+  readonly coverage: {
+    readonly eligibleModuleCount: number;
+    readonly evaluatedModuleCount: number;
+    readonly pendingModuleCount: number;
+  };
+  readonly dimensions: readonly CodeReviewDimensionSummary[];
+  readonly modules: readonly CodeReviewModule[];
+  readonly judgeHealth: CodeReviewJudgeHealth;
+}

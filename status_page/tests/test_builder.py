@@ -71,7 +71,7 @@ class SiteBuilderTest(unittest.TestCase):
             first = builder.build(cfg)
 
             self.assertEqual(first.manifest_path, out_dir / "data" / "manifest.json")
-            self.assertEqual(len(first.snapshots), 6)
+            self.assertEqual(len(first.snapshots), 7)
             self.assertEqual(first.collector_errors, {})
             self.assertEqual(len(store.load_history("overview")), 1)
             self.assertEqual(len(store.load_history("code_quality")), 1)
