@@ -10,6 +10,16 @@ Maintainer docs:
 """
 from __future__ import annotations
 
+from code_review.boundaries import (
+    AgyJudgeRunner,
+    AgyQuotaReader,
+    CommandRunner,
+    FallbackJudgeRunner,
+    JudgeResult,
+    JudgeRunner,
+    QuotaReader,
+    SubprocessCommandRunner,
+)
 from code_review.models import (
     DEFAULT_AUDIT_UNITS,
     DEFAULT_MAX_CLAUDE_QUOTA_PCT,
@@ -29,10 +39,16 @@ from code_review.models import (
     SpendEntry,
     TokenUsage,
 )
+from code_review.pipeline import ReviewConfig, ReviewRunSummary, run_review_pipeline
+from code_review.prompts import compute_prompt_hash
+from code_review.rubrics import DimensionRubric, Rubric, load_default_rubric, load_rubric
 
 __all__ = [
+    "AgyJudgeRunner",
+    "AgyQuotaReader",
     "AuditRecord",
     "CacheKey",
+    "CommandRunner",
     "DEFAULT_AUDIT_UNITS",
     "DEFAULT_MAX_CLAUDE_QUOTA_PCT",
     "DEFAULT_MAX_UNITS",
@@ -40,12 +56,25 @@ __all__ = [
     "DEFAULT_MODEL_CHAIN",
     "DEFAULT_MONTHLY_BUDGET_USD",
     "DIMENSION_IDS",
+    "DimensionRubric",
     "DimensionScore",
+    "FallbackJudgeRunner",
     "Finding",
+    "JudgeResult",
+    "JudgeRunner",
     "ModuleProxies",
     "ModuleReview",
     "Polarity",
+    "QuotaReader",
     "QuotaUsage",
+    "ReviewConfig",
+    "ReviewRunSummary",
+    "Rubric",
     "SpendEntry",
+    "SubprocessCommandRunner",
     "TokenUsage",
+    "compute_prompt_hash",
+    "load_default_rubric",
+    "load_rubric",
+    "run_review_pipeline",
 ]
