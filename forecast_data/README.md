@@ -34,7 +34,6 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
   `CatalogBatch` declaratively describe any pluggable data source.
 
 ### External boundaries (`forecast_data.boundaries`)
-- `Clock` / `SystemClock`: single-method UTC wall-clock (`now_utc()`).
 - `HttpClient` / `RequestsHttpClient`: single-method `get(...) -> bytes`
   thread-safe wrapper with per-thread pooled `requests.Session` +
   `urllib3.util.retry.Retry` (retries `429`/`5xx`/transport errors with
@@ -67,6 +66,10 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
   `live_covariates`, `entities`, `entity_hierarchy`, `checkpoints`,
   source-keyed `reconciliation_audit`, `ingest_runs`, and `backup_history`.
   Upserts enforce `reconciled` winning over `live`.
+- `storage/query_helpers` (`sql_quote`, `in_placeholders`, `query_cohort_size`,
+  `ResolvedHierarchySpan`, `resolve_hierarchy_intervals`, `load_hier_map`,
+  `hier_join_clauses`): shared DuckDB SQL quoting, cohort sizing, and disjoint
+  hierarchy-span resolution used by both `analytics` and `forecasting.data_adapter`.
 - `storage/duckdb_store` (`DuckDbParquetStore`, `ParquetBackfillWriter`):
   writes zstd-compressed Hive-partitioned Parquet
   (`parquet/{observations,covariates}/source=.../year=.../month=.../part.parquet`,
