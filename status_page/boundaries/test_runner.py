@@ -6,9 +6,10 @@ User docs:
     per-suite timings and per-file `coverage.py` line/branch data.
 
 Maintainer docs:
-    Stdlib-only boundary module. Sets `STATUS_PAGE_SKIP_CODE_QUALITY_TESTS=1`
-    in the child environment to prevent infinite recursion when `site/tests`
-    invokes `python3 -m status_page build`.
+    Stdlib-only boundary module depending on `forecast_common.subprocess_util`.
+    Sets `STATUS_PAGE_SKIP_CODE_QUALITY_TESTS=1` in the child environment to
+    prevent infinite recursion when `site/tests` invokes
+    `python3 -m status_page build`.
 """
 from __future__ import annotations
 
@@ -18,13 +19,14 @@ import subprocess
 import sys
 import tempfile
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from forecast_common.subprocess_util import RunCommand
+
 SKIP_TESTS_ENV_VAR = "STATUS_PAGE_SKIP_CODE_QUALITY_TESTS"
-RunCommand = Callable[..., subprocess.CompletedProcess[str]]
 
 
 @dataclass(frozen=True)

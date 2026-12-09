@@ -20,6 +20,8 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+from forecast_common.clock import format_iso_utc
+from forecast_common.validation import require_non_empty_str
 from quality import (
     SCHEMA_VERSION as QUALITY_SCHEMA_VERSION, LayerContract, QualityReport, ViolationKind,
     default_contract_paths, load_allowlist, load_layer_contract, run_quality_analysis,
@@ -27,7 +29,7 @@ from quality import (
 from status_page.boundaries.git_history import GitHistoryReader, SubprocessGitHistoryReader
 from status_page.boundaries.test_runner import SubprocessTestSuiteRunner, TestRunSnapshot, TestSuiteRunner
 from status_page.code_quality_models import CommitHygieneSummary, DiffCoverageSummary, ToolVersions
-from status_page.codecs import canonical_json, format_iso_utc, require_non_empty_str
+from status_page.codecs import canonical_json
 from status_page.collectors.base import CollectionContext, CollectionResult, SectionCollector, SectionDescriptor
 from status_page.coverage_metrics import aggregate_package_coverage, compute_diff_coverage
 from status_page.git_metrics import compute_commit_hygiene, compute_hotspots

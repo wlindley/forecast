@@ -43,7 +43,8 @@ if _REPO_ROOT not in sys.path:
     # Ensure `python3 tools/run_tests.py` finds repo-root `forecast_common`.
     sys.path.insert(0, _REPO_ROOT)
 
-from forecast_common.subprocess_util import RunCommand
+from forecast_common.files import atomic_write_text
+from forecast_common.subprocess_util import RunCommand, format_process_error
 
 IGNORED_DIRS: frozenset[str] = frozenset(
     {"__pycache__", "node_modules", "venv", "env", "build", "dist"}
@@ -306,8 +307,7 @@ def _finalize_coverage(
             args, cwd=root, env=dict(cov_env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False
         )
         if proc.returncode != 0:
-            detail = (proc.stdout or "").strip() or f"exit {proc.returncode}"
-            return CoverageOutcome(False, f"coverage {step} failed: {detail}")
+            return CoverageOutcome(False, f"coverage {step} failed: {format_process_error(proc)}")
     return CoverageOutcome(True, None, str(out_json))
 
 
@@ -399,8 +399,7 @@ def _emit_result(out: TextIO, index: int, total: int, result: SuiteResult) -> No
 def _write_json_report(path: Path | None, report: RunReport) -> None:
     if path is None:
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(report.to_dict(), indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(path, json.dumps(report.to_dict(), indent=2) + "\n")
 
 
 def main(

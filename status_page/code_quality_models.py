@@ -7,29 +7,27 @@ User docs:
     `site/src/data/types.ts`.
 
 Maintainer docs:
-    Depends only on `status_page.codecs` (stdlib-only). Derived values such as
-    `ToolVersions.version_tag` are computed via properties from a single source
-    of truth.
+    Depends only on `forecast_common.validation` (stdlib-only). Derived values
+    such as `ToolVersions.version_tag` are computed via properties from a
+    single source of truth.
 """
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import Any
 
-from status_page.codecs import require_non_empty_str
+from forecast_common.validation import (
+    require_finite_float,
+    require_non_empty_str,
+    require_non_neg_int,
+)
 
 
-def _nonneg_int(val: int, name: str) -> int:
-    if isinstance(val, bool) or not isinstance(val, int) or val < 0:
-        raise ValueError(f"{name} must be an int >= 0")
-    return val
-
-
-def _finite_nonneg(val: float, name: str) -> float:
-    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0.0:
-        raise ValueError(f"{name} must be a finite number >= 0")
-    return float(val)
+def _require_non_neg_float(val: float, name: str) -> float:
+    result = require_finite_float(val, name)
+    if result < 0.0:
+        raise ValueError(f"{name} must be >= 0, got {val!r}")
+    return result
 
 
 @dataclass(frozen=True)
@@ -42,7 +40,7 @@ class ToolVersions:
     coverage_version: str | None
 
     def __post_init__(self) -> None:
-        _nonneg_int(self.quality_schema_version, "quality_schema_version")
+        require_non_neg_int(self.quality_schema_version, "quality_schema_version")
         require_non_empty_str(self.layers_config_hash, "layers_config_hash")
         require_non_empty_str(self.python_version, "python_version")
 
@@ -124,9 +122,9 @@ class CommitHygieneSummary:
     max_loc: int | None
 
     def __post_init__(self) -> None:
-        _finite_nonneg(self.available_history_days, "available_history_days")
-        _nonneg_int(self.commit_count, "commit_count")
-        _nonneg_int(self.under_limit_count, "under_limit_count")
+        _require_non_neg_float(self.available_history_days, "available_history_days")
+        require_non_neg_int(self.commit_count, "commit_count")
+        require_non_neg_int(self.under_limit_count, "under_limit_count")
 
     def to_dict(self) -> dict[str, Any]:
         return {

@@ -7,21 +7,22 @@ User docs:
     `--unified=0` diff for commit-hygiene, hotspot, and diff-coverage metrics.
 
 Maintainer docs:
-    Depends only on `status_page.codecs` (stdlib-only). Inject a custom
-    `run_cmd` callable in unit tests rather than spawning real `git`.
+    Depends only on `forecast_common.{clock,subprocess_util,validation}`
+    (stdlib-only). Inject a custom `run_cmd` callable in unit tests rather
+    than spawning real `git`.
 """
 from __future__ import annotations
 
 import subprocess
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from status_page.codecs import format_iso_utc, parse_iso_utc, require_non_empty_str, require_utc
-
-RunCommand = Callable[..., subprocess.CompletedProcess[str]]
+from forecast_common.clock import format_iso_utc, parse_iso_utc, require_utc
+from forecast_common.subprocess_util import RunCommand
+from forecast_common.validation import require_non_empty_str, require_non_neg_int
 
 
 @dataclass(frozen=True)
@@ -35,8 +36,8 @@ class FileStat:
 
     def __post_init__(self) -> None:
         require_non_empty_str(self.path, "path")
-        if self.added < 0 or self.deleted < 0:
-            raise ValueError("added and deleted must be >= 0")
+        require_non_neg_int(self.added, "added")
+        require_non_neg_int(self.deleted, "deleted")
 
 
 @dataclass(frozen=True)
