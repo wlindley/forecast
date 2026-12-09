@@ -152,6 +152,15 @@ th { color: var(--muted); font-size: 0.74rem; text-transform: uppercase; letter-
 .bar-val { text-align: right; font-weight: 600; }
 .bar-detail { white-space: nowrap; }
 .row--hot-weak { background: var(--err-bg); }
+.row--selected { background: var(--accent-bg); }
+.dist-strip { display: flex; flex-direction: column; gap: 0.3rem; }
+.dist-row { display: grid; grid-template-columns: 112px minmax(60px, 1fr) 68px; align-items: center; gap: 0.45rem; font-size: 0.8rem; }
+.dist-count { text-align: right; color: var(--muted); }
+.finding-list { display: flex; flex-direction: column; gap: 0.55rem; }
+.finding-item { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 0.55rem 0.7rem; }
+.finding-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; margin-bottom: 0.3rem; }
+.finding-claim { margin: 0 0 0.35rem; font-size: 0.84rem; }
+.finding-quote { margin: 0; padding: 0.45rem 0.55rem; background: var(--panel-alt); border: 1px solid var(--border); border-radius: 4px; overflow-x: auto; font-size: 0.78rem; }
 .ext-link { color: var(--accent); text-decoration: none; font-weight: 500; }
 .ext-link:hover { text-decoration: underline; }
 .split-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }

@@ -1,8 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { makeSampleCodeQualityPayload } from "../data/codeQualityValidator.test";
+import { makeSampleCodeReviewPayload } from "../data/codeReviewValidator.test";
 import type { ManifestEntry, SectionSnapshot, SiteManifest } from "../data/types";
 import { CodeQualityPage } from "./CodeQualityPage";
+import { CodeReviewPage } from "./CodeReviewPage";
 import { DuplicatePageError, PageRegistry, createDefaultPageRegistry } from "./registry";
 import { OverviewPage } from "./OverviewPage";
 import { SectionPlaceholderPage } from "./SectionPlaceholderPage";
@@ -85,8 +87,9 @@ describe("PageRegistry and pages", () => {
     const registry = createDefaultPageRegistry();
     expect(registry.resolve("overview")).toBe(OverviewPage);
     expect(registry.resolve("code_quality")).toBe(CodeQualityPage);
+    expect(registry.resolve("code_review")).toBe(CodeReviewPage);
     expect(registry.resolve("models")).toBe(SectionPlaceholderPage);
-    expect(registry.registeredIds()).toEqual(["overview", "code_quality"]);
+    expect(registry.registeredIds()).toEqual(["overview", "code_quality", "code_review"]);
 
     const custom = new PageRegistry([{ sectionId: "overview", Component: OverviewPage }]);
     expect(() => custom.register({ sectionId: "overview", Component: OverviewPage })).toThrow(DuplicatePageError);
@@ -221,5 +224,50 @@ describe("PageRegistry and pages", () => {
     expect(commonHtml).toContain("B2");
     expect(commonHtml).toContain("98.5%");
     expect(commonHtml).toContain("forecasting -&gt; forecast_common (1 edge)");
+  });
+
+  it("renders CodeReviewPage pending state and live 4-view advisory dashboard", () => {
+    const crEntry: ManifestEntry = {
+      id: "code_review", category: "quality", title: "Qualitative Code Review", status: "ok",
+      updatedAt: "2026-12-09T09:00:00Z", dataPath: "data/sections/code_review.json",
+      contentHash: HASH, summary: "2/68 modules reviewed · rubric v1.0.0 · 96% grounded",
+    };
+    const pendingHtml = renderToStaticMarkup(
+      <CodeReviewPage
+        manifest={MANIFEST}
+        entry={{ ...crEntry, status: "pending", summary: "Awaiting first Qualitative Code Review snapshot." }}
+        snapshot={null}
+        onNavigate={() => {}}
+      />,
+    );
+    expect(pendingHtml).toContain("Awaiting first Qualitative Code Review snapshot.");
+
+    const crSnap: SectionSnapshot = {
+      schemaVersion: 1, sectionId: "code_review", category: "quality", title: "Qualitative Code Review",
+      generatedAt: "2026-12-09T09:00:00Z", status: "ok", freshnessMaxAgeSeconds: 172800,
+      summary: crEntry.summary,
+      payload: makeSampleCodeReviewPayload(),
+      history: [
+        { pointId: "r1", timestamp: "2026-11-09T09:00:00Z", metrics: { versionTag: "r1.0.0@claude-sonnet-5-5-medium", d1Median: 3, d2Median: 4, d3Median: 4, d4Median: 4 } },
+        { pointId: "r2", timestamp: "2026-12-09T09:00:00Z", metrics: { versionTag: "r1.0.0@claude-opus-5-5-medium", d1Median: 4, d2Median: 4, d3Median: 4, d4Median: 4 } },
+      ],
+    };
+    const html = renderToStaticMarkup(
+      <CodeReviewPage manifest={MANIFEST} entry={crEntry} snapshot={crSnap} onNavigate={() => {}} />,
+    );
+    expect(html).toContain("Dimension Distributions &amp; Ordinal Median Trends");
+    expect(html).toContain("No Composite Score");
+    expect(html).toContain('data-version-marker="r1.0.0@claude-opus-5-5-medium"');
+    expect(html).toContain("Module × Dimension Heatmap");
+    expect(html).toContain("Adequate");
+    expect(html).toContain("Deep");
+    expect(html).toContain("Untested");
+    expect(html).toContain("Depth ratio: 9.20");
+    expect(html).toContain("https://github.com/wlindley/forecast/blob/0123456789abcdef0123456789abcdef01234567/forecast_data/storage/duckdb_store.py#L120-L124");
+    expect(html).toContain("Judge Health &amp; Anti-Drift Telemetry");
+    expect(html).toContain("96.4%");
+    expect(html).toContain("6.7%");
+    expect(html).toContain("W:24.5% / 5h:12%");
+    expect(html).toContain("$4.18 / $25 mo");
   });
 });
