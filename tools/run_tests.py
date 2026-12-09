@@ -359,8 +359,8 @@ def run_all_suites(
         selected, repo_root, python_bin=python_bin, run_cmd=run_cmd,
         verbose=verbose, coverage=False, env=None, monotonic=monotonic, on_result=on_result,
     )
-    outcome = CoverageOutcome(False, "coverage package not installed") if coverage else None
-    return RunReport(results, missing, outcome)
+    fallback = CoverageOutcome(False, "coverage package not installed") if coverage else None
+    return RunReport(results, missing, fallback)
 
 
 def _format_suite_result(index: int, total: int, result: SuiteResult) -> str:
