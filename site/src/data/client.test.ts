@@ -1,44 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { jsonOk, makeFakeFetch } from "../testing/fakes";
+import { makeManifest, makeSectionSnapshot } from "../testing/fixtures";
 import { SchemaValidationError } from "./types";
 import { DataClient, DataFetchError, MANIFEST_PATH, fetchManifest, fetchSection } from "./client";
 
-const VALID_HASH = "b".repeat(64);
-
-const SAMPLE_MANIFEST = {
-  schemaVersion: 1,
-  appVersion: "v1",
-  generatedAt: "2026-12-08T04:00:00Z",
-  trigger: "push",
-  gitSha: "0123456789abcdef0123456789abcdef01234567",
-  gitShortSha: "0123456",
-  gitCommitTime: "2026-12-08T03:59:00Z",
-  sections: [
-    {
-      id: "overview",
-      category: "overview",
-      title: "System Overview",
-      status: "ok",
-      updatedAt: "2026-12-08T04:00:00Z",
-      dataPath: "data/sections/overview.json",
-      contentHash: VALID_HASH,
-      summary: "Build 0123456 (push)",
-    },
-  ],
-};
-
-const SAMPLE_SECTION = {
-  schemaVersion: 1,
-  sectionId: "overview",
-  category: "overview",
-  title: "System Overview",
-  generatedAt: "2026-12-08T04:00:00Z",
-  status: "ok",
-  freshnessMaxAgeSeconds: 129600,
-  summary: "Build 0123456 (push)",
-  payload: { ok: true },
-  history: [],
-};
+const SAMPLE_MANIFEST = makeManifest({ appVersion: "v1" });
+const SAMPLE_SECTION = makeSectionSnapshot();
 
 describe("DataClient", () => {
   it("fetches manifest and section with cache: no-store", async () => {
