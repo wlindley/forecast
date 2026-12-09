@@ -31,12 +31,15 @@ from status_page.boundaries.git_history import GitHistoryReader, SubprocessGitHi
 from status_page.boundaries.test_runner import (
     FileCoverageData, SubprocessTestSuiteRunner, TestRunSnapshot, TestSuiteRunner,
 )
-from status_page.code_quality_models import CommitHygieneSummary, DiffCoverageSummary, ToolVersions
+from status_page.code_quality_models import (
+    CommitHygieneSummary, DiffCoverageSummary, MutationSummary, ToolVersions,
+)
 from status_page.codecs import canonical_json
 from status_page.collectors.base import CollectionContext, CollectionResult, SectionCollector, SectionDescriptor
 from status_page.coverage_metrics import aggregate_package_coverage, compute_diff_coverage
 from status_page.git_metrics import compute_commit_hygiene, compute_hotspots
 from status_page.models import HistoryPoint, SectionCategory, SectionSnapshot, SectionStatus
+from status_page.mutation_reader import load_mutation_summary
 
 DEFAULT_CODE_QUALITY_FRESHNESS_SECONDS = 36 * 3600
 _HOTSPOT_WINDOW_DAYS = 90
@@ -135,10 +138,12 @@ def _build_coverage_payload(
 
 def _build_history_point(
     context: CollectionContext, tools: ToolVersions, report: QualityReport, allowlist_size: int,
-    overall_cov: float | None, diff_cov: DiffCoverageSummary, test_run: TestRunSnapshot, hygiene: CommitHygieneSummary,
+    overall_cov: float | None, diff_cov: DiffCoverageSummary, test_run: TestRunSnapshot,
+    hygiene: CommitHygieneSummary, mutation: MutationSummary,
 ) -> HistoryPoint:
     point_id = f"{format_iso_utc(context.generated_at)}-{context.git.short_sha}-{context.trigger}"
     summary = report.summary_metrics()
+    mut_tool = f"{mutation.tool_name}:{mutation.tool_version}" if (mutation.available and mutation.tool_name and mutation.tool_version) else None
     metrics: dict[str, Any] = {
         "gitShortSha": context.git.short_sha, "trigger": context.trigger,
         "toolVersionTag": tools.version_tag, "layersConfigHash": tools.layers_config_hash,
@@ -149,8 +154,20 @@ def _build_history_point(
         "totalTests": test_run.total_tests if test_run.available else None,
         "totalTestDurationSeconds": round(test_run.total_duration_seconds, 3) if test_run.available else None,
         "commitHygienePctUnder200": hygiene.pct_under_limit, "commitHygieneP90": hygiene.p90_loc,
+        "overallMutationScorePct": mutation.overall_mutation_score_pct,
+        "mutationMeasuredModules": mutation.measured_module_count if mutation.available else None,
+        "mutationTotalSurvivors": mutation.total_survived if mutation.available else None,
+        "mutationToolVersion": mut_tool,
     }
     return HistoryPoint(point_id=point_id, timestamp=context.generated_at, metrics=metrics)
+
+
+def _build_test_speed_payload(test_run: TestRunSnapshot) -> dict[str, Any]:
+    return {
+        "available": test_run.available, "reason": test_run.reason, "totalTests": test_run.total_tests,
+        "totalDurationSeconds": round(test_run.total_duration_seconds, 3),
+        "allPassed": test_run.all_passed, "suites": [s.to_dict() for s in test_run.suites],
+    }
 
 
 def _format_summary(report: QualityReport, allowlist_size: int, overall_cov: float | None) -> str:
@@ -186,20 +203,20 @@ class CodeQualityCollector(SectionCollector):
         report = run_quality_analysis(context.repo_dir, layers_path=layers_path, allowlist_path=allowlist_path)
         history = self._git_history.read_history(context.repo_dir, context.generated_at - timedelta(days=_HOTSPOT_WINDOW_DAYS))
         test_run = self._test_runner.run(context.repo_dir)
+        mutation = load_mutation_summary(context.history_store, context.generated_at)
         pkg_roots = tuple((pkg.name, pkg.root) for pkg in contract.packages)
-        cov_roots = _coverage_package_roots(context.repo_dir, contract, test_run.coverage_files)
         cov_by_path = {fc.path: fc.branch_coverage_pct for fc in test_run.coverage_files if fc.branch_coverage_pct is not None} if test_run.coverage_available else {}
         diff_cov = compute_diff_coverage(history.latest_merge_diff, test_run.coverage_files, coverage_available=test_run.coverage_available, coverage_reason=test_run.coverage_reason)
-        cov_payload, overall_cov = _build_coverage_payload(test_run, cov_roots, diff_cov)
+        cov_payload, overall_cov = _build_coverage_payload(test_run, _coverage_package_roots(context.repo_dir, contract, test_run.coverage_files), diff_cov)
         hygiene = compute_commit_hygiene(history, context.generated_at)
-        hotspots = compute_hotspots(context.repo_dir, history, context.generated_at, package_roots=pkg_roots, coverage_by_path=cov_by_path)
+        hotspots = compute_hotspots(context.repo_dir, history, context.generated_at, package_roots=pkg_roots, coverage_by_path=cov_by_path, mutation_by_path={m.path: m for m in mutation.modules})
         tools = ToolVersions(QUALITY_SCHEMA_VERSION, _layers_config_hash(layers_path), f"{sys.version_info.major}.{sys.version_info.minor}", test_run.coverage_version)
         payload = {
             "repository": self._repository, "evaluatedSha": context.git.sha, "toolVersions": tools.to_dict(),
             "conformance": _build_conformance_payload(report, len(allowlist.entries)),
             "moduleDag": _build_dag_payload(report, contract), "coverage": cov_payload,
-            "testSpeed": {"available": test_run.available, "reason": test_run.reason, "totalTests": test_run.total_tests, "totalDurationSeconds": round(test_run.total_duration_seconds, 3), "allPassed": test_run.all_passed, "suites": [s.to_dict() for s in test_run.suites]},
-            "commitHygiene": hygiene.to_dict(), "hotspots": hotspots.to_dict(),
+            "testSpeed": _build_test_speed_payload(test_run), "commitHygiene": hygiene.to_dict(),
+            "hotspots": hotspots.to_dict(), "mutation": mutation.to_dict(),
         }
         snap = SectionSnapshot(
             self.section_id, self.category, self.title, context.generated_at,
@@ -207,5 +224,5 @@ class CodeQualityCollector(SectionCollector):
             _format_summary(report, len(allowlist.entries), overall_cov), payload,
             context.history_store.load_history(self.section_id), self.freshness_max_age_seconds,
         )
-        point = _build_history_point(context, tools, report, len(allowlist.entries), overall_cov, diff_cov, test_run, hygiene)
+        point = _build_history_point(context, tools, report, len(allowlist.entries), overall_cov, diff_cov, test_run, hygiene, mutation)
         return CollectionResult(snapshot=snap, history_point=point, persist_latest=True)
