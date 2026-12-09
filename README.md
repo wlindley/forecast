@@ -10,6 +10,7 @@ Electrical load data ingestion, probabilistic forecasting, architecture conforma
 | `forecast_data/` | Pluggable 5-minute load data ingestion, DuckDB/Parquet + SQLite WAL storage, GCS backup/restore, and localhost Plotly explorer | [`forecast_data/README.md`](forecast_data/README.md) |
 | `forecasting/` | Forecasting contracts (`Forecaster`, `TrainableForecaster`), point-in-time DuckDB context adapter, artifact store, and persistence baseline | [`forecasting/README.md`](forecasting/README.md) |
 | `quality/` | Deterministic architectural conformance analyzers (DAG, function depth, test hygiene, docs) and ratchet gates | [`quality/README.md`](quality/README.md) |
+| `code_review/` | Advisory nightly anchored qualitative LLM code review (BARS rubrics, quote grounding, content-hash cache, quota guard) | [`code_review/README.md`](code_review/README.md), [`docs/code-review.md`](docs/code-review.md) |
 | `status_page/` | Static JSON bundle builder, schema validator, and append-only history store for the public status site | [`status_page/README.md`](status_page/README.md) |
 | `site/` | TypeScript + React + Vite static SPA published to `https://wlindley.github.io/forecast/` | [`site/README.md`](site/README.md) |
 | `tools/` | Auto-discovering test runner (`tools/run_tests.py`) and issue-agent harness (`tools/issue_agent/`) | [`docs/issue-agent.md`](docs/issue-agent.md) |

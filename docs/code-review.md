@@ -55,6 +55,7 @@ jobs:
 
       - name: Fetch existing status-data history and cache
         run: |
+          rm -rf "${RUNNER_TEMP}/status-data"
           mkdir -p "${RUNNER_TEMP}/status-data"
           if git ls-remote --exit-code --heads origin status-data >/dev/null 2>&1; then
             git fetch --depth 1 origin refs/heads/status-data
@@ -80,6 +81,20 @@ jobs:
             --branch status-data \
             --message "Update qualitative code_review snapshot"
 ```
+
+## Post-Merge Verification
+1. Commit `.github/workflows/code-review.yml` on `main` (via a short PR or direct owner commit).
+2. Run a quick manual smoke test on `main` with a small batch:
+   ```bash
+   gh workflow run code-review.yml --ref main -f max_units=2 -f max_claude_quota_pct=75
+   gh run watch --exit-status
+   ```
+3. Rebuild and deploy the GitHub Pages site so the new `code_review` snapshot appears immediately (otherwise `status-page.yml` picks it up automatically at 11:00 UTC daily):
+   ```bash
+   gh workflow run status-page.yml --ref main
+   gh run watch --exit-status
+   ```
+4. Open `https://wlindley.github.io/forecast/#code_review` and verify the heatmap, distribution strips, module drill-down permalinks, and judge-health footer.
 
 ## Notes & Safeguards
 - **Model chain**: defaults to `claude-opus-5-5-medium` → `claude-sonnet-5-5-medium` → `gemini-4-neon-medium`, recording the exact `model_id` on every module evaluation row.
