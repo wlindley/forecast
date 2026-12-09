@@ -11,11 +11,11 @@ describe("codeQualitySummary", () => {
   it("classifies violation kinds into explicit severity tiers with human labels", () => {
     expect(classifyViolationKind("import_cycle").severity).toBe("critical");
     expect(classifyViolationKind("layer_violation").severity).toBe("critical");
-    expect(classifyViolationKind("mock_usage").severity).toBe("critical");
+    expect(classifyViolationKind("mock_import").severity).toBe("critical");
     expect(classifyViolationKind("deep_import").severity).toBe("warning");
     expect(classifyViolationKind("stray_fake").severity).toBe("warning");
-    expect(classifyViolationKind("function_over_limit").severity).toBe("warning");
-    expect(classifyViolationKind("missing_module_docs").severity).toBe("info");
+    expect(classifyViolationKind("function_too_long").severity).toBe("warning");
+    expect(classifyViolationKind("missing_doc_section").severity).toBe("info");
     expect(classifyViolationKind("unknown_future_kind").severity).toBe("info");
     expect(SEVERITY_META.critical.label).toBe("Critical");
     expect(SEVERITY_META.warning.label).toBe("Warning");

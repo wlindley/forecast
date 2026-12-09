@@ -38,13 +38,13 @@ export interface ViolationKindInfo {
 const VIOLATION_CATALOG: Readonly<Record<string, ViolationKindInfo>> = {
   import_cycle: { severity: "critical", label: "Import cycles", detail: "Breaks the one-way module DAG" },
   layer_violation: { severity: "critical", label: "Layer violations", detail: "Imports forbidden upstream layer" },
-  mock_usage: { severity: "critical", label: "Mock imports", detail: "Auto-mocks banned; use boundary fakes" },
+  mock_import: { severity: "critical", label: "Mock imports", detail: "Auto-mocks banned; use boundary fakes" },
   deep_import: { severity: "warning", label: "Deep imports", detail: "Bypasses package public entrypoint" },
   thin_entrypoint: { severity: "warning", label: "Thick entrypoints", detail: "Entrypoint imports internal modules" },
   stray_fake: { severity: "warning", label: "Stray fakes", detail: "Fake defined outside package tests/fakes.py" },
   fake_missing_boundary: { severity: "warning", label: "Unbounded fakes", detail: "Fake does not implement a boundaries/ ABC" },
-  function_over_limit: { severity: "warning", label: "Functions over SLOC limit", detail: "Exceeds max function size guideline" },
-  missing_module_docs: { severity: "info", label: "Missing module docs", detail: "Missing User or Maintainer docstring section" },
+  function_too_long: { severity: "warning", label: "Functions over SLOC limit", detail: "Exceeds max function size guideline" },
+  missing_doc_section: { severity: "info", label: "Missing module docs", detail: "Missing User or Maintainer docstring section" },
 };
 
 export function classifyViolationKind(kind: string): ViolationKindInfo {
