@@ -6,6 +6,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from forecast_common.clock import format_iso_utc, parse_iso_utc
+from status_page.codecs import compute_content_hash, validate_section_id
 from status_page.models import (
     SCHEMA_VERSION,
     GitMetadata,
@@ -15,10 +17,6 @@ from status_page.models import (
     SectionSnapshot,
     SectionStatus,
     SiteManifest,
-    compute_content_hash,
-    format_iso_utc,
-    parse_iso_utc,
-    validate_section_id,
 )
 
 T0 = datetime(2026, 12, 8, 11, 0, 0, tzinfo=timezone.utc)

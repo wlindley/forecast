@@ -8,7 +8,8 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from status_page.boundaries.git import GitReadError, GitReader
+from forecast_common.testing import FakeClock
+from status_page.boundaries import GitReader, GitReadError
 from status_page.cli import main
 from status_page.collectors.base import (
     CollectionContext,
@@ -18,7 +19,7 @@ from status_page.collectors.base import (
 )
 from status_page.models import GitMetadata, SectionCategory
 from status_page.registry import CollectorRegistry
-from status_page.tests.fakes import FakeClock, FakeGitReader
+from status_page.tests.fakes import FakeGitReader
 
 _SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 _SHORT = "a1b2c3d"
@@ -140,6 +141,30 @@ class StatusPageCliTest(unittest.TestCase):
         self.assertEqual([item["id"] for item in parsed], [
             "overview", "active_model", "models", "pipeline_health", "code_quality", "ops_harness"
         ])
+
+    def test_merge_history_subcommand_syncs_and_reports_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src, dst = root / "src", root / "dst"
+            (src / "snapshots" / "overview").mkdir(parents=True)
+            (src / "snapshots" / "overview" / "history.jsonl").write_text(
+                '{"metrics":{"n":1},"pointId":"p1","timestamp":"2026-12-08T03:00:00Z"}\n',
+                encoding="utf-8",
+            )
+            out, err = io.StringIO(), io.StringIO()
+            code = main(["merge-history", "--src", str(src), "--dst", str(dst)], stream=out, err_stream=err)
+            self.assertEqual(code, 0, err.getvalue())
+            self.assertIn("Synced 1 file(s)", out.getvalue())
+            self.assertTrue((dst / "snapshots" / "overview" / "history.jsonl").is_file())
+
+            bad_err = io.StringIO()
+            bad_code = main(
+                ["merge-history", "--src", str(root / "nope"), "--dst", str(dst)],
+                stream=io.StringIO(),
+                err_stream=bad_err,
+            )
+            self.assertEqual(bad_code, 1)
+            self.assertIn("Error:", bad_err.getvalue())
 
 
 if __name__ == "__main__":

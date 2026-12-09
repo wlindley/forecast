@@ -69,6 +69,7 @@ class ForecasterRegistryTest(unittest.TestCase):
         spec = ForecasterSpec("stub_trainable", "1", HistorySpec(300))
         reg.register_trainable(spec, _make_stub_trainable)
         self.assertEqual(reg.trainable_names, ("stub_trainable",))
+        self.assertEqual(reg.trainable_specs, (spec,))
         self.assertEqual(reg.get_trainable_spec("stub_trainable"), spec)
         tr = reg.create_trainable("stub_trainable")
         self.assertIsInstance(tr, TrainableForecaster)

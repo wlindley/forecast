@@ -9,6 +9,7 @@ from pathlib import Path
 
 from issue_agent.agy_runner import RunResult
 from issue_agent.dispatch import _parse_args, dispatch
+from issue_agent.tests.fakes import SequenceFakeRunner as FakeRunner
 from issue_agent.thread import Entry, Kind, Thread, Trust
 
 OWNER = "wlindley"
@@ -80,21 +81,6 @@ class FakeSource:
         self.acked.append(thread.number)
 
 
-class FakeRunner:
-    def __init__(self, results, *, events=None):
-        self._results = iter(results)
-        self._events = events if events is not None else []
-        self._lock = threading.Lock()
-        self.calls = []
-
-    def run(self, prompt, cwd, model=None):
-        with self._lock:
-            self.calls.append((prompt, cwd))
-            self._events.append("run")
-            result = next(self._results)
-        return result
-
-
 class DispatchTest(unittest.TestCase):
     def test_no_pending_threads_does_nothing_and_exits_zero(self):
         runner = FakeRunner([])
@@ -145,7 +131,7 @@ class DispatchTest(unittest.TestCase):
             self.assertIn("boom", out.getvalue())
 
     def test_acknowledges_all_pending_threads_before_running_agent(self):
-        events = []
+        events: list[str] = []
         t1, t2 = make_thread(2), make_thread(5)
         source = FakeSource([t1, t2], events=events)
         runner = FakeRunner([RunResult(True), RunResult(True)], events=events)

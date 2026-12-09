@@ -18,18 +18,14 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
+from forecast_common.clock import format_iso_utc, parse_iso_utc, require_utc
+from forecast_common.validation import require_non_empty_str, require_pos_int, validate_sha256_hex
 from status_page.codecs import (
-    canonical_json,
     compute_content_hash,
-    format_iso_utc,
     freeze_json_object,
-    parse_iso_utc,
-    require_non_empty_str,
-    require_utc,
     thaw_json,
     validate_hex_sha,
     validate_section_id,
-    validate_sha256_hex,
 )
 
 SCHEMA_VERSION = 1
@@ -43,25 +39,13 @@ __all__ = [
     "ManifestEntry",
     "SectionSnapshot",
     "SiteManifest",
-    "canonical_json",
-    "compute_content_hash",
-    "format_iso_utc",
-    "parse_iso_utc",
     "section_data_path",
-    "validate_section_id",
-    "validate_sha256_hex",
 ]
 
 
 def section_data_path(section_id: str) -> str:
     """Return the canonical relative bundle path for a section JSON payload."""
     return f"data/sections/{validate_section_id(section_id)}.json"
-
-
-def _require_positive_int(value: Any, field_name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ValueError(f"{field_name} must be a positive integer")
-    return value
 
 
 def _validate_section_meta(
@@ -231,8 +215,8 @@ class SectionSnapshot:
             raise ValueError("history items must be HistoryPoint instances")
         object.__setattr__(self, "history", history_tuple)
         if self.freshness_max_age_seconds is not None:
-            _require_positive_int(self.freshness_max_age_seconds, "freshness_max_age_seconds")
-        _require_positive_int(self.schema_version, "schema_version")
+            require_pos_int(self.freshness_max_age_seconds, "freshness_max_age_seconds")
+        require_pos_int(self.schema_version, "schema_version")
 
     @property
     def data_path(self) -> str:
@@ -315,7 +299,7 @@ class SiteManifest:
                 raise ValueError(f"Duplicate section_id in manifest: {entry.section_id!r}")
             seen.add(entry.section_id)
         object.__setattr__(self, "sections", entries)
-        _require_positive_int(self.schema_version, "schema_version")
+        require_pos_int(self.schema_version, "schema_version")
 
     def to_dict(self) -> dict[str, Any]:
         return {

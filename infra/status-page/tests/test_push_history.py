@@ -118,7 +118,7 @@ class PushHistoryBehaviorTest(unittest.TestCase):
             root = Path(tmp)
             bare, work = _init_repo_pair(root)
             hist = root / "history"
-            p1 = {"pointId": "p1", "timestamp": "2026-12-08T01:00:00Z", "values": {"n": 1}}
+            p1 = {"pointId": "p1", "timestamp": "2026-12-08T01:00:00Z", "metrics": {"n": 1}}
             _write_history(hist, [p1], "2026-12-08T01:00:00Z")
 
             res = _run_push("--repo-dir", str(work), "--history-dir", str(hist), "--retry-delay", "0")
@@ -147,9 +147,9 @@ class PushHistoryBehaviorTest(unittest.TestCase):
             root = Path(tmp)
             bare, work = _init_repo_pair(root)
             hist = root / "history"
-            p1 = {"pointId": "p1", "timestamp": "2026-12-08T01:00:00Z", "values": {"n": 1}}
-            p2 = {"pointId": "p2", "timestamp": "2026-12-08T02:00:00Z", "values": {"n": 2}}
-            p3 = {"pointId": "p3", "timestamp": "2026-12-08T03:00:00Z", "values": {"n": 3}}
+            p1 = {"pointId": "p1", "timestamp": "2026-12-08T01:00:00Z", "metrics": {"n": 1}}
+            p2 = {"pointId": "p2", "timestamp": "2026-12-08T02:00:00Z", "metrics": {"n": 2}}
+            p3 = {"pointId": "p3", "timestamp": "2026-12-08T03:00:00Z", "metrics": {"n": 3}}
             _write_history(hist, [p1], "2026-12-08T01:00:00Z")
             self.assertEqual(_run_push("--repo-dir", str(work), "--history-dir", str(hist), "--retry-delay", "0").returncode, 0)
 
@@ -171,7 +171,7 @@ class PushHistoryBehaviorTest(unittest.TestCase):
             root = Path(tmp)
             bare, work = _init_repo_pair(root)
             hist = root / "history"
-            _write_history(hist, [{"pointId": "p1", "timestamp": "2026-12-08T01:00:00Z", "values": {}}], "2026-12-08T01:00:00Z")
+            _write_history(hist, [{"pointId": "p1", "timestamp": "2026-12-08T01:00:00Z", "metrics": {}}], "2026-12-08T01:00:00Z")
             hook = bare / "hooks" / "pre-receive"
             hook.write_text("#!/usr/bin/env bash\necho rejected >&2\nexit 1\n", encoding="utf-8")
             hook.chmod(hook.stat().st_mode | stat.S_IXUSR)

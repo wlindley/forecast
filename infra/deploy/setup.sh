@@ -135,6 +135,10 @@ migrate_legacy_layout() {
   mkdir -p "${rel_dir}/infra/forecast-data/systemd"
   rsync -a --delete --exclude='__pycache__' --exclude='*.pyc' \
     "${ROOT_DIR}/app/forecast_data" "${req_file}" "${rel_dir}/"
+  if [[ -d ${REPO_ROOT}/forecast_common ]]; then
+    rsync -a --delete --exclude='__pycache__' --exclude='*.pyc' \
+      "${REPO_ROOT}/forecast_common" "${rel_dir}/"
+  fi
   rsync -a --delete "${REPO_ROOT}/infra/forecast-data/systemd/" "${rel_dir}/infra/forecast-data/systemd/"
   if [[ ! -f ${venv_dir}/.ready ]]; then
     rm -rf "${venv_dir}"

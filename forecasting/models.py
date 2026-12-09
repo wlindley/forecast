@@ -15,12 +15,18 @@ Maintainer docs:
 """
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from forecast_common.validation import (
+    require_finite_float,
+    require_non_empty_str,
+    require_non_neg_int,
+    require_timezone,
+    validate_path_id,
+    validate_sha256_hex,
+)
 from forecast_data.models import (
     INTERVAL_SECONDS,
     validate_5m_timestamp,
@@ -31,25 +37,16 @@ from forecast_data.models import (
 
 MANIFEST_SCHEMA_VERSION = 1
 _VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
-_ARTIFACT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def validate_artifact_id(value: object) -> str:
     """Validate a path-safe artifact identifier (no slashes, leading dots, or `..`)."""
-    if not isinstance(value, str) or not _ARTIFACT_ID_RE.match(value) or ".." in value:
-        raise ValueError(f"artifact_id must match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,127}}$ without '..', got {value!r}")
-    return value
+    return validate_path_id(value, "artifact_id", max_len=128)
 
 
-def _require_non_neg_int(value: object, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError(f"{name} must be a non-negative int, got {value!r}")
-    return value
-
-
-def _require_aligned_span(value: object, name: str, *, allow_zero: bool = False) -> int:
-    span = _require_non_neg_int(value, name)
+def require_aligned_span(value: object, name: str, *, allow_zero: bool = False) -> int:
+    """Validate a 5-minute aligned non-negative (or positive) span in seconds."""
+    span = require_non_neg_int(value, name)
     if not allow_zero and span == 0:
         raise ValueError(f"{name} must be > 0, got {value!r}")
     if span % INTERVAL_SECONDS != 0:
@@ -57,23 +54,8 @@ def _require_aligned_span(value: object, name: str, *, allow_zero: bool = False)
     return span
 
 
-def _require_trimmed_str(value: object, name: str) -> str:
-    if not isinstance(value, str) or not value or value != value.strip():
-        raise ValueError(f"{name} must be a non-empty trimmed string, got {value!r}")
-    return value
-
-
-def _require_finite_float(value: object, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{name} must be a finite number, got {value!r}")
-    result = float(value)
-    if not math.isfinite(result):
-        raise ValueError(f"{name} must be finite, got {value!r}")
-    return result
-
-
 def _require_quantile(value: object, name: str = "target_quantile") -> float:
-    q = _require_finite_float(value, name)
+    q = require_finite_float(value, name)
     if not (0.0 < q < 1.0):
         raise ValueError(f"{name} must be strictly in (0, 1), got {q!r}")
     return q
@@ -93,7 +75,8 @@ def _require_kv_pairs(pairs: object, name: str) -> tuple[tuple[str, str], ...]:
     for entry in pairs:
         if not isinstance(entry, tuple) or len(entry) != 2:
             raise ValueError(f"Invalid {name} entry: {entry!r}")
-        k, v = _require_trimmed_str(entry[0], f"{name} key"), entry[1]
+        k = require_non_empty_str(entry[0], f"{name} key", trimmed=True)
+        v = entry[1]
         if not isinstance(v, str):
             raise ValueError(f"{name} value for {k!r} must be str, got {v!r}")
         if k in seen:
@@ -103,30 +86,50 @@ def _require_kv_pairs(pairs: object, name: str) -> tuple[tuple[str, str], ...]:
     return tuple(validated)
 
 
-def _require_timezone(value: object, name: str = "timezone") -> str:
-    tz = _require_trimmed_str(value, name)
-    try:
-        ZoneInfo(tz)
-    except (ZoneInfoNotFoundError, KeyError, ValueError) as exc:
-        raise ValueError(f"Invalid IANA {name}: {tz!r}") from exc
-    return tz
-
-
-def _validate_ordered_points(
-    points: object, expected_type: type[HistoryPoint] | type[CovariatePoint],
-    start_utc: int, as_of_utc: int, name: str,
+def validate_ordered_points(
+    points: object,
+    expected_type: type[HistoryPoint] | type[CovariatePoint],
+    name: str,
+    *,
+    start_utc: int | None = None,
+    as_of_utc: int | None = None,
 ) -> None:
+    """Validate a tuple of points has strictly ascending timestamps (and optional bounds)."""
     if not isinstance(points, tuple):
         raise ValueError(f"{name} must be a tuple, got {type(points).__name__}")
     prev_ts: int | None = None
     for pt in points:
         if not isinstance(pt, expected_type):
             raise ValueError(f"{name} elements must be {expected_type.__name__}, got {pt!r}")
-        if pt.timestamp_utc < start_utc or pt.timestamp_utc > as_of_utc:
-            raise ValueError(f"{name} timestamp {pt.timestamp_utc} outside [{start_utc}, {as_of_utc}]")
+        if start_utc is not None and as_of_utc is not None:
+            if pt.timestamp_utc < start_utc or pt.timestamp_utc > as_of_utc:
+                raise ValueError(f"{name} timestamp {pt.timestamp_utc} outside [{start_utc}, {as_of_utc}]")
         if prev_ts is not None and pt.timestamp_utc <= prev_ts:
             raise ValueError(f"{name} timestamps must be strictly ascending: {prev_ts} -> {pt.timestamp_utc}")
         prev_ts = pt.timestamp_utc
+
+
+def validate_covariate_entries(
+    covariates: object,
+    *,
+    start_utc: int | None = None,
+    as_of_utc: int | None = None,
+) -> None:
+    """Validate `(name, points)` covariate tuples with unique names and ordered points."""
+    if not isinstance(covariates, tuple):
+        raise ValueError("covariates must be a tuple of (name, points) pairs")
+    seen: set[str] = set()
+    for entry in covariates:
+        if not isinstance(entry, tuple) or len(entry) != 2:
+            raise ValueError(f"Invalid covariate entry: {entry!r}")
+        name, cov_points = entry
+        validate_identifier(name, "covariate")
+        if name in seen:
+            raise ValueError(f"Duplicate covariate series: {name!r}")
+        seen.add(name)
+        validate_ordered_points(
+            cov_points, CovariatePoint, f"covariate {name!r}", start_utc=start_utc, as_of_utc=as_of_utc
+        )
 
 
 @dataclass(frozen=True)
@@ -145,7 +148,7 @@ class HistorySpec:
     children_lookback_seconds: int | None = None
 
     def __post_init__(self) -> None:
-        _require_aligned_span(self.lookback_seconds, "lookback_seconds", allow_zero=True)
+        require_aligned_span(self.lookback_seconds, "lookback_seconds", allow_zero=True)
         if not isinstance(self.covariates, tuple):
             raise ValueError(f"covariates must be a tuple of slugs, got {self.covariates!r}")
         validated = tuple(validate_identifier(c, "covariate") for c in self.covariates)
@@ -156,7 +159,7 @@ class HistorySpec:
         if self.children_lookback_seconds is not None:
             if not self.include_children:
                 raise ValueError("children_lookback_seconds requires include_children=True")
-            child_lb = _require_aligned_span(
+            child_lb = require_aligned_span(
                 self.children_lookback_seconds, "children_lookback_seconds", allow_zero=True
             )
             if child_lb > self.lookback_seconds:
@@ -208,7 +211,7 @@ class SeriesRef:
         validate_source_id(self.source)
         validate_identifier(self.level, "level")
         if self.key is not None:
-            _require_trimmed_str(self.key, "key")
+            require_non_empty_str(self.key, "key", trimmed=True)
         if self.cohort_before_utc is not None:
             validate_5m_timestamp(self.cohort_before_utc)
         self._validate_level_rules()
@@ -262,14 +265,14 @@ class HistoryPoint:
 
     def __post_init__(self) -> None:
         validate_5m_timestamp(self.timestamp_utc)
-        _require_non_neg_int(self.active_entities, "active_entities")
+        require_non_neg_int(self.active_entities, "active_entities")
         if self.load_kw is None:
             if self.active_entities != 0:
                 raise ValueError("active_entities must be 0 when load_kw is None")
             return
         if self.active_entities == 0:
             raise ValueError("active_entities must be > 0 when load_kw is present")
-        object.__setattr__(self, "load_kw", _require_finite_float(self.load_kw, "load_kw"))
+        object.__setattr__(self, "load_kw", require_finite_float(self.load_kw, "load_kw"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,7 +284,7 @@ class CovariatePoint:
 
     def __post_init__(self) -> None:
         validate_5m_timestamp(self.timestamp_utc)
-        object.__setattr__(self, "value", _require_finite_float(self.value, "value"))
+        object.__setattr__(self, "value", require_finite_float(self.value, "value"))
 
 
 @dataclass(frozen=True)
@@ -301,22 +304,10 @@ class SeriesHistory:
         validate_5m_timestamp(self.as_of_utc)
         if self.start_utc > self.as_of_utc + INTERVAL_SECONDS:
             raise ValueError(f"start_utc ({self.start_utc}) cannot exceed as_of_utc + {INTERVAL_SECONDS}")
-        _validate_ordered_points(self.points, HistoryPoint, self.start_utc, self.as_of_utc, "points")
-        self._validate_covariates()
-
-    def _validate_covariates(self) -> None:
-        if not isinstance(self.covariates, tuple):
-            raise ValueError("covariates must be a tuple of (name, points) pairs")
-        seen: set[str] = set()
-        for entry in self.covariates:
-            if not isinstance(entry, tuple) or len(entry) != 2:
-                raise ValueError(f"Invalid covariate entry: {entry!r}")
-            name, cov_points = entry
-            validate_identifier(name, "covariate")
-            if name in seen:
-                raise ValueError(f"Duplicate covariate series: {name!r}")
-            seen.add(name)
-            _validate_ordered_points(cov_points, CovariatePoint, self.start_utc, self.as_of_utc, f"covariate {name!r}")
+        validate_ordered_points(
+            self.points, HistoryPoint, "points", start_utc=self.start_utc, as_of_utc=self.as_of_utc
+        )
+        validate_covariate_entries(self.covariates, start_utc=self.start_utc, as_of_utc=self.as_of_utc)
 
     @property
     def latest_valid(self) -> HistoryPoint | None:
@@ -365,7 +356,7 @@ class ForecastContext:
         if not isinstance(self.series, SeriesRef):
             raise ValueError(f"series must be SeriesRef, got {self.series!r}")
         validate_5m_timestamp(self.as_of_utc)
-        _require_timezone(self.timezone)
+        require_timezone(self.timezone)
         if not isinstance(self.target, SeriesHistory):
             raise ValueError(f"target must be SeriesHistory, got {self.target!r}")
         if self.target.series != self.series:
@@ -373,7 +364,7 @@ class ForecastContext:
         if self.target.as_of_utc > self.as_of_utc:
             raise ValueError(f"target.as_of_utc ({self.target.as_of_utc}) > as_of_utc ({self.as_of_utc})")
         if self.cohort_size is not None:
-            _require_non_neg_int(self.cohort_size, "cohort_size")
+            require_non_neg_int(self.cohort_size, "cohort_size")
         self._validate_children()
 
     def _validate_children(self) -> None:
@@ -402,7 +393,7 @@ class ForecastRequest:
 
     def __post_init__(self) -> None:
         validate_5m_timestamp(self.origin_utc)
-        _require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
+        require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
         object.__setattr__(self, "target_quantile", _require_quantile(self.target_quantile))
 
     @property
@@ -431,9 +422,9 @@ class Forecast:
         if not isinstance(self.series, SeriesRef):
             raise ValueError(f"series must be SeriesRef, got {self.series!r}")
         validate_5m_timestamp(self.origin_utc)
-        _require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
+        require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
         object.__setattr__(self, "target_quantile", _require_quantile(self.target_quantile))
-        object.__setattr__(self, "predicted_kw", _require_finite_float(self.predicted_kw, "predicted_kw"))
+        object.__setattr__(self, "predicted_kw", require_finite_float(self.predicted_kw, "predicted_kw"))
         validate_identifier(self.model_name, "model_name")
         _require_version(self.model_version, "model_version")
         _require_kv_pairs(self.metadata, "metadata")
@@ -482,9 +473,9 @@ class ArtifactProvenance:
         if not isinstance(self.series, SeriesRef):
             raise ValueError(f"series must be SeriesRef, got {self.series!r}")
         validate_5m_timestamp(self.trained_as_of_utc)
-        _require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
+        require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
         object.__setattr__(self, "target_quantile", _require_quantile(self.target_quantile))
-        _require_non_neg_int(self.created_utc, "created_utc")
+        require_non_neg_int(self.created_utc, "created_utc")
         _require_kv_pairs(self.tags, "tags")
 
     @property
@@ -518,14 +509,13 @@ class ArtifactManifest:
         if not isinstance(self.series, SeriesRef):
             raise ValueError(f"series must be SeriesRef, got {self.series!r}")
         validate_5m_timestamp(self.trained_as_of_utc)
-        _require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
+        require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
         object.__setattr__(self, "target_quantile", _require_quantile(self.target_quantile))
         if not isinstance(self.history, HistorySpec):
             raise ValueError(f"history must be HistorySpec, got {self.history!r}")
-        _require_non_neg_int(self.created_utc, "created_utc")
-        if not isinstance(self.payload_sha256, str) or not _SHA256_RE.match(self.payload_sha256):
-            raise ValueError(f"payload_sha256 must be 64 lowercase hex chars, got {self.payload_sha256!r}")
-        _require_non_neg_int(self.payload_bytes, "payload_bytes")
+        require_non_neg_int(self.created_utc, "created_utc")
+        validate_sha256_hex(self.payload_sha256, "payload_sha256")
+        require_non_neg_int(self.payload_bytes, "payload_bytes")
         _require_kv_pairs(self.tags, "tags")
 
     @property

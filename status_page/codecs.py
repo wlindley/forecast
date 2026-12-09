@@ -17,13 +17,12 @@ import json
 import math
 import re
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
 _SECTION_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _HEX_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def validate_section_id(section_id: str) -> str:
@@ -40,41 +39,15 @@ def validate_hex_sha(value: str, field_name: str) -> str:
     return value
 
 
-def validate_sha256_hex(value: str, field_name: str) -> str:
-    """Validate a 64-character lowercase SHA-256 hex digest."""
-    if not isinstance(value, str) or not _SHA256_RE.match(value):
-        raise ValueError(f"Invalid {field_name}: {value!r}")
-    return value
-
-
-def require_non_empty_str(value: str, field_name: str) -> str:
-    """Validate that `value` is a non-empty, non-whitespace string."""
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{field_name} must be a non-empty string")
-    return value
-
-
-def require_utc(dt: datetime, field_name: str) -> datetime:
-    """Reject naive datetimes and normalize timezone-aware datetimes to UTC."""
-    if not isinstance(dt, datetime) or dt.tzinfo is None or dt.utcoffset() is None:
-        raise ValueError(f"{field_name} must be timezone-aware")
-    return dt.astimezone(timezone.utc)
-
-
-def format_iso_utc(dt: datetime) -> str:
-    """Format a timezone-aware datetime as canonical ISO-8601 UTC (`...Z`)."""
-    return require_utc(dt, "timestamp").isoformat().replace("+00:00", "Z")
-
-
-def parse_iso_utc(value: str, field_name: str) -> datetime:
-    """Parse a timezone-aware ISO-8601 timestamp string into UTC."""
-    require_non_empty_str(value, field_name)
-    normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
+def read_json_object(path: Path, label: str) -> dict[str, Any]:
+    """Read and parse a UTF-8 JSON object file, raising `ValueError` on failure."""
     try:
-        parsed = datetime.fromisoformat(normalized)
-    except ValueError as exc:
-        raise ValueError(f"Invalid ISO-8601 timestamp for {field_name}: {value!r}") from exc
-    return require_utc(parsed, field_name)
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Failed reading {label} at {path}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ValueError(f"{label} at {path} must be a JSON object")
+    return raw
 
 
 def freeze_json(value: Any, path: str = "root") -> Any:

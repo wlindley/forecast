@@ -3,22 +3,12 @@ import unittest
 from issue_agent.agy_runner import RunResult
 from issue_agent.model_policy import ModelChains
 from issue_agent.smoke import PROMPT, Outcome, check
+from issue_agent.tests.fakes import ModelFakeRunner as FakeRunner
 
 CHAINS = ModelChains.parse('{"heavy": [null, "opus"], "light": [null, "sonnet"]}')
 OK = RunResult(True, "", {"total_tokens": 7})
 QUOTA = RunResult(False, "Individual quota reached.")
 BAD_SLUG = RunResult(False, "unknown model")
-
-
-class FakeRunner:
-    """Hand-written AgentRunner fake: canned result per model, records calls."""
-
-    def __init__(self, results):
-        self.results, self.calls = results, []
-
-    def run(self, prompt, cwd, model=None):
-        self.calls.append((prompt, cwd, model))
-        return self.results[model]
 
 
 class SmokeTest(unittest.TestCase):

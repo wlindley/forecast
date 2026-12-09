@@ -26,6 +26,7 @@ from forecasting.models import (
     ForecasterSpec,
     ForecastRequest,
     HistorySpec,
+    require_aligned_span,
 )
 
 PERSISTENCE_MODEL_NAME = "persistence"
@@ -33,17 +34,13 @@ PERSISTENCE_MODEL_VERSION = "1"
 PERSISTENCE_FORMAT_VERSION = "1"
 
 
-def _validate_max_staleness(value: object) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value % INTERVAL_SECONDS != 0:
-        raise ValueError(f"max_staleness_seconds must be a non-negative multiple of {INTERVAL_SECONDS}s, got {value!r}")
-    return value
-
-
 class PersistenceForecaster(Forecaster):
     """Stateless baseline predicting the latest valid load within `max_staleness_seconds`."""
 
     def __init__(self, max_staleness_seconds: int = 3600) -> None:
-        self._max_staleness_seconds = _validate_max_staleness(max_staleness_seconds)
+        self._max_staleness_seconds = require_aligned_span(
+            max_staleness_seconds, "max_staleness_seconds", allow_zero=True
+        )
         # Include the origin slot itself so staleness == max_staleness_seconds is always in-window.
         self._spec = ForecasterSpec(
             name=PERSISTENCE_MODEL_NAME,
