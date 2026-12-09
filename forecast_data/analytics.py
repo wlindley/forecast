@@ -25,10 +25,12 @@ import threading
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import duckdb
 
 from forecast_common.clock import Clock
+from forecast_common.validation import require_pos_int
 from forecast_data.models import (
     INTERVAL_SECONDS,
     CovariateSpec,
@@ -373,104 +375,121 @@ def _maybe_prepare_hier_map(
     )
 
 
-def _hier_obs_cte(
-    spec: SourceSpec, spans: Sequence[ResolvedHierarchySpan], start_utc: int, end_utc: int, *, keyed: bool
+def _hier_level_cte(
+    table: str, select_aggs: str, empty_sql: str, where: str, base: list[object],
+    spans: Sequence[ResolvedHierarchySpan], start_utc: int, end_utc: int, *, keyed: bool,
 ) -> tuple[str, list[object]]:
     if not spans:
-        return (
-            "SELECT CAST(NULL AS BIGINT) AS timestamp_utc, CAST(NULL AS VARCHAR) AS group_key, "
-            "CAST(NULL AS DOUBLE) AS load_kw, CAST(0 AS BIGINT) AS active_entities WHERE FALSE"
-        ), []
+        return empty_sql, []
     join_sql, ent_where, ent_params = hier_join_clauses(spans, start_utc, end_utc, keyed=keyed)
-    # `(source, entity_id, timestamp_utc)` is unique and `_hier_map` spans are disjoint, so COUNT(*) is exact.
     return (
-        f"SELECT o.timestamp_utc, h.group_key, SUM(o.load_kw) FILTER (WHERE NOT o.is_missing) AS load_kw, "
-        f"COUNT(*) FILTER (WHERE NOT o.is_missing) AS active_entities "
-        f"FROM v_observations o {join_sql} "
-        f"WHERE o.source = ? AND o.timestamp_utc >= ? AND o.timestamp_utc < ? {ent_where}"
-        "GROUP BY o.timestamp_utc, h.group_key"
-    ), [spec.source_id, start_utc, end_utc, *ent_params]
+        f"SELECT o.timestamp_utc, h.group_key, {select_aggs} FROM {table} o {join_sql} "
+        f"{where}{ent_where}GROUP BY o.timestamp_utc, h.group_key"
+    ), [*base, *ent_params]
+
+
+def _level_cte_sql(
+    table: str, select_aggs: str, empty_sql: str, resolved: _ResolvedQuery,
+    start_utc: int, end_utc: int, *, keys: tuple[str, ...],
+    hier_spans: Sequence[ResolvedHierarchySpan], cov_name: str | None = None,
+) -> tuple[str, list[object]]:
+    level = resolved.level
+    name_clause = "AND o.name = ? " if cov_name is not None else ""
+    base: list[object] = (
+        [resolved.spec.source_id, cov_name, start_utc, end_utc]
+        if cov_name is not None else [resolved.spec.source_id, start_utc, end_utc]
+    )
+    where = f"WHERE o.source = ? {name_clause}AND o.timestamp_utc >= ? AND o.timestamp_utc < ? "
+    if level == "entity":
+        return (
+            f"SELECT o.timestamp_utc, o.entity_id AS group_key, {select_aggs} FROM {table} o "
+            f"{where}AND o.entity_id IN ({in_placeholders(keys)}) GROUP BY o.timestamp_utc, o.entity_id"
+        ), [*base, *keys]
+    if level == "fixed_cohort":
+        assert resolved.query.cohort_before_utc is not None
+        return (
+            f"SELECT o.timestamp_utc, 'fixed_cohort' AS group_key, {select_aggs} "
+            f"FROM {table} o JOIN v_entities e ON o.source = e.source AND o.entity_id = e.entity_id "
+            f"{where}AND e.first_seen_utc IS NOT NULL AND e.first_seen_utc < ? GROUP BY o.timestamp_utc"
+        ), [*base, resolved.query.cohort_before_utc]
+    if level in ("fleet_total", "per_active_mean"):
+        return f"SELECT o.timestamp_utc, '{level}' AS group_key, {select_aggs} FROM {table} o {where}GROUP BY o.timestamp_utc", base
+    return _hier_level_cte(
+        table, select_aggs, empty_sql, where, base, hier_spans, start_utc, end_utc,
+        keyed=bool(resolved.hier_filter_keys(keys)),
+    )
 
 
 def _base_5m_cte(
     resolved: _ResolvedQuery, start_utc: int, end_utc: int, *,
     keys_override: tuple[str, ...] | None = None, hier_spans: Sequence[ResolvedHierarchySpan] = (),
 ) -> tuple[str, list[object]]:
-    spec, level = resolved.spec, resolved.level
     keys = resolved.query.keys if keys_override is None else keys_override
-    if level == "entity":
-        return (
-            "SELECT timestamp_utc, entity_id AS group_key, SUM(load_kw) FILTER (WHERE NOT is_missing) AS load_kw, "
-            "COUNT(*) FILTER (WHERE NOT is_missing) AS active_entities "
-            "FROM v_observations WHERE source = ? AND timestamp_utc >= ? AND timestamp_utc < ? "
-            f"AND entity_id IN ({in_placeholders(keys)}) GROUP BY timestamp_utc, entity_id"
-        ), [spec.source_id, start_utc, end_utc, *keys]
-    if level == "fixed_cohort":
-        assert resolved.query.cohort_before_utc is not None
-        return (
-            "SELECT o.timestamp_utc, 'fixed_cohort' AS group_key, SUM(o.load_kw) FILTER (WHERE NOT o.is_missing) AS load_kw, "
-            "COUNT(*) FILTER (WHERE NOT o.is_missing) AS active_entities "
-            "FROM v_observations o JOIN v_entities e ON o.source = e.source AND o.entity_id = e.entity_id "
-            "WHERE o.source = ? AND o.timestamp_utc >= ? AND o.timestamp_utc < ? "
-            "AND e.first_seen_utc IS NOT NULL AND e.first_seen_utc < ? GROUP BY o.timestamp_utc"
-        ), [spec.source_id, start_utc, end_utc, resolved.query.cohort_before_utc]
-    if level in ("fleet_total", "per_active_mean"):
-        agg = "AVG(load_kw)" if level == "per_active_mean" else "SUM(load_kw)"
-        return (
-            f"SELECT timestamp_utc, '{level}' AS group_key, {agg} FILTER (WHERE NOT is_missing) AS load_kw, "
-            "COUNT(*) FILTER (WHERE NOT is_missing) AS active_entities "
-            "FROM v_observations WHERE source = ? AND timestamp_utc >= ? AND timestamp_utc < ? GROUP BY timestamp_utc"
-        ), [spec.source_id, start_utc, end_utc]
-    return _hier_obs_cte(spec, hier_spans, start_utc, end_utc, keyed=bool(resolved.hier_filter_keys(keys)))
-
-
-def _hier_cov_cte(
-    resolved: _ResolvedQuery, spans: Sequence[ResolvedHierarchySpan], agg: str
-) -> tuple[str, list[object]]:
-    assert resolved.covariate_spec is not None
-    spec, q, cov = resolved.spec, resolved.query, resolved.covariate_spec
-    if not spans:
-        return (
-            "SELECT CAST(NULL AS BIGINT) AS timestamp_utc, CAST(NULL AS VARCHAR) AS group_key, "
-            "CAST(NULL AS DOUBLE) AS cov_val WHERE FALSE"
-        ), []
-    keyed = bool(resolved.hier_filter_keys(q.keys))
-    join_sql, ent_where, ent_params = hier_join_clauses(spans, q.start_utc, q.end_utc, keyed=keyed)
-    return (
-        f"SELECT o.timestamp_utc, h.group_key, {agg}(o.value) AS cov_val "
-        f"FROM v_covariates o {join_sql} "
-        f"WHERE o.source = ? AND o.name = ? AND o.timestamp_utc >= ? AND o.timestamp_utc < ? {ent_where}"
-        "GROUP BY o.timestamp_utc, h.group_key"
-    ), [spec.source_id, cov.name, q.start_utc, q.end_utc, *ent_params]
+    agg = "AVG(o.load_kw)" if resolved.level == "per_active_mean" else "SUM(o.load_kw)"
+    # `(source, entity_id, timestamp_utc)` is unique and `_hier_map` spans are disjoint, so COUNT(*) is exact.
+    select_aggs = f"{agg} FILTER (WHERE NOT o.is_missing) AS load_kw, COUNT(*) FILTER (WHERE NOT o.is_missing) AS active_entities"
+    empty = (
+        "SELECT CAST(NULL AS BIGINT) AS timestamp_utc, CAST(NULL AS VARCHAR) AS group_key, "
+        "CAST(NULL AS DOUBLE) AS load_kw, CAST(0 AS BIGINT) AS active_entities WHERE FALSE"
+    )
+    return _level_cte_sql(
+        "v_observations", select_aggs, empty, resolved, start_utc, end_utc, keys=keys, hier_spans=hier_spans
+    )
 
 
 def _covariate_cte(
     resolved: _ResolvedQuery, *, hier_spans: Sequence[ResolvedHierarchySpan] = ()
 ) -> tuple[str, list[object]]:
     assert resolved.covariate_spec is not None
-    spec, q, level, cov = resolved.spec, resolved.query, resolved.level, resolved.covariate_spec
+    q, cov = resolved.query, resolved.covariate_spec
     # Per-active-site mean averages additive kW covariates so they remain on a per-site scale.
-    agg = "AVG" if (cov.rollup == RollupAgg.AVG or level == "per_active_mean") else "SUM"
-    if level == "entity":
-        return (
-            f"SELECT timestamp_utc, entity_id AS group_key, {agg}(value) AS cov_val FROM v_covariates "
-            "WHERE source = ? AND name = ? AND timestamp_utc >= ? AND timestamp_utc < ? "
-            f"AND entity_id IN ({in_placeholders(q.keys)}) GROUP BY timestamp_utc, entity_id"
-        ), [spec.source_id, cov.name, q.start_utc, q.end_utc, *q.keys]
-    if level == "fixed_cohort":
-        assert q.cohort_before_utc is not None
-        return (
-            f"SELECT o.timestamp_utc, 'fixed_cohort' AS group_key, {agg}(o.value) AS cov_val "
-            "FROM v_covariates o JOIN v_entities e ON o.source = e.source AND o.entity_id = e.entity_id "
-            "WHERE o.source = ? AND o.name = ? AND o.timestamp_utc >= ? AND o.timestamp_utc < ? "
-            "AND e.first_seen_utc IS NOT NULL AND e.first_seen_utc < ? GROUP BY o.timestamp_utc"
-        ), [spec.source_id, cov.name, q.start_utc, q.end_utc, q.cohort_before_utc]
-    if level in ("fleet_total", "per_active_mean"):
-        return (
-            f"SELECT timestamp_utc, '{level}' AS group_key, {agg}(value) AS cov_val FROM v_covariates "
-            "WHERE source = ? AND name = ? AND timestamp_utc >= ? AND timestamp_utc < ? GROUP BY timestamp_utc"
-        ), [spec.source_id, cov.name, q.start_utc, q.end_utc]
-    return _hier_cov_cte(resolved, hier_spans, agg)
+    agg = "AVG" if (cov.rollup == RollupAgg.AVG or resolved.level == "per_active_mean") else "SUM"
+    empty = (
+        "SELECT CAST(NULL AS BIGINT) AS timestamp_utc, CAST(NULL AS VARCHAR) AS group_key, "
+        "CAST(NULL AS DOUBLE) AS cov_val WHERE FALSE"
+    )
+    return _level_cte_sql(
+        "v_covariates", f"{agg}(o.value) AS cov_val", empty, resolved,
+        q.start_utc, q.end_utc, keys=q.keys, hier_spans=hier_spans, cov_name=cov.name,
+    )
+
+
+def _build_series_sql(
+    resolved: _ResolvedQuery, bucket_s: int, spans: Sequence[ResolvedHierarchySpan]
+) -> tuple[str, list[object]]:
+    q = resolved.query
+    base_sql, params = _base_5m_cte(resolved, q.start_utc, q.end_utc, hier_spans=spans)
+    if resolved.covariate_spec is not None:
+        cov_sql, cov_params = _covariate_cte(resolved, hier_spans=spans)
+        params.extend(cov_params)
+        cte = f"WITH base AS ({base_sql}), cov AS ({cov_sql}) "
+        join_sql = "LEFT JOIN cov c ON b.timestamp_utc = c.timestamp_utc AND b.group_key = c.group_key "
+        cov_col = "AVG(c.cov_val)"
+    else:
+        cte, join_sql, cov_col = f"WITH base AS ({base_sql}) ", "", "CAST(NULL AS DOUBLE)"
+    sql = (
+        f"{cte}SELECT b.group_key, (b.timestamp_utc // {bucket_s}) * {bucket_s} AS ts, "
+        f"AVG(b.load_kw), MIN(b.load_kw), MAX(b.load_kw), AVG(b.active_entities), {cov_col} "
+        f"FROM base b {join_sql}GROUP BY b.group_key, ts ORDER BY b.group_key, ts"
+    )
+    return sql, params
+
+
+def _group_series_rows(rows: Sequence[tuple[Any, ...]], cohort_size: int | None) -> tuple[NamedSeries, ...]:
+    grouped: dict[str, list[SeriesPoint]] = defaultdict(list)
+    for r in rows:
+        grouped[str(r[0])].append(SeriesPoint(int(r[1]), r[2], r[3], r[4], float(r[5] or 0.0), r[6]))
+    return tuple(NamedSeries(k, tuple(pts), cohort_size) for k, pts in grouped.items())
+
+
+def _build_stats_rows(raw: Sequence[tuple[Any, ...]]) -> tuple[StatsRow, ...]:
+    return tuple(
+        StatsRow(
+            str(r[1]), int(r[2]), int(r[3]), max(1, (int(r[3]) - int(r[2])) // INTERVAL_SECONDS),
+            int(r[4]), r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13], float(r[14] or 0.0),
+        )
+        for r in raw
+    )
 
 
 def _query_cohort_size(con: _QueryCon, resolved: _ResolvedQuery) -> int | None:
@@ -493,10 +512,8 @@ class AnalyticsService:
     ) -> None:
         if not specs:
             raise ValueError("At least one SourceSpec is required")
-        if max_concurrent_queries is not None and (
-            isinstance(max_concurrent_queries, bool) or not isinstance(max_concurrent_queries, int) or max_concurrent_queries < 1
-        ):
-            raise ValueError(f"max_concurrent_queries must be a positive int, got {max_concurrent_queries!r}")
+        if max_concurrent_queries is not None:
+            require_pos_int(max_concurrent_queries, "max_concurrent_queries")
         self._store = store
         self._clock = clock
         self._max_concurrent_queries = max_concurrent_queries
@@ -601,32 +618,16 @@ class AnalyticsService:
     def get_series(self, query: SeriesQuery) -> SeriesResponse:
         """Query native or downsampled load time series (with optional covariate)."""
         resolved = self._resolve_query(query)
-        bucket_s = query.bucket_seconds
         with self._query_slot(), self._store.open_query_connection(
             source=query.source, start_utc=query.start_utc, end_utc=query.end_utc,
             include_covariates=resolved.covariate_spec is not None,
             include_dimensions=(resolved.level == "fixed_cohort"),
         ) as con:
             spans = _maybe_prepare_hier_map(con, self._store, resolved, query.keys, query.start_utc, query.end_utc)
-            base_sql, params = _base_5m_cte(resolved, query.start_utc, query.end_utc, hier_spans=spans)
-            if resolved.covariate_spec is not None:
-                cov_sql, cov_params = _covariate_cte(resolved, hier_spans=spans)
-                params.extend(cov_params)
-                cte = f"WITH base AS ({base_sql}), cov AS ({cov_sql}) "
-                join_sql, cov_col = "LEFT JOIN cov c ON b.timestamp_utc = c.timestamp_utc AND b.group_key = c.group_key ", "AVG(c.cov_val)"
-            else:
-                cte, join_sql, cov_col = f"WITH base AS ({base_sql}) ", "", "CAST(NULL AS DOUBLE)"
-            sql = (
-                f"{cte}SELECT b.group_key, (b.timestamp_utc // {bucket_s}) * {bucket_s} AS ts, "
-                f"AVG(b.load_kw), MIN(b.load_kw), MAX(b.load_kw), AVG(b.active_entities), {cov_col} "
-                f"FROM base b {join_sql}GROUP BY b.group_key, ts ORDER BY b.group_key, ts"
-            )
+            sql, params = _build_series_sql(resolved, query.bucket_seconds, spans)
             cohort_size = _query_cohort_size(con, resolved)
             rows = con.execute(sql, params).fetchall()
-        grouped: dict[str, list[SeriesPoint]] = defaultdict(list)
-        for r in rows:
-            grouped[str(r[0])].append(SeriesPoint(int(r[1]), r[2], r[3], r[4], float(r[5] or 0.0), r[6]))
-        series = tuple(NamedSeries(k, tuple(pts), cohort_size) for k, pts in grouped.items())
+        series = _group_series_rows(rows, cohort_size)
         cov_label = None if resolved.covariate_spec is None else resolved.covariate_spec.label
         return SeriesResponse(
             query.source, query.start_utc, query.end_utc, query.resolved_resolution,
@@ -640,8 +641,7 @@ class AnalyticsService:
         resolved = self._resolve_query(query)
         series_key = resolved.single_series_key()
         anchor = query.end_utc if anchor_utc is None else validate_5m_timestamp(anchor_utc)
-        win_defs = resolve_stats_windows(windows)
-        win_ranges = [(lbl, max(0, anchor - span), anchor) for lbl, span in win_defs] + [
+        win_ranges = [(lbl, max(0, anchor - span), anchor) for lbl, span in resolve_stats_windows(windows)] + [
             ("selected", query.start_utc, query.end_utc)
         ]
         min_start, max_end = min(w[1] for w in win_ranges), max(w[2] for w in win_ranges)
@@ -656,14 +656,7 @@ class AnalyticsService:
             con.execute(f"CREATE TEMP TABLE _stats_base AS ({base_sql})", base_params)
             sql, params = _build_stats_union_sql(win_ranges)
             raw = con.execute(sql, params).fetchall()
-        rows = tuple(
-            StatsRow(
-                str(r[1]), int(r[2]), int(r[3]), max(1, (int(r[3]) - int(r[2])) // INTERVAL_SECONDS),
-                int(r[4]), r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13], float(r[14] or 0.0),
-            )
-            for r in raw
-        )
-        return StatsResponse(query.source, series_key, anchor, rows)
+        return StatsResponse(query.source, series_key, anchor, _build_stats_rows(raw))
 
     def get_profile(self, query: SeriesQuery, *, bins: int = 30) -> ProfileResponse:
         """Compute native 5-minute diurnal bands, load duration curve, and histogram."""

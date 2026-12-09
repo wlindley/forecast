@@ -13,7 +13,6 @@
     {"key": "fake_missing_boundary:infra/deploy/tests/fakes.py:FakeHttpClient", "reason": "Pre-existing main baseline; duck-typed Protocol fake lacks explicit boundaries base."},
     {"key": "fake_missing_boundary:status_page/tests/fakes.py:FakeRunCmd", "reason": "Pre-existing main baseline; helper fake lacks boundaries ABC base."},
     {"key": "fake_missing_boundary:status_page/tests/fakes.py:InMemoryHistoryStore", "reason": "Pre-existing main baseline; implements status_page.history_store rather than boundaries/."},
-    {"key": "function_too_long:forecast_data/analytics.py:AnalyticsService.get_series", "reason": "Pre-existing main baseline (33 SLOC > 30 SLOC limit)."},
     {"key": "missing_doc_section:forecast_data/web/__init__.py:forecast_data.web", "reason": "Pre-existing main baseline stub __init__.py missing User/Maintainer sections."},
     {"key": "missing_doc_section:forecasting/baselines/__init__.py:forecasting.baselines", "reason": "Pre-existing main baseline stub __init__.py missing User/Maintainer sections."},
     {"key": "missing_doc_section:infra/deploy/forecast_deploy/__init__.py:forecast_deploy", "reason": "Pre-existing main baseline stub __init__.py missing User/Maintainer sections."},
