@@ -50,6 +50,11 @@ class SiteBuilderTest(unittest.TestCase):
     def test_end_to_end_build_persists_history_and_validates(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            repo_dir = root / "repo"
+            contract_dir = repo_dir / "quality" / "contract"
+            contract_dir.mkdir(parents=True)
+            (contract_dir / "layers.json").write_text('{"schemaVersion": 1, "packages": []}\n', encoding="utf-8")
+            (contract_dir / "allowlist.json").write_text('{"schemaVersion": 1, "entries": []}\n', encoding="utf-8")
             history_dir = root / "history"
             out_dir = root / "site-dist"
             clock = FakeClock(_T1)
@@ -58,7 +63,7 @@ class SiteBuilderTest(unittest.TestCase):
             builder = SiteBuilder(create_default_registry(), store, clock, git)
 
             cfg = BuildConfig(
-                repo_dir=root / "repo",
+                repo_dir=repo_dir,
                 out_dir=out_dir,
                 trigger="push",
                 app_version="1.2.3",
@@ -69,6 +74,7 @@ class SiteBuilderTest(unittest.TestCase):
             self.assertEqual(len(first.snapshots), 6)
             self.assertEqual(first.collector_errors, {})
             self.assertEqual(len(store.load_history("overview")), 1)
+            self.assertEqual(len(store.load_history("code_quality")), 1)
             self.assertEqual(len(first.snapshots[0].history), 1)
             self.assertTrue((history_dir / "meta.json").is_file())
             self.assertFalse(list(out_dir.rglob("*.tmp")))

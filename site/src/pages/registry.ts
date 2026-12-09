@@ -9,6 +9,7 @@
  * Maintainer docs:
  *   Depends on `./pageProps`, `./OverviewPage`, and `./SectionPlaceholderPage`.
  */
+import { CodeQualityPage } from "./CodeQualityPage";
 import { OverviewPage } from "./OverviewPage";
 import type { PageComponent, PageDefinition } from "./pageProps";
 import { SectionPlaceholderPage } from "./SectionPlaceholderPage";
@@ -55,5 +56,6 @@ export class PageRegistry {
 export function createDefaultPageRegistry(): PageRegistry {
   return new PageRegistry([
     { sectionId: "overview", Component: OverviewPage },
+    { sectionId: "code_quality", Component: CodeQualityPage },
   ]);
 }

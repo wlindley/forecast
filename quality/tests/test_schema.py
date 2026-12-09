@@ -15,6 +15,8 @@ import unittest
 from quality.schema import (
     DEFAULT_MAX_FUNCTION_SLOC,
     SCHEMA_VERSION,
+    DagEdge,
+    DagNode,
     DagReport,
     DocsReport,
     FunctionDepthReport,
@@ -63,11 +65,18 @@ class CoreSchemaTest(unittest.TestCase):
                 Violation(ViolationKind.DEEP_IMPORT, "a.py", "b.c", 3, "deep"),
                 Violation(ViolationKind.THIN_ENTRYPOINT, "cli.py", "x.y.z", 4, "thin"),
             ),
+            nodes=(DagNode("pkg.a", "pkg/a.py", "pkg", 0, False, False),),
+            edges=(DagEdge("pkg.a", "pkg.b", "pkg", "pkg", False, (ViolationKind.IMPORT_CYCLE,)),),
         )
         self.assertEqual((dag.cycle_count, dag.layer_violation_count, dag.deep_import_count, dag.thin_entrypoint_count), (1, 1, 1, 1))
         self.assertEqual(DagReport.from_dict(dag.to_dict()), dag)
+        self.assertEqual(DagReport(1, 0, (), (), ()).nodes, ())
         with self.assertRaises(ValueError):
             DagReport(-1, 0, (), (), ())
+        with self.assertRaises(ValueError):
+            DagNode("pkg.a", "pkg/a.py", "pkg", -1, False, False)
+        with self.assertRaises(ValueError):
+            DagEdge("pkg.a", "pkg.b", "pkg", "pkg", False, ("bad",))  # type: ignore[arg-type]
         with self.assertRaises(ValueError):
             PackageExportMetric("pkg", -1, False)
 

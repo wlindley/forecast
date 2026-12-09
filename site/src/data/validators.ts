@@ -160,6 +160,8 @@ function parseOverviewDescriptor(item: unknown): OverviewSectionDescriptor {
   };
 }
 
+export { parseCodeQualityPayload } from "./codeQualityValidator";
+
 export function parseOverviewPayload(raw: unknown): OverviewPayload {
   const obj = asObject(raw, "overview payload");
   const gitObj = asObject(obj.git, "overview.git");

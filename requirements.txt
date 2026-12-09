@@ -3,6 +3,7 @@ duckdb>=1.1,<2
 requests>=2.31,<3
 urllib3>=2.0,<3
 
-# Static type checking (run as part of the test suite).
+# Static type checking & branch coverage (run as part of test & status-page suites).
 mypy>=1.10,<3
 types-requests>=2.31,<3
+coverage>=7.6,<8

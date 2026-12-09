@@ -8,6 +8,8 @@ from pathlib import Path
 
 from forecast_common.clock import require_utc
 from status_page.boundaries.git import GitReader
+from status_page.boundaries.git_history import GitHistoryReader, GitHistorySnapshot
+from status_page.boundaries.test_runner import TestRunSnapshot, TestSuiteRunner
 from status_page.codecs import validate_section_id
 from status_page.history_store import HistoryStore
 from status_page.models import GitMetadata, HistoryPoint, SectionSnapshot
@@ -23,6 +25,30 @@ class FakeGitReader(GitReader):
     def read_head(self, repo_dir: Path) -> GitMetadata:
         self.calls.append(repo_dir)
         return self._metadata
+
+
+class FakeGitHistoryReader(GitHistoryReader):
+    """Deterministic `GitHistoryReader` returning a scripted `GitHistorySnapshot`."""
+
+    def __init__(self, snapshot: GitHistorySnapshot) -> None:
+        self._snapshot = snapshot
+        self.calls: list[tuple[Path, datetime]] = []
+
+    def read_history(self, repo_dir: Path, since_utc: datetime) -> GitHistorySnapshot:
+        self.calls.append((repo_dir, since_utc))
+        return self._snapshot
+
+
+class FakeTestSuiteRunner(TestSuiteRunner):
+    """Deterministic `TestSuiteRunner` returning a scripted `TestRunSnapshot`."""
+
+    def __init__(self, snapshot: TestRunSnapshot) -> None:
+        self._snapshot = snapshot
+        self.calls: list[Path] = []
+
+    def run(self, repo_dir: Path) -> TestRunSnapshot:
+        self.calls.append(repo_dir)
+        return self._snapshot
 
 
 class FakeRunCmd:

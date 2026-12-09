@@ -139,6 +139,95 @@ class PackageExportMetric:
 
 
 @dataclass(frozen=True)
+class DagNode:
+    """One discovered production module node in the static import DAG."""
+
+    module: str
+    path: str
+    package: str
+    layer_band: int
+    is_package: bool
+    is_entrypoint: bool
+
+    def __post_init__(self) -> None:
+        _req_str(self.module, "module")
+        _req_str(self.path, "path")
+        _req_str(self.package, "package")
+        _req_int(self.layer_band, "layer_band")
+        _req_bool(self.is_package, "is_package")
+        _req_bool(self.is_entrypoint, "is_entrypoint")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "module": self.module,
+            "path": self.path,
+            "package": self.package,
+            "layerBand": self.layer_band,
+            "isPackage": self.is_package,
+            "isEntrypoint": self.is_entrypoint,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> DagNode:
+        return cls(
+            str(data["module"]),
+            str(data["path"]),
+            str(data["package"]),
+            data["layerBand"],
+            data["isPackage"],
+            data["isEntrypoint"],
+        )
+
+
+@dataclass(frozen=True)
+class DagEdge:
+    """Directed static import edge annotated with any matching violation kinds."""
+
+    source: str
+    target: str
+    source_package: str
+    target_package: str
+    cross_package: bool
+    violation_kinds: tuple[ViolationKind, ...] = ()
+
+    def __post_init__(self) -> None:
+        _req_str(self.source, "source")
+        _req_str(self.target, "target")
+        _req_str(self.source_package, "source_package")
+        _req_str(self.target_package, "target_package")
+        _req_bool(self.cross_package, "cross_package")
+        kinds: list[ViolationKind] = []
+        for kind in self.violation_kinds:
+            if not isinstance(kind, ViolationKind):
+                raise ValueError(f"Invalid violation kind on DagEdge: {kind!r}")
+            if kind not in kinds:
+                kinds.append(kind)
+        object.__setattr__(self, "violation_kinds", tuple(sorted(kinds, key=lambda k: k.value)))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "source": self.source,
+            "target": self.target,
+            "sourcePackage": self.source_package,
+            "targetPackage": self.target_package,
+            "crossPackage": self.cross_package,
+            "violationKinds": [k.value for k in self.violation_kinds],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> DagEdge:
+        kinds = tuple(ViolationKind(str(k)) for k in _req_list(data["violationKinds"], "violationKinds"))
+        return cls(
+            str(data["source"]),
+            str(data["target"]),
+            str(data["sourcePackage"]),
+            str(data["targetPackage"]),
+            data["crossPackage"],
+            kinds,
+        )
+
+
+@dataclass(frozen=True)
 class DagReport:
     """Module import-graph, cycle, boundary, entrypoint, and export metrics."""
 
@@ -147,6 +236,8 @@ class DagReport:
     cycles: tuple[tuple[str, ...], ...]
     package_exports: tuple[PackageExportMetric, ...]
     violations: tuple[Violation, ...]
+    nodes: tuple[DagNode, ...] = ()
+    edges: tuple[DagEdge, ...] = ()
 
     def __post_init__(self) -> None:
         _req_int(self.module_count, "module_count")
@@ -154,6 +245,8 @@ class DagReport:
         object.__setattr__(self, "cycles", tuple(tuple(_req_str(m, "cycle_node") for m in c) for c in self.cycles))
         object.__setattr__(self, "package_exports", tuple(self.package_exports))
         object.__setattr__(self, "violations", tuple(self.violations))
+        object.__setattr__(self, "nodes", tuple(self.nodes))
+        object.__setattr__(self, "edges", tuple(self.edges))
 
     def _count(self, kind: ViolationKind) -> int:
         return sum(1 for v in self.violations if v.kind is kind)
@@ -185,6 +278,8 @@ class DagReport:
             "cycles": [list(c) for c in self.cycles],
             "packageExports": [p.to_dict() for p in self.package_exports],
             "violations": [v.to_dict() for v in self.violations],
+            "nodes": [n.to_dict() for n in self.nodes],
+            "edges": [e.to_dict() for e in self.edges],
         }
 
     @classmethod
@@ -192,7 +287,9 @@ class DagReport:
         cycles = tuple(tuple(str(m) for m in _req_list(c, "cycle")) for c in _req_list(data["cycles"], "cycles"))
         exports = tuple(PackageExportMetric.from_dict(p) for p in _req_list(data["packageExports"], "packageExports"))
         violations = tuple(Violation.from_dict(v) for v in _req_list(data["violations"], "violations"))
-        return cls(data["moduleCount"], data["edgeCount"], cycles, exports, violations)
+        nodes = tuple(DagNode.from_dict(n) for n in _req_list(data.get("nodes", []), "nodes"))
+        edges = tuple(DagEdge.from_dict(e) for e in _req_list(data.get("edges", []), "edges"))
+        return cls(data["moduleCount"], data["edgeCount"], cycles, exports, violations, nodes, edges)
 
 
 @dataclass(frozen=True)

@@ -64,28 +64,41 @@ python3 tools/run_tests.py status_page/tests
 ## Developer / Maintainer Guide
 
 ### Strict One-Way Module DAG
-- `codecs.py` *(leaf)*: slug/SHA validation, UTC ISO-8601 codecs, recursive JSON
-  freezing (`MappingProxyType` + `tuple`), canonical JSON, SHA-256 hashing.
-- `models.py` → `codecs.py`: frozen domain dataclasses & JSON codecs.
-- `boundaries/clock.py` *(leaf)*: `Clock` ABC and `SystemClock`.
-- `boundaries/git.py` → `models.py`, `codecs.py`: `GitReader` ABC and
+- `codecs.py` *(leaf)*: slug/SHA validation, recursive JSON freezing
+  (`MappingProxyType` + `tuple`), canonical JSON, SHA-256 hashing (reuses
+  `forecast_common.{clock,validation,files,subprocess_util}` across the package).
+- `models.py` → `codecs.py`, `forecast_common`: frozen domain dataclasses & JSON codecs.
+- `code_quality_models.py` → `forecast_common.validation`: frozen summary models
+  & JSON codecs for the `code_quality` section.
+- `boundaries/git.py` → `models.py`, `forecast_common`: `GitReader` ABC and
   `SubprocessGitReader` (inject `run_cmd` in tests).
-- `history_store.py` → `models.py`, `codecs.py`: `HistoryStore` ABC, atomic
-  `FileSystemHistoryStore`, and shared `atomic_write_text`.
-- `validator.py` → `models.py`: read-only `validate_bundle` + `ValidationError`.
-- `collectors/base.py` → `codecs.py`, `history_store.py`, `models.py`:
+- `boundaries/git_history.py` → `forecast_common`: `GitHistoryReader` ABC and
+  `SubprocessGitHistoryReader` for commit-hygiene, hotspot, and merge-diff data.
+- `boundaries/test_runner.py` → `forecast_common.subprocess_util`: `TestSuiteRunner`
+  ABC and `SubprocessTestSuiteRunner` wrapping `tools/run_tests.py --coverage`.
+- `coverage_metrics.py` → `boundaries/{git_history,test_runner}`, `code_quality_models.py`:
+  pure per-package branch coverage and latest-merge diff-coverage calculators.
+- `git_metrics.py` → `boundaries/git_history`, `code_quality_models.py`:
+  pure rolling 7-day commit-size hygiene, SLOC, and Top-15 Tornhill hotspot calculators.
+- `history_store.py` → `models.py`, `codecs.py`, `forecast_common`: `HistoryStore`
+  ABC, atomic `FileSystemHistoryStore`, and history-merge helpers.
+- `validator.py` → `models.py`, `codecs.py`: read-only `validate_bundle` + `ValidationError`.
+- `collectors/base.py` → `codecs.py`, `history_store.py`, `models.py`, `forecast_common`:
   `SectionDescriptor`, `CollectionContext`, `CollectionResult`, `SectionCollector` ABC.
-- `collectors/overview.py` → `codecs.py`, `collectors/base.py`, `models.py`:
+- `collectors/overview.py` → `collectors/base.py`, `models.py`, `forecast_common`:
   in-CI `OverviewCollector`.
+- `collectors/code_quality.py` → `quality`, `boundaries/*`, `code_quality_models.py`,
+  `coverage_metrics.py`, `git_metrics.py`, `collectors/base.py`, `models.py`, `forecast_common`:
+  in-CI `CodeQualityCollector`.
 - `collectors/external.py` → `collectors/base.py`, `history_store.py`, `models.py`:
   `ExternalSnapshotCollector` with freshness & corruption classification.
 - `registry.py` → `collectors/*`, `models.py`: `CollectorRegistry` and
   `create_default_registry()`.
 - `builder.py` → `boundaries/*`, `codecs.py`, `collectors/base.py`,
-  `history_store.py`, `models.py`, `registry.py`, `validator.py`:
+  `history_store.py`, `models.py`, `registry.py`, `validator.py`, `forecast_common`:
   `SiteBuilder`, `BuildConfig`, `BuildResult`, `BuildError`.
 - `cli.py` / `__main__.py` → top-level thin CLI wiring (`build`, `validate`,
-  `list-sections`).
+  `list-sections`, `merge-history`).
 
 ### Design Invariants
 - **Zero external dependencies**: stdlib only so builds work in minimal CI and VM environments.
@@ -93,7 +106,9 @@ python3 tools/run_tests.py status_page/tests
   `HistoryStore` and `out_dir`, writing section files before `data/manifest.json`.
 - **Public-safe immutability**: all payloads are validated for strict JSON (no `NaN`/`Inf`,
   string keys only) and recursively frozen at construction time.
-- **Boundary fakes only**: unit tests use hand-written fakes in `status_page/tests/fakes.py`
-  (`FakeClock`, `FakeGitReader`, `FakeRunCmd`, `InMemoryHistoryStore`) — no mocking frameworks.
+- **Boundary fakes only**: unit tests use `forecast_common.testing.FakeClock` and
+  hand-written fakes in `status_page/tests/fakes.py` (`FakeGitReader`,
+  `FakeGitHistoryReader`, `FakeTestSuiteRunner`, `FakeRunCmd`,
+  `InMemoryHistoryStore`) — no mocking frameworks.
 - **Static typing**: `status_page/tests/test_typecheck.py` enforces `mypy` over all
   production and test modules in CI.
