@@ -11,6 +11,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'forecast_common/**'
       - 'forecast_data/**'
       - 'requirements.txt'
       - 'infra/forecast-data/**'
