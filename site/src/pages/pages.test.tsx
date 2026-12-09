@@ -127,6 +127,14 @@ describe("PageRegistry and pages", () => {
     const html = renderToStaticMarkup(
       <CodeQualityPage manifest={MANIFEST} entry={cqEntry} snapshot={cqSnap} onNavigate={() => {}} />,
     );
+    expect(html).toContain("Code Quality Summary");
+    expect(html).toContain("Critical");
+    expect(html).toContain("Warning");
+    expect(html).toContain('data-section="hotspots"');
+    expect(html).toContain('data-section="conformance"');
+    expect(html).toContain('data-section="depth"');
+    expect(html).toContain('data-section="dag"');
+    expect(html).toContain('data-section="coverage"');
     expect(html).toContain("Conformance &amp; Allowlist Trends");
     expect(html).toContain("Function Size vs. Module Depth");
     expect(html).toContain("Module DAG &amp; Layer Boundaries");
