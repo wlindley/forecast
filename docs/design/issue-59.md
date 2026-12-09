@@ -1,6 +1,6 @@
 # Issue #59: Code Quality (Phase 2) — Anchored Qualitative LLM Code Review (`code_review` Section)
 
-Status: **proposed** (awaiting owner approval)
+Status: **approved** (implementing with owner feedback)
 
 ## 1. Goals, Core Invariants & Scope
 
@@ -10,7 +10,8 @@ Build an **advisory, anchored qualitative LLM code-review pipeline** that runs n
 - **Strictly advisory**: never gates PRs or merges, and is never injected into `issue-agent` worker prompts (prevents Goodhart gaming such as docstring bloat).
 - **No composite score**: never compute or display a headline decimal like `"8.4/10"`. Display ordinal 1–5 behavioral anchor labels per dimension, level distributions, paired deterministic proxies, and verbatim grounded evidence.
 - **No PR-time LLM evaluation**: runs exclusively on `main` (keeps untrusted PR code off the privileged `agents-vm` runner).
-- **Cross-family judge**: defaults to Claude (`claude-sonnet-5-5-medium` / `claude-opus-5-5-medium`) rather than Gemini (used by `forecast-agent`), with optional Gemini fallback on quota errors, recording the exact `model_id` on every evaluation row.
+- **Cross-family judge**: defaults to Claude Opus first, then Claude Sonnet, with Gemini 4 Neon Medium as final fallback (`["claude-opus-5-5-medium", "claude-sonnet-5-5-medium", "gemini-4-neon-medium"]`), recording the exact `model_id` on every evaluation row.
+- **Claude quota ceiling (< 75% used)**: queries live quota via `agy usage --json` before each unit evaluation (`--max-claude-quota-pct 75.0` default) and pauses further LLM calls whenever Claude weekly or 5-hour usage reaches the ceiling, paired with estimated USD spend telemetry (`--monthly-budget-usd` fallback safety net).
 - **Deterministic proxies hidden from judge**: deterministic metrics (`depth_ratio`, `hotspot_rank`, `branch_coverage`, `test_hygiene`, etc.) are computed independently and attached *after* LLM scoring so the status page provides an independent proxy-vs-LLM cross-check.
 - **Zero new allowlist entries**: all new code passes `quality/tests/test_conformance.py`, `mypy`, and `site/tests/test_site.py` cleanly.
 
@@ -334,11 +335,8 @@ After approval, implement on branch `issue-59-code-review`:
 
 ---
 
-## 10. Open Design Choices for Owner Confirmation
+## 10. Approved Design Decisions (Confirmed by Owner)
 
-1. **Default judge model chain & Gemini fallback**:
-   - **Recommended**: Default to `["claude-sonnet-5-5-medium", "claude-opus-5-5-medium"]` (strictly cross-family Claude by default, using Sonnet first for higher quota headroom across ~18 calls/night) with Gemini fallback (`gemini-4-neon-medium`) enabled via explicit `--allow-gemini-fallback` flag — OR would you prefer `claude-opus-5-5-medium` first, or Gemini fallback on by default at the end of the chain?
-2. **Package placement & CLI entrypoint**:
-   - **Recommended**: Top-level `code_review/` package (`python3 -m code_review run ...`) at Band 2 in `quality/contract/layers.json` (`allowedDependencies: ["forecast_common", "quality", "status_page"]`), keeping `quality/` pure Band-0 and avoiding a `quality <-> status_page` cycle.
-3. **Hard monthly USD budget cap & nightly schedule**:
-   - **Recommended**: Default `--monthly-budget-usd 25.0` (tracking estimated API-equivalent USD from token counts) and document `code-review.yml` on `0 9 * * *` UTC (2 hours before `status-page.yml` at `0 11 * * *` UTC).
+1. **Default judge model chain**: `["claude-opus-5-5-medium", "claude-sonnet-5-5-medium", "gemini-4-neon-medium"]` (Opus first for review quality, Sonnet second, Gemini 4 Neon Medium final fallback — no separate opt-in flag).
+2. **Package placement & CLI entrypoint**: Top-level `code_review/` package (`python3 -m code_review run ...`) at Band 2 in `quality/contract/layers.json` (`allowedDependencies: ["forecast_common", "quality", "status_page"]`), keeping `quality/` pure Band-0 and avoiding a `quality <-> status_page` cycle.
+3. **Claude quota protection & nightly schedule**: Live quota guard via `agy usage --json` keeping Claude weekly & 5-hour usage below `--max-claude-quota-pct 75.0` (with `--monthly-budget-usd 25.0` estimated API-equivalent USD tracking & fallback cap), and `code-review.yml` documented at `0 9 * * *` UTC (2 hours before `status-page.yml` at `0 11 * * *` UTC).

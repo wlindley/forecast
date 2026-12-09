@@ -48,6 +48,14 @@
       "entrypoints": ["status_page/cli.py", "status_page/__main__.py"]
     },
     {
+      "name": "code_review",
+      "root": "code_review",
+      "importRoots": ["code_review"],
+      "allowedDependencies": ["forecast_common", "quality", "status_page"],
+      "publicEntrypoints": ["code_review"],
+      "entrypoints": ["code_review/cli.py", "code_review/__main__.py"]
+    },
+    {
       "name": "tools",
       "root": "tools",
       "importRoots": ["tools", "issue_agent"],
