@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { makeManifest, makeOverviewPayload, makeSectionSnapshot } from "../testing/fixtures";
 import { SchemaValidationError } from "./types";
 import {
   parseManifest,
@@ -6,70 +7,22 @@ import {
   parseSectionSnapshot,
 } from "./validators";
 
-const VALID_HASH = "a".repeat(64);
-
 function makeRawManifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    schemaVersion: 1,
-    appVersion: "abc1234",
-    generatedAt: "2026-12-08T04:00:00Z",
-    trigger: "push",
-    gitSha: "0123456789abcdef0123456789abcdef01234567",
-    gitShortSha: "0123456",
-    gitCommitTime: "2026-12-08T03:59:00Z",
-    sections: [
-      {
-        id: "overview",
-        category: "overview",
-        title: "System Overview",
-        status: "ok",
-        updatedAt: "2026-12-08T04:00:00Z",
-        dataPath: "data/sections/overview.json",
-        contentHash: VALID_HASH,
-        summary: "Build 0123456 (push)",
-      },
-    ],
-    ...overrides,
-  };
+  return { ...makeManifest(), ...overrides };
 }
 
 function makeRawSnapshot(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    schemaVersion: 1,
-    sectionId: "overview",
-    category: "overview",
-    title: "System Overview",
-    generatedAt: "2026-12-08T04:00:00Z",
-    status: "ok",
-    freshnessMaxAgeSeconds: 129600,
-    summary: "Build 0123456 (push)",
-    payload: {
-      repository: "wlindley/forecast",
-      trigger: "push",
-      appVersion: "abc1234",
-      git: {
-        gitSha: "0123456789abcdef0123456789abcdef01234567",
-        gitShortSha: "0123456",
-        gitCommitTime: "2026-12-08T03:59:00Z",
-      },
-      sections: [
+    ...makeSectionSnapshot({
+      payload: makeOverviewPayload() as unknown as Readonly<Record<string, unknown>>,
+      history: [
         {
-          id: "overview",
-          category: "overview",
-          title: "System Overview",
-          description: "Build metadata.",
-          mode: "in_ci",
-          freshnessMaxAgeSeconds: 129600,
+          pointId: "2026-12-08T04:00:00Z-0123456-push",
+          timestamp: "2026-12-08T04:00:00Z",
+          metrics: { gitShortSha: "0123456", trigger: "push", appVersion: "abc1234" },
         },
       ],
-    },
-    history: [
-      {
-        pointId: "2026-12-08T04:00:00Z-0123456-push",
-        timestamp: "2026-12-08T04:00:00Z",
-        metrics: { gitShortSha: "0123456", trigger: "push", appVersion: "abc1234" },
-      },
-    ],
+    }),
     ...overrides,
   };
 }

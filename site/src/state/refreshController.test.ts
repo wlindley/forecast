@@ -1,48 +1,40 @@
 import { describe, expect, it } from "vitest";
 import { DataClient, MANIFEST_PATH } from "../data/client";
 import { FakeBrowserEnv, flushMicrotasks, jsonOk } from "../testing/fakes";
+import { makeManifest, makeManifestEntry, makeSectionSnapshot } from "../testing/fixtures";
 import { DEFAULT_REFRESH_CONFIG, RefreshController } from "./refreshController";
 
 const HASH_A = "1".repeat(64);
 const HASH_B = "2".repeat(64);
 const HASH_C = "3".repeat(64);
 
-function makeManifest(appVersion: string, ovHash: string, cqHash: string): Record<string, unknown> {
-  return {
-    schemaVersion: 1,
+function makeTestManifest(appVersion: string, ovHash: string, cqHash: string): ReturnType<typeof makeManifest> {
+  return makeManifest({
     appVersion,
-    generatedAt: "2026-12-08T04:00:00Z",
-    trigger: "push",
-    gitSha: "0123456789abcdef0123456789abcdef01234567",
-    gitShortSha: "0123456",
-    gitCommitTime: "2026-12-08T03:59:00Z",
     sections: [
-      {
-        id: "overview", category: "overview", title: "System Overview", status: "ok",
-        updatedAt: "2026-12-08T04:00:00Z", dataPath: "data/sections/overview.json",
-        contentHash: ovHash, summary: `ov-${ovHash[0]}`,
-      },
-      {
-        id: "code_quality", category: "quality", title: "Code Quality", status: "pending",
-        updatedAt: "2026-12-08T04:00:00Z", dataPath: "data/sections/code_quality.json",
-        contentHash: cqHash, summary: `cq-${cqHash[0]}`,
-      },
+      makeManifestEntry({ id: "overview", contentHash: ovHash, summary: `ov-${ovHash[0]}` }),
+      makeManifestEntry({
+        id: "code_quality", category: "quality", title: "Code Quality",
+        status: "pending", contentHash: cqHash, summary: `cq-${cqHash[0]}`,
+      }),
     ],
-  };
+  });
 }
 
-function makeSnapshot(id: string, summary: string): Record<string, unknown> {
-  return {
-    schemaVersion: 1, sectionId: id, category: id === "overview" ? "overview" : "quality",
-    title: id, generatedAt: "2026-12-08T04:00:00Z", status: "ok",
-    freshnessMaxAgeSeconds: 129600, summary, payload: { marker: summary }, history: [],
-  };
+function makeSnapshot(id: string, summary: string): ReturnType<typeof makeSectionSnapshot> {
+  return makeSectionSnapshot({
+    sectionId: id,
+    category: id === "overview" ? "overview" : "quality",
+    title: id,
+    summary,
+    payload: { marker: summary },
+  });
 }
 
 function setupEnv(): { env: FakeBrowserEnv; ctrl: RefreshController } {
   const env = new FakeBrowserEnv();
   env.responses = {
-    [MANIFEST_PATH]: jsonOk(makeManifest("v1", HASH_A, HASH_B)),
+    [MANIFEST_PATH]: jsonOk(makeTestManifest("v1", HASH_A, HASH_B)),
     "data/sections/overview.json": jsonOk(makeSnapshot("overview", "ov-1")),
     "data/sections/code_quality.json": jsonOk(makeSnapshot("code_quality", "cq-2")),
   };
@@ -63,7 +55,7 @@ describe("RefreshController", () => {
     expect(env.fetchCalls).toHaveLength(2);
 
     // Update only overview's hash and bring tab back to visible -> immediate poll.
-    env.responses[MANIFEST_PATH] = jsonOk(makeManifest("v1", HASH_C, HASH_B));
+    env.responses[MANIFEST_PATH] = jsonOk(makeTestManifest("v1", HASH_C, HASH_B));
     env.responses["data/sections/overview.json"] = jsonOk(makeSnapshot("overview", "ov-3"));
     env.setHidden(false);
     await flushMicrotasks();
@@ -86,7 +78,7 @@ describe("RefreshController", () => {
 
     // User interacts just before a new appVersion arrives.
     env.emitInteraction();
-    env.responses[MANIFEST_PATH] = jsonOk(makeManifest("v2", HASH_A, HASH_B));
+    env.responses[MANIFEST_PATH] = jsonOk(makeTestManifest("v2", HASH_A, HASH_B));
     await ctrl.refreshNow();
 
     expect(ctrl.getState().phase).toBe("reloading");
@@ -103,7 +95,7 @@ describe("RefreshController", () => {
     const saved = env.storageMap.get(DEFAULT_REFRESH_CONFIG.storageKey);
     expect(saved).toBeTruthy();
 
-    // Simulated reload in a fresh controller restores hash & scroll position.
+    // Simulated reload in a fresh controller restores hash, active section, and scroll position.
     ctrl.stop();
     const freshEnv = new FakeBrowserEnv(env.currentNowMs + 500);
     freshEnv.responses = env.responses;
@@ -111,6 +103,9 @@ describe("RefreshController", () => {
     const freshCtrl = new RefreshController(new DataClient(freshEnv.ports.fetch), freshEnv.ports);
     await freshCtrl.start("overview");
     expect(freshEnv.ports.locationHash.getHash()).toBe("#/code_quality");
+    expect(freshCtrl.getState().activeSectionId).toBe("code_quality");
+    expect(freshCtrl.getState().sections.code_quality?.summary).toBe("cq-2");
+    expect(freshEnv.fetchCalls).toEqual([MANIFEST_PATH, "data/sections/code_quality.json"]);
     expect(freshEnv.scrollCalls).toContainEqual({ x: 12, y: 480 });
     expect(freshEnv.storageMap.has(DEFAULT_REFRESH_CONFIG.storageKey)).toBe(false);
     freshCtrl.stop();
@@ -120,7 +115,7 @@ describe("RefreshController", () => {
     const { env, ctrl } = setupEnv();
     await ctrl.start("overview");
     env.emitInteraction();
-    env.responses[MANIFEST_PATH] = jsonOk(makeManifest("v2", HASH_A, HASH_B));
+    env.responses[MANIFEST_PATH] = jsonOk(makeTestManifest("v2", HASH_A, HASH_B));
     await ctrl.refreshNow();
 
     for (let i = 0; i < 9; i += 1) {
@@ -143,7 +138,7 @@ describe("RefreshController", () => {
     expect(ctrl.getState().phase).toBe("ready");
     expect(ctrl.getState().sections.overview?.summary).toBe("ov-1");
 
-    env.responses[MANIFEST_PATH] = jsonOk(makeManifest("v1", HASH_A, HASH_B));
+    env.responses[MANIFEST_PATH] = jsonOk(makeTestManifest("v1", HASH_A, HASH_B));
     await env.advanceMs(60_000);
     expect(ctrl.getState().offline).toBe(false);
     expect(ctrl.getState().lastError).toBeNull();

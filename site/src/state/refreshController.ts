@@ -9,13 +9,14 @@
  *
  * Maintainer docs:
  *   Depends on `../boundaries/browser`, `../data/client`, `../data/types`,
- *   `./navStateStorage`, and `./reloadScheduler`.
+ *   `./navStateStorage`, `./reloadScheduler`, and `./router`.
  */
 import type { BrowserPorts, ScrollPosition, TimerHandle } from "../boundaries/browser";
 import type { DataClient } from "../data/client";
 import type { ManifestEntry, SectionSnapshot, SiteManifest } from "../data/types";
 import { NavStateStore } from "./navStateStorage";
 import { IdleReloadScheduler } from "./reloadScheduler";
+import { parseHashRoute } from "./router";
 
 export type RefreshPhase = "loading" | "ready" | "refreshing" | "reloading" | "error";
 
@@ -81,7 +82,12 @@ export class RefreshController {
   async start(initialSectionId: string): Promise<void> {
     this.stopped = false;
     this.pendingRestoreScroll = this.navStore.consumeIfFresh(this.ports.locationHash);
-    this.updateState({ activeSectionId: initialSectionId });
+    // Resolve the restored hash after `consumeIfFresh` so reload-restore fetches
+    // and activates the saved section rather than overwriting it with `initialSectionId`.
+    const activeSectionId = this.pendingRestoreScroll
+      ? parseHashRoute(this.ports.locationHash.getHash()).sectionId
+      : initialSectionId;
+    this.updateState({ activeSectionId });
     this.unsubscribers = [
       this.ports.visibility.subscribe((hidden) => this.onVisibilityChange(hidden)),
       this.ports.interaction.subscribe(() => this.reloader.recordInteraction()),
