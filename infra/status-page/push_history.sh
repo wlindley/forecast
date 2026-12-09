@@ -11,6 +11,9 @@
 # checked-out `main` tree or leaking credentials into separate clones.
 set -euo pipefail
 
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SCRIPT_REPO_ROOT=$(cd "${SCRIPT_DIR}/../.." && pwd)
+
 REPO_DIR="."
 HISTORY_DIR=""
 BRANCH="status-data"
@@ -99,29 +102,11 @@ prepare_worktree() {
 }
 
 sync_history_dir() {
-  # Why Python merge: concurrent writers on `status-data` may touch different
-  # sections or append distinct `pointId` rows to the same `history.jsonl`.
-  python3 - "${HISTORY_DIR}" "${WORKTREE_DIR}" <<'PY'
-import json, shutil, sys
-from pathlib import Path
-
-src_root, dst_root = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
-
-def load_jsonl(path: Path) -> dict[str, dict[str, object]]:
-    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-    objs = (json.loads(line) for line in lines if line.strip())
-    return {str(obj["pointId"]): obj for obj in objs}
-
-for src in sorted(p for p in src_root.rglob("*") if p.is_file() and ".git" not in p.relative_to(src_root).parts):
-    dst = dst_root / src.relative_to(src_root)
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if src.name == "history.jsonl" and dst.is_file():
-        merged = {**load_jsonl(dst), **load_jsonl(src)}
-        ordered = sorted(merged.values(), key=lambda p: (str(p.get("timestamp", "")), str(p["pointId"])))
-        dst.write_text("".join(json.dumps(x, sort_keys=True, separators=(",", ":"), allow_nan=False, ensure_ascii=False) + "\n" for x in ordered), encoding="utf-8")
-    else:
-        shutil.copy2(src, dst)
-PY
+  # Why `status_page merge-history`: concurrent writers on `status-data` may
+  # touch different sections or append distinct `pointId` rows to `history.jsonl`;
+  # delegating to the Python CLI keeps JSONL schema and dedup single-sourced.
+  PYTHONPATH="${SCRIPT_REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}" \
+    python3 -m status_page merge-history --src "${HISTORY_DIR}" --dst "${WORKTREE_DIR}" >/dev/null
 }
 
 commit_and_push() {

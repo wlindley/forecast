@@ -7,13 +7,8 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from status_page.builder import (
-    BuildConfig,
-    BuildError,
-    SiteBuilder,
-    ValidationError,
-    validate_bundle,
-)
+from forecast_common.testing import FakeClock
+from status_page.builder import BuildConfig, BuildError, SiteBuilder
 from status_page.collectors.base import (
     CollectionContext,
     CollectionResult,
@@ -24,7 +19,8 @@ from status_page.collectors.overview import OverviewCollector
 from status_page.history_store import FileSystemHistoryStore
 from status_page.models import GitMetadata, SectionCategory, SectionStatus
 from status_page.registry import CollectorRegistry, create_default_registry
-from status_page.tests.fakes import FakeClock, FakeGitReader, InMemoryHistoryStore
+from status_page.tests.fakes import FakeGitReader, InMemoryHistoryStore
+from status_page.validator import ValidationError, validate_bundle
 
 _SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 _SHORT = "a1b2c3d"

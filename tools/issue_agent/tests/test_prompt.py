@@ -80,6 +80,14 @@ class WorkerPromptTest(unittest.TestCase):
         )
         self.assertIn("### wlindley (2026-01-01T00:03:00+00:00)\ngeneral note", text)
 
+    def test_includes_continuous_refactoring_and_shared_common_guidance(self):
+        t = make_thread(entry(OWNER, "add feature", 0))
+        text = worker_prompt(t, TRUST)
+        self.assertIn("forecast_common", text)
+        self.assertIn("refactoring", text.lower())
+        self.assertIn("dead", text.lower())
+        self.assertIn("deploy", text.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

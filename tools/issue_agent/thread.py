@@ -29,6 +29,8 @@ from datetime import datetime
 from enum import Enum
 from typing import Iterable
 
+from forecast_common.validation import require_non_empty_str, require_pos_int
+
 MARKER = "<!-- forecast-agent -->"
 
 
@@ -49,11 +51,6 @@ class EntryKind(Enum):
         return self in (EntryKind.ISSUE_COMMENT, EntryKind.REVIEW_COMMENT)
 
 
-def _is_positive_int(value: object) -> bool:
-    # bool subclasses int in Python; reject it explicitly.
-    return isinstance(value, int) and not isinstance(value, bool) and value > 0
-
-
 @dataclass(frozen=True)
 class CodeLocation:
     """File path and optional line or range for an inline PR review comment."""
@@ -63,13 +60,11 @@ class CodeLocation:
     outdated: bool = False
 
     def __post_init__(self):
-        if not isinstance(self.path, str) or not self.path.strip():
-            raise ValueError("location path must be a non-empty string")
-        if self.line is not None and not _is_positive_int(self.line):
-            raise ValueError("location line must be a positive int")
+        require_non_empty_str(self.path, "location path")
+        if self.line is not None:
+            require_pos_int(self.line, "location line")
         if self.start_line is not None:
-            if not _is_positive_int(self.start_line):
-                raise ValueError("location start_line must be a positive int")
+            require_pos_int(self.start_line, "location start_line")
             if self.line is None or self.start_line > self.line:
                 raise ValueError("location start_line requires line >= start_line")
         if not isinstance(self.outdated, bool):
@@ -96,10 +91,9 @@ class Entry:
     location: CodeLocation | None = None
 
     def __post_init__(self):
-        needs_id = self.kind is not None and self.kind.needs_source_id
-        if needs_id and not _is_positive_int(self.source_id):
-            raise ValueError(f"{self.kind.value} entry requires a positive int source_id")
-        if not needs_id and self.source_id is not None:
+        if self.kind is not None and self.kind.needs_source_id:
+            require_pos_int(self.source_id, f"{self.kind.value} source_id")
+        elif self.source_id is not None:
             raise ValueError("source_id is only valid for comment entries")
         if self.location is not None and self.kind is not EntryKind.REVIEW_COMMENT:
             raise ValueError("location is only valid for review_comment entries")
@@ -112,7 +106,7 @@ class Entry:
 class Trust:
     """Who may steer the agent: the owner, and agent logins when they use the marker."""
     owner: str
-    agent_logins: frozenset[str] = frozenset()
+    agent_logins: Iterable[str] = frozenset()
     marker: str = MARKER
 
     def __post_init__(self):

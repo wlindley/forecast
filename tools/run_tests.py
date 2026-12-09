@@ -38,11 +38,19 @@ from typing import Any, TextIO
 
 COVERAGE_OMIT = "*/tests/*,site/node_modules/*,*/__pycache__/*"
 
+_REPO_ROOT = str(Path(__file__).resolve().parents[1])
+if _REPO_ROOT not in sys.path:
+    # Ensure `python3 tools/run_tests.py` finds repo-root `forecast_common`.
+    sys.path.insert(0, _REPO_ROOT)
+
+from forecast_common.subprocess_util import RunCommand
+
 IGNORED_DIRS: frozenset[str] = frozenset(
     {"__pycache__", "node_modules", "venv", "env", "build", "dist"}
 )
 REQUIRED_SUITES: frozenset[str] = frozenset(
     {
+        "forecast_common/tests",
         "forecast_data/tests",
         "forecasting/tests",
         "infra/agents-vm/tests",
@@ -60,7 +68,6 @@ REQUIRED_SUITES: frozenset[str] = frozenset(
     }
 )
 _RAN_TESTS_RE = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
-RunCommand = Callable[..., subprocess.CompletedProcess[str]]
 
 
 @dataclass(frozen=True)

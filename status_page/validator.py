@@ -12,10 +12,10 @@ Maintainer docs:
 """
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
+from status_page.codecs import read_json_object
 from status_page.models import (
     SCHEMA_VERSION,
     ManifestEntry,
@@ -36,12 +36,9 @@ class ValidationError(RuntimeError):
 
 def _read_json_object(path: Path, label: str) -> dict[str, Any]:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValidationError((f"Failed reading {label} at {path}: {exc}",)) from exc
-    if not isinstance(raw, dict):
-        raise ValidationError((f"{label} at {path} must be a JSON object",))
-    return raw
+        return read_json_object(path, label)
+    except ValueError as exc:
+        raise ValidationError((str(exc),)) from exc
 
 
 def _validate_section_file(out_dir: Path, entry: ManifestEntry) -> list[str]:

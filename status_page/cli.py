@@ -22,11 +22,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TextIO
 
-from status_page.boundaries.clock import Clock, SystemClock
+from forecast_common.clock import Clock, SystemClock, format_iso_utc
 from status_page.boundaries.git import GitReader, GitReadError, SubprocessGitReader
 from status_page.builder import BuildConfig, BuildError, SiteBuilder
-from status_page.codecs import format_iso_utc
-from status_page.history_store import FileSystemHistoryStore, HistoryStoreError
+from status_page.history_store import FileSystemHistoryStore, HistoryStoreError, sync_history_dir
 from status_page.registry import CollectorRegistry, create_default_registry
 from status_page.validator import ValidationError, validate_bundle
 
@@ -40,6 +39,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_build_subparser(sub)
     _add_validate_subparser(sub)
     _add_list_subparser(sub)
+    _add_merge_history_subparser(sub)
     return parser
 
 
@@ -62,6 +62,12 @@ def _add_validate_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPar
 def _add_list_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     p = sub.add_parser("list-sections", help="List registered status-page sections.")
     p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON array.")
+
+
+def _add_merge_history_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    p = sub.add_parser("merge-history", help="Merge snapshot and JSONL history directories atomically.")
+    p.add_argument("--src", type=Path, required=True, help="Source history directory.")
+    p.add_argument("--dst", type=Path, required=True, help="Destination history directory.")
 
 
 def _run_build(
@@ -113,6 +119,12 @@ def _run_list_sections(
     return 0
 
 
+def _run_merge_history(args: argparse.Namespace, *, out: TextIO) -> int:
+    count = sync_history_dir(args.src, args.dst)
+    out.write(f"Synced {count} file(s) from {args.src} -> {args.dst}\n")
+    return 0
+
+
 def _dispatch(
     args: argparse.Namespace,
     *,
@@ -131,6 +143,8 @@ def _dispatch(
         )
     if args.command == "validate":
         return _run_validate(args, out=out)
+    if args.command == "merge-history":
+        return _run_merge_history(args, out=out)
     return _run_list_sections(args, registry=registry, out=out)
 
 

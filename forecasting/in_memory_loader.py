@@ -17,8 +17,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from operator import attrgetter
 from typing import TypeVar
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from forecast_common.validation import require_non_neg_int, require_timezone
 from forecast_data.models import validate_5m_timestamp, validate_identifier, validate_source_id
 from forecasting.base import ContextLoader, history_window_bounds
 from forecasting.models import (
@@ -28,23 +28,13 @@ from forecasting.models import (
     HistorySpec,
     SeriesHistory,
     SeriesRef,
+    validate_covariate_entries,
+    validate_ordered_points,
 )
 
 _TPoint = TypeVar("_TPoint", HistoryPoint, CovariatePoint)
 _GET_TS = attrgetter("timestamp_utc")
 _GET_CANONICAL_ID = attrgetter("canonical_id")
-
-
-def _validate_ascending(items: tuple[_TPoint, ...], expected: type[_TPoint], name: str) -> None:
-    if not isinstance(items, tuple):
-        raise ValueError(f"{name} must be a tuple")
-    prev: int | None = None
-    for item in items:
-        if not isinstance(item, expected):
-            raise ValueError(f"{name} elements must be {expected.__name__}, got {item!r}")
-        if prev is not None and item.timestamp_utc <= prev:
-            raise ValueError(f"{name} timestamps must be strictly ascending: {prev} -> {item.timestamp_utc}")
-        prev = item.timestamp_utc
 
 
 def _slice_window(items: tuple[_TPoint, ...], start_utc: int, end_utc: int) -> tuple[_TPoint, ...]:
@@ -69,26 +59,12 @@ class InMemorySeriesData:
     def __post_init__(self) -> None:
         if not isinstance(self.series, SeriesRef):
             raise ValueError(f"series must be SeriesRef, got {self.series!r}")
-        try:
-            ZoneInfo(self.timezone)
-        except (ZoneInfoNotFoundError, KeyError, ValueError) as exc:
-            raise ValueError(f"Invalid IANA timezone: {self.timezone!r}") from exc
-        _validate_ascending(self.points, HistoryPoint, "points")
-        if self.cohort_size is not None and (
-            isinstance(self.cohort_size, bool) or not isinstance(self.cohort_size, int) or self.cohort_size < 0
-        ):
-            raise ValueError(f"cohort_size must be non-negative int, got {self.cohort_size!r}")
-        self._validate_covariates()
+        require_timezone(self.timezone)
+        validate_ordered_points(self.points, HistoryPoint, "points")
+        if self.cohort_size is not None:
+            require_non_neg_int(self.cohort_size, "cohort_size")
+        validate_covariate_entries(self.covariates)
         self._validate_children()
-
-    def _validate_covariates(self) -> None:
-        seen: set[str] = set()
-        for name, cov_pts in self.covariates:
-            validate_identifier(name, "covariate")
-            if name in seen:
-                raise ValueError(f"Duplicate covariate {name!r}")
-            seen.add(name)
-            _validate_ascending(cov_pts, CovariatePoint, f"covariate {name!r}")
 
     def _validate_children(self) -> None:
         seen: set[SeriesRef] = set()

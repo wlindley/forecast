@@ -4,6 +4,7 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Mapping
 from pathlib import Path
 
 from issue_agent.app_token import (
@@ -66,7 +67,7 @@ class InstallationTokenTest(unittest.TestCase):
     def test_exchanges_jwt_for_token(self):
         seen = []
 
-        def fake_post(url: str, headers: dict[str, str]) -> str:
+        def fake_post(url: str, headers: Mapping[str, str]) -> str:
             seen.append((url, headers))
             return json.dumps({"token": "ghs_abc123"})
 

@@ -1,4 +1,4 @@
-"""Boundary unit tests for `status_page.boundaries.{clock,git}`."""
+"""Boundary unit tests for `status_page.boundaries.git`."""
 from __future__ import annotations
 
 import json
@@ -9,26 +9,13 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
-from status_page.boundaries.clock import SystemClock
-from status_page.boundaries.git import GitReadError, SubprocessGitReader
+from status_page.boundaries import GitReadError, SubprocessGitReader
 from status_page.boundaries.git_history import SubprocessGitHistoryReader, parse_numstat_log
 from status_page.boundaries.test_runner import SKIP_TESTS_ENV_VAR, SubprocessTestSuiteRunner
-from status_page.tests.fakes import FakeClock, FakeRunCmd
+from status_page.tests.fakes import FakeRunCmd
 
 FULL_SHA = "0123456789abcdef0123456789abcdef01234567"
 SHORT_SHA = "0123456"
-
-
-class ClockBoundaryTest(unittest.TestCase):
-    def test_system_clock_returns_utc_datetime(self) -> None:
-        now = SystemClock().now_utc()
-        self.assertEqual(now.tzinfo, timezone.utc)
-
-    def test_fake_clock_advances_deterministically(self) -> None:
-        start = datetime(2026, 12, 8, 11, 0, 0, tzinfo=timezone.utc)
-        clock = FakeClock(start)
-        clock.advance(90)
-        self.assertEqual(clock.now_utc(), datetime(2026, 12, 8, 11, 1, 30, tzinfo=timezone.utc))
 
 
 class SubprocessGitReaderTest(unittest.TestCase):

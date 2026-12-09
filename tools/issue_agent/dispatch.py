@@ -38,25 +38,28 @@ import time
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Protocol, TextIO
 
+from forecast_common.clock import SystemClock
+from forecast_common.validation import require_finite_float, require_pos_int
 from issue_agent.agy_runner import (
-    AgentRunner, AgyRunner, RunResult, make_subprocess_exec, subprocess_exec,
+    AgentRunner, AgyRunner, EnvFactory, RunResult, make_subprocess_exec, subprocess_exec,
 )
 from issue_agent.app_token import DEFAULT_KEY_PATH, AppConfig, TokenCache
 from issue_agent.github_source import GitHubSource, gh, make_gh_runner
 from issue_agent.model_policy import FallbackRunner, ModelChains
 from issue_agent.prompt import worker_prompt
 from issue_agent.thread import Thread, Trust
-from issue_agent.workspace import EnvFactory, GitCloneWorkspace, StaticWorkspace, WorkspaceFactory
+from issue_agent.workspace import GitCloneWorkspace, StaticWorkspace, WorkspaceFactory
 
 DEFAULT_MODELS = Path(__file__).with_name("models.json")
 DEFAULT_LOG_DIR = Path.home() / "logs" / "agent-runs"
 DEFAULT_MAX_WORKERS = 2
 DEFAULT_POLL_INTERVAL_S = 30.0
 DEFAULT_PICKUP_WINDOW_S = 45 * 60.0
+_DEFAULT_CLOCK = SystemClock()
 
 Fingerprint = tuple[tuple[datetime, str], ...]
 
@@ -73,11 +76,10 @@ class DispatchConfig:
     pickup_window_s: float = DEFAULT_PICKUP_WINDOW_S
 
     def __post_init__(self) -> None:
-        if isinstance(self.max_workers, bool) or not isinstance(self.max_workers, int) or self.max_workers < 1:
-            raise ValueError("max_workers must be an integer >= 1")
-        if isinstance(self.poll_interval_s, bool) or self.poll_interval_s < 0:
+        require_pos_int(self.max_workers, "max_workers")
+        if require_finite_float(self.poll_interval_s, "poll_interval_s") < 0:
             raise ValueError("poll_interval_s must be >= 0")
-        if isinstance(self.pickup_window_s, bool) or self.pickup_window_s < 0:
+        if require_finite_float(self.pickup_window_s, "pickup_window_s") < 0:
             raise ValueError("pickup_window_s must be >= 0")
 
 
@@ -89,10 +91,6 @@ class _TokenEnv:
 
     def __call__(self) -> dict[str, str]:
         return {**os.environ, "GH_TOKEN": self._cache.token()}
-
-
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _request_fingerprint(thread: Thread, trust: Trust) -> Fingerprint:
@@ -252,7 +250,7 @@ def dispatch(
     pickup_window_s: float = DEFAULT_PICKUP_WINDOW_S,
     out: TextIO = sys.stdout,
     mono: Callable[[], float] = time.monotonic,
-    utc_now: Callable[[], datetime] = _utc_now,
+    utc_now: Callable[[], datetime] = _DEFAULT_CLOCK.now_utc,
 ) -> int:
     config = DispatchConfig(max_workers, poll_interval_s, pickup_window_s)
     factory = workspace if workspace is not None else StaticWorkspace(cwd)

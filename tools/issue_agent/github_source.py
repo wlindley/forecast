@@ -31,9 +31,10 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
-from datetime import datetime
 from typing import Callable, Iterable, Mapping
 
+from forecast_common.clock import parse_iso_utc
+from issue_agent.agy_runner import EnvFactory
 from issue_agent.thread import (
     MARKER, CodeLocation, Entry, EntryKind, Kind, Thread, Trust, pending,
 )
@@ -41,7 +42,6 @@ from issue_agent.thread import (
 SEEN_REACTION = "eyes"
 
 Runner = Callable[[list[str]], str]
-EnvFactory = Callable[[], Mapping[str, str]]
 
 
 def gh(args: list[str], *, env: Mapping[str, str] | None = None) -> str:
@@ -95,7 +95,7 @@ def _entry(raw: dict, kind: EntryKind | None = None) -> Entry:
         kind = None
     location = _location(raw) if kind is EntryKind.REVIEW_COMMENT else None
     return Entry(_login(author), raw.get("body") or "",
-                 datetime.fromisoformat(when.replace("Z", "+00:00")),
+                 parse_iso_utc(when or "", "createdAt"),
                  kind=kind, source_id=source_id, location=location)
 
 

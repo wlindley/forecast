@@ -33,6 +33,8 @@ from forecast_deploy.unit_validator import validate_release_units
 
 DEFAULT_APPLY_CMD: tuple[str, ...] = ("sudo", "/usr/local/libexec/forecast-deploy-apply")
 _SMOKE_EXPR = "import forecast_data.cli, forecast_data.web.app"
+_SMOKE_EXPR_WITH_COMMON = "import forecast_common, forecast_data.cli, forecast_data.web.app"
+_COPY_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc")
 
 
 def _set_world_readable(root: Path) -> None:
@@ -181,8 +183,9 @@ class Deployer:
         if rel_dir.exists():
             raise DeployError(f"Release directory already exists: {rel_dir}")
         self._paths.releases_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(source_dir / "forecast_data", rel_dir / "forecast_data",
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        shutil.copytree(source_dir / "forecast_data", rel_dir / "forecast_data", ignore=_COPY_IGNORE)
+        if (source_dir / "forecast_common").is_dir():
+            shutil.copytree(source_dir / "forecast_common", rel_dir / "forecast_common", ignore=_COPY_IGNORE)
         shutil.copy2(source_dir / "requirements.txt", rel_dir / "requirements.txt")
         sd = rel_dir / "infra" / "forecast-data" / "systemd"
         sd.mkdir(parents=True, exist_ok=True)
@@ -197,7 +200,8 @@ class Deployer:
 
     def _run_smoke_test(self, rel_dir: Path) -> str | None:
         env = {"PYTHONPATH": str(rel_dir), "PATH": os.environ.get("PATH", "")}
-        res = self._runner.run([str(rel_dir / "venv" / "bin" / "python"), "-c", _SMOKE_EXPR], env=env)
+        expr = _SMOKE_EXPR_WITH_COMMON if (rel_dir / "forecast_common").is_dir() else _SMOKE_EXPR
+        res = self._runner.run([str(rel_dir / "venv" / "bin" / "python"), "-c", expr], env=env)
         return None if res.returncode == 0 else (res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}")
 
     def _activate_and_verify(self, release_id: str, previous: str | None) -> DeployOutcome:

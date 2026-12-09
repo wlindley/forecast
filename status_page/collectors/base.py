@@ -19,13 +19,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from status_page.codecs import require_non_empty_str, require_utc, validate_section_id
+from forecast_common.clock import require_utc
+from forecast_common.validation import require_non_empty_str, require_pos_int
+from status_page.codecs import validate_section_id
 from status_page.history_store import HistoryStore
 from status_page.models import (
     GitMetadata,
     HistoryPoint,
     SectionCategory,
     SectionSnapshot,
+    SectionStatus,
 )
 
 VALID_COLLECTOR_MODES: frozenset[str] = frozenset({"in_ci", "external"})
@@ -50,12 +53,8 @@ class SectionDescriptor:
         require_non_empty_str(self.description, "description")
         if self.mode not in VALID_COLLECTOR_MODES:
             raise ValueError(f"mode must be one of {sorted(VALID_COLLECTOR_MODES)}, got {self.mode!r}")
-        if self.freshness_max_age_seconds is not None and (
-            isinstance(self.freshness_max_age_seconds, bool)
-            or not isinstance(self.freshness_max_age_seconds, int)
-            or self.freshness_max_age_seconds <= 0
-        ):
-            raise ValueError("freshness_max_age_seconds must be a positive integer")
+        if self.freshness_max_age_seconds is not None:
+            require_pos_int(self.freshness_max_age_seconds, "freshness_max_age_seconds")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -138,3 +137,23 @@ class SectionCollector(ABC):
 
     @abstractmethod
     def collect(self, context: CollectionContext) -> CollectionResult: ...
+
+
+def build_error_snapshot(
+    descriptor: SectionDescriptor,
+    generated_at: datetime,
+    summary_prefix: str,
+    exc: Exception,
+) -> SectionSnapshot:
+    """Build a standard `ERROR` snapshot for isolated collector or corrupt-data failures."""
+    return SectionSnapshot(
+        section_id=descriptor.section_id,
+        category=descriptor.category,
+        title=descriptor.title,
+        generated_at=generated_at,
+        status=SectionStatus.ERROR,
+        summary=f"{summary_prefix}: {exc}",
+        payload={"error": str(exc), "errorType": type(exc).__name__},
+        history=(),
+        freshness_max_age_seconds=descriptor.freshness_max_age_seconds,
+    )

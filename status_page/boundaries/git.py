@@ -12,13 +12,12 @@ from __future__ import annotations
 
 import subprocess
 from abc import ABC, abstractmethod
-from collections.abc import Callable
 from pathlib import Path
 
-from status_page.codecs import parse_iso_utc
+from forecast_common.clock import parse_iso_utc
+from forecast_common.subprocess_util import RunCommand, format_process_error
 from status_page.models import GitMetadata
 
-RunCommand = Callable[..., subprocess.CompletedProcess[str]]
 _GIT_HEAD_CMD: tuple[str, ...] = ("git", "log", "-1", "--format=%H%n%h%n%cI", "HEAD")
 
 
@@ -51,7 +50,7 @@ class SubprocessGitReader(GitReader):
         except OSError as exc:
             raise GitReadError(f"Failed to invoke git in {repo_dir}: {exc}") from exc
         if proc.returncode != 0:
-            detail = (proc.stderr or proc.stdout or "").strip()
+            detail = format_process_error(proc)
             raise GitReadError(f"git log failed (exit {proc.returncode}): {detail}")
         return _parse_git_output(proc.stdout)
 
