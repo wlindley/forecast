@@ -2,12 +2,10 @@
 # Shared pure helpers for infra/forecast-data/setup.sh. Source it; don't execute it.
 #
 # Consumer: `source lib.sh`, then call the helpers below. All are side-effect free
-# (print or return a status) except `log`/`die`, which write to stderr.
+# (print or return a status) except `log`, which writes to stderr.
 # Maintainer: keep these pure so tests/test_lib.py can exercise them without root.
 
 log() { printf '[forecast-data] %s\n' "$*" >&2; }
-
-die() { log "error: $*"; exit 1; }
 
 # Fails (status 1) unless the effective user is root.
 require_root() {

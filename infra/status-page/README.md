@@ -1,24 +1,24 @@
 # `infra/status-page/` — GitHub Pages Status Site Deployment Infrastructure
 
-Deployment workflow template, orphan-branch history sync helper, and one-command
-owner enablement script for `https://wlindley.github.io/forecast/`
-(design: [`docs/design/issue-42.md`](../../docs/design/issue-42.md)).
+Orphan-branch history sync helper and one-command owner enablement script for
+`https://wlindley.github.io/forecast/` (live workflow:
+[`.github/workflows/status-page.yml`](../../.github/workflows/status-page.yml);
+design: [`docs/design/issue-42.md`](../../docs/design/issue-42.md)).
 
 ---
 
 ## User / Owner Guide
 
-### One-Time Enablement (After Merge)
-From a clean local checkout of `main` with `gh` authenticated as the repo owner:
+### One-Time Enablement
+From a local checkout of `main` with `gh` authenticated as the repo owner:
 
 ```bash
 bash infra/status-page/enable-pages.sh
 ```
 
 What this idempotent command does:
-1. Configures GitHub Pages on `wlindley/forecast` to deploy from **GitHub Actions** (`build_type=workflow`).
-2. Copies `infra/status-page/status-page.yml` to `.github/workflows/status-page.yml`.
-3. Commits and pushes to `main`, triggering the initial `status-page` workflow run.
+1. Verifies `.github/workflows/status-page.yml` is present in the repository.
+2. Configures GitHub Pages on `wlindley/forecast` to deploy from **GitHub Actions** (`build_type=workflow`).
 
 Use `--dry-run` first to preview without mutating GitHub Pages or git:
 
@@ -43,9 +43,9 @@ git show origin/status-data:snapshots/overview/history.jsonl
 ## Developer / Maintainer Guide
 
 ### Files & Responsibilities
-- **`status-page.yml`**: Authoritative GitHub Actions workflow template installed into `.github/workflows/status-page.yml`. Runs on GitHub-hosted `ubuntu-latest` with `concurrency: { group: status-page-deploy, cancel-in-progress: false }` and least-privilege job permissions (`contents: write` on `build`; `pages: write` + `id-token: write` on `deploy`).
-- **`push_history.sh`**: Persists `--history-dir` (`meta.json` + `snapshots/**`) onto the orphan `status-data` branch via an attached temporary `git worktree` (inheriting `actions/checkout@v4` auth headers without touching the `main` tree). Bootstraps the orphan branch on first run, skips empty commits when unchanged, and retries concurrent push races while merging append-only `history.jsonl` files by `pointId` and preserving sibling sections.
-- **`enable-pages.sh`**: Idempotent owner CLI for configuring Pages (`POST` when 404, `PUT` when `legacy`, no-op when `workflow`) and installing `.github/workflows/status-page.yml`.
+- **`.github/workflows/status-page.yml`**: Live GitHub Actions workflow (validated directly by `infra/status-page/tests/test_workflow.py`). Runs on GitHub-hosted `ubuntu-latest` with `concurrency: { group: status-page-deploy, cancel-in-progress: false }` and least-privilege job permissions (`contents: write` on `build`; `pages: write` + `id-token: write` on `deploy`).
+- **`push_history.sh`**: Persists `--history-dir` (`meta.json` + `snapshots/**`) onto the orphan `status-data` branch via an attached temporary `git worktree` (inheriting `actions/checkout@v4` auth headers without touching the `main` tree). Bootstraps the orphan branch on first run, skips empty commits when unchanged, and retries concurrent push races via `python3 -m status_page merge-history` while preserving sibling sections.
+- **`enable-pages.sh`**: Idempotent owner CLI verifying `.github/workflows/status-page.yml` exists and configuring Pages (`POST` when 404, `PUT` when `legacy`, no-op when `workflow`).
 
 ### Why Key Design Choices Exist
 - **Content-hashed `appVersion` excluding `site/dist/data/*`**: Nightly refreshes and backend-only PRs keep `appVersion` identical so open browser tabs hot-swap updated JSON in place without reloading; frontend SPA changes flip `appVersion` and trigger an idle-deferred reload that restores route and scroll position.

@@ -65,6 +65,26 @@ write_config() {
     install -o root -g "${SERVICE_USER}" -m 640 /dev/stdin "${CONFIG_DIR}/config.env"
 }
 
+_ensure_bootstrap_venv() {
+  local req_file=$1 venv_dir=$2
+  if [[ -f ${venv_dir}/.ready ]]; then
+    return 0
+  fi
+  rm -rf "${venv_dir}"
+  python3 -m venv "${venv_dir}"
+  "${venv_dir}/bin/pip" install --quiet --upgrade -r "${req_file}"
+  printf 'ok\n' >"${venv_dir}/.ready"
+}
+
+_activate_bootstrap_symlinks() {
+  ln -sfn releases/bootstrap "${ROOT_DIR}/.current.tmp"
+  mv -Tf "${ROOT_DIR}/.current.tmp" "${CURRENT_LINK}"
+  if [[ -d ${ROOT_DIR}/app && ! -L ${ROOT_DIR}/app ]]; then rm -rf "${ROOT_DIR}/app"; fi
+  if [[ -d ${ROOT_DIR}/venv && ! -L ${ROOT_DIR}/venv ]]; then rm -rf "${ROOT_DIR}/venv"; fi
+  ln -sfn current "${ROOT_DIR}/app"
+  ln -sfn current/venv "${ROOT_DIR}/venv"
+}
+
 install_app() {
   local req_hash rel_dir venv_dir owner_spec
   req_hash=$(sha256sum "${REPO_ROOT}/requirements.txt" | cut -c1-16)
@@ -74,12 +94,7 @@ install_app() {
   rsync -a --delete --exclude='__pycache__' --exclude='*.pyc' \
     "${REPO_ROOT}/forecast_data" "${REPO_ROOT}/forecast_common" "${REPO_ROOT}/requirements.txt" "${rel_dir}/"
   rsync -a --delete "${HERE}/systemd/" "${rel_dir}/infra/forecast-data/systemd/"
-  if [[ ! -f ${venv_dir}/.ready ]]; then
-    rm -rf "${venv_dir}"
-    python3 -m venv "${venv_dir}"
-    "${venv_dir}/bin/pip" install --quiet --upgrade -r "${rel_dir}/requirements.txt"
-    printf 'ok\n' >"${venv_dir}/.ready"
-  fi
+  _ensure_bootstrap_venv "${rel_dir}/requirements.txt" "${venv_dir}"
   ln -sfn "../../venvs/${req_hash}" "${rel_dir}/venv"
   printf '{"release_id":"bootstrap","sha":"bootstrap","deployed_at_utc":"%s","req_hash":"%s","units":[]}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${req_hash}" >"${rel_dir}/release.json"
@@ -89,12 +104,7 @@ install_app() {
   fi
   chown -R "${owner_spec}" "${ROOT_DIR}/releases" "${ROOT_DIR}/venvs"
   chmod -R a+rX,go-w "${rel_dir}" "${venv_dir}"
-  ln -sfn releases/bootstrap "${ROOT_DIR}/.current.tmp"
-  mv -Tf "${ROOT_DIR}/.current.tmp" "${CURRENT_LINK}"
-  if [[ -d ${ROOT_DIR}/app && ! -L ${ROOT_DIR}/app ]]; then rm -rf "${ROOT_DIR}/app"; fi
-  if [[ -d ${ROOT_DIR}/venv && ! -L ${ROOT_DIR}/venv ]]; then rm -rf "${ROOT_DIR}/venv"; fi
-  ln -sfn current "${ROOT_DIR}/app"
-  ln -sfn current/venv "${ROOT_DIR}/venv"
+  _activate_bootstrap_symlinks
 }
 
 install_systemd() {

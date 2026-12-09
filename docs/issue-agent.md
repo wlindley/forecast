@@ -56,17 +56,18 @@ flowchart LR
   (status, model, duration, tokens). Full raw `agy` output is written to
   `~forecast-agent/logs/agent-runs/*.json` and shipped privately to Cloud
   Logging by the Ops Agent.
-- **Modules (`tools/issue_agent/`, Python stdlib only):**
+- **Modules (`tools/issue_agent/`, stdlib + `forecast_common`):**
+  - `boundaries.py` — `AgentRunner` ABC and `RunResult` dataclass.
   - `thread.py` — pure pending rules (`Trust`, `pending`, `unanswered_requests`).
   - `github_source.py` — `gh` I/O, paginated REST comments/reviews (with inline file/line locations), and 👀 (`eyes`) acknowledgements.
-  - `agy_runner.py` — `agy` subprocess boundary (`AgentRunner` protocol).
+  - `agy_runner.py` — `agy` subprocess boundary (`AgyRunner` implementing `AgentRunner`).
   - `model_policy.py` + `models.json` — model chains, quota classifier, `FallbackRunner`.
   - `prompt.py` + `worker_prompt.md` — worker prompt with pre-filtered trusted transcript.
   - `app_token.py` + `app.json` — RS256 App JWT (`openssl`) → installation token + thread-safe `TokenCache`.
   - `workspace.py` — ephemeral per-thread local git clones (`GitCloneWorkspace`) with guaranteed cleanup.
   - `dispatch.py` — bounded worker pool (`--max-workers`), 👀 acknowledgements, active re-polling (`--poll-interval`, `--pickup-window`), and request deduplication.
   - `smoke.py` — run by `.github/workflows/agy-smoke.yml` (manual) to verify all models.
-- **Tests:** `python3 -m unittest discover -s tools/issue_agent/tests -t tools`
+- **Tests:** `python3 tools/run_tests.py tools/issue_agent/tests`
 - **CI:** `.github/workflows/tests.yml` runs every test suite on GitHub-hosted
   runners; its `unit-tests` check is required to merge (`infra/github/`).
 

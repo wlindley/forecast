@@ -1,6 +1,6 @@
 # Issue #42: GitHub Pages Status Page Infrastructure
 
-Status: **approved**
+Status: **implemented and live**
 
 ## 1. Goals & Aligned Decisions
 

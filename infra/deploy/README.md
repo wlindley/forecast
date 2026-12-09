@@ -7,17 +7,10 @@ and an immutable root-owned validator/activator (design:
 
 ## Consumer / Owner Guide
 
-### One-time setup after merging to `main`
+### One-time host setup on `agents-vm`
 
-1. **Commit the deploy workflow once** (from your laptop — the agent never edits
-   `.github/workflows/`):
-   ```bash
-   git pull origin main
-   cp infra/deploy/deploy.yml.template .github/workflows/deploy.yml
-   git add .github/workflows/deploy.yml
-   git commit -m "Add automatic deploy workflow"
-   git push origin main
-   ```
+1. **Verify `.github/workflows/deploy.yml` is present on `main`** (already live
+   in this repo and validated directly by `infra/deploy/tests/test_setup.py`).
 
 2. **Install `forecast-deploy` and migrate `/opt/forecast-data`** (on `agents-vm`
    via IAP SSH as your OS Login user with `sudo`):
@@ -71,7 +64,7 @@ You can also re-deploy any prior commit SHA directly via GitHub Actions →
 
 ## Maintainer Guide
 
-- **What auto-deploys on merge to `main`:** `forecast_data/**`,
+- **What auto-deploys on merge to `main`:** `forecast_common/**`, `forecast_data/**`,
   `requirements.txt`, and `infra/forecast-data/**` (`systemd/*.{service,timer}`
   and `/etc/forecast-data/config.env` layout paths).
 - **What intentionally remains manual:** `infra/deploy/` (the root-owned trust

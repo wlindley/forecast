@@ -5,18 +5,19 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
+from forecast_common.testing import assert_bash_syntax_and_shellcheck
 from forecast_deploy.unit_validator import validate_release_units
 
 DEPLOY_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = DEPLOY_DIR.parents[1]
 SETUP_SH = DEPLOY_DIR / "setup.sh"
 README_MD = DEPLOY_DIR / "README.md"
-WORKFLOW_TEMPLATE = DEPLOY_DIR / "deploy.yml.template"
+WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "deploy.yml"
 REPO_SYSTEMD_DIR = REPO_ROOT / "infra" / "forecast-data" / "systemd"
 
 
@@ -32,10 +33,7 @@ def _source_and_run(cmd: str, stdin_text: str = "") -> subprocess.CompletedProce
 
 class SetupScriptTest(unittest.TestCase):
     def test_setup_script_parses_and_passes_shellcheck(self) -> None:
-        self.assertEqual(subprocess.run(["bash", "-n", str(SETUP_SH)], check=False).returncode, 0)
-        if shutil.which("shellcheck"):
-            res = subprocess.run(["shellcheck", "-x", SETUP_SH.name], cwd=DEPLOY_DIR, capture_output=True, text=True, check=False)
-            self.assertEqual(res.returncode, 0, res.stdout)
+        assert_bash_syntax_and_shellcheck(self, [SETUP_SH])
 
     def test_setup_rejects_unexpected_args_and_non_root(self) -> None:
         extra = subprocess.run(["bash", str(SETUP_SH), "unexpected"], capture_output=True, text=True, check=False)
@@ -97,6 +95,17 @@ class SetupScriptTest(unittest.TestCase):
         self.assertNotIn("cd ~forecast-deploy/actions-runner &&", readme)
         self.assertIn("svc.sh install forecast-deploy", readme)
 
+    def test_next_step_message_omits_registration_prompt_when_runner_configured(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            unconfigured = _source_and_run(f'next_step_message "{tmp}"')
+            self.assertEqual(unconfigured.returncode, 0, unconfigured.stderr)
+            self.assertIn("Next: register the GitHub runner", unconfigured.stdout)
+            (Path(tmp) / ".runner").write_text("{}\n", encoding="utf-8")
+            configured = _source_and_run(f'next_step_message "{tmp}"')
+            self.assertEqual(configured.returncode, 0, configured.stderr)
+            self.assertIn("already registered", configured.stdout)
+            self.assertNotIn("Next: register", configured.stdout)
+
 
 class RepoSystemdUnitsPolicyTest(unittest.TestCase):
     def test_real_forecast_data_systemd_units_pass_strict_validator(self) -> None:
@@ -106,9 +115,9 @@ class RepoSystemdUnitsPolicyTest(unittest.TestCase):
         self.assertGreaterEqual(len(units), 9)
 
 
-class WorkflowTemplateSecurityTest(unittest.TestCase):
-    def test_deploy_workflow_template_enforces_all_security_invariants(self) -> None:
-        raw = WORKFLOW_TEMPLATE.read_text(encoding="utf-8")
+class DeployWorkflowSecurityTest(unittest.TestCase):
+    def test_live_deploy_workflow_enforces_all_security_invariants(self) -> None:
+        raw = WORKFLOW_PATH.read_text(encoding="utf-8")
         # Never allow pull_request triggers on a self-hosted deploy runner.
         non_comment = "\n".join(line for line in raw.splitlines() if not line.lstrip().startswith("#"))
         self.assertNotRegex(non_comment, r"\bpull_request(_target)?\b")
@@ -118,7 +127,7 @@ class WorkflowTemplateSecurityTest(unittest.TestCase):
         self.assertIn("persist-credentials: false", non_comment)
         self.assertIn("github.event_name == 'workflow_dispatch' && github.actor == 'wlindley'", non_comment)
         self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", non_comment)
-        for path_glob in ("forecast_data/**", "requirements.txt", "infra/forecast-data/**"):
+        for path_glob in ("forecast_common/**", "forecast_data/**", "requirements.txt", "infra/forecast-data/**"):
             self.assertIn(path_glob, non_comment)
         self.assertTrue(re.search(r"PYTHONPATH:\s*/usr/local/lib/forecast-deploy", non_comment))
 

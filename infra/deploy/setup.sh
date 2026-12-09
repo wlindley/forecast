@@ -122,6 +122,32 @@ ensure_dirs() {
   fi
 }
 
+_ensure_migrated_venv() {
+  local req_file=$1 venv_dir=$2
+  if [[ -f ${venv_dir}/.ready ]]; then
+    return 0
+  fi
+  rm -rf "${venv_dir}"
+  if [[ -d ${ROOT_DIR}/venv && ! -L ${ROOT_DIR}/venv ]]; then
+    cp -a "${ROOT_DIR}/venv" "${venv_dir}"
+  else
+    python3 -m venv "${venv_dir}"
+    "${venv_dir}/bin/pip" install --quiet -r "${req_file}"
+  fi
+  printf 'ok\n' >"${venv_dir}/.ready"
+}
+
+_swap_legacy_symlinks() {
+  ln -sfn releases/bootstrap "${ROOT_DIR}/.current.tmp"
+  mv -Tf "${ROOT_DIR}/.current.tmp" "${ROOT_DIR}/current"
+  mv "${ROOT_DIR}/app" "${ROOT_DIR}/.legacy-app"
+  ln -sfn current "${ROOT_DIR}/app"
+  if [[ -d ${ROOT_DIR}/venv && ! -L ${ROOT_DIR}/venv ]]; then
+    mv "${ROOT_DIR}/venv" "${ROOT_DIR}/.legacy-venv"
+  fi
+  ln -sfn current/venv "${ROOT_DIR}/venv"
+}
+
 migrate_legacy_layout() {
   if [[ -L ${ROOT_DIR}/current || ! -d ${ROOT_DIR}/app || -L ${ROOT_DIR}/app ]]; then
     return 0
@@ -140,29 +166,13 @@ migrate_legacy_layout() {
       "${REPO_ROOT}/forecast_common" "${rel_dir}/"
   fi
   rsync -a --delete "${REPO_ROOT}/infra/forecast-data/systemd/" "${rel_dir}/infra/forecast-data/systemd/"
-  if [[ ! -f ${venv_dir}/.ready ]]; then
-    rm -rf "${venv_dir}"
-    if [[ -d ${ROOT_DIR}/venv && ! -L ${ROOT_DIR}/venv ]]; then
-      cp -a "${ROOT_DIR}/venv" "${venv_dir}"
-    else
-      python3 -m venv "${venv_dir}"
-      "${venv_dir}/bin/pip" install --quiet -r "${req_file}"
-    fi
-    printf 'ok\n' >"${venv_dir}/.ready"
-  fi
+  _ensure_migrated_venv "${req_file}" "${venv_dir}"
   ln -sfn "../../venvs/${req_hash}" "${rel_dir}/venv"
   printf '{"release_id":"bootstrap","sha":"bootstrap","deployed_at_utc":"%s","req_hash":"%s","units":[]}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${req_hash}" >"${rel_dir}/release.json"
   chown -R "${DEPLOY_USER}:${DEPLOY_USER}" "${rel_dir}" "${venv_dir}"
   chmod -R a+rX,go-w "${rel_dir}" "${venv_dir}"
-  ln -sfn releases/bootstrap "${ROOT_DIR}/.current.tmp"
-  mv -Tf "${ROOT_DIR}/.current.tmp" "${ROOT_DIR}/current"
-  mv "${ROOT_DIR}/app" "${ROOT_DIR}/.legacy-app"
-  ln -sfn current "${ROOT_DIR}/app"
-  if [[ -d ${ROOT_DIR}/venv && ! -L ${ROOT_DIR}/venv ]]; then
-    mv "${ROOT_DIR}/venv" "${ROOT_DIR}/.legacy-venv"
-  fi
-  ln -sfn current/venv "${ROOT_DIR}/venv"
+  _swap_legacy_symlinks
   log "migrated legacy /opt/forecast-data/{app,venv} to releases/bootstrap"
 }
 
@@ -209,6 +219,15 @@ sync_active_release() {
   fi
 }
 
+next_step_message() {
+  local runner_dir=$1
+  if [[ -f ${runner_dir}/.runner ]]; then
+    printf 'done. GitHub runner already registered under %s.\n' "${DEPLOY_USER}"
+  else
+    printf 'done. Next: register the GitHub runner under %s (see infra/deploy/README.md).\n' "${DEPLOY_USER}"
+  fi
+}
+
 main() {
   parse_args "$@"
   require_root
@@ -220,7 +239,9 @@ main() {
   install_helper
   install_sudoers
   sync_active_release
-  log "done. Next: register the GitHub runner under ${DEPLOY_USER} (see infra/deploy/README.md)."
+  local home
+  home=$(getent passwd "${DEPLOY_USER}" | cut -d: -f6)
+  log "$(next_step_message "${home}/actions-runner")"
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

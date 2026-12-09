@@ -26,12 +26,12 @@ gcloud logging read 'logName:"agent-runs"' --freshness=1d --limit=20
 ```
 
 ## Maintainer notes
-- **Tests:** `python3 -m unittest discover -s infra/agents-vm/tests`. They run
+- **Tests:** `python3 tools/run_tests.py infra/agents-vm/tests`. They run
   without root and cover everything that happens before a host change:
-  `bash -n`, `shellcheck -x` (skipped if not installed; `pip install shellcheck-py`),
-  argument and root validation, `lib.sh` helpers, and the Ops Agent config.
-  The host-changing steps are verified by running the scripts on the VM and
-  by the `agy-smoke` workflow (next PR).
+  `bash -n`, `shellcheck -x` (explicitly skipped if not installed;
+  `pip install shellcheck-py`), argument and root validation, `lib.sh` helpers,
+  and the Ops Agent config. The host-changing steps are verified by running the
+  scripts on the VM and by the manual `.github/workflows/agy-smoke.yml` workflow.
 - **Invariants:** agent users never get sudo, so a runner can't change its
   own host; only these scripts (run by you) do. Agent names are validated
   (`^[a-z][a-z0-9-]{0,31}$`) because they become user names and paths.

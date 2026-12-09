@@ -1,6 +1,6 @@
 # Issue #31: Forecast Interface, Point-in-Time Data Adapter & Persistence Baseline
 
-Status: **implemented (PR #35 test runner merged; forecasting package implemented)**
+Status: **implemented**
 
 ## 1. Summary & Confirmed Design Decisions
 

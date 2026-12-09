@@ -10,11 +10,11 @@ initial pipeline: [`docs/design/issue-12.md`](../docs/design/issue-12.md)).
 ### Running tests
 ```bash
 python3 -m pip install -r requirements.txt
-python3 -m unittest discover -v -s forecast_data/tests -t .
+python3 tools/run_tests.py forecast_data/tests
 ```
-`models`, `boundaries/clock`, and `boundaries/object_store` depend only on the
+`models` and `boundaries/object_store` depend only on `forecast_common` and the
 Python 3.12 standard library. `boundaries/http` uses `requests` + `urllib3`, and
-storage/analytics modules (PR 3+) use `duckdb` (all pinned in
+storage/analytics modules use `duckdb` (all pinned in
 [`requirements.txt`](../requirements.txt)).
 
 ### Core models (`forecast_data.models`)
@@ -122,9 +122,8 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
 ## Maintainer Guide
 
 ### Strict one-way DAG
-- `models` → stdlib only
-- `boundaries/clock` → stdlib only
-- `boundaries/object_store` → stdlib only
+- `models` → `forecast_common.validation`, stdlib
+- `boundaries/object_store` → `forecast_common.subprocess_util`, stdlib
 - `boundaries/http` → `requests`, `urllib3`
 - `sources/base` → `models`
 - `sources/nz_emi_common` → `models`
@@ -133,12 +132,13 @@ storage/analytics modules (PR 3+) use `duckdb` (all pinned in
 - `sources/heatpump` → `sources/base`, `models`, `boundaries/http`
 - `sources/registry` → `sources/{base,nz_emi*,heatpump}`, `models`, `boundaries/http`
 - `state` → `models` (stdlib `sqlite3` only)
-- `storage/duckdb_store` → `models`, `duckdb`
-- `analytics` → `storage/duckdb_store`, `boundaries/clock`, `models`, `duckdb`
+- `storage/query_helpers` → `models`, `duckdb`
+- `storage/duckdb_store` → `storage/query_helpers`, `models`, `duckdb`
+- `analytics` → `storage/{duckdb_store,query_helpers}`, `forecast_common.clock`, `models`, `duckdb`
 - `web/app` → `analytics`, `models` (stdlib `http.server` only)
-- `ingest` → `sources/base`, `storage/duckdb_store`, `state`, `boundaries/clock`, `models`
-- `backup` → `storage/duckdb_store`, `state`, `boundaries/{clock,object_store}`, `models`
-- `cli` → `ingest`, `backup`, `analytics`, `web/app`, `storage/duckdb_store`, `state`, `sources/{base,registry}`, `boundaries/{clock,http,object_store}`, `models`
+- `ingest` → `sources/base`, `storage/duckdb_store`, `state`, `forecast_common.clock`, `models`
+- `backup` → `storage/duckdb_store`, `state`, `boundaries/object_store`, `forecast_common.{clock,files}`, `models`
+- `cli` → `ingest`, `backup`, `analytics`, `web/app`, `storage/duckdb_store`, `state`, `sources/{base,registry}`, `boundaries/{http,object_store}`, `forecast_common.clock`, `models`
 
 All layers accept minimal boundary protocols so unit tests run with simple
 hand-written fakes (`forecast_data/tests/fakes.py`) and zero mocking frameworks.

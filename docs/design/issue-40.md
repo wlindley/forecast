@@ -1,6 +1,6 @@
 # Issue #40: Automatic Deployments for `forecast-data` on `agents-vm`
 
-Status: **approved — implementing**
+Status: **implemented and live**
 
 ## 1. Decisions & Scope
 
