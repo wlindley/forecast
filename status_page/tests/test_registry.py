@@ -56,7 +56,8 @@ class CollectorRegistryTest(unittest.TestCase):
         categories = {desc.category for desc in reg.descriptors()}
         self.assertEqual(categories, set(SectionCategory))
         self.assertEqual(reg.get("overview").descriptor.mode, "in_ci")
-        for external_id in ("active_model", "models", "pipeline_health", "code_quality", "ops_harness"):
+        self.assertEqual(reg.get("code_quality").descriptor.mode, "in_ci")
+        for external_id in ("active_model", "models", "pipeline_health", "ops_harness"):
             self.assertEqual(reg.get(external_id).descriptor.mode, "external")
 
 

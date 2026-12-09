@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from status_page.collectors.base import SectionCollector, SectionDescriptor
+from status_page.collectors.code_quality import CodeQualityCollector
 from status_page.collectors.external import ExternalSnapshotCollector
 from status_page.collectors.overview import OverviewCollector
 from status_page.models import SectionCategory
@@ -81,12 +82,6 @@ _DEFAULT_EXTERNAL_SPECS: tuple[tuple[str, SectionCategory, str, str], ...] = (
         "Source freshness, 5m completeness, reconciliation, and backups.",
     ),
     (
-        "code_quality",
-        SectionCategory.QUALITY,
-        "Code Quality",
-        "Test coverage trends, lint/type health, and repo hygiene.",
-    ),
-    (
         "ops_harness",
         SectionCategory.OPS,
         "Ops & Harness",
@@ -97,9 +92,10 @@ _DEFAULT_EXTERNAL_SPECS: tuple[tuple[str, SectionCategory, str, str], ...] = (
 
 def create_default_registry(*, repository: str = "wlindley/forecast") -> CollectorRegistry:
     """Create the default `wlindley/forecast` status-page section registry."""
+    pre_quality = _DEFAULT_EXTERNAL_SPECS[:3]
+    post_quality = _DEFAULT_EXTERNAL_SPECS[3:]
     collectors: list[SectionCollector] = [OverviewCollector(repository=repository)]
-    collectors.extend(
-        ExternalSnapshotCollector(section_id, category, title, description)
-        for section_id, category, title, description in _DEFAULT_EXTERNAL_SPECS
-    )
+    collectors.extend(ExternalSnapshotCollector(*spec) for spec in pre_quality)
+    collectors.append(CodeQualityCollector(repository=repository))
+    collectors.extend(ExternalSnapshotCollector(*spec) for spec in post_quality)
     return CollectorRegistry(collectors)
