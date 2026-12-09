@@ -103,7 +103,7 @@ describe("RefreshController", () => {
     const saved = env.storageMap.get(DEFAULT_REFRESH_CONFIG.storageKey);
     expect(saved).toBeTruthy();
 
-    // Simulated reload in a fresh controller restores hash & scroll position.
+    // Simulated reload in a fresh controller restores hash, active section, and scroll position.
     ctrl.stop();
     const freshEnv = new FakeBrowserEnv(env.currentNowMs + 500);
     freshEnv.responses = env.responses;
@@ -111,6 +111,9 @@ describe("RefreshController", () => {
     const freshCtrl = new RefreshController(new DataClient(freshEnv.ports.fetch), freshEnv.ports);
     await freshCtrl.start("overview");
     expect(freshEnv.ports.locationHash.getHash()).toBe("#/code_quality");
+    expect(freshCtrl.getState().activeSectionId).toBe("code_quality");
+    expect(freshCtrl.getState().sections.code_quality?.summary).toBe("cq-2");
+    expect(freshEnv.fetchCalls).toEqual([MANIFEST_PATH, "data/sections/code_quality.json"]);
     expect(freshEnv.scrollCalls).toContainEqual({ x: 12, y: 480 });
     expect(freshEnv.storageMap.has(DEFAULT_REFRESH_CONFIG.storageKey)).toBe(false);
     freshCtrl.stop();
