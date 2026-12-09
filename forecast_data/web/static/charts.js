@@ -61,15 +61,8 @@
     return { shapes, annotations };
   }
 
-  function renderSeries(el, seriesResp, statsResp, overlays) {
-    if (!ensurePlotly(el)) return;
+  function buildSeriesTraces(list, seriesResp) {
     const traces = [];
-    const list = (seriesResp && seriesResp.series) || [];
-    if (!list.length || list.every((s) => !s.points || !s.points.length)) {
-      renderEmpty(el, "No load observations in the selected window.");
-      return;
-    }
-    el.textContent = "";
     const singleDownsampled = list.length === 1 && seriesResp.resolution !== "5m";
     list.forEach((s, idx) => {
       const color = PALETTE[idx % PALETTE.length];
@@ -97,6 +90,10 @@
         });
       }
     });
+    return traces;
+  }
+
+  function buildSeriesLayout(seriesResp, statsResp, overlays) {
     const refs = buildRefLines(statsResp, overlays);
     const layout = {
       ...BASE_LAYOUT,
@@ -111,6 +108,19 @@
         overlaying: "y", side: "right", showgrid: false,
       };
     }
+    return layout;
+  }
+
+  function renderSeries(el, seriesResp, statsResp, overlays) {
+    if (!ensurePlotly(el)) return;
+    const list = (seriesResp && seriesResp.series) || [];
+    if (!list.length || list.every((s) => !s.points || !s.points.length)) {
+      renderEmpty(el, "No load observations in the selected window.");
+      return;
+    }
+    el.textContent = "";
+    const traces = buildSeriesTraces(list, seriesResp);
+    const layout = buildSeriesLayout(seriesResp, statsResp, overlays);
     global.Plotly.newPlot(el, traces, layout, { responsive: true });
   }
 
@@ -144,25 +154,24 @@
     global.Plotly.newPlot(el, traces, layout, { responsive: true });
   }
 
-  function renderDistribution(el, profileResp, tab) {
-    if (!ensurePlotly(el)) return;
-    if (tab === "histogram") {
-      const bins = (profileResp && profileResp.histogram) || [];
-      if (!bins.length) { renderEmpty(el, "No distribution data in the selected window."); return; }
-      el.textContent = "";
-      const trace = {
-        x: bins.map((b) => (b.bin_start_kw + b.bin_end_kw) / 2),
-        y: bins.map((b) => b.count),
-        type: "bar", name: "5m slots", marker: { color: "#38bdf8" },
-      };
-      const layout = {
-        ...BASE_LAYOUT,
-        xaxis: { ...BASE_LAYOUT.xaxis, title: "Load (kW)" },
-        yaxis: { ...BASE_LAYOUT.yaxis, title: "5-Min Slot Count" },
-      };
-      global.Plotly.newPlot(el, [trace], layout, { responsive: true });
-      return;
-    }
+  function renderHistogram(el, profileResp) {
+    const bins = (profileResp && profileResp.histogram) || [];
+    if (!bins.length) { renderEmpty(el, "No distribution data in the selected window."); return; }
+    el.textContent = "";
+    const trace = {
+      x: bins.map((b) => (b.bin_start_kw + b.bin_end_kw) / 2),
+      y: bins.map((b) => b.count),
+      type: "bar", name: "5m slots", marker: { color: "#38bdf8" },
+    };
+    const layout = {
+      ...BASE_LAYOUT,
+      xaxis: { ...BASE_LAYOUT.xaxis, title: "Load (kW)" },
+      yaxis: { ...BASE_LAYOUT.yaxis, title: "5-Min Slot Count" },
+    };
+    global.Plotly.newPlot(el, [trace], layout, { responsive: true });
+  }
+
+  function renderDurationCurve(el, profileResp) {
     const curve = (profileResp && profileResp.duration_curve) || [];
     if (!curve.length) { renderEmpty(el, "No distribution data in the selected window."); return; }
     el.textContent = "";
@@ -177,6 +186,15 @@
       yaxis: { ...BASE_LAYOUT.yaxis, title: "Load (kW)" },
     };
     global.Plotly.newPlot(el, [trace], layout, { responsive: true });
+  }
+
+  function renderDistribution(el, profileResp, tab) {
+    if (!ensurePlotly(el)) return;
+    if (tab === "histogram") {
+      renderHistogram(el, profileResp);
+      return;
+    }
+    renderDurationCurve(el, profileResp);
   }
 
   global.ForecastCharts = { renderSeries, renderDiurnal, renderDistribution };

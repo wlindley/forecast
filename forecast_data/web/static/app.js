@@ -201,6 +201,36 @@
     return Boolean(err && err.name === "AbortError");
   }
 
+  function fetchSeries(params, signal, seq, errors) {
+    return apiGet("/api/series", params, signal).then((series) => {
+      if (seq !== state.querySeq) return;
+      state.lastSeries = series;
+      if (!$("start-input").value.trim()) $("start-input").value = fmtIsoMinute(series.start_utc);
+      if (!$("end-input").value.trim()) $("end-input").value = fmtIsoMinute(series.end_utc);
+      $("series-meta").textContent = `Resolution: ${series.resolution} · Window: ${fmtIsoMinute(series.start_utc)} → ${fmtIsoMinute(series.end_utc)}`;
+      window.ForecastCharts.renderSeries($("series-chart"), series, state.lastStats, currentOverlays());
+    }).catch((err) => { if (!isAbort(err) && seq === state.querySeq) errors.push(`Series: ${err.message}`); });
+  }
+
+  function fetchStats(params, signal, seq, errors) {
+    return apiGet("/api/stats", params, signal).then((stats) => {
+      if (seq !== state.querySeq) return;
+      state.lastStats = stats;
+      renderStatsTable(stats);
+      if (state.lastSeries) window.ForecastCharts.renderSeries($("series-chart"), state.lastSeries, stats, currentOverlays());
+    }).catch((err) => { if (!isAbort(err) && seq === state.querySeq) errors.push(`Stats: ${err.message}`); });
+  }
+
+  function fetchProfile(params, signal, seq, errors) {
+    return apiGet("/api/profile", params, signal).then((profile) => {
+      if (seq !== state.querySeq) return;
+      state.lastProfile = profile;
+      $("diurnal-meta").textContent = `Series: ${profile.series_key} · TZ: ${profile.timezone}`;
+      window.ForecastCharts.renderDiurnal($("diurnal-chart"), profile);
+      window.ForecastCharts.renderDistribution($("dist-chart"), profile, state.distTab);
+    }).catch((err) => { if (!isAbort(err) && seq === state.querySeq) errors.push(`Profile: ${err.message}`); });
+  }
+
   async function refreshCharts() {
     if (state.queryController) state.queryController.abort();
     if (state.extStatsController) state.extStatsController.abort();
@@ -214,32 +244,11 @@
     resetExtStatsBtn();
     setStatus("Loading…", false);
     const errors = [];
-
-    const pSeries = apiGet("/api/series", params, ctrl.signal).then((series) => {
-      if (seq !== state.querySeq) return;
-      state.lastSeries = series;
-      if (!$("start-input").value.trim()) $("start-input").value = fmtIsoMinute(series.start_utc);
-      if (!$("end-input").value.trim()) $("end-input").value = fmtIsoMinute(series.end_utc);
-      $("series-meta").textContent = `Resolution: ${series.resolution} · Window: ${fmtIsoMinute(series.start_utc)} → ${fmtIsoMinute(series.end_utc)}`;
-      window.ForecastCharts.renderSeries($("series-chart"), series, state.lastStats, currentOverlays());
-    }).catch((err) => { if (!isAbort(err) && seq === state.querySeq) errors.push(`Series: ${err.message}`); });
-
-    const pStats = apiGet("/api/stats", params, ctrl.signal).then((stats) => {
-      if (seq !== state.querySeq) return;
-      state.lastStats = stats;
-      renderStatsTable(stats);
-      if (state.lastSeries) window.ForecastCharts.renderSeries($("series-chart"), state.lastSeries, stats, currentOverlays());
-    }).catch((err) => { if (!isAbort(err) && seq === state.querySeq) errors.push(`Stats: ${err.message}`); });
-
-    const pProfile = apiGet("/api/profile", params, ctrl.signal).then((profile) => {
-      if (seq !== state.querySeq) return;
-      state.lastProfile = profile;
-      $("diurnal-meta").textContent = `Series: ${profile.series_key} · TZ: ${profile.timezone}`;
-      window.ForecastCharts.renderDiurnal($("diurnal-chart"), profile);
-      window.ForecastCharts.renderDistribution($("dist-chart"), profile, state.distTab);
-    }).catch((err) => { if (!isAbort(err) && seq === state.querySeq) errors.push(`Profile: ${err.message}`); });
-
-    await Promise.allSettled([pSeries, pStats, pProfile]);
+    await Promise.allSettled([
+      fetchSeries(params, ctrl.signal, seq, errors),
+      fetchStats(params, ctrl.signal, seq, errors),
+      fetchProfile(params, ctrl.signal, seq, errors),
+    ]);
     if (seq !== state.querySeq) return;
     setStatus(errors.join(" · "), errors.length > 0);
   }
