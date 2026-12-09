@@ -1,6 +1,6 @@
 # Issue #64: Code Quality (Phase 3a) — Nightly Rotating Mutation Testing
 
-Status: **proposed** (awaiting owner approval)
+Status: **implemented** (approved by owner `wlindley`)
 
 ## 1. Goals, Core Invariants & Scope
 
