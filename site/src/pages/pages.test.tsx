@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { makeSampleCodeQualityPayload } from "../data/codeQualityValidator.test";
 import type { ManifestEntry, SectionSnapshot, SiteManifest } from "../data/types";
+import { CodeQualityPage } from "./CodeQualityPage";
 import { DuplicatePageError, PageRegistry, createDefaultPageRegistry } from "./registry";
 import { OverviewPage } from "./OverviewPage";
 import { SectionPlaceholderPage } from "./SectionPlaceholderPage";
@@ -79,11 +81,12 @@ const OVERVIEW_SNAPSHOT: SectionSnapshot = {
 };
 
 describe("PageRegistry and pages", () => {
-  it("resolves overview to OverviewPage, unknown IDs to placeholder, and rejects duplicates", () => {
+  it("resolves overview and code_quality pages, unknown IDs to placeholder, and rejects duplicates", () => {
     const registry = createDefaultPageRegistry();
     expect(registry.resolve("overview")).toBe(OverviewPage);
+    expect(registry.resolve("code_quality")).toBe(CodeQualityPage);
     expect(registry.resolve("models")).toBe(SectionPlaceholderPage);
-    expect(registry.registeredIds()).toEqual(["overview"]);
+    expect(registry.registeredIds()).toEqual(["overview", "code_quality"]);
 
     const custom = new PageRegistry([{ sectionId: "overview", Component: OverviewPage }]);
     expect(() => custom.register({ sectionId: "overview", Component: OverviewPage })).toThrow(DuplicatePageError);
@@ -124,5 +127,62 @@ describe("PageRegistry and pages", () => {
       />,
     );
     expect(liveHtml).toContain("activeCount");
+  });
+
+  it("renders CodeQualityPage with all 5 views, version markers, violating edges, blob links, and graceful fallbacks", () => {
+    const cqEntry: ManifestEntry = {
+      id: "code_quality", category: "quality", title: "Code Quality", status: "ok",
+      updatedAt: "2026-12-09T04:00:00Z", dataPath: "data/sections/code_quality.json",
+      contentHash: HASH, summary: "Conformance pass · 4 allowlisted · 1 >30 SLOC · 88.5% branch cov",
+    };
+    const cqSnap: SectionSnapshot = {
+      schemaVersion: 1, sectionId: "code_quality", category: "quality", title: "Code Quality",
+      generatedAt: "2026-12-09T04:00:00Z", status: "ok", freshnessMaxAgeSeconds: 129600,
+      summary: cqEntry.summary,
+      payload: makeSampleCodeQualityPayload(),
+      history: [
+        {
+          pointId: "p1", timestamp: "2026-12-08T04:00:00Z",
+          metrics: {
+            toolVersionTag: "q1-py3.12-covnone-a1b2c3d4", allowlistSize: 6, overLimitFunctionCount: 2,
+            cycleCount: 0, layerViolationCount: 0, deepImportCount: 1, thinEntrypointCount: 0, strayFakeCount: 2, fakeMissingBoundaryCount: 0,
+          },
+        },
+        {
+          pointId: "p2", timestamp: "2026-12-09T04:00:00Z",
+          metrics: {
+            toolVersionTag: "q1-py3.12-cov7.6.10-a1b2c3d4", allowlistSize: 4, overLimitFunctionCount: 1,
+            cycleCount: 0, layerViolationCount: 0, deepImportCount: 1, thinEntrypointCount: 0, strayFakeCount: 2, fakeMissingBoundaryCount: 0,
+          },
+        },
+      ],
+    };
+    const html = renderToStaticMarkup(
+      <CodeQualityPage manifest={MANIFEST} entry={cqEntry} snapshot={cqSnap} onNavigate={() => {}} />,
+    );
+    expect(html).toContain("Conformance &amp; Allowlist Trends");
+    expect(html).toContain("Function Size vs. Module Depth");
+    expect(html).toContain("Module DAG &amp; Layer Boundaries");
+    expect(html).toContain("Top-15 Behavioral Hotspots");
+    expect(html).toContain("Branch &amp; Diff Coverage");
+    expect(html).toContain("Feedback-Loop Speed &amp; Commit Hygiene");
+    expect(html).toContain('data-version-marker="q1-py3.12-cov7.6.10-a1b2c3d4"');
+    expect(html).toContain('data-violating-edge="true"');
+    expect(html).toContain("https://github.com/wlindley/forecast/blob/0123456789abcdef0123456789abcdef01234567/forecast_data/store.py#L90");
+    expect(html).toContain("row--hot-weak");
+    expect(html).toContain("Hot &amp; weakly tested");
+
+    const degradedSnap: SectionSnapshot = {
+      ...cqSnap,
+      payload: makeSampleCodeQualityPayload({
+        coverage: { available: false, reason: "coverage not installed", overallBranchCoveragePct: null, totalStatements: 0, coveredStatements: 0, totalBranches: 0, coveredBranches: 0, packages: [], diffCoverage: { available: false, reason: "coverage not installed", commitSha: null, commitShortSha: null, commitSubject: null, isMergeCommit: false, changedExecutableLines: 0, coveredChangedLines: 0, changedBranches: 0, coveredChangedBranches: 0, diffBranchCoveragePct: null } },
+        hotspots: { windowDays: 1, maxWindowDays: 90, halfLifeDays: 14, isShallow: true, totalFilesAnalyzed: 0, entries: [] },
+      }),
+    };
+    const degradedHtml = renderToStaticMarkup(
+      <CodeQualityPage manifest={MANIFEST} entry={cqEntry} snapshot={degradedSnap} onNavigate={() => {}} />,
+    );
+    expect(degradedHtml).toContain("Unavailable — coverage not installed");
+    expect(degradedHtml).toContain("Shallow git checkout");
   });
 });
