@@ -102,6 +102,32 @@ class CodeQualityCollectorTest(unittest.TestCase):
         self.assertFalse(res.snapshot.payload["coverage"]["available"])
         self.assertFalse(res.snapshot.payload["testSpeed"]["available"])
 
+    def test_includes_forecast_common_in_coverage_before_and_after_layers_registration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_synthetic_repo(root)
+            (root / "forecast_common").mkdir()
+            (root / "forecast_common" / "__init__.py").write_text('"""Shared.\n\nUser docs:\n    Shared.\n\nMaintainer docs:\n    Leaf.\n"""\n', encoding="utf-8")
+            (root / "forecast_common" / "clock.py").write_text('"""Clock.\n\nUser docs:\n    Clock.\n\nMaintainer docs:\n    Leaf.\n"""\ndef now() -> int:\n    return 1\n', encoding="utf-8")
+            test_run = TestRunSnapshot(
+                available=True, reason=None, all_passed=True, total_tests=4, total_duration_seconds=0.5,
+                suites=(SuiteTiming("forecast_common/tests", 4, 0.5, True),),
+                coverage_available=True, coverage_reason=None, coverage_version="7.6.10",
+                coverage_files=(
+                    FileCoverageData("forecast_common/clock.py", (1, 2), (), (), (), 2, 2, 0, 0),
+                    FileCoverageData("app/__init__.py", (8,), (), (), (), 1, 1, 0, 0),
+                ),
+            )
+            collector = CodeQualityCollector(
+                git_history_reader=FakeGitHistoryReader(GitHistorySnapshot(False, _T0 - timedelta(days=5), (), None)),
+                test_runner=FakeTestSuiteRunner(test_run),
+            )
+            res = collector.collect(self._context(root))
+
+        pkg_covs = {p["package"]: p["branchCoveragePct"] for p in res.snapshot.payload["coverage"]["packages"]}
+        self.assertEqual(pkg_covs["forecast_common"], 100.0)
+        self.assertEqual(pkg_covs["app"], 100.0)
+
 
 if __name__ == "__main__":
     unittest.main()

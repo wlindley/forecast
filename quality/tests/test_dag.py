@@ -106,6 +106,37 @@ class DagAnalyzerTest(unittest.TestCase):
         self.assertIn(ViolationKind.DEEP_IMPORT, edges[("top.cli", "base.impl")].violation_kinds)
         self.assertIn(ViolationKind.THIN_ENTRYPOINT, edges[("top.cli", "base.impl")].violation_kinds)
 
+    def test_handles_shared_leaf_package_with_submodule_entrypoints_across_three_bands(self) -> None:
+        contract = LayerContract((
+            PackageSpec(
+                "forecast_common", "forecast_common", ("forecast_common",), (),
+                ("forecast_common", "forecast_common.clock", "forecast_common.validation"),
+            ),
+            PackageSpec("forecast_data", "forecast_data", ("forecast_data",), ("forecast_common",), ("forecast_data",)),
+            PackageSpec(
+                "forecasting", "forecasting", ("forecasting",),
+                ("forecast_common", "forecast_data"), ("forecasting",),
+            ),
+        ))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / "forecast_common" / "__init__.py", '"""Leaf."""\n')
+            _write(root / "forecast_common" / "clock.py", "def now(): return 1\n")
+            _write(root / "forecast_common" / "validation.py", "def ok(x): return x\n")
+            _write(root / "forecast_data" / "__init__.py", "from forecast_common.clock import now\n")
+            _write(root / "forecasting" / "__init__.py", "from forecast_common.validation import ok\nimport forecast_data\n")
+            report = analyze_dag(discover_repo(root, contract), contract)
+
+        self.assertEqual(report.violations, ())
+        self.assertEqual(contract.layer_bands(), {"forecast_common": 0, "forecast_data": 1, "forecasting": 2})
+        nodes = {n.module: n for n in report.nodes}
+        self.assertEqual(nodes["forecast_common.clock"].layer_band, 0)
+        self.assertEqual(nodes["forecast_data"].layer_band, 1)
+        self.assertEqual(nodes["forecasting"].layer_band, 2)
+        edges = {(e.source, e.target): e for e in report.edges}
+        self.assertEqual(edges[("forecast_data", "forecast_common.clock")].violation_kinds, ())
+        self.assertEqual(edges[("forecasting", "forecast_common.validation")].violation_kinds, ())
+
 
 if __name__ == "__main__":
     unittest.main()

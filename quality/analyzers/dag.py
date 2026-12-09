@@ -222,19 +222,6 @@ _EDGE_RULE_KINDS: tuple[ViolationKind, ...] = (
 )
 
 
-def _compute_layer_bands(contract: LayerContract) -> dict[str, int]:
-    """Compute topological layer band (0 = foundation, 1+ = higher layers)."""
-    by_name = {pkg.name: pkg for pkg in contract.packages}
-    bands: dict[str, int] = {}
-    while len(bands) < len(by_name):
-        for name, pkg in sorted(by_name.items()):
-            if name in bands:
-                continue
-            if all(dep in bands for dep in pkg.allowed_dependencies):
-                bands[name] = 0 if not pkg.allowed_dependencies else 1 + max(bands[dep] for dep in pkg.allowed_dependencies)
-    return bands
-
-
 def _build_dag_nodes(files: tuple[DiscoveredFile, ...], contract: LayerContract, bands: dict[str, int]) -> tuple[DagNode, ...]:
     nodes = [
         DagNode(f.module_name, f.rel_path, f.package, bands[f.package], f.is_package, contract.is_entrypoint(f.rel_path))
@@ -283,6 +270,6 @@ def analyze_dag(repo: DiscoveredRepo, contract: LayerContract) -> DagReport:
             ViolationKind.IMPORT_CYCLE, first.rel_path, sym, 1, f"import cycle: {sym}"
         )
     ordered = tuple(sorted(violations.values(), key=lambda v: (v.kind.value, v.path, v.symbol, v.line)))
-    nodes = _build_dag_nodes(files, contract, _compute_layer_bands(contract))
+    nodes = _build_dag_nodes(files, contract, contract.layer_bands())
     edges = _build_dag_edges(by_mod, adj, cycles, violations)
     return DagReport(len(files), len(edges), cycles, _measure_package_exports(files, trees, contract), ordered, nodes, edges)

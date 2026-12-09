@@ -67,6 +67,17 @@ class CoverageMetricsTest(unittest.TestCase):
         no_parent = compute_diff_coverage(None, (), coverage_available=True)
         self.assertFalse(no_parent.available)
 
+    def test_aggregates_longest_matching_root_and_forecast_common(self) -> None:
+        files = (
+            FileCoverageData("forecast_common/clock.py", (1, 2), (), (), (), 2, 2, 0, 0),
+            FileCoverageData("tools/issue_agent/app.py", (1,), (2,), (), (), 2, 1, 0, 0),
+        )
+        pkgs = aggregate_package_coverage(
+            files, (("tools", "tools"), ("issue_agent", "tools/issue_agent"), ("forecast_common", "forecast_common"))
+        )
+        by_name = {p.package: p.branch_coverage_pct for p in pkgs}
+        self.assertEqual(by_name, {"forecast_common": 100.0, "issue_agent": 50.0})
+
 
 if __name__ == "__main__":
     unittest.main()

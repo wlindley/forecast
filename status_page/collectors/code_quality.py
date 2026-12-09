@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,9 @@ from quality import (
     default_contract_paths, load_allowlist, load_layer_contract, run_quality_analysis,
 )
 from status_page.boundaries.git_history import GitHistoryReader, SubprocessGitHistoryReader
-from status_page.boundaries.test_runner import SubprocessTestSuiteRunner, TestRunSnapshot, TestSuiteRunner
+from status_page.boundaries.test_runner import (
+    FileCoverageData, SubprocessTestSuiteRunner, TestRunSnapshot, TestSuiteRunner,
+)
 from status_page.code_quality_models import CommitHygieneSummary, DiffCoverageSummary, ToolVersions
 from status_page.codecs import canonical_json
 from status_page.collectors.base import CollectionContext, CollectionResult, SectionCollector, SectionDescriptor
@@ -49,14 +52,23 @@ def _layers_config_hash(layers_path: Path) -> str:
     return hashlib.sha256(canonical_json(json.loads(layers_path.read_text(encoding="utf-8"))).encode("utf-8")).hexdigest()[:12]
 
 
-def _package_bands(contract: LayerContract) -> dict[str, int]:
-    by_name = {pkg.name: pkg for pkg in contract.packages}
-    bands: dict[str, int] = {}
-    while len(bands) < len(by_name):
-        for name, pkg in sorted(by_name.items()):
-            if name not in bands and all(dep in bands for dep in pkg.allowed_dependencies):
-                bands[name] = 0 if not pkg.allowed_dependencies else 1 + max(bands[d] for d in pkg.allowed_dependencies)
-    return bands
+def _coverage_package_roots(
+    repo_dir: Path, contract: LayerContract, coverage_files: Sequence[FileCoverageData]
+) -> tuple[tuple[str, str], ...]:
+    """Return declared package roots plus any top-level Python packages seen in coverage."""
+    roots: list[tuple[str, str]] = [(pkg.name, pkg.root) for pkg in contract.packages]
+    known_roots = {root for _name, root in roots}
+    for fc in coverage_files:
+        top = fc.path.split("/", 1)[0] if "/" in fc.path else ""
+        if not top or top.startswith(".") or top in known_roots:
+            continue
+        if any(fc.path == r or fc.path.startswith(r + "/") for r in known_roots):
+            continue
+        # Include real top-level packages (e.g. forecast_common before layers.json lists it).
+        if (repo_dir / top / "__init__.py").is_file():
+            roots.append((top, top))
+            known_roots.add(top)
+    return tuple(roots)
 
 
 def _build_conformance_payload(report: QualityReport, allowlist_size: int) -> dict[str, Any]:
@@ -89,7 +101,7 @@ def _build_conformance_payload(report: QualityReport, allowlist_size: int) -> di
 
 
 def _build_dag_payload(report: QualityReport, contract: LayerContract) -> dict[str, Any]:
-    bands = _package_bands(contract)
+    bands = contract.layer_bands()
     mod_counts: dict[str, int] = {pkg.name: 0 for pkg in contract.packages}
     for node in report.dag.nodes:
         mod_counts[node.package] = mod_counts.get(node.package, 0) + 1
@@ -175,9 +187,10 @@ class CodeQualityCollector(SectionCollector):
         history = self._git_history.read_history(context.repo_dir, context.generated_at - timedelta(days=_HOTSPOT_WINDOW_DAYS))
         test_run = self._test_runner.run(context.repo_dir)
         pkg_roots = tuple((pkg.name, pkg.root) for pkg in contract.packages)
+        cov_roots = _coverage_package_roots(context.repo_dir, contract, test_run.coverage_files)
         cov_by_path = {fc.path: fc.branch_coverage_pct for fc in test_run.coverage_files if fc.branch_coverage_pct is not None} if test_run.coverage_available else {}
         diff_cov = compute_diff_coverage(history.latest_merge_diff, test_run.coverage_files, coverage_available=test_run.coverage_available, coverage_reason=test_run.coverage_reason)
-        cov_payload, overall_cov = _build_coverage_payload(test_run, pkg_roots, diff_cov)
+        cov_payload, overall_cov = _build_coverage_payload(test_run, cov_roots, diff_cov)
         hygiene = compute_commit_hygiene(history, context.generated_at)
         hotspots = compute_hotspots(context.repo_dir, history, context.generated_at, package_roots=pkg_roots, coverage_by_path=cov_by_path)
         tools = ToolVersions(QUALITY_SCHEMA_VERSION, _layers_config_hash(layers_path), f"{sys.version_info.major}.{sys.version_info.minor}", test_run.coverage_version)

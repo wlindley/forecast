@@ -123,6 +123,16 @@ class LayerContract:
         pkg = self.package_for_path(rel_path)
         return pkg is not None and rel_path in pkg.entrypoints
 
+    def layer_bands(self) -> dict[str, int]:
+        """Compute topological layer band per package (0 = foundation, 1+ = higher)."""
+        by_name = {pkg.name: pkg for pkg in self.packages}
+        bands: dict[str, int] = {}
+        while len(bands) < len(by_name):
+            for name, pkg in sorted(by_name.items()):
+                if name not in bands and all(dep in bands for dep in pkg.allowed_dependencies):
+                    bands[name] = 0 if not pkg.allowed_dependencies else 1 + max(bands[d] for d in pkg.allowed_dependencies)
+        return bands
+
 
 @dataclass(frozen=True)
 class AllowlistEntry:

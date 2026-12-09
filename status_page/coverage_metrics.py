@@ -47,7 +47,7 @@ def parse_unified_diff_added_lines(diff_text: str) -> dict[str, frozenset[int]]:
 
 
 def _match_package(rel_path: str, package_roots: Sequence[tuple[str, str]]) -> str | None:
-    for pkg, root in package_roots:
+    for pkg, root in sorted(package_roots, key=lambda item: (-len(item[1]), item[0])):
         if rel_path == root or rel_path.startswith(root + "/"):
             return pkg
     return None
