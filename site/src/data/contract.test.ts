@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { parseManifest, parseOverviewPayload, parseSectionSnapshot } from "./validators";
+import {
+  parseCodeQualityPayload,
+  parseManifest,
+  parseOverviewPayload,
+  parseSectionSnapshot,
+} from "./validators";
 
 const CONTRACT_DIR = process.env.STATUS_PAGE_CONTRACT_DIR;
 
@@ -19,6 +24,12 @@ describe("Python-to-TypeScript status_page JSON contract", () => {
       if (entry.id === "overview") {
         const overview = parseOverviewPayload(snap.payload);
         expect(overview.sections.length).toBe(manifest.sections.length);
+      }
+      if (entry.id === "code_quality") {
+        const cq = parseCodeQualityPayload(snap.payload);
+        expect(cq.repository).toBe("wlindley/forecast");
+        expect(cq.moduleDag.packages.length).toBeGreaterThanOrEqual(1);
+        expect(cq.toolVersions.versionTag.length).toBeGreaterThan(0);
       }
     }
   });
