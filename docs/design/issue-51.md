@@ -1,6 +1,6 @@
 # Issue #51: Repository Cleanup, Shared Core (`forecast_common`), and Refactoring
 
-Status: **approved** (Q1–Q3 recommendations accepted; continuous-refactoring agent guidance added; `.github/workflows/tests.yml` already fixed on `main`)
+Status: **implemented** (PRs #54, #58, #60, and PR 4; Q1–Q3 recommendations accepted; continuous-refactoring agent guidance added; `.github/workflows/tests.yml` already fixed on `main`)
 
 ## 1. Goals & Audit Summary
 

@@ -1,6 +1,6 @@
 # Issue #12: Electrical Load Data Pipeline, Backup/Restore & Exploration Webpage
 
-Status: **rev 2 (approved 2026-12-05)**
+Status: **implemented** (rev 2; evolved to uniform schema v2 in `docs/design/issue-26.md`)
 
 ## 1. Goals & Verified Findings
 
