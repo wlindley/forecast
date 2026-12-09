@@ -43,6 +43,7 @@ from typing import Any
 
 import duckdb
 
+from forecast_common.validation import require_pos_int
 from forecast_data.models import (
     SCHEMA_VERSION, Covariate, Entity, HierarchyEntry, Observation, SchemaVersionError,
     validate_identifier, validate_source_id,
@@ -168,9 +169,7 @@ _qpath = sql_quote
 def _validate_duckdb_limits(memory_limit_mb: int, threads: int) -> tuple[int, int]:
     if isinstance(memory_limit_mb, bool) or not isinstance(memory_limit_mb, int) or memory_limit_mb < _MIN_DUCKDB_MEMORY_LIMIT_MB:
         raise ValueError(f"memory_limit_mb must be an int >= {_MIN_DUCKDB_MEMORY_LIMIT_MB}, got {memory_limit_mb!r}")
-    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
-        raise ValueError(f"threads must be a positive int, got {threads!r}")
-    return memory_limit_mb, threads
+    return memory_limit_mb, require_pos_int(threads, "threads")
 
 
 def _configure_duckdb(
@@ -309,31 +308,45 @@ def _build_merge_copy_sql(
     )
 
 
-def _merge_csv_into_parquet(
-    csv_path: pathlib.Path, target: pathlib.Path, columns: Sequence[tuple[str, str]],
+def _merge_into_parquet_atomic(
+    target: pathlib.Path, incoming_sql: str, columns: Sequence[tuple[str, str]],
     *, dedupe_cols: str, order_cols: str, memory_limit_mb: int, threads: int,
+    attach_db_path: pathlib.Path | None = None, params: Sequence[object] = (),
 ) -> None:
-    """Atomically merge a staged headerless CSV into a monthly zstd Parquet partition."""
+    """Atomically merge `incoming_sql` with existing Parquet at `target` into zstd Parquet."""
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_parquet = target.parent / f".part.{os.getpid()}.{uuid.uuid4().hex}.parquet.tmp"
     expected_names = tuple(name for name, _ in columns)
-    col_names = ", ".join(expected_names)
-    incoming = (
-        f"SELECT {col_names}, 1 AS _prio FROM read_csv('{_qpath(csv_path)}', "
-        f"header=false, columns={_csv_col_spec(columns)})"
-    )
-    sql = _build_merge_copy_sql(target, incoming, tmp_parquet, columns, dedupe_cols, order_cols)
+    sql = _build_merge_copy_sql(target, incoming_sql, tmp_parquet, columns, dedupe_cols, order_cols)
     try:
         with tempfile.TemporaryDirectory(dir=target.parent) as stage_dir:
             with duckdb.connect(":memory:") as con:
                 _configure_duckdb(con, memory_limit_mb=memory_limit_mb, threads=threads, temp_dir=pathlib.Path(stage_dir))
                 if target.is_file():
                     _verify_parquet_schema(con, str(target), expected_names)
-                con.execute(sql)
+                if attach_db_path is not None:
+                    con.execute(f"ATTACH '{_qpath(attach_db_path)}' AS state_db (TYPE SQLITE, READ_ONLY)")
+                con.execute(sql, list(params)) if params else con.execute(sql)
         os.replace(tmp_parquet, target)
     except Exception:
         tmp_parquet.unlink(missing_ok=True)
         raise
+
+
+def _merge_csv_into_parquet(
+    csv_path: pathlib.Path, target: pathlib.Path, columns: Sequence[tuple[str, str]],
+    *, dedupe_cols: str, order_cols: str, memory_limit_mb: int, threads: int,
+) -> None:
+    """Atomically merge a staged headerless CSV into a monthly zstd Parquet partition."""
+    col_names = ", ".join(name for name, _ in columns)
+    incoming = (
+        f"SELECT {col_names}, 1 AS _prio FROM read_csv('{_qpath(csv_path)}', "
+        f"header=false, columns={_csv_col_spec(columns)})"
+    )
+    _merge_into_parquet_atomic(
+        target, incoming, columns, dedupe_cols=dedupe_cols, order_cols=order_cols,
+        memory_limit_mb=memory_limit_mb, threads=threads,
+    )
 
 
 def _write_partition_atomic(
@@ -363,16 +376,24 @@ def _sqlite_filter_clause(cutoff_utc: int | None, only_reconciled: bool) -> tupl
     return ("WHERE " + " AND ".join(clauses)) if clauses else "", args
 
 
+def _group_sqlite_by_month(
+    con: sqlite3.Connection, table: str, aggs_sql: str,
+    where_sql: str = "", args: Sequence[object] = (), *, order_by: bool = False,
+) -> list[tuple[Any, ...]]:
+    order = " ORDER BY source, y, m" if order_by else ""
+    return con.execute(
+        f"SELECT source, CAST(strftime('%Y', timestamp_utc, 'unixepoch') AS INTEGER) AS y, "
+        f"CAST(strftime('%m', timestamp_utc, 'unixepoch') AS INTEGER) AS m, {aggs_sql} "
+        f"FROM {table} {where_sql} GROUP BY source, y, m{order}",
+        args,
+    ).fetchall()
+
+
 def _list_sqlite_partitions(
     db_path: pathlib.Path, table: str, where_sql: str, args: Sequence[object]
 ) -> list[tuple[str, int, int, int]]:
     with sqlite3.connect(db_path, timeout=30.0) as con:
-        rows = con.execute(
-            f"SELECT source, CAST(strftime('%Y', timestamp_utc, 'unixepoch') AS INTEGER) AS y, "
-            f"CAST(strftime('%m', timestamp_utc, 'unixepoch') AS INTEGER) AS m, COUNT(*) "
-            f"FROM {table} {where_sql} GROUP BY source, y, m ORDER BY source, y, m",
-            args,
-        ).fetchall()
+        rows = _group_sqlite_by_month(con, table, "COUNT(*)", where_sql, args, order_by=True)
     return [(validate_source_id(str(r[0])), int(r[1]), int(r[2]), int(r[3])) for r in rows]
 
 
@@ -381,23 +402,11 @@ def _compact_partition_from_sqlite(
     where_part: str, params: Sequence[object], *, memory_limit_mb: int, threads: int,
 ) -> None:
     """Stream one `(source, year, month)` slice from SQLite straight to zstd Parquet."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp_parquet = target.parent / f".part.{os.getpid()}.{uuid.uuid4().hex}.parquet.tmp"
-    expected_names = tuple(name for name, _ in spec.columns)
     incoming = f"SELECT {spec.sqlite_select_sql}, 1 AS _prio FROM state_db.{spec.table} {where_part}"
-    sql = _build_merge_copy_sql(target, incoming, tmp_parquet, spec.columns, spec.dedupe_cols, spec.order_cols)
-    try:
-        with tempfile.TemporaryDirectory(dir=target.parent) as stage_dir:
-            with duckdb.connect(":memory:") as con:
-                _configure_duckdb(con, memory_limit_mb=memory_limit_mb, threads=threads, temp_dir=pathlib.Path(stage_dir))
-                if target.is_file():
-                    _verify_parquet_schema(con, str(target), expected_names)
-                con.execute(f"ATTACH '{_qpath(db_path)}' AS state_db (TYPE SQLITE, READ_ONLY)")
-                con.execute(sql, list(params))
-        os.replace(tmp_parquet, target)
-    except Exception:
-        tmp_parquet.unlink(missing_ok=True)
-        raise
+    _merge_into_parquet_atomic(
+        target, incoming, spec.columns, dedupe_cols=spec.dedupe_cols, order_cols=spec.order_cols,
+        memory_limit_mb=memory_limit_mb, threads=threads, attach_db_path=db_path, params=params,
+    )
 
 
 def _reclaim_sqlite_space(db_path: pathlib.Path) -> None:
@@ -420,20 +429,22 @@ def _parquet_list_sql(paths: Sequence[pathlib.Path]) -> str:
     return "[" + ", ".join(f"'{_qpath(p)}'" for p in paths) + "]"
 
 
-def _sqlite_scope_params(
-    source: str | None, start_utc: int | None, end_utc: int | None
+def _sqlite_scope_predicates(
+    source: str | None, start_utc: int | None, end_utc: int | None, *, inline_literals: bool = False
 ) -> tuple[str, list[object]]:
     clauses: list[str] = []
     params: list[object] = []
-    if source is not None:
-        clauses.append("source = ?")
-        params.append(source)
-    if start_utc is not None:
-        clauses.append("timestamp_utc >= ?")
-        params.append(start_utc)
-    if end_utc is not None:
-        clauses.append("timestamp_utc < ?")
-        params.append(end_utc)
+    for col, op, val, is_str in (
+        ("source", "=", source, True), ("timestamp_utc", ">=", start_utc, False), ("timestamp_utc", "<", end_utc, False)
+    ):
+        if val is None:
+            continue
+        if inline_literals:
+            lit = f"'{_qpath(str(val))}'" if is_str else str(val)
+            clauses.append(f"{col} {op} {lit}")
+        else:
+            clauses.append(f"{col} {op} ?")
+            params.append(val)
     return ("WHERE " + " AND ".join(clauses)) if clauses else "", params
 
 
@@ -443,13 +454,8 @@ def _table_live_ranges(
 ) -> dict[tuple[str, int, int], tuple[int, int]]:
     if start_utc is not None and end_utc is not None and start_utc >= end_utc:
         return {}
-    where_sql, params = _sqlite_scope_params(source, start_utc, end_utc)
-    rows = con.execute(
-        f"SELECT source, CAST(strftime('%Y', timestamp_utc, 'unixepoch') AS INTEGER) AS y, "
-        f"CAST(strftime('%m', timestamp_utc, 'unixepoch') AS INTEGER) AS m, "
-        f"MIN(timestamp_utc), MAX(timestamp_utc) FROM {table} {where_sql} GROUP BY source, y, m",
-        params,
-    ).fetchall()
+    where_sql, params = _sqlite_scope_predicates(source, start_utc, end_utc)
+    rows = _group_sqlite_by_month(con, table, "MIN(timestamp_utc), MAX(timestamp_utc)", where_sql, params)
     return {(validate_source_id(str(r[0])), int(r[1]), int(r[2])): (int(r[3]), int(r[4])) for r in rows}
 
 
@@ -473,12 +479,7 @@ def _filter_parquet_files(
 
 
 def _sqlite_scope_where(source: str | None, start_utc: int | None, end_utc: int | None) -> str:
-    clauses = [c for c in (
-        f"source = '{source}'" if source is not None else "",
-        f"timestamp_utc >= {start_utc}" if start_utc is not None else "",
-        f"timestamp_utc < {end_utc}" if end_utc is not None else "",
-    ) if c]
-    return ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    return _sqlite_scope_predicates(source, start_utc, end_utc, inline_literals=True)[0]
 
 
 def _inspect_sqlite_live_ranges(
@@ -506,12 +507,9 @@ def _read_sqlite_freshness_inputs(
     with sqlite3.connect(db_path, timeout=30.0) as con:
         ent_counts = {str(r[0]): int(r[1]) for r in con.execute("SELECT source, COUNT(entity_id) FROM entities GROUP BY source").fetchall()}
         live_ranges = _table_live_ranges(con, "live_observations")
-        nm_rows = con.execute(
-            "SELECT source, CAST(strftime('%Y', timestamp_utc, 'unixepoch') AS INTEGER) AS y, "
-            "CAST(strftime('%m', timestamp_utc, 'unixepoch') AS INTEGER) AS m, "
-            "MIN(timestamp_utc), MAX(timestamp_utc), COUNT(*) FROM live_observations "
-            "WHERE is_missing = 0 GROUP BY source, y, m"
-        ).fetchall()
+        nm_rows = _group_sqlite_by_month(
+            con, "live_observations", "MIN(timestamp_utc), MAX(timestamp_utc), COUNT(*)", "WHERE is_missing = 0",
+        )
     live_nm = {(validate_source_id(str(r[0])), int(r[1]), int(r[2])): (int(r[3]), int(r[4]), int(r[5])) for r in nm_rows}
     return ent_counts, live_ranges, live_nm
 
@@ -593,16 +591,14 @@ def _append_live_branches(
             branches.append(f"SELECT {spec.sqlite_select} FROM state_db.{spec.sqlite_table} {where}")
 
 
-def _build_overlap_branches(
+def _append_parquet_overlap_branches(
     spec: _UnifiedViewSpec,
     clean_files: Sequence[pathlib.Path],
     overlap: Sequence[tuple[tuple[str, int, int], pathlib.Path, int, int]],
     unknown_files: Sequence[pathlib.Path],
-    live_ranges: dict[tuple[str, int, int], tuple[int, int]],
-    sqlite_where: str = "",
-) -> str:
-    branches: list[str] = []
-    dedupe_parts: list[str] = []
+    branches: list[str],
+    dedupe_parts: list[str],
+) -> None:
     if clean_files:
         branches.append(
             f"SELECT {spec.parquet_select} FROM read_parquet({_parquet_list_sql(clean_files)}, hive_partitioning=true)"
@@ -622,6 +618,19 @@ def _build_overlap_branches(
             f"SELECT {spec.parquet_select}, 0 AS _layer "
             f"FROM read_parquet({_parquet_list_sql(unknown_files)}, hive_partitioning=true)"
         )
+
+
+def _build_overlap_branches(
+    spec: _UnifiedViewSpec,
+    clean_files: Sequence[pathlib.Path],
+    overlap: Sequence[tuple[tuple[str, int, int], pathlib.Path, int, int]],
+    unknown_files: Sequence[pathlib.Path],
+    live_ranges: dict[tuple[str, int, int], tuple[int, int]],
+    sqlite_where: str = "",
+) -> str:
+    branches: list[str] = []
+    dedupe_parts: list[str] = []
+    _append_parquet_overlap_branches(spec, clean_files, overlap, unknown_files, branches, dedupe_parts)
     _append_live_branches(
         spec, {key for key, _, _, _ in overlap}, bool(unknown_files), live_ranges, branches, dedupe_parts, sqlite_where
     )
@@ -903,6 +912,26 @@ class DuckDbParquetStore:
         cov_files = self._list_verified_cov_files(con, source=source, start_utc=start_utc, end_utc=end_utc)
         return _build_unified_view_sql(_COV_VIEW_SPEC, cov_files, cov_live, sqlite_where=sqlite_where)
 
+    def _create_unified_views(
+        self, con: duckdb.DuckDBPyConnection, *,
+        source: str | None, start_utc: int | None, end_utc: int | None,
+        obs_live: dict[tuple[str, int, int], tuple[int, int]],
+        cov_live: dict[tuple[str, int, int], tuple[int, int]],
+        attach_sqlite: bool, include_covariates: bool, include_dimensions: bool,
+    ) -> None:
+        obs_files = _filter_parquet_files(
+            self._glob_partitions(self.observations_dir, source), source=source, start_utc=start_utc, end_utc=end_utc
+        )
+        sqlite_where = _sqlite_scope_where(source, start_utc, end_utc)
+        self._attach_state_views(con, attach_sqlite=attach_sqlite, include_dimensions=include_dimensions)
+        obs_sql = _build_unified_view_sql(_OBS_VIEW_SPEC, obs_files, obs_live, sqlite_where=sqlite_where)
+        con.execute(f"CREATE VIEW v_observations AS {obs_sql}")
+        cov_sql = self._build_cov_view_sql(
+            con, cov_live, source=source, start_utc=start_utc, end_utc=end_utc,
+            include_covariates=include_covariates, sqlite_where=sqlite_where,
+        )
+        con.execute(f"CREATE VIEW v_covariates AS {cov_sql}")
+
     def open_query_connection(
         self, *, source: str | None = None, start_utc: int | None = None,
         end_utc: int | None = None, include_covariates: bool = True, include_dimensions: bool = True,
@@ -917,25 +946,17 @@ class DuckDbParquetStore:
         if has_sqlite:
             _verify_sqlite_v2(self.state_db_path)
             obs_live, cov_live = _inspect_sqlite_live_ranges(
-                self.state_db_path, source=src, start_utc=start_utc, end_utc=end_utc,
-                include_covariates=include_covariates,
+                self.state_db_path, source=src, start_utc=start_utc, end_utc=end_utc, include_covariates=include_covariates,
             )
-        obs_files = _filter_parquet_files(
-            self._glob_partitions(self.observations_dir, src), source=src, start_utc=start_utc, end_utc=end_utc
-        )
-        sqlite_where = _sqlite_scope_where(src, start_utc, end_utc)
         attach_sqlite = has_sqlite and (include_dimensions or bool(obs_live) or bool(cov_live))
         tmp_dir = _make_connection_temp_dir(self.data_dir, "query_")
         con = duckdb.connect(":memory:")
         try:
             _configure_duckdb(con, memory_limit_mb=self._memory_limit_mb, threads=self._threads, temp_dir=pathlib.Path(tmp_dir.name))
-            self._attach_state_views(con, attach_sqlite=attach_sqlite, include_dimensions=include_dimensions)
-            con.execute(f"CREATE VIEW v_observations AS {_build_unified_view_sql(_OBS_VIEW_SPEC, obs_files, obs_live, sqlite_where=sqlite_where)}")
-            cov_sql = self._build_cov_view_sql(
-                con, cov_live, source=src, start_utc=start_utc, end_utc=end_utc,
-                include_covariates=include_covariates, sqlite_where=sqlite_where,
+            self._create_unified_views(
+                con, source=src, start_utc=start_utc, end_utc=end_utc, obs_live=obs_live, cov_live=cov_live,
+                attach_sqlite=attach_sqlite, include_covariates=include_covariates, include_dimensions=include_dimensions,
             )
-            con.execute(f"CREATE VIEW v_covariates AS {cov_sql}")
         except Exception:
             _close_scoped_connection(con, tmp_dir)
             raise
