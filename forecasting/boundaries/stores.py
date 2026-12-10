@@ -1,9 +1,9 @@
 """Abstract store boundaries and immutable records for active-forecaster state.
 
 User docs:
-    Construct `ActiveForecasterEntry` records and program against the
-    `ForecasterScheduleStore` ABC for recording weekend-only forecaster
-    transitions.
+    Construct `ActiveForecasterEntry` and `IssuedForecastRecord` records and
+    program against `ForecasterScheduleStore` and `ForecastLogStore` ABCs for
+    recording weekend-only forecaster switches and write-once issued forecasts.
 
 Maintainer docs:
     Depends only on stdlib, `forecast_common.validation`, `forecast_data`,
@@ -16,13 +16,27 @@ from __future__ import annotations
 import math
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from forecast_common.validation import require_non_empty_str, require_non_neg_int
-from forecast_data import validate_identifier
-from forecasting.canonical import format_pacific_iso, require_pacific_weekend
-from forecasting.models import require_version, validate_artifact_id
+from forecast_common.validation import (
+    require_finite_float,
+    require_non_empty_str,
+    require_non_neg_int,
+)
+from forecast_data import validate_5m_timestamp, validate_identifier
+from forecasting.canonical import (
+    CANONICAL_HORIZON_SECONDS,
+    CANONICAL_TARGET_QUANTILE,
+    format_pacific_iso,
+    require_pacific_weekend,
+)
+from forecasting.models import (
+    require_aligned_span,
+    require_quantile,
+    require_version,
+    validate_artifact_id,
+)
 
 ParamValue = str | int | float | bool
 _FORECASTER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$")
@@ -155,3 +169,73 @@ class ForecasterScheduleStore(ABC):
 
     @abstractmethod
     def append(self, entry: ActiveForecasterEntry) -> ActiveForecasterEntry: ...
+
+
+@dataclass(frozen=True, slots=True)
+class IssuedForecastRecord:
+    """Immutable write-once record of one forecast emitted at `origin_utc` for `target_utc`."""
+
+    series_id: str
+    origin_utc: int
+    horizon_seconds: int
+    target_quantile: float
+    forecaster_id: str
+    model_name: str
+    model_version: str
+    predicted_kw: float | None
+    issued_at_utc: int
+    is_backfill: bool = False
+
+    def __post_init__(self) -> None:
+        require_non_empty_str(self.series_id, "series_id", trimmed=True)
+        validate_5m_timestamp(self.origin_utc)
+        require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
+        object.__setattr__(self, "target_quantile", require_quantile(self.target_quantile))
+        validate_forecaster_id(self.forecaster_id)
+        validate_identifier(self.model_name, "model_name")
+        require_version(self.model_version, "model_version")
+        if self.predicted_kw is not None:
+            object.__setattr__(self, "predicted_kw", require_finite_float(self.predicted_kw, "predicted_kw"))
+        require_non_neg_int(self.issued_at_utc, "issued_at_utc")
+        if not isinstance(self.is_backfill, bool):
+            raise ValueError(f"is_backfill must be bool, got {type(self.is_backfill).__name__}")
+
+    @property
+    def target_utc(self) -> int:
+        return self.origin_utc + self.horizon_seconds
+
+    @property
+    def abstained(self) -> bool:
+        return self.predicted_kw is None
+
+
+class ForecastLogStore(ABC):
+    """Write-once persistence boundary for issued point/quantile forecasts."""
+
+    @abstractmethod
+    def record_many(self, records: Sequence[IssuedForecastRecord]) -> int: ...
+
+    @abstractmethod
+    def existing_origins(
+        self,
+        series_id: str,
+        start_origin_utc: int,
+        end_origin_utc: int,
+        *,
+        horizon_seconds: int = CANONICAL_HORIZON_SECONDS,
+        target_quantile: float = CANONICAL_TARGET_QUANTILE,
+    ) -> frozenset[int]: ...
+
+    @abstractmethod
+    def read_by_target_range(
+        self,
+        series_id: str,
+        start_target_utc: int,
+        end_target_utc: int,
+        *,
+        horizon_seconds: int = CANONICAL_HORIZON_SECONDS,
+        target_quantile: float = CANONICAL_TARGET_QUANTILE,
+    ) -> tuple[IssuedForecastRecord, ...]: ...
+
+    @abstractmethod
+    def latest_origin_utc(self, series_id: str | None = None) -> int | None: ...
