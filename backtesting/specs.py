@@ -554,3 +554,93 @@ def _validate_quantiles(quantiles: object) -> tuple[float, ...]:
     return tuple(normalized)
 
 
+@dataclass(frozen=True)
+class ExperimentSpec:
+    """Top-level immutable specification for a backtest, training, or Monte Carlo run."""
+
+    name: str
+    mode: RunMode
+    models: tuple[ModelCandidateSpec, ...]
+    series: tuple[SeriesRef, ...]
+    subset: HistorySubset
+    walk_forward: WalkForwardPolicy
+    horizons_seconds: tuple[int, ...] = (3600,)
+    target_quantiles: tuple[float, ...] = (0.999,)
+    monte_carlo: MonteCarloSpec | None = None
+    include_persistence_baseline: bool = True
+    save_artifact_prefix: str | None = None
+
+    def __post_init__(self) -> None:
+        validate_path_id(self.name, "name")
+        _require_enum(self.mode, RunMode, "mode")
+        _validate_models(self.models, self.mode)
+        _validate_series(self.series)
+        if not isinstance(self.subset, HistorySubset):
+            raise ValueError(f"subset must be HistorySubset, got {self.subset!r}")
+        if not isinstance(self.walk_forward, WalkForwardPolicy):
+            raise ValueError(f"walk_forward must be WalkForwardPolicy, got {self.walk_forward!r}")
+        _validate_horizons(self.horizons_seconds, self.walk_forward)
+        object.__setattr__(self, "target_quantiles", _validate_quantiles(self.target_quantiles))
+        self._validate_mode_extras()
+
+    def _validate_mode_extras(self) -> None:
+        if self.mode is RunMode.MONTE_CARLO:
+            if not isinstance(self.monte_carlo, MonteCarloSpec):
+                raise ValueError("MONTE_CARLO mode requires a MonteCarloSpec")
+        elif self.monte_carlo is not None:
+            raise ValueError(f"monte_carlo is only valid for MONTE_CARLO mode, got {self.mode.value!r}")
+        _require_bool(self.include_persistence_baseline, "include_persistence_baseline")
+        if self.save_artifact_prefix is not None:
+            validate_path_id(self.save_artifact_prefix, "save_artifact_prefix")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "mode": self.mode.value,
+            "models": [m.to_dict() for m in self.models],
+            "series": [s.to_dict() for s in self.series],
+            "subset": self.subset.to_dict(),
+            "walk_forward": self.walk_forward.to_dict(),
+            "horizons_seconds": list(self.horizons_seconds),
+            "target_quantiles": list(self.target_quantiles),
+            "monte_carlo": self.monte_carlo.to_dict() if self.monte_carlo is not None else None,
+            "include_persistence_baseline": self.include_persistence_baseline,
+            "save_artifact_prefix": self.save_artifact_prefix,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ExperimentSpec:
+        m = _validate_keys(data, allowed=_EXP_KEYS, required=_EXP_REQUIRED, context="ExperimentSpec")
+        raw_mc = m.get("monte_carlo")
+        return cls(
+            name=m["name"],
+            mode=_parse_enum(m["mode"], RunMode, "mode"),
+            models=tuple(ModelCandidateSpec.from_dict(item) for item in _parse_seq(m["models"], "models")),
+            series=tuple(_parse_series_ref(item) for item in _parse_seq(m["series"], "series")),
+            subset=HistorySubset.from_dict(m["subset"]),
+            walk_forward=WalkForwardPolicy.from_dict(m["walk_forward"]),
+            horizons_seconds=_parse_seq(m.get("horizons_seconds", (3600,)), "horizons_seconds"),
+            target_quantiles=_parse_seq(m.get("target_quantiles", (0.999,)), "target_quantiles"),
+            monte_carlo=MonteCarloSpec.from_dict(raw_mc) if raw_mc is not None else None,
+            include_persistence_baseline=m.get("include_persistence_baseline", True),
+            save_artifact_prefix=m.get("save_artifact_prefix"),
+        )
+
+
+def load_experiment_spec(path: Path | str) -> ExperimentSpec:
+    """Load and validate an `ExperimentSpec` from a `.json`, `.yaml`, or `.yml` file."""
+    spec_path = Path(path)
+    suffix = spec_path.suffix.lower()
+    raw_text = spec_path.read_text(encoding="utf-8")
+    if suffix == ".json":
+        raw_obj: object = json.loads(raw_text)
+    elif suffix in (".yaml", ".yml"):
+        try:
+            raw_obj = yaml.safe_load(raw_text)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"Invalid YAML in {spec_path}: {exc}") from exc
+    else:
+        raise ValueError(f"Unsupported experiment spec extension {suffix!r}; expected .json, .yaml, or .yml")
+    if not isinstance(raw_obj, Mapping):
+        raise ValueError(f"Experiment spec root must be a mapping, got {type(raw_obj).__name__}")
+    return ExperimentSpec.from_dict(raw_obj)
