@@ -150,6 +150,9 @@ class HotspotEntry:
     hotspot_rank: float
     branch_coverage_pct: float | None
     weakly_tested: bool
+    mutation_score_pct: float | None = None
+    survived_count: int | None = None
+    mutation_evaluated_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -158,6 +161,8 @@ class HotspotEntry:
             "addedLines": self.added_lines, "deletedLines": self.deleted_lines,
             "relativeChurn": round(self.relative_churn, 3), "hotspotRank": round(self.hotspot_rank, 4),
             "branchCoveragePct": self.branch_coverage_pct, "weaklyTested": self.weakly_tested,
+            "mutationScorePct": self.mutation_score_pct, "survivedCount": self.survived_count,
+            "mutationEvaluatedAt": self.mutation_evaluated_at,
         }
 
 
@@ -178,4 +183,85 @@ class HotspotsSummary:
             "halfLifeDays": self.half_life_days, "isShallow": self.is_shallow,
             "totalFilesAnalyzed": self.total_files_analyzed,
             "entries": [entry.to_dict() for entry in self.entries],
+        }
+
+
+@dataclass(frozen=True)
+class SurvivingMutantSummary:
+    """One surviving mutant surfaced inside the Code Quality dashboard."""
+
+    line: int
+    operator: str
+    summary: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"line": self.line, "operator": self.operator, "summary": self.summary}
+
+
+@dataclass(frozen=True)
+class MutationModuleSummary:
+    """Per-module mutation testing summary embedded in `code_quality`."""
+
+    path: str
+    package: str
+    evaluated_sha: str
+    evaluated_at: str
+    killed: int
+    survived: int
+    timeout: int
+    total: int
+    mutation_score_pct: float | None
+    survivors: tuple[SurvivingMutantSummary, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "path": self.path, "package": self.package, "evaluatedSha": self.evaluated_sha,
+            "evaluatedAt": self.evaluated_at, "killed": self.killed, "survived": self.survived,
+            "timeout": self.timeout, "total": self.total, "mutationScorePct": self.mutation_score_pct,
+            "survivors": [s.to_dict() for s in self.survivors],
+        }
+
+
+@dataclass(frozen=True)
+class MutationSummary:
+    """Advisory rotating mutation testing summary embedded in `code_quality`."""
+
+    available: bool
+    status: str
+    reason: str | None
+    as_of: str | None
+    snapshot_generated_at: str | None
+    tool_name: str | None
+    tool_version: str | None
+    eligible_module_count: int
+    measured_module_count: int
+    coverage_pct: float | None
+    modules_evaluated_now: int
+    elapsed_seconds: float | None
+    time_budget_reached: bool
+    total_killed: int
+    total_survived: int
+    total_timeout: int
+    total_mutants: int
+    overall_mutation_score_pct: float | None
+    modules: tuple[MutationModuleSummary, ...]
+
+    @classmethod
+    def unavailable_state(cls, status: str, reason: str, as_of: str | None) -> MutationSummary:
+        return cls(
+            False, status, reason, as_of, None, None, None, 0, 0, None, 0, None, False, 0, 0, 0, 0, None, (),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "available": self.available, "status": self.status, "reason": self.reason,
+            "asOf": self.as_of, "snapshotGeneratedAt": self.snapshot_generated_at,
+            "toolName": self.tool_name, "toolVersion": self.tool_version,
+            "eligibleModuleCount": self.eligible_module_count, "measuredModuleCount": self.measured_module_count,
+            "coveragePct": self.coverage_pct, "modulesEvaluatedNow": self.modules_evaluated_now,
+            "elapsedSeconds": self.elapsed_seconds, "timeBudgetReached": self.time_budget_reached,
+            "totalKilled": self.total_killed, "totalSurvived": self.total_survived,
+            "totalTimeout": self.total_timeout, "totalMutants": self.total_mutants,
+            "overallMutationScorePct": self.overall_mutation_score_pct,
+            "modules": [m.to_dict() for m in self.modules],
         }

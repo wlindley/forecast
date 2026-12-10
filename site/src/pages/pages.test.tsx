@@ -247,4 +247,61 @@ describe("PageRegistry and pages", () => {
     expect(html).toContain("W:24.5% / 5h:12%");
     expect(html).toContain("$4.18 / $25 mo");
   });
+
+  it("renders CodeQualityPage mutation score column, age badges, and MutationTestingCard", () => {
+    const cqEntry = makeManifestEntry({
+      id: "code_quality", category: "quality", title: "Code Quality",
+      updatedAt: "2026-12-09T10:00:00Z", summary: "ok",
+    });
+    const pendingSnap = makeSectionSnapshot({
+      sectionId: "code_quality", category: "quality", title: "Code Quality",
+      generatedAt: "2026-12-09T10:00:00Z", payload: makeSampleCodeQualityPayload(), history: [],
+    });
+    const pendingHtml = renderToStaticMarkup(
+      <CodeQualityPage manifest={MANIFEST} entry={cqEntry} snapshot={pendingSnap} onNavigate={() => {}} />,
+    );
+    expect(pendingHtml).toContain("Mutation Score");
+    expect(pendingHtml).toContain("Mutation Testing");
+    expect(pendingHtml).toContain("Awaiting first nightly mutation testing run.");
+
+    const popSnap = makeSectionSnapshot({
+      sectionId: "code_quality", category: "quality", title: "Code Quality",
+      generatedAt: "2026-12-09T10:00:00Z",
+      payload: makeSampleCodeQualityPayload({
+        hotspots: {
+          windowDays: 30, maxWindowDays: 90, halfLifeDays: 14, isShallow: false, totalFilesAnalyzed: 40,
+          entries: [{
+            path: "forecast_data/store.py", package: "forecast_data", sloc: 320, revisions: 8,
+            weightedRevisions: 4.5, addedLines: 400, deletedLines: 120, relativeChurn: 1.625,
+            hotspotRank: 0.85, branchCoveragePct: 92.0, weaklyTested: true,
+            mutationScorePct: 62.5, survivedCount: 3, mutationEvaluatedAt: "2026-12-07T10:00:00Z",
+          }],
+        },
+        mutation: {
+          available: true, status: "ok", reason: null, asOf: "2026-12-09T10:00:00Z",
+          snapshotGeneratedAt: "2026-12-09T09:30:00Z", toolName: "cosmic-ray", toolVersion: "8.3.9",
+          eligibleModuleCount: 40, measuredModuleCount: 10, coveragePct: 25.0, modulesEvaluatedNow: 4,
+          elapsedSeconds: 180.5, timeBudgetReached: true, totalKilled: 70, totalSurvived: 10,
+          totalTimeout: 2, totalMutants: 82, overallMutationScorePct: 87.8,
+          modules: [{
+            path: "forecast_data/store.py", package: "forecast_data",
+            evaluatedSha: "0123456789abcdef0123456789abcdef01234567", evaluatedAt: "2026-12-07T10:00:00Z",
+            killed: 5, survived: 3, timeout: 0, total: 8, mutationScorePct: 62.5,
+            survivors: [{ line: 90, operator: "core/ReplaceGtWithGtE", summary: "- a > b | + a >= b" }],
+          }],
+        },
+      }),
+      history: [],
+    });
+    const popHtml = renderToStaticMarkup(
+      <CodeQualityPage manifest={MANIFEST} entry={cqEntry} snapshot={popSnap} onNavigate={() => {}} />,
+    );
+    expect(popHtml).toContain("cosmic-ray 8.3.9");
+    expect(popHtml).toContain("87.8%");
+    expect(popHtml).toContain("62.5%");
+    expect(popHtml).toContain("2d ago");
+    expect(popHtml).toContain("Budget reached");
+    expect(popHtml).toContain("core/ReplaceGtWithGtE");
+    expect(popHtml).toContain("https://github.com/wlindley/forecast/blob/0123456789abcdef0123456789abcdef01234567/forecast_data/store.py#L90");
+  });
 });

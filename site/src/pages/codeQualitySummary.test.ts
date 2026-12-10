@@ -104,5 +104,23 @@ describe("codeQualitySummary", () => {
     expect(summary.sections.dag.severity).toBe("ok");
     expect(summary.sections.hotspots.severity).toBe("ok");
     expect(summary.sections.coverage.severity).toBe("ok");
+    expect(summary.sections.mutation.severity).toBe("info");
+    expect(summary.sections.mutation.headline).toContain("awaiting");
+  });
+
+  it("summarizes populated and low-scoring mutation snapshots cleanly", () => {
+    const withMut = parseCodeQualityPayload(makeSampleCodeQualityPayload({
+      mutation: {
+        available: true, status: "ok", reason: null, asOf: "2026-12-09T10:00:00Z",
+        snapshotGeneratedAt: "2026-12-09T09:30:00Z", toolName: "cosmic-ray", toolVersion: "8.3.9",
+        eligibleModuleCount: 20, measuredModuleCount: 10, coveragePct: 50.0, modulesEvaluatedNow: 2,
+        elapsedSeconds: 45.0, timeBudgetReached: false, totalKilled: 6, totalSurvived: 4,
+        totalTimeout: 0, totalMutants: 10, overallMutationScorePct: 60.0, modules: [],
+      },
+    }));
+    const summary = summarizeCodeQuality(withMut);
+    expect(summary.sections.mutation.severity).toBe("warning");
+    expect(summary.sections.mutation.headline).toContain("60.0% score");
+    expect(summary.sections.mutation.headline).toContain("10/20 modules");
   });
 });

@@ -10,10 +10,11 @@
  *   and `status_page/code_quality_models.py` field names and numeric invariants.
  */
 import {
-  SchemaValidationError, type CodeQualityPayload, type CommitHygieneSummary,
+  MUTATION_STATUSES, SchemaValidationError, type CodeQualityPayload, type CommitHygieneSummary,
   type ConformanceSummary, type CoverageSummary, type DiffCoverageSummary,
   type HotspotEntry, type HotspotsSummary, type ModuleDagSummary,
-  type TestSpeedSummary, type ToolVersions,
+  type MutationModuleSummary, type MutationStatus, type MutationSummary,
+  type SurvivingMutantSummary, type TestSpeedSummary, type ToolVersions,
 } from "./types";
 
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/;
@@ -166,6 +167,11 @@ function parseCommitHygiene(raw: unknown): CommitHygieneSummary {
     pctUnderLimit: optNum(o, "pctUnderLimit"), limitLoc: num(o, "limitLoc"), p90Loc: optNum(o, "p90Loc"), maxLoc: optNum(o, "maxLoc"),
   };
 }
+const optPct = (o: Record<string, unknown>, k: string): number | null => {
+  const v = optNum(o, k);
+  if (v !== null && v > 100) throw new SchemaValidationError(`${k} must be <= 100`);
+  return v;
+};
 function parseHotspot(raw: unknown): HotspotEntry {
   const o = obj(raw, "hotspot");
   return {
@@ -173,6 +179,8 @@ function parseHotspot(raw: unknown): HotspotEntry {
     weightedRevisions: num(o, "weightedRevisions"), addedLines: num(o, "addedLines"), deletedLines: num(o, "deletedLines"),
     relativeChurn: num(o, "relativeChurn"), hotspotRank: num(o, "hotspotRank"),
     branchCoveragePct: optNum(o, "branchCoveragePct"), weaklyTested: bool(o, "weaklyTested"),
+    mutationScorePct: optPct(o, "mutationScorePct"), survivedCount: optNum(o, "survivedCount"),
+    mutationEvaluatedAt: optStr(o, "mutationEvaluatedAt"),
   };
 }
 function parseHotspots(raw: unknown): HotspotsSummary {
@@ -181,6 +189,40 @@ function parseHotspots(raw: unknown): HotspotsSummary {
     windowDays: num(o, "windowDays"), maxWindowDays: num(o, "maxWindowDays"), halfLifeDays: num(o, "halfLifeDays"),
     isShallow: bool(o, "isShallow"), totalFilesAnalyzed: num(o, "totalFilesAnalyzed"),
     entries: arr(o.entries, "hotspots.entries").map(parseHotspot),
+  };
+}
+function parseSurvivor(raw: unknown): SurvivingMutantSummary {
+  const o = obj(raw, "survivor");
+  const line = num(o, "line");
+  if (!Number.isInteger(line) || line < 1) throw new SchemaValidationError("survivor.line must be positive integer");
+  return { line, operator: str(o, "operator"), summary: str(o, "summary") };
+}
+function parseMutationModule(raw: unknown): MutationModuleSummary {
+  const o = obj(raw, "mutation.module");
+  const evaluatedSha = str(o, "evaluatedSha");
+  if (!HEX_SHA_RE.test(evaluatedSha)) throw new SchemaValidationError("mutation module evaluatedSha invalid");
+  return {
+    path: str(o, "path"), package: str(o, "package"), evaluatedSha, evaluatedAt: str(o, "evaluatedAt"),
+    killed: num(o, "killed"), survived: num(o, "survived"), timeout: num(o, "timeout"), total: num(o, "total"),
+    mutationScorePct: optPct(o, "mutationScorePct"),
+    survivors: arr(o.survivors, "mutation.module.survivors").map(parseSurvivor),
+  };
+}
+function parseMutationSummary(raw: unknown): MutationSummary {
+  const o = obj(raw, "mutation");
+  const status = str(o, "status") as MutationStatus;
+  if (!(MUTATION_STATUSES as readonly string[]).includes(status)) throw new SchemaValidationError(`invalid mutation status: ${status}`);
+  return {
+    available: bool(o, "available"), status, reason: optStr(o, "reason"),
+    asOf: optStr(o, "asOf"), snapshotGeneratedAt: optStr(o, "snapshotGeneratedAt"),
+    toolName: optStr(o, "toolName"), toolVersion: optStr(o, "toolVersion"),
+    eligibleModuleCount: num(o, "eligibleModuleCount"), measuredModuleCount: num(o, "measuredModuleCount"),
+    coveragePct: optPct(o, "coveragePct"), modulesEvaluatedNow: num(o, "modulesEvaluatedNow"),
+    elapsedSeconds: optNum(o, "elapsedSeconds"), timeBudgetReached: bool(o, "timeBudgetReached"),
+    totalKilled: num(o, "totalKilled"), totalSurvived: num(o, "totalSurvived"),
+    totalTimeout: num(o, "totalTimeout"), totalMutants: num(o, "totalMutants"),
+    overallMutationScorePct: optPct(o, "overallMutationScorePct"),
+    modules: arr(o.modules, "mutation.modules").map(parseMutationModule),
   };
 }
 export function parseCodeQualityPayload(raw: unknown): CodeQualityPayload {
@@ -193,5 +235,6 @@ export function parseCodeQualityPayload(raw: unknown): CodeQualityPayload {
     moduleDag: parseModuleDag(o.moduleDag), coverage: parseCoverage(o.coverage),
     testSpeed: parseTestSpeed(o.testSpeed), commitHygiene: parseCommitHygiene(o.commitHygiene),
     hotspots: parseHotspots(o.hotspots),
+    mutation: o.mutation !== undefined ? parseMutationSummary(o.mutation) : undefined,
   };
 }

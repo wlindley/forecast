@@ -78,6 +78,21 @@ def _seed_code_review_snapshot(history_dir: Path, env: dict[str, str]) -> None:
     _run_checked([sys.executable, "-c", script], cwd=_REPO_ROOT, env=env, label="seed code_review snapshot")
 
 
+def _seed_mutation_snapshot(history_dir: Path, env: dict[str, str]) -> None:
+    """Emit a real Python `mutation` snapshot into `history_dir` for TS contract testing."""
+    script = (
+        "from datetime import datetime, timezone; from pathlib import Path; "
+        "from mutation_testing import ModuleMutationRecord, MutationToolInfo, SurvivingMutant, build_mutation_snapshot; "
+        "from status_page import FileSystemHistoryStore, GitMetadata; "
+        "now = datetime.now(timezone.utc); sha = '0123456789abcdef0123456789abcdef01234567'; "
+        "git = GitMetadata(sha, sha[:7], now); "
+        "rec = ModuleMutationRecord('status_page/git_metrics.py', 'status_page', sha, now, '1'*64, '2'*64, 'cosmic-ray:8.3.9', 9, 1, 0, (SurvivingMutant(42, 'core/ReplaceGtWithGtE', '- a > b | + a >= b'),)); "
+        "snap, pt = build_mutation_snapshot(repository='wlindley/forecast', git=git, generated_at=now, tool_info=MutationToolInfo('cosmic-ray', '8.3.9'), records=[rec], eligible_module_count=20, modules_evaluated_now=1, modules_skipped_fresh=0, elapsed_seconds=12.5, time_budget_seconds=1200, time_budget_reached=False, history=[]); "
+        "store = FileSystemHistoryStore(Path(r'" + str(history_dir) + "')); store.save_latest(snap); store.append_history('mutation', pt)"
+    )
+    _run_checked([sys.executable, "-c", script], cwd=_REPO_ROOT, env=env, label="seed mutation snapshot")
+
+
 class SiteBuildAndTestSuite(unittest.TestCase):
     _toolchain: NodeToolchain
 
@@ -93,8 +108,9 @@ class SiteBuildAndTestSuite(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bundle_dir = Path(tmp) / "bundle"
             history_dir = Path(tmp) / "history"
-            # Seed a live Python-emitted `code_review` snapshot so contract.test.ts validates it end-to-end.
+            # Seed live Python-emitted `code_review` and `mutation` snapshots so contract.test.ts validates them end-to-end.
             _seed_code_review_snapshot(history_dir, env)
+            _seed_mutation_snapshot(history_dir, env)
             # Why set recursion guard: prevents status_page build -> run_tests -> site/tests loop.
             build_env = {**env, "STATUS_PAGE_SKIP_CODE_QUALITY_TESTS": "1"}
             _run_checked(

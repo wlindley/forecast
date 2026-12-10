@@ -4,16 +4,17 @@
  * User docs:
  *   Rendered at `#/code_quality`. Leads with an executive summary card (overall
  *   severity, 4 top-line KPIs, and severity-ranked active findings), followed
- *   by 5 collapsible `<details>` sections for trends, module depth/hygiene,
- *   layer-band module DAG, Top-15 Tornhill hotspots, and coverage/speed/commits.
+ *   by 6 collapsible `<details>` sections for hotspots, trends, module depth/hygiene,
+ *   layer-band module DAG, coverage/speed/commits, and rotating mutation testing.
  *
  * Maintainer docs:
  *   Depends on `./codeQualitySummary`, `./pageProps`, `../data/{types,validators}`,
- *   and `../components/{HotspotsAndCoverageCards,ModuleDagView,QualityTrendChart,StatusBadge}`.
+ *   and `../components/{HotspotsAndCoverageCards,ModuleDagView,MutationTestingCard,QualityTrendChart,StatusBadge}`.
  */
 import type { ReactElement, ReactNode } from "react";
 import { CoverageSpeedHygieneSection, HotspotsCard, githubBlobUrl } from "../components/HotspotsAndCoverageCards";
 import { ModuleDagView } from "../components/ModuleDagView";
+import { MutationTestingCard } from "../components/MutationTestingCard";
 import { QualityTrendChart } from "../components/QualityTrendChart";
 import { StatusBadge } from "../components/StatusBadge";
 import type { CodeQualityPayload, HistoryPoint } from "../data/types";
@@ -226,6 +227,9 @@ export function CodeQualityPage({ entry, snapshot }: PageProps): ReactElement {
       </ExpandableSection>
       <ExpandableSection id="coverage" title="Coverage, Test Speed & Commit Hygiene" summary={summary.sections.coverage}>
         <CoverageSpeedHygieneSection data={data} />
+      </ExpandableSection>
+      <ExpandableSection id="mutation" title="Mutation Testing" summary={summary.sections.mutation}>
+        <MutationTestingCard data={data} />
       </ExpandableSection>
     </div>
   );

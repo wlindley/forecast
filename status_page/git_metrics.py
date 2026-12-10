@@ -24,7 +24,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from status_page.boundaries.git_history import GitHistorySnapshot
-from status_page.code_quality_models import CommitHygieneSummary, HotspotEntry, HotspotsSummary
+from status_page.code_quality_models import (
+    CommitHygieneSummary, HotspotEntry, HotspotsSummary, MutationModuleSummary,
+)
 
 _LOCKFILES: frozenset[str] = frozenset({
     "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock", "pipfile.lock", "cargo.lock",
@@ -169,26 +171,34 @@ def _accumulate_churn(
     return revs, w_revs, added, deleted
 
 
+def _is_weakly_tested(rank: float, cov: float | None, mut_score: float | None) -> bool:
+    return rank >= 0.5 and ((cov is not None and cov < 80.0) or (mut_score is not None and mut_score < 70.0))
+
+
 def compute_hotspots(
     repo_dir: Path, history: GitHistorySnapshot, now_utc: datetime,
     *, package_roots: Sequence[tuple[str, str]], coverage_by_path: Mapping[str, float],
+    mutation_by_path: Mapping[str, MutationModuleSummary] | None = None,
     max_window_days: int = 90, half_life_days: int = 14, limit: int = 15,
 ) -> HotspotsSummary:
-    """Compute Top-15 Tornhill behavioral hotspots joined with branch coverage."""
+    """Compute Top-15 Tornhill behavioral hotspots joined with coverage and mutation scores."""
     sloc_map = _discover_production_sloc(repo_dir)
     revs, w_revs, added, deleted = _accumulate_churn(history, now_utc, sloc_map, max_window_days, half_life_days)
     paths = sorted(sloc_map)
     rev_pcts = _mid_rank_percentiles([w_revs[p] for p in paths])
     sloc_pcts = _mid_rank_percentiles([float(sloc_map[p]) for p in paths])
+    mut_map = mutation_by_path or {}
     entries: list[HotspotEntry] = []
     for path, r_pct, s_pct in zip(paths, rev_pcts, sloc_pcts):
         if revs[path] <= 0:
             continue
-        rank, cov = r_pct * s_pct, coverage_by_path.get(path)
+        rank, cov, mut = r_pct * s_pct, coverage_by_path.get(path), mut_map.get(path)
+        mut_score = mut.mutation_score_pct if mut is not None else None
         entries.append(HotspotEntry(
             path, _resolve_package(path, package_roots), sloc_map[path], revs[path], w_revs[path],
             added[path], deleted[path], (added[path] + deleted[path]) / sloc_map[path],
-            rank, cov, cov is not None and cov < 80.0 and rank >= 0.5,
+            rank, cov, _is_weakly_tested(rank, cov, mut_score),
+            mut_score, mut.survived if mut is not None else None, mut.evaluated_at if mut is not None else None,
         ))
     entries.sort(key=lambda e: (-e.hotspot_rank, -e.weighted_revisions, -e.sloc, e.path))
     return HotspotsSummary(

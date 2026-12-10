@@ -19,8 +19,20 @@ export function githubBlobUrl(repo: string, sha: string, path: string, line?: nu
   return `https://github.com/${repo}/blob/${sha}/${path}${line ? `#L${line}` : ""}`;
 }
 
+export function formatRelativeAge(isoTarget: string | null | undefined, isoRef: string | null | undefined): string | null {
+  if (!isoTarget) return null;
+  const targetMs = Date.parse(isoTarget);
+  const refMs = isoRef ? Date.parse(isoRef) : Number.NaN;
+  if (!Number.isFinite(targetMs) || !Number.isFinite(refMs)) return isoTarget.slice(0, 10);
+  const diffSec = Math.max(0, (refMs - targetMs) / 1000);
+  if (diffSec < 3600) return "<1h ago";
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  return `${Math.floor(diffSec / 86400)}d ago`;
+}
+
 export function HotspotsCard({ data }: { readonly data: CodeQualityPayload }): ReactElement {
   const hs = data.hotspots;
+  const refIso = data.mutation?.asOf ?? data.mutation?.snapshotGeneratedAt ?? null;
   return (
     <section className="card">
       <div className="card-head">
@@ -36,23 +48,34 @@ export function HotspotsCard({ data }: { readonly data: CodeQualityPayload }): R
         <div className="table-wrap">
           <table>
             <thead>
-              <tr><th>File</th><th>Package</th><th>Weighted Revs</th><th>Rel. Churn</th><th>SLOC</th><th>Rank</th><th>Branch Cov</th></tr>
+              <tr><th>File</th><th>Package</th><th>Weighted Revs</th><th>Rel. Churn</th><th>SLOC</th><th>Rank</th><th>Branch Cov</th><th>Mutation Score</th></tr>
             </thead>
             <tbody>
-              {hs.entries.map((row) => (
-                <tr key={row.path} className={row.weaklyTested ? "row--hot-weak" : undefined}>
-                  <td className="mono">
-                    <a className="ext-link" href={githubBlobUrl(data.repository, data.evaluatedSha, row.path)} target="_blank" rel="noreferrer">{row.path}</a>
-                    {row.weaklyTested && <span className="badge badge--error" style={{ marginLeft: "0.45rem" }}>Hot &amp; weakly tested</span>}
-                  </td>
-                  <td className="mono">{row.package}</td>
-                  <td className="mono">{row.weightedRevisions.toFixed(2)} ({row.revisions})</td>
-                  <td className="mono">{row.relativeChurn.toFixed(2)}x</td>
-                  <td className="mono">{row.sloc}</td>
-                  <td className="mono">{row.hotspotRank.toFixed(2)}</td>
-                  <td className="mono">{row.branchCoveragePct !== null ? `${row.branchCoveragePct.toFixed(1)}%` : "—"}</td>
-                </tr>
-              ))}
+              {hs.entries.map((row) => {
+                const age = formatRelativeAge(row.mutationEvaluatedAt, refIso);
+                return (
+                  <tr key={row.path} className={row.weaklyTested ? "row--hot-weak" : undefined}>
+                    <td className="mono">
+                      <a className="ext-link" href={githubBlobUrl(data.repository, data.evaluatedSha, row.path)} target="_blank" rel="noreferrer">{row.path}</a>
+                      {row.weaklyTested && <span className="badge badge--error" style={{ marginLeft: "0.45rem" }}>Hot &amp; weakly tested</span>}
+                    </td>
+                    <td className="mono">{row.package}</td>
+                    <td className="mono">{row.weightedRevisions.toFixed(2)} ({row.revisions})</td>
+                    <td className="mono">{row.relativeChurn.toFixed(2)}x</td>
+                    <td className="mono">{row.sloc}</td>
+                    <td className="mono">{row.hotspotRank.toFixed(2)}</td>
+                    <td className="mono">{row.branchCoveragePct !== null ? `${row.branchCoveragePct.toFixed(1)}%` : "—"}</td>
+                    <td className="mono">
+                      {row.mutationScorePct !== null && row.mutationScorePct !== undefined ? (
+                        <>
+                          {row.mutationScorePct.toFixed(1)}%
+                          {age && <span className="pill" style={{ marginLeft: "0.35rem" }}>{age}</span>}
+                        </>
+                      ) : "—"}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

@@ -11,6 +11,7 @@ Electrical load data ingestion, probabilistic forecasting, architecture conforma
 | `forecasting/` | Forecasting contracts (`Forecaster`, `TrainableForecaster`), point-in-time DuckDB context adapter, artifact store, and persistence baseline | [`forecasting/README.md`](forecasting/README.md) |
 | `quality/` | Deterministic architectural conformance analyzers (DAG, function depth, test hygiene, docs) and ratchet gates | [`quality/README.md`](quality/README.md) |
 | `code_review/` | Advisory nightly anchored qualitative LLM code review (BARS rubrics, quote grounding, content-hash cache, quota guard) | [`code_review/README.md`](code_review/README.md), [`docs/code-review.md`](docs/code-review.md) |
+| `mutation_testing/` | Advisory nightly time-boxed rotating mutation testing (Cosmic Ray adapter, hotspot x staleness scheduler, content-hash cache) | [`mutation_testing/README.md`](mutation_testing/README.md), [`docs/mutation-testing.md`](docs/mutation-testing.md) |
 | `status_page/` | Static JSON bundle builder, schema validator, and append-only history store for the public status site | [`status_page/README.md`](status_page/README.md) |
 | `site/` | TypeScript + React + Vite static SPA published to `https://wlindley.github.io/forecast/` | [`site/README.md`](site/README.md) |
 | `tools/` | Auto-discovering test runner (`tools/run_tests.py`) and issue-agent harness (`tools/issue_agent/`) | [`docs/issue-agent.md`](docs/issue-agent.md) |

@@ -62,6 +62,7 @@ REQUIRED_SUITES: frozenset[str] = frozenset(
         "infra/github/tests",
         "infra/status-page/tests",
         "infra/webhook-dispatch/tests",
+        "mutation_testing/tests",
         "quality/tests",
         "site/tests",
         "status_page/tests",

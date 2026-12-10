@@ -56,6 +56,14 @@
       "entrypoints": ["code_review/cli.py", "code_review/__main__.py"]
     },
     {
+      "name": "mutation_testing",
+      "root": "mutation_testing",
+      "importRoots": ["mutation_testing"],
+      "allowedDependencies": ["forecast_common", "quality", "status_page"],
+      "publicEntrypoints": ["mutation_testing"],
+      "entrypoints": ["mutation_testing/cli.py", "mutation_testing/__main__.py"]
+    },
+    {
       "name": "tools",
       "root": "tools",
       "importRoots": ["tools", "issue_agent"],
