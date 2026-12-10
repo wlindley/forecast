@@ -392,3 +392,165 @@ class WalkForwardPolicy:
         )
 
 
+@dataclass(frozen=True)
+class StressConfig:
+    """Synthetic tail, level-shift, and missingness stress parameters for Monte Carlo trials."""
+
+    residual_scale: float = 1.0
+    upper_tail_boost: float = 1.0
+    level_shift_kw: float = 0.0
+    missingness_rate: float = 0.0
+    outage_block_steps: int = 0
+
+    def __post_init__(self) -> None:
+        r_scale = require_finite_float(self.residual_scale, "residual_scale")
+        if r_scale <= 0.0:
+            raise ValueError(f"residual_scale must be > 0, got {r_scale!r}")
+        tail = require_finite_float(self.upper_tail_boost, "upper_tail_boost")
+        if tail < 1.0:
+            raise ValueError(f"upper_tail_boost must be >= 1.0, got {tail!r}")
+        shift = require_finite_float(self.level_shift_kw, "level_shift_kw")
+        miss = require_finite_float(self.missingness_rate, "missingness_rate")
+        if not (0.0 <= miss < 1.0):
+            raise ValueError(f"missingness_rate must be in [0.0, 1.0), got {miss!r}")
+        require_non_neg_int(self.outage_block_steps, "outage_block_steps")
+        object.__setattr__(self, "residual_scale", r_scale)
+        object.__setattr__(self, "upper_tail_boost", tail)
+        object.__setattr__(self, "level_shift_kw", shift)
+        object.__setattr__(self, "missingness_rate", miss)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "residual_scale": self.residual_scale,
+            "upper_tail_boost": self.upper_tail_boost,
+            "level_shift_kw": self.level_shift_kw,
+            "missingness_rate": self.missingness_rate,
+            "outage_block_steps": self.outage_block_steps,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> StressConfig:
+        m = _validate_keys(data, allowed=_STRESS_KEYS, required=frozenset(), context="StressConfig")
+        return cls(
+            residual_scale=m.get("residual_scale", 1.0),
+            upper_tail_boost=m.get("upper_tail_boost", 1.0),
+            level_shift_kw=m.get("level_shift_kw", 0.0),
+            missingness_rate=m.get("missingness_rate", 0.0),
+            outage_block_steps=m.get("outage_block_steps", 0),
+        )
+
+
+@dataclass(frozen=True)
+class MonteCarloSpec:
+    """Configuration for synthetic Monte Carlo backtest trials and stress testing."""
+
+    calibration_start_utc: int
+    calibration_end_utc: int
+    duration_seconds: int
+    generator: str = "mstl_block_bootstrap"
+    trials: int = 20
+    seed_base: int = 42
+    train_on_synthetic: bool = False
+    stress: StressConfig | None = None
+
+    def __post_init__(self) -> None:
+        validate_5m_timestamp(self.calibration_start_utc)
+        validate_5m_timestamp(self.calibration_end_utc)
+        if self.calibration_start_utc >= self.calibration_end_utc:
+            raise ValueError(
+                f"calibration_start_utc ({self.calibration_start_utc}) must be < "
+                f"calibration_end_utc ({self.calibration_end_utc})"
+            )
+        require_aligned_span(self.duration_seconds, "duration_seconds", allow_zero=False)
+        validate_identifier(self.generator, "generator")
+        require_pos_int(self.trials, "trials")
+        require_non_neg_int(self.seed_base, "seed_base")
+        _require_bool(self.train_on_synthetic, "train_on_synthetic")
+        if self.stress is not None and not isinstance(self.stress, StressConfig):
+            raise ValueError(f"stress must be StressConfig or None, got {self.stress!r}")
+
+    @property
+    def calibration_duration_seconds(self) -> int:
+        return self.calibration_end_utc - self.calibration_start_utc
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "calibration_start_utc": self.calibration_start_utc,
+            "calibration_end_utc": self.calibration_end_utc,
+            "duration_seconds": self.duration_seconds,
+            "generator": self.generator,
+            "trials": self.trials,
+            "seed_base": self.seed_base,
+            "train_on_synthetic": self.train_on_synthetic,
+            "stress": self.stress.to_dict() if self.stress is not None else None,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> MonteCarloSpec:
+        m = _validate_keys(data, allowed=_MC_KEYS, required=_MC_REQUIRED, context="MonteCarloSpec")
+        raw_stress = m.get("stress")
+        stress = StressConfig.from_dict(raw_stress) if raw_stress is not None else None
+        return cls(
+            calibration_start_utc=m["calibration_start_utc"],
+            calibration_end_utc=m["calibration_end_utc"],
+            duration_seconds=m["duration_seconds"],
+            generator=m.get("generator", "mstl_block_bootstrap"),
+            trials=m.get("trials", 20),
+            seed_base=m.get("seed_base", 42),
+            train_on_synthetic=m.get("train_on_synthetic", False),
+            stress=stress,
+        )
+
+
+def _validate_models(models: object, mode: RunMode) -> None:
+    if not isinstance(models, tuple) or not models:
+        raise ValueError("models must be a non-empty tuple of ModelCandidateSpec")
+    seen: set[str] = set()
+    for cand in models:
+        if not isinstance(cand, ModelCandidateSpec):
+            raise ValueError(f"models entries must be ModelCandidateSpec, got {cand!r}")
+        if cand.alias in seen:
+            raise ValueError(f"Duplicate model alias: {cand.alias!r}")
+        if mode is RunMode.VERIFY and cand.kind is ModelKind.TRAINABLE:
+            raise ValueError(f"VERIFY mode forbids TRAINABLE model {cand.alias!r}; use TRAIN_AND_VERIFY")
+        seen.add(cand.alias)
+
+
+def _validate_series(series: object) -> None:
+    if not isinstance(series, tuple) or not series:
+        raise ValueError("series must be a non-empty tuple of SeriesRef")
+    seen: set[str] = set()
+    for ref in series:
+        if not isinstance(ref, SeriesRef):
+            raise ValueError(f"series entries must be SeriesRef, got {ref!r}")
+        if ref.canonical_id in seen:
+            raise ValueError(f"Duplicate series in ExperimentSpec: {ref.canonical_id!r}")
+        seen.add(ref.canonical_id)
+
+
+def _validate_horizons(horizons: object, wf: WalkForwardPolicy) -> None:
+    if not isinstance(horizons, tuple) or not horizons:
+        raise ValueError("horizons_seconds must be a non-empty tuple of 5m-aligned ints")
+    seen: set[int] = set()
+    for h in horizons:
+        span = require_aligned_span(h, "horizon_seconds", allow_zero=False)
+        if span in seen:
+            raise ValueError(f"Duplicate horizon_seconds: {span}")
+        wf.effective_embargo_seconds(span)
+        seen.add(span)
+
+
+def _validate_quantiles(quantiles: object) -> tuple[float, ...]:
+    if not isinstance(quantiles, tuple) or not quantiles:
+        raise ValueError("target_quantiles must be a non-empty tuple of floats in (0, 1)")
+    normalized: list[float] = []
+    seen: set[float] = set()
+    for raw_q in quantiles:
+        q = _require_quantile(raw_q, "target_quantile")
+        if q in seen:
+            raise ValueError(f"Duplicate target_quantile: {q!r}")
+        seen.add(q)
+        normalized.append(q)
+    return tuple(normalized)
+
+
