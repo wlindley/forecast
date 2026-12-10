@@ -19,7 +19,7 @@ from operator import attrgetter
 from typing import TypeVar
 
 from forecast_common.validation import require_non_neg_int, require_timezone
-from forecast_data.models import validate_5m_timestamp, validate_identifier, validate_source_id
+from forecast_data import validate_5m_timestamp, validate_identifier, validate_source_id
 from forecasting.base import ContextLoader, history_window_bounds
 from forecasting.models import (
     CovariatePoint,

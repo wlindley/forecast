@@ -1,13 +1,6 @@
 {
   "schemaVersion": 1,
   "entries": [
-    {"key": "deep_import:forecasting/artifact_store.py:forecast_data.models", "reason": "Pre-existing main baseline; ratchet toward forecast_data public facade."},
-    {"key": "deep_import:forecasting/base.py:forecast_data.models", "reason": "Pre-existing main baseline; ratchet toward forecast_data public facade."},
-    {"key": "deep_import:forecasting/baselines/persistence.py:forecast_data.models", "reason": "Pre-existing main baseline; ratchet toward forecast_data public facade."},
-    {"key": "deep_import:forecasting/data_adapter.py:forecast_data.models", "reason": "Pre-existing main baseline; ratchet toward forecast_data public facade."},
-    {"key": "deep_import:forecasting/data_adapter.py:forecast_data.storage.duckdb_store", "reason": "Pre-existing main baseline; ratchet toward forecast_data public facade."},
-    {"key": "deep_import:forecasting/in_memory_loader.py:forecast_data.models", "reason": "Pre-existing main baseline; ratchet toward forecast_data public facade."},
-    {"key": "deep_import:forecasting/models.py:forecast_data.models", "reason": "Pre-existing main baseline; ratchet toward forecast_data public facade."},
     {"key": "fake_missing_boundary:infra/deploy/tests/fakes.py:FakeClock", "reason": "Pre-existing main baseline; duck-typed Protocol fake lacks explicit boundaries base."},
     {"key": "fake_missing_boundary:infra/deploy/tests/fakes.py:FakeCommandRunner", "reason": "Pre-existing main baseline; duck-typed Protocol fake lacks explicit boundaries base."},
     {"key": "fake_missing_boundary:infra/deploy/tests/fakes.py:FakeHttpClient", "reason": "Pre-existing main baseline; duck-typed Protocol fake lacks explicit boundaries base."},

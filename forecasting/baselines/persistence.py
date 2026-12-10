@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 
-from forecast_data.models import INTERVAL_SECONDS
+from forecast_data import INTERVAL_SECONDS
 from forecasting.base import Forecaster, ForecasterCodec, validate_predict_inputs
 from forecasting.models import (
     ArtifactManifest,

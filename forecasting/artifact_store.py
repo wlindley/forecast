@@ -23,7 +23,7 @@ from collections.abc import Iterable
 from operator import attrgetter
 
 from forecast_common.files import swap_directory_atomic
-from forecast_data.models import validate_5m_timestamp
+from forecast_data import validate_5m_timestamp
 from forecasting.base import CodecLookup, Forecaster, ForecasterStore, LoadedForecaster
 from forecasting.models import ArtifactManifest, ArtifactProvenance, SeriesRef, validate_artifact_id
 
