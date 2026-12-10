@@ -195,3 +195,200 @@ def _validate_params(params: object) -> tuple[tuple[str, ParamValue], ...]:
     return tuple(validated)
 
 
+def _parse_seq(raw: object, field: str) -> tuple[Any, ...]:
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError(f"{field} must be a list or tuple, got {raw!r}")
+    return tuple(raw)
+
+
+def _parse_series_ref(raw: object) -> SeriesRef:
+    data = _validate_keys(raw, allowed=_SERIES_REF_KEYS, required=_SERIES_REF_REQUIRED, context="SeriesRef")
+    return SeriesRef.from_dict(data)
+
+
+@dataclass(frozen=True)
+class ModelCandidateSpec:
+    """Declarative specification for one candidate model evaluated in an experiment."""
+
+    alias: str
+    name: str
+    kind: ModelKind
+    params: tuple[tuple[str, ParamValue], ...] = ()
+    artifact_id: str | None = None
+
+    def __post_init__(self) -> None:
+        validate_path_id(self.alias, "alias")
+        validate_identifier(self.name, "name")
+        _require_enum(self.kind, ModelKind, "kind")
+        _validate_params(self.params)
+        if self.kind is ModelKind.ARTIFACT:
+            if self.artifact_id is None:
+                raise ValueError("ARTIFACT candidate requires artifact_id")
+            validate_artifact_id(self.artifact_id)
+        elif self.artifact_id is not None:
+            raise ValueError(f"artifact_id is only valid for ARTIFACT kind, got kind={self.kind.value!r}")
+
+    @property
+    def params_dict(self) -> dict[str, Any]:
+        return {k: _thaw_param_value(v) for k, v in self.params}
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "alias": self.alias,
+            "name": self.name,
+            "kind": self.kind.value,
+            "params": self.params_dict,
+            "artifact_id": self.artifact_id,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ModelCandidateSpec:
+        m = _validate_keys(data, allowed=_CANDIDATE_KEYS, required=_CANDIDATE_REQUIRED, context="ModelCandidateSpec")
+        raw_params = m.get("params", {})
+        if not isinstance(raw_params, Mapping):
+            raise ValueError(f"params must be a mapping, got {raw_params!r}")
+        frozen = tuple(
+            (require_non_empty_str(k, "params key", trimmed=True), _validate_param_value(v, str(k), allow_list=True))
+            for k, v in raw_params.items()
+        )
+        return cls(
+            alias=m["alias"],
+            name=m["name"],
+            kind=_parse_enum(m["kind"], ModelKind, "kind"),
+            params=frozen,
+            artifact_id=m.get("artifact_id"),
+        )
+
+
+@dataclass(frozen=True)
+class CalendarFilter:
+    """Calendar and peak-regime evaluation filter interpreted in `America/Los_Angeles`."""
+
+    months: tuple[int, ...] = ()
+    weekdays: tuple[int, ...] = ()
+    pacific_hours: tuple[int, ...] = ()
+    top_peak_days: int | None = None
+
+    def __post_init__(self) -> None:
+        _require_int_set_tuple(self.months, "months", 1, 12)
+        _require_int_set_tuple(self.weekdays, "weekdays", 0, 6)
+        _require_int_set_tuple(self.pacific_hours, "pacific_hours", 0, 23)
+        if self.top_peak_days is not None:
+            require_pos_int(self.top_peak_days, "top_peak_days")
+
+    @property
+    def is_empty(self) -> bool:
+        return not (self.months or self.weekdays or self.pacific_hours or self.top_peak_days is not None)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "months": list(self.months),
+            "weekdays": list(self.weekdays),
+            "pacific_hours": list(self.pacific_hours),
+            "top_peak_days": self.top_peak_days,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> CalendarFilter:
+        m = _validate_keys(data, allowed=_CALENDAR_KEYS, required=frozenset(), context="CalendarFilter")
+        return cls(
+            months=_parse_seq(m.get("months", ()), "months"),
+            weekdays=_parse_seq(m.get("weekdays", ()), "weekdays"),
+            pacific_hours=_parse_seq(m.get("pacific_hours", ()), "pacific_hours"),
+            top_peak_days=m.get("top_peak_days"),
+        )
+
+
+@dataclass(frozen=True)
+class HistorySubset:
+    """Half-open 5-minute UTC span `[start_utc, end_utc)` with optional regime filtering."""
+
+    start_utc: int
+    end_utc: int
+    calendar_filter: CalendarFilter | None = None
+    reconciled_only: bool = False
+
+    def __post_init__(self) -> None:
+        validate_5m_timestamp(self.start_utc)
+        validate_5m_timestamp(self.end_utc)
+        if self.start_utc >= self.end_utc:
+            raise ValueError(f"start_utc ({self.start_utc}) must be < end_utc ({self.end_utc})")
+        if self.calendar_filter is not None and not isinstance(self.calendar_filter, CalendarFilter):
+            raise ValueError(f"calendar_filter must be CalendarFilter or None, got {self.calendar_filter!r}")
+        _require_bool(self.reconciled_only, "reconciled_only")
+
+    @property
+    def duration_seconds(self) -> int:
+        return self.end_utc - self.start_utc
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "start_utc": self.start_utc,
+            "end_utc": self.end_utc,
+            "calendar_filter": self.calendar_filter.to_dict() if self.calendar_filter is not None else None,
+            "reconciled_only": self.reconciled_only,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> HistorySubset:
+        m = _validate_keys(data, allowed=_SUBSET_KEYS, required=_SUBSET_REQUIRED, context="HistorySubset")
+        raw_cf = m.get("calendar_filter")
+        cf = CalendarFilter.from_dict(raw_cf) if raw_cf is not None else None
+        return cls(
+            start_utc=m["start_utc"],
+            end_utc=m["end_utc"],
+            calendar_filter=cf,
+            reconciled_only=m.get("reconciled_only", False),
+        )
+
+
+@dataclass(frozen=True)
+class WalkForwardPolicy:
+    """Expanding or sliding walk-forward refit and leak-free embargo policy."""
+
+    window_type: WindowType
+    initial_train_seconds: int
+    refit_cadence_seconds: int | None = None
+    origin_stride_seconds: int = INTERVAL_SECONDS
+    embargo_seconds: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.window_type not in ("expanding", "sliding"):
+            raise ValueError(f"window_type must be 'expanding' or 'sliding', got {self.window_type!r}")
+        require_aligned_span(self.initial_train_seconds, "initial_train_seconds", allow_zero=False)
+        if self.refit_cadence_seconds is not None:
+            require_aligned_span(self.refit_cadence_seconds, "refit_cadence_seconds", allow_zero=False)
+        require_aligned_span(self.origin_stride_seconds, "origin_stride_seconds", allow_zero=False)
+        if self.embargo_seconds is not None:
+            require_aligned_span(self.embargo_seconds, "embargo_seconds", allow_zero=False)
+
+    def effective_embargo_seconds(self, horizon_seconds: int) -> int:
+        """Return effective embargo (>= `horizon_seconds`) or raise `ValueError`."""
+        horizon = require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False)
+        if self.embargo_seconds is None:
+            return horizon
+        if self.embargo_seconds < horizon:
+            raise ValueError(f"embargo_seconds ({self.embargo_seconds}) must be >= horizon_seconds ({horizon})")
+        return self.embargo_seconds
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "window_type": self.window_type,
+            "initial_train_seconds": self.initial_train_seconds,
+            "refit_cadence_seconds": self.refit_cadence_seconds,
+            "origin_stride_seconds": self.origin_stride_seconds,
+            "embargo_seconds": self.embargo_seconds,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> WalkForwardPolicy:
+        m = _validate_keys(data, allowed=_WF_KEYS, required=_WF_REQUIRED, context="WalkForwardPolicy")
+        return cls(
+            window_type=m["window_type"],
+            initial_train_seconds=m["initial_train_seconds"],
+            refit_cadence_seconds=m.get("refit_cadence_seconds"),
+            origin_stride_seconds=m.get("origin_stride_seconds", INTERVAL_SECONDS),
+            embargo_seconds=m.get("embargo_seconds"),
+        )
+
+
