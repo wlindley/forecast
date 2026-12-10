@@ -29,9 +29,11 @@ from backtesting.specs import (
     WalkForwardPolicy,
     load_experiment_spec,
 )
+from backtesting.splitter import BacktestFold, build_folds
 
 __all__ = [
     "PACIFIC_TZ_NAME",
+    "BacktestFold",
     "CalendarFilter",
     "ExperimentSpec",
     "HistorySubset",
@@ -41,5 +43,6 @@ __all__ = [
     "RunMode",
     "StressConfig",
     "WalkForwardPolicy",
+    "build_folds",
     "load_experiment_spec",
 ]
