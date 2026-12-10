@@ -32,6 +32,14 @@
       "entrypoints": []
     },
     {
+      "name": "backtesting",
+      "root": "backtesting",
+      "importRoots": ["backtesting"],
+      "allowedDependencies": ["forecast_common", "forecast_data", "forecasting"],
+      "publicEntrypoints": ["backtesting"],
+      "entrypoints": []
+    },
+    {
       "name": "quality",
       "root": "quality",
       "importRoots": ["quality"],

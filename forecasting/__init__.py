@@ -42,6 +42,7 @@ from forecasting.models import (
     HistorySpec,
     SeriesHistory,
     SeriesRef,
+    require_aligned_span,
     validate_artifact_id,
 )
 from forecasting.registry import ForecasterRegistry, default_registry
@@ -75,6 +76,7 @@ __all__ = [
     "TrainableForecaster",
     "default_registry",
     "history_window_bounds",
+    "require_aligned_span",
     "validate_artifact_id",
     "validate_fit_inputs",
     "validate_predict_inputs",
