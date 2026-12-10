@@ -1,6 +1,7 @@
 """Boundary and security-invariant tests for infra/forecast-backtest/setup.sh and systemd units."""
 
 import os
+import re
 import subprocess
 import unittest
 from pathlib import Path
@@ -11,6 +12,7 @@ INFRA_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = INFRA_DIR.parents[1]
 SYSTEMD_DIR = INFRA_DIR / "systemd"
 SETUP_SH = INFRA_DIR / "setup.sh"
+README_MD = INFRA_DIR / "README.md"
 DATA_SETUP_SH = REPO_ROOT / "infra" / "forecast-data" / "setup.sh"
 SLICE_PATH = SYSTEMD_DIR / "forecast-backtest.slice"
 SERVICE_TEMPLATE_PATH = SYSTEMD_DIR / "forecast-backtest-runner.service.template"
@@ -167,6 +169,46 @@ class RunnerServiceTemplateTest(unittest.TestCase):
         sup_groups = " ".join(svc["SupplementaryGroups"]).split()
         self.assertNotIn("forecast-data", sup_groups)
         self.assertNotIn("sudo", sup_groups)
+
+
+class ReadmeWorkflowSnippetTest(unittest.TestCase):
+    def _extract_workflow_yaml(self) -> str:
+        readme = README_MD.read_text(encoding="utf-8")
+        match = re.search(r"```yaml\n(.*?)\n```", readme, re.DOTALL)
+        self.assertIsNotNone(match, "README.md must include a fenced ```yaml workflow snippet")
+        assert match is not None
+        return match.group(1)
+
+    def test_readme_documents_owner_and_maintainer_guides_without_svc_install(self) -> None:
+        readme = README_MD.read_text(encoding="utf-8")
+        self.assertIn("## Consumer / Owner Guide", readme)
+        self.assertIn("## Maintainer Guide", readme)
+        self.assertIn("sudo bash", readme)
+        self.assertIn("forecast-backtest/setup.sh", readme)
+        self.assertIn("systemctl start forecast-backtest-runner.service", readme)
+        self.assertIn("forecast-backtest.slice", readme)
+
+    def test_workflow_snippet_enforces_dispatch_guard_concurrency_inputs_and_outputs(self) -> None:
+        raw_yaml = self._extract_workflow_yaml()
+        non_comment = "\n".join(line for line in raw_yaml.splitlines() if not line.lstrip().startswith("#"))
+        self.assertIn("workflow_dispatch:", non_comment)
+        self.assertNotRegex(non_comment, r"\bpull_request(_target)?\b")
+        self.assertIn("github.actor == 'wlindley'", non_comment)
+        self.assertIn("runs-on: [self-hosted, forecast-backtest]", non_comment)
+        self.assertIn("group: forecast-backtest", non_comment)
+        self.assertIn("cancel-in-progress: false", non_comment)
+        for field in (
+            "spec_path", "mode", "models", "series", "start_date",
+            "end_date", "horizon_seconds", "mc_trials", "resume_run_id",
+        ):
+            self.assertRegex(non_comment, rf"(?m)^\s+{re.escape(field)}:")
+        self.assertIn("actions/upload-artifact@", non_comment)
+        self.assertIn("infra/status-page/push_history.sh", non_comment)
+        self.assertIn("snapshots/models/latest.json", non_comment)
+        # Inputs must be passed via env: rather than interpolated directly inside shell run: lines.
+        for line in non_comment.splitlines():
+            if "${{ inputs." in line:
+                self.assertRegex(line, r"^\s+BT_[A-Z_]+:\s+\$\{\{\s*inputs\.")
 
 
 if __name__ == "__main__":
