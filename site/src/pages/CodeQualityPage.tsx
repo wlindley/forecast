@@ -110,7 +110,7 @@ function QualitySummaryCard({ data, summary }: { readonly data: CodeQualityPaylo
             <div key={f.id} className="severity-row">
               <SeverityBadge severity={f.severity} />
               <strong>{f.label}</strong>
-              <span className="pill mono">{f.count}</span>
+              <span className="pill mono">{f.metric ?? f.count}</span>
               <span className="meta">{f.detail}</span>
             </div>
           ))}

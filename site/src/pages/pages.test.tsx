@@ -159,6 +159,28 @@ describe("PageRegistry and pages", () => {
     );
     expect(degradedHtml).toContain("Unavailable — coverage not installed");
     expect(degradedHtml).toContain("Shallow git checkout");
+    expect(degradedHtml).toContain("Branch coverage unavailable");
+
+    const failingTestsSnap: SectionSnapshot = {
+      ...cqSnap,
+      payload: makeSampleCodeQualityPayload({
+        hotspots: { windowDays: 30, maxWindowDays: 90, halfLifeDays: 14, isShallow: false, totalFilesAnalyzed: 40, entries: [] },
+        testSpeed: {
+          available: true, reason: null, totalTests: 50, totalDurationSeconds: 4.2, allPassed: false,
+          suites: [
+            { startDir: "quality/tests", testsRun: 25, durationSeconds: 2.1, passed: false },
+            { startDir: "site/tests", testsRun: 25, durationSeconds: 2.1, passed: true },
+          ],
+        },
+      }),
+    };
+    const failingTestsHtml = renderToStaticMarkup(
+      <CodeQualityPage manifest={MANIFEST} entry={cqEntry} snapshot={failingTestsSnap} onNavigate={() => {}} />,
+    );
+    expect(failingTestsHtml).toContain("Failing test suites");
+    expect(failingTestsHtml).toContain("1/2");
+    expect(failingTestsHtml).toContain("quality/tests");
+    expect(failingTestsHtml).toContain("1 critical");
 
     const commonSnap: SectionSnapshot = {
       ...cqSnap,
