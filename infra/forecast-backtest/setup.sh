@@ -114,7 +114,7 @@ ensure_runner() {
   if [[ -x ${runner_dir}/config.sh ]]; then
     return 0
   fi
-  arch=$(runner_arch)
+  arch=$(runner_arch "$(uname -m)")
   if ! resolved=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest | parse_runner_release "${arch}"); then
     log "error: failed to resolve actions-runner release asset for ${arch}"
     return 1
