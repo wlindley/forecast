@@ -314,6 +314,49 @@ class BacktestEvaluationSummaryTest(unittest.TestCase):
             )
         with self.assertRaises(ValueError):
             BacktestEvaluationSummary.from_dict({"unknown": 1})
+        with self.assertRaises(ValueError):
+            summarize_backtest_slots((), target_quantile=1.0)
+        with self.assertRaises(TypeError):
+            summarize_backtest_slots(["not-a-slot"])  # type: ignore[list-item]
+
+        # Baseline abstains on same slot as model -> eff_pred is None and base_preds skips abstention.
+        ts0, ts1 = _BASE_UTC, _BASE_UTC + INTERVAL_SECONDS
+        model_slots = (
+            EvaluatedSlot(ts0, ts0 - _HORIZON, 100.0, None),
+            EvaluatedSlot(ts1, ts1 - _HORIZON, 100.0, 105.0),
+        )
+        sparse_base = (EvaluatedSlot(ts0, ts0 - _HORIZON, 100.0, None),)
+        sparse_summary = summarize_backtest_slots(model_slots, baseline_slots=sparse_base)
+        self.assertIsNone(sparse_summary.baseline_pinball_kw)
+        self.assertAlmostEqual(sparse_summary.fallback_pinball_kw or 0.0, sparse_summary.mean_pinball_kw or 0.0, places=12)
+
+    def test_summary_dataclass_invariants_and_bad_from_dict_fields(self) -> None:
+        base_kwargs: dict[str, object] = {
+            "total_slots": 2, "evaluated_slots": 2, "abstained_slots": 0, "covered_slots": 1,
+            "missing_actual_slots": 0, "target_quantile": 0.999, "mean_pinball_kw": 1.0,
+            "reference_mean_actual_kw": 100.0, "mean_excess_kw": 1.0, "mean_shortfall_kw": 1.0,
+            "max_shortfall_kw": 2.0, "mae_kw": 2.0, "rmse_kw": 3.0, "mean_bias_kw": 0.0,
+        }
+        invalid_overrides: tuple[dict[str, object], ...] = (
+            {"covered_slots": 3},
+            {"evaluated_slots": 0, "abstained_slots": 2, "covered_slots": 0},
+            {"mean_pinball_kw": None},
+            {"mean_shortfall_kw": 3.0, "max_shortfall_kw": 2.0},
+            {"covered_slots": 2, "mean_shortfall_kw": 0.5, "max_shortfall_kw": 1.0},
+            {"mae_kw": 4.0, "rmse_kw": 3.0},
+            {"custom_metrics": [("a", 1.0)]},
+            {"custom_metrics": (("a",),)},
+            {"custom_metrics": (("a", 1.0), ("a", 2.0))},
+            {"compute": "not-compute"},
+        )
+        for override in invalid_overrides:
+            with self.assertRaises(ValueError):
+                BacktestEvaluationSummary(**{**base_kwargs, **override})  # type: ignore[arg-type]
+
+        bad_payload = BacktestEvaluationSummary(**base_kwargs).to_dict()  # type: ignore[arg-type]
+        bad_payload["custom_metrics"] = ["not", "a", "mapping"]
+        with self.assertRaises(ValueError):
+            BacktestEvaluationSummary.from_dict(bad_payload)
 
 
 class TrialDistributionSummaryTest(unittest.TestCase):
@@ -435,9 +478,22 @@ class TrialDistributionSummaryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             MetricQuantiles(2, 2.0, 0.5, 3.0, 1.0, 2.0, 2.5, 3.0)
         with self.assertRaises(ValueError):
+            MetricQuantiles(1, None, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0)
+        with self.assertRaises(ValueError):
+            MetricQuantiles(2, 5.0, 0.5, 1.0, 1.0, 2.0, 3.0, 3.0)
+        with self.assertRaises(ValueError):
             MetricQuantiles.from_dict({"n_valid": 0})
         with self.assertRaises(ValueError):
             TrialDistributionSummary.from_dict({"unknown": 1})
+
+        q_ok = MetricQuantiles(1, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0)
+        q_too_many = MetricQuantiles(2, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0)
+        with self.assertRaises(ValueError):
+            TrialDistributionSummary(1, 0.99, 99.0, 2, q_ok, q_ok, q_ok, q_ok, q_ok, q_ok, q_ok, q_ok, q_ok)
+        with self.assertRaises(ValueError):
+            TrialDistributionSummary(1, 0.99, 99.0, 1, "bad", q_ok, q_ok, q_ok, q_ok, q_ok, q_ok, q_ok, q_ok)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            TrialDistributionSummary(1, 0.99, 99.0, 1, q_too_many, q_ok, q_ok, q_ok, q_ok, q_ok, q_ok, q_ok, q_ok)
 
 
 if __name__ == "__main__":
