@@ -40,19 +40,20 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Protocol, TextIO
+from typing import Callable, TextIO
 
 from forecast_common.clock import SystemClock
 from forecast_common.validation import require_finite_float, require_pos_int
-from issue_agent.agy_runner import (
-    AgentRunner, AgyRunner, EnvFactory, RunResult, make_subprocess_exec, subprocess_exec,
-)
+from issue_agent.agy_runner import AgyRunner, make_subprocess_exec, subprocess_exec
 from issue_agent.app_token import DEFAULT_KEY_PATH, AppConfig, TokenCache
+from issue_agent.boundaries import (
+    AgentRunner, EnvFactory, MonotonicClock, RunResult, ThreadSource, WorkspaceFactory,
+)
 from issue_agent.github_source import GitHubSource, gh, make_gh_runner
 from issue_agent.model_policy import FallbackRunner, ModelChains
 from issue_agent.prompt import worker_prompt
 from issue_agent.thread import Thread, Trust
-from issue_agent.workspace import GitCloneWorkspace, StaticWorkspace, WorkspaceFactory
+from issue_agent.workspace import GitCloneWorkspace, StaticWorkspace
 
 DEFAULT_MODELS = Path(__file__).with_name("models.json")
 DEFAULT_LOG_DIR = Path.home() / "logs" / "agent-runs"
@@ -62,11 +63,6 @@ DEFAULT_PICKUP_WINDOW_S = 45 * 60.0
 _DEFAULT_CLOCK = SystemClock()
 
 Fingerprint = tuple[tuple[datetime, str], ...]
-
-
-class ThreadSource(Protocol):
-    def pending(self) -> list[Thread]: ...
-    def acknowledge(self, thread: Thread) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -139,7 +135,7 @@ class _Dispatcher:
         config: DispatchConfig,
         *,
         out: TextIO,
-        mono: Callable[[], float],
+        mono: MonotonicClock,
         utc_now: Callable[[], datetime],
     ):
         self._source, self._runner, self._trust = source, runner, trust
@@ -249,7 +245,7 @@ def dispatch(
     poll_interval_s: float = DEFAULT_POLL_INTERVAL_S,
     pickup_window_s: float = DEFAULT_PICKUP_WINDOW_S,
     out: TextIO = sys.stdout,
-    mono: Callable[[], float] = time.monotonic,
+    mono: MonotonicClock = time.monotonic,
     utc_now: Callable[[], datetime] = _DEFAULT_CLOCK.now_utc,
 ) -> int:
     config = DispatchConfig(max_workers, poll_interval_s, pickup_window_s)

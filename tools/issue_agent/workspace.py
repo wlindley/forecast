@@ -24,12 +24,12 @@ import subprocess
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, ContextManager, Iterator, Mapping, Protocol
+from typing import Iterator, Mapping
 
 from forecast_common.validation import require_non_empty_str
-from issue_agent.agy_runner import EnvFactory
+from issue_agent.boundaries import EnvFactory, GitRunner, WorkspaceFactory
 
-GitRun = Callable[[list[str], str | None, Mapping[str, str] | None], subprocess.CompletedProcess]
+GitRun = GitRunner
 
 COPIED_CONFIG_KEYS = (
     "user.name",
@@ -37,10 +37,6 @@ COPIED_CONFIG_KEYS = (
     "credential.https://github.com.helper",
 )
 _SAFE_ID = re.compile(r"[^A-Za-z0-9_-]+")
-
-
-class WorkspaceFactory(Protocol):
-    def open(self, thread_id: str) -> ContextManager[str]: ...
 
 
 def git_run(

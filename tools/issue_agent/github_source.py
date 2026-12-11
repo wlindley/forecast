@@ -34,14 +34,14 @@ import subprocess
 from typing import Callable, Iterable, Mapping
 
 from forecast_common.clock import parse_iso_utc
-from issue_agent.agy_runner import EnvFactory
+from issue_agent.boundaries import EnvFactory, GhRunner
 from issue_agent.thread import (
     MARKER, CodeLocation, Entry, EntryKind, Kind, Thread, Trust, pending,
 )
 
 SEEN_REACTION = "eyes"
 
-Runner = Callable[[list[str]], str]
+Runner = GhRunner
 
 
 def gh(args: list[str], *, env: Mapping[str, str] | None = None) -> str:
