@@ -186,6 +186,9 @@ class RecordsAndSpecsTest(unittest.TestCase):
         self.assertIs(forecast_data.INTERVAL_SECONDS, INTERVAL_SECONDS)
         self.assertIs(forecast_data.RollupAgg, RollupAgg)
         self.assertIs(forecast_data.SourceSpec, SourceSpec)
+        self.assertIn("ObjectStore", forecast_data.__all__)
+        self.assertIn("GcsCliObjectStore", forecast_data.__all__)
+        self.assertTrue(issubclass(forecast_data.GcsCliObjectStore, forecast_data.ObjectStore))
 
 
 if __name__ == "__main__":
