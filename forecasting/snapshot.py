@@ -147,3 +147,116 @@ def _build_exceedances_30d(slots: Sequence[EvaluatedSlot]) -> tuple[list[dict[st
     ]
     return items, total, truncated
 
+
+def _build_series_payload(
+    target: CanonicalSeriesTarget, forecast_log: ForecastLogStore, context_loader: ContextLoader,
+    as_of_utc: int, window_days: int, horizon_seconds: int, target_quantile: float,
+) -> dict[str, Any]:
+    window_seconds = window_days * 86400
+    start_target = as_of_utc - window_seconds + INTERVAL_SECONDS
+    ctx = context_loader.load_context(target.series, as_of_utc, HistorySpec(lookback_seconds=window_seconds))
+    actuals_by_ts = {pt.timestamp_utc: pt.load_kw for pt in ctx.target.points}
+    latest_actual_utc = max((ts for ts, val in actuals_by_ts.items() if val is not None), default=None)
+    records = forecast_log.read_by_target_range(
+        target.series_id, start_target, as_of_utc, horizon_seconds=horizon_seconds, target_quantile=target_quantile,
+    )
+    timestamps = tuple(range(start_target, as_of_utc + 1, INTERVAL_SECONDS))
+    slots = evaluate_slots(
+        timestamps, actuals_by_ts, {r.target_utc: r for r in records},
+        horizon_seconds=horizon_seconds, quantile=target_quantile,
+    )
+    windows = compute_trailing_windows(slots, end_utc=as_of_utc)
+    exceedances, total_exc, truncated = _build_exceedances_30d(slots)
+    return {
+        "seriesId": target.series_id, "source": target.series.source,
+        "level": target.series.level, "key": target.series.key,
+        "label": target.label, "shortLabel": target.short_label,
+        "latestActualUtc": latest_actual_utc, "referenceMeanActualKw": windows["30d"].reference_mean_actual_kw,
+        "windows": {k: _serialize_window(v) for k, v in windows.items()},
+        "detail24h": _build_detail_24h(slots, as_of_utc),
+        "hourly30d": _build_hourly_30d(slots),
+        "exceedances30d": exceedances, "totalExceedances30d": total_exc, "exceedancesTruncated": truncated,
+    }
+
+
+def _build_summary_text(active: ActiveForecasterEntry | None, series_payloads: Sequence[dict[str, Any]]) -> str:
+    if active is None:
+        return "Awaiting initial active forecaster schedule."
+    parts: list[str] = []
+    for item in series_payloads:
+        cov = item["windows"]["30d"]["coveragePct"]
+        parts.append(f"{item['shortLabel']} {'n/a' if cov is None else f'{cov:.1f}%'}")
+    return f"Active: {active.forecaster_id} · 30d coverage: {' | '.join(parts)}"
+
+
+def _build_history_point(
+    now_dt: datetime, as_of_utc: int, active: ActiveForecasterEntry, series_payloads: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    pt_date = datetime.fromtimestamp(as_of_utc, tz=timezone.utc).astimezone(PACIFIC_ZONE).date().isoformat()
+    series_metrics = {
+        item["seriesId"]: {
+            "coverage30dPct": item["windows"]["30d"]["coveragePct"],
+            "coverage24hPct": item["windows"]["24h"]["coveragePct"],
+            "pinball30dKw": item["windows"]["30d"]["meanPinballKw"],
+            "pinball30dPct": item["windows"]["30d"]["normalizedPinballPct"],
+            "pinball24hKw": item["windows"]["24h"]["meanPinballKw"],
+        }
+        for item in series_payloads
+    }
+    return {
+        "pointId": f"{pt_date}-{ACTIVE_MODEL_SECTION_ID}",
+        "timestamp": format_iso_utc(now_dt),
+        "metrics": {"activeForecasterId": active.forecaster_id, "asOfUtc": as_of_utc, "series": series_metrics},
+    }
+
+
+def _assemble_snapshot(
+    now_dt: datetime, as_of_utc: int, horizon: int, quantile: float, days: int,
+    entries: Sequence[ActiveForecasterEntry], active: ActiveForecasterEntry | None,
+    series_payloads: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "schemaVersion": ACTIVE_MODEL_SCHEMA_VERSION, "timezone": CANONICAL_TIMEZONE,
+        "horizonSeconds": horizon, "targetQuantile": quantile, "windowDays": days, "asOfUtc": as_of_utc,
+        "objective": _serialize_objective(quantile),
+        "activeForecaster": None if active is None else _serialize_entry(active),
+        "timeline": [_serialize_entry(e) for e in entries], "series": list(series_payloads),
+    }
+    return {
+        "schemaVersion": ACTIVE_MODEL_SCHEMA_VERSION, "sectionId": ACTIVE_MODEL_SECTION_ID,
+        "category": ACTIVE_MODEL_CATEGORY, "title": ACTIVE_MODEL_TITLE,
+        "generatedAt": format_iso_utc(now_dt), "status": "pending" if active is None else "ok",
+        "freshnessMaxAgeSeconds": ACTIVE_MODEL_FRESHNESS_SECONDS,
+        "summary": _build_summary_text(active, series_payloads), "payload": payload,
+        "history": [] if active is None else [_build_history_point(now_dt, as_of_utc, active, series_payloads)],
+    }
+
+
+def build_active_model_snapshot(
+    schedule_store: ForecasterScheduleStore,
+    forecast_log: ForecastLogStore,
+    context_loader: ContextLoader,
+    clock: Clock,
+    *,
+    targets: Sequence[CanonicalSeriesTarget] = CANONICAL_BENCHMARK_TARGETS,
+    horizon_seconds: int = CANONICAL_HORIZON_SECONDS,
+    target_quantile: float = CANONICAL_TARGET_QUANTILE,
+    window_days: int = 30,
+) -> dict[str, Any]:
+    """Build a schema-v1 `SectionSnapshot`-compatible dict for `active_model`."""
+    target_tuple = tuple(targets)
+    if not target_tuple or not all(isinstance(t, CanonicalSeriesTarget) for t in target_tuple):
+        raise ValueError("targets must be a non-empty sequence of CanonicalSeriesTarget")
+    horizon = require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False)
+    quantile = require_quantile(target_quantile)
+    days = require_pos_int(window_days, "window_days")
+    now_dt = require_utc(clock.now_utc(), "clock.now_utc()")
+    as_of_utc = align_5m_floor(to_epoch_utc(now_dt))
+    series_payloads = [
+        _build_series_payload(t, forecast_log, context_loader, as_of_utc, days, horizon, quantile)
+        for t in target_tuple
+    ]
+    return _assemble_snapshot(
+        now_dt, as_of_utc, horizon, quantile, days,
+        schedule_store.list_entries(), schedule_store.active_at(as_of_utc), series_payloads,
+    )
