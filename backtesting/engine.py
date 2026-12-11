@@ -21,8 +21,11 @@ Maintainer docs:
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+import hashlib
+import math
+import re
 from typing import Any
 
 from forecast_common.validation import (
@@ -32,7 +35,7 @@ from forecast_common.validation import (
 from forecast_data import validate_5m_timestamp, validate_identifier
 from forecasting import SeriesRef, require_aligned_span, validate_artifact_id
 
-from backtesting.metrics import BacktestEvaluationSummary, TrialDistributionSummary
+from backtesting.metrics import BacktestEvaluationSummary, ComputeCost, TrialDistributionSummary
 from backtesting.specs import ExperimentSpec, ModelKind
 
 _SAVED_ARTIFACT_REQ = frozenset(
@@ -50,6 +53,11 @@ _RUN_RESULT_REQ = frozenset({"run_id", "spec", "spec_sha256", "started_utc", "co
 _RUN_RESULT_ALL = _RUN_RESULT_REQ | frozenset({"predictions_path"})
 _SERIES_REF_KEYS = frozenset({"source", "level", "key", "cohort_before_utc"})
 _SERIES_REF_REQ = frozenset({"source", "level"})
+_FOLD_UNIT_KEYS = frozenset({"kind", "model_version", "fold", "baseline_valid_slots", "fallback_valid_slots"})
+_TRIAL_UNIT_KEYS = frozenset(
+    {"kind", "trial_index", "model_version", "summary", "baseline_valid_slots", "fallback_valid_slots"}
+)
+_ARTIFACT_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 def _require_quantile(value: object, field_name: str = "target_quantile") -> float:
@@ -294,3 +302,158 @@ class BacktestRunResult:
             results=tuple(SeriesModelResult.from_dict(item) for item in raw_results),
             predictions_path=m.get("predictions_path"),
         )
+
+
+@dataclass(frozen=True)
+class FoldUnitRecord:
+    """Checkpointable fold outcome with baseline/fallback slot weights for exact resume."""
+
+    fold_result: FoldResult
+    model_version: str
+    baseline_valid_slots: int = 0
+    fallback_valid_slots: int = 0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.fold_result, FoldResult):
+            raise ValueError(f"fold_result must be FoldResult, got {self.fold_result!r}")
+        require_non_empty_str(self.model_version, "model_version", trimmed=True)
+        require_non_neg_int(self.baseline_valid_slots, "baseline_valid_slots")
+        require_non_neg_int(self.fallback_valid_slots, "fallback_valid_slots")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": "fold", "model_version": self.model_version, "fold": self.fold_result.to_dict(),
+            "baseline_valid_slots": self.baseline_valid_slots, "fallback_valid_slots": self.fallback_valid_slots,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> FoldUnitRecord:
+        m = _validate_keys(data, allowed=_FOLD_UNIT_KEYS, required=_FOLD_UNIT_KEYS, context="FoldUnitRecord")
+        if m["kind"] != "fold":
+            raise ValueError(f"Expected fold unit payload, got kind={m['kind']!r}")
+        return cls(
+            fold_result=FoldResult.from_dict(m["fold"]), model_version=m["model_version"],
+            baseline_valid_slots=m["baseline_valid_slots"], fallback_valid_slots=m["fallback_valid_slots"],
+        )
+
+
+@dataclass(frozen=True)
+class TrialUnitRecord:
+    """Checkpointable Monte Carlo trial outcome with baseline/fallback slot weights."""
+
+    trial_index: int
+    summary: BacktestEvaluationSummary
+    model_version: str
+    baseline_valid_slots: int = 0
+    fallback_valid_slots: int = 0
+
+    def __post_init__(self) -> None:
+        require_non_neg_int(self.trial_index, "trial_index")
+        if not isinstance(self.summary, BacktestEvaluationSummary):
+            raise ValueError(f"summary must be BacktestEvaluationSummary, got {self.summary!r}")
+        require_non_empty_str(self.model_version, "model_version", trimmed=True)
+        require_non_neg_int(self.baseline_valid_slots, "baseline_valid_slots")
+        require_non_neg_int(self.fallback_valid_slots, "fallback_valid_slots")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": "trial", "trial_index": self.trial_index, "model_version": self.model_version,
+            "summary": self.summary.to_dict(),
+            "baseline_valid_slots": self.baseline_valid_slots, "fallback_valid_slots": self.fallback_valid_slots,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> TrialUnitRecord:
+        m = _validate_keys(data, allowed=_TRIAL_UNIT_KEYS, required=_TRIAL_UNIT_KEYS, context="TrialUnitRecord")
+        if m["kind"] != "trial":
+            raise ValueError(f"Expected trial unit payload, got kind={m['kind']!r}")
+        return cls(
+            trial_index=m["trial_index"], summary=BacktestEvaluationSummary.from_dict(m["summary"]),
+            model_version=m["model_version"],
+            baseline_valid_slots=m["baseline_valid_slots"], fallback_valid_slots=m["fallback_valid_slots"],
+        )
+
+
+def build_artifact_id(
+    prefix: str, model_alias: str, series_id: str, horizon_seconds: int, target_quantile: float
+) -> str:
+    """Build a deterministic, collision-resistant, path-safe artifact ID (<= 128 chars)."""
+    p = validate_path_id(prefix, "prefix", max_len=63)
+    alias = validate_path_id(model_alias, "model_alias")
+    require_non_empty_str(series_id, "series_id", trimmed=True)
+    h = require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False)
+    q = _require_quantile(target_quantile)
+    safe_series = _ARTIFACT_UNSAFE_RE.sub("_", series_id).replace("..", "_").strip("._-") or "series"
+    q_slug = f"q{q:g}".replace(".", "p")
+    digest = hashlib.sha256(f"{p}|{alias}|{series_id}|{h}|{q:.12g}".encode("utf-8")).hexdigest()[:8]
+    head = f"{p}-{alias}-{safe_series}-h{h}s-{q_slug}"
+    if len(head) > 119:
+        head = head[:119].rstrip("._-")
+    return validate_artifact_id(f"{head}-{digest}")
+
+
+def _weighted_mean(values: Sequence[float | None], weights: Sequence[int]) -> float | None:
+    total_w = 0
+    total_vw = 0.0
+    for val, w in zip(values, weights, strict=True):
+        if val is not None and w > 0:
+            total_w += w
+            total_vw += val * w
+    return None if total_w == 0 else total_vw / total_w
+
+
+def _merge_custom_metrics(summaries: Sequence[BacktestEvaluationSummary]) -> tuple[tuple[str, float | None], ...]:
+    names: list[str] = []
+    for s in summaries:
+        for name, _ in s.custom_metrics:
+            if name not in names:
+                names.append(name)
+    weights = [s.scored_slots for s in summaries]
+    return tuple((name, _weighted_mean([s.custom_metrics_dict.get(name) for s in summaries], weights)) for name in names)
+
+
+def _merge_compute_cost(summaries: Sequence[BacktestEvaluationSummary]) -> ComputeCost:
+    peaks = [s.compute.peak_rss_mb for s in summaries if s.compute.peak_rss_mb is not None]
+    return ComputeCost(
+        fit_seconds=sum(s.compute.fit_seconds for s in summaries),
+        predict_seconds=sum(s.compute.predict_seconds for s in summaries),
+        peak_rss_mb=max(peaks) if peaks else None,
+    )
+
+
+def _merged_rmse(summaries: Sequence[BacktestEvaluationSummary], total_eval: int) -> float | None:
+    if total_eval == 0:
+        return None
+    sq_sum = sum(((s.rmse_kw or 0.0) ** 2) * s.evaluated_slots for s in summaries if s.evaluated_slots > 0)
+    return math.sqrt(sq_sum / total_eval)
+
+
+def merge_evaluation_summaries(
+    summaries: Sequence[BacktestEvaluationSummary], *,
+    baseline_counts: Sequence[int] | None = None, fallback_counts: Sequence[int] | None = None,
+) -> BacktestEvaluationSummary:
+    """Combine per-fold or per-trial `BacktestEvaluationSummary` objects via exact sufficient statistics."""
+    if not summaries:
+        raise ValueError("summaries must be non-empty")
+    q = summaries[0].target_quantile
+    if any(not math.isclose(s.target_quantile, q, rel_tol=0.0, abs_tol=1e-12) for s in summaries[1:]):
+        raise ValueError("All summaries must share the same target_quantile")
+    eval_w, scored_w = [s.evaluated_slots for s in summaries], [s.scored_slots for s in summaries]
+    base_w = list(baseline_counts) if baseline_counts is not None else scored_w
+    fb_w = list(fallback_counts) if fallback_counts is not None else scored_w
+    total_eval = sum(eval_w)
+    max_sf = max((s.max_shortfall_kw for s in summaries if s.max_shortfall_kw is not None), default=None)
+    return BacktestEvaluationSummary(
+        total_slots=sum(s.total_slots for s in summaries), evaluated_slots=total_eval,
+        abstained_slots=sum(s.abstained_slots for s in summaries), covered_slots=sum(s.covered_slots for s in summaries),
+        missing_actual_slots=sum(s.missing_actual_slots for s in summaries), target_quantile=q,
+        mean_pinball_kw=_weighted_mean([s.mean_pinball_kw for s in summaries], eval_w),
+        reference_mean_actual_kw=_weighted_mean([s.reference_mean_actual_kw for s in summaries], scored_w),
+        mean_excess_kw=_weighted_mean([s.mean_excess_kw for s in summaries], eval_w),
+        mean_shortfall_kw=_weighted_mean([s.mean_shortfall_kw for s in summaries], eval_w),
+        max_shortfall_kw=max_sf, mae_kw=_weighted_mean([s.mae_kw for s in summaries], eval_w),
+        rmse_kw=_merged_rmse(summaries, total_eval), mean_bias_kw=_weighted_mean([s.mean_bias_kw for s in summaries], eval_w),
+        baseline_pinball_kw=_weighted_mean([s.baseline_pinball_kw for s in summaries], base_w),
+        fallback_pinball_kw=_weighted_mean([s.fallback_pinball_kw for s in summaries], fb_w),
+        custom_metrics=_merge_custom_metrics(summaries), compute=_merge_compute_cost(summaries),
+    )
