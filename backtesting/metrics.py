@@ -29,11 +29,20 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from forecast_common.validation import require_finite_float, require_non_neg_int
+from forecast_common.validation import require_finite_float, require_non_neg_int, require_pos_int
 from forecast_data import validate_identifier
 from forecasting import CANONICAL_TARGET_QUANTILE, EvaluatedSlot, evaluate_slots, pinball_loss
 
 _COMPUTE_ALLOWED_KEYS = frozenset({"fit_seconds", "predict_seconds", "peak_rss_mb", "total_seconds"})
+_QUANTILE_KEYS = frozenset({"n_valid", "mean", "std", "min", "p05", "p50", "p95", "max"})
+_DISTRIBUTION_METRIC_FIELDS = (
+    "mean_pinball_kw", "normalized_pinball_pct", "pinball_skill_score", "coverage_pct",
+    "mean_excess_kw", "max_shortfall_kw", "abstention_rate_pct", "mae_kw", "rmse_kw",
+)
+_TRIAL_DIST_REQUIRED_KEYS = frozenset(
+    {"trial_count", "target_quantile", "sla_target_coverage_pct", "sla_pass_count", *_DISTRIBUTION_METRIC_FIELDS}
+)
+_TRIAL_DIST_ALLOWED_KEYS = _TRIAL_DIST_REQUIRED_KEYS | frozenset({"sla_pass_rate_pct"})
 _SUMMARY_REQUIRED_KEYS = frozenset(
     {
         "total_slots", "evaluated_slots", "abstained_slots", "covered_slots", "missing_actual_slots",
@@ -543,8 +552,181 @@ def summarize_backtest_slots(
     )
 
 
+@dataclass(frozen=True)
+class MetricQuantiles:
+    """Empirical distribution summary (population std `ddof=0`) over valid trial values."""
+
+    n_valid: int
+    mean: float | None
+    std: float | None
+    min: float | None
+    p05: float | None
+    p50: float | None
+    p95: float | None
+    max: float | None
+
+    def __post_init__(self) -> None:
+        require_non_neg_int(self.n_valid, "n_valid")
+        stat_fields = ("mean", "std", "min", "p05", "p50", "p95", "max")
+        if self.n_valid == 0:
+            for name in stat_fields:
+                if getattr(self, name) is not None:
+                    raise ValueError(f"{name} must be None when n_valid == 0")
+            return
+        for name in stat_fields:
+            val = getattr(self, name)
+            if val is None:
+                raise ValueError(f"{name} is required when n_valid > 0")
+            checker = _require_non_neg_finite if name == "std" else require_finite_float
+            object.__setattr__(self, name, checker(val, name))
+        self._validate_order()
+
+    def _validate_order(self) -> None:
+        assert self.min is not None and self.p05 is not None and self.p50 is not None
+        assert self.p95 is not None and self.max is not None and self.mean is not None
+        ordered = (self.min, self.p05, self.p50, self.p95, self.max)
+        if any(a > b + 1e-12 for a, b in zip(ordered, ordered[1:], strict=False)):
+            raise ValueError(f"Quantiles must be non-decreasing: {ordered!r}")
+        if not (self.min - 1e-12 <= self.mean <= self.max + 1e-12):
+            raise ValueError(f"mean ({self.mean}) must lie within [{self.min}, {self.max}]")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "n_valid": self.n_valid, "mean": self.mean, "std": self.std, "min": self.min,
+            "p05": self.p05, "p50": self.p50, "p95": self.p95, "max": self.max,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> MetricQuantiles:
+        m = _validate_keys(data, allowed=_QUANTILE_KEYS, required=_QUANTILE_KEYS, context="MetricQuantiles")
+        return cls(
+            n_valid=m["n_valid"], mean=m["mean"], std=m["std"], min=m["min"],
+            p05=m["p05"], p50=m["p50"], p95=m["p95"], max=m["max"],
+        )
+
+
+@dataclass(frozen=True)
+class TrialDistributionSummary:
+    """Monte Carlo N-trial distribution across key backtest metrics and SLA compliance."""
+
+    trial_count: int
+    target_quantile: float
+    sla_target_coverage_pct: float
+    sla_pass_count: int
+    mean_pinball_kw: MetricQuantiles
+    normalized_pinball_pct: MetricQuantiles
+    pinball_skill_score: MetricQuantiles
+    coverage_pct: MetricQuantiles
+    mean_excess_kw: MetricQuantiles
+    max_shortfall_kw: MetricQuantiles
+    abstention_rate_pct: MetricQuantiles
+    mae_kw: MetricQuantiles
+    rmse_kw: MetricQuantiles
+
+    def __post_init__(self) -> None:
+        require_pos_int(self.trial_count, "trial_count")
+        object.__setattr__(self, "target_quantile", _require_quantile(self.target_quantile, "target_quantile"))
+        sla = require_finite_float(self.sla_target_coverage_pct, "sla_target_coverage_pct")
+        if not (0.0 <= sla <= 100.0):
+            raise ValueError(f"sla_target_coverage_pct must be in [0, 100], got {sla!r}")
+        object.__setattr__(self, "sla_target_coverage_pct", sla)
+        require_non_neg_int(self.sla_pass_count, "sla_pass_count")
+        if self.sla_pass_count > self.trial_count:
+            raise ValueError("sla_pass_count cannot exceed trial_count")
+        for field in _DISTRIBUTION_METRIC_FIELDS:
+            q = getattr(self, field)
+            if not isinstance(q, MetricQuantiles):
+                raise ValueError(f"{field} must be MetricQuantiles, got {q!r}")
+            if q.n_valid > self.trial_count:
+                raise ValueError(f"{field}.n_valid ({q.n_valid}) cannot exceed trial_count ({self.trial_count})")
+
+    @property
+    def sla_pass_rate_pct(self) -> float:
+        return (self.sla_pass_count / self.trial_count) * 100.0
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "trial_count": self.trial_count,
+            "target_quantile": self.target_quantile,
+            "sla_target_coverage_pct": self.sla_target_coverage_pct,
+            "sla_pass_count": self.sla_pass_count,
+            "sla_pass_rate_pct": self.sla_pass_rate_pct,
+        }
+        for field in _DISTRIBUTION_METRIC_FIELDS:
+            out[field] = getattr(self, field).to_dict()
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> TrialDistributionSummary:
+        m = _validate_keys(
+            data, allowed=_TRIAL_DIST_ALLOWED_KEYS, required=_TRIAL_DIST_REQUIRED_KEYS,
+            context="TrialDistributionSummary",
+        )
+        return cls(
+            trial_count=m["trial_count"], target_quantile=m["target_quantile"],
+            sla_target_coverage_pct=m["sla_target_coverage_pct"], sla_pass_count=m["sla_pass_count"],
+            mean_pinball_kw=MetricQuantiles.from_dict(m["mean_pinball_kw"]),
+            normalized_pinball_pct=MetricQuantiles.from_dict(m["normalized_pinball_pct"]),
+            pinball_skill_score=MetricQuantiles.from_dict(m["pinball_skill_score"]),
+            coverage_pct=MetricQuantiles.from_dict(m["coverage_pct"]),
+            mean_excess_kw=MetricQuantiles.from_dict(m["mean_excess_kw"]),
+            max_shortfall_kw=MetricQuantiles.from_dict(m["max_shortfall_kw"]),
+            abstention_rate_pct=MetricQuantiles.from_dict(m["abstention_rate_pct"]),
+            mae_kw=MetricQuantiles.from_dict(m["mae_kw"]),
+            rmse_kw=MetricQuantiles.from_dict(m["rmse_kw"]),
+        )
+
+
+def _compute_metric_quantiles(values: Sequence[float | None]) -> MetricQuantiles:
+    valid = [v for v in values if v is not None]
+    if not valid:
+        return MetricQuantiles(0, None, None, None, None, None, None, None)
+    arr = np.array(valid, dtype=np.float64)
+    p05, p50, p95 = np.percentile(arr, [5.0, 50.0, 95.0])
+    return MetricQuantiles(
+        n_valid=int(arr.size),
+        mean=float(np.mean(arr)),
+        std=float(np.std(arr, ddof=0)),
+        min=float(np.min(arr)),
+        p05=float(p05),
+        p50=float(p50),
+        p95=float(p95),
+        max=float(np.max(arr)),
+    )
+
+
+def aggregate_trial_summaries(
+    trials: Sequence[BacktestEvaluationSummary],
+    *,
+    sla_target_coverage_pct: float | None = None,
+) -> TrialDistributionSummary:
+    """Aggregate a non-empty sequence of Monte Carlo per-trial summaries into empirical quantiles."""
+    if not trials:
+        raise ValueError("trials must be non-empty")
+    for item in trials:
+        if not isinstance(item, BacktestEvaluationSummary):
+            raise TypeError(f"trials entries must be BacktestEvaluationSummary, got {type(item).__name__}")
+    target_q = trials[0].target_quantile
+    if any(not math.isclose(t.target_quantile, target_q, rel_tol=0.0, abs_tol=1e-12) for t in trials[1:]):
+        raise ValueError("All trial summaries must share the same target_quantile")
+    sla_pct = (
+        target_q * 100.0 if sla_target_coverage_pct is None
+        else require_finite_float(sla_target_coverage_pct, "sla_target_coverage_pct")
+    )
+    sla_pass_count = sum(1 for t in trials if t.coverage_pct is not None and t.coverage_pct >= sla_pct)
+    quantiles = {
+        field: _compute_metric_quantiles([getattr(t, field) for t in trials])
+        for field in _DISTRIBUTION_METRIC_FIELDS
+    }
+    return TrialDistributionSummary(
+        trial_count=len(trials), target_quantile=target_q,
+        sla_target_coverage_pct=sla_pct, sla_pass_count=sla_pass_count, **quantiles,
+    )
+
+
 __all__ = [
     "BacktestEvaluationSummary", "CANONICAL_TARGET_QUANTILE", "ComputeCost", "EvaluatedSlot",
-    "MetricRegistry", "ScoringMetric", "default_metric_registry", "evaluate_slots",
+    "MetricQuantiles", "MetricRegistry", "ScoringMetric", "TrialDistributionSummary",
+    "aggregate_trial_summaries", "default_metric_registry", "evaluate_slots",
     "pinball_loss", "summarize_backtest_slots",
 ]
