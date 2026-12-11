@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 import json
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,6 +21,7 @@ from run_tests import (
     run_all_suites,
     select_suites,
 )
+from tests.fakes import FakeRunner
 
 
 def _touch(path: Path, content: str = "") -> None:
@@ -90,29 +90,6 @@ class DiscoveryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
             with self.assertRaises(ValueError):
                 resolve_top_level_dir(Path(a), Path(b))
-
-
-class FakeRunner:
-    """Minimal fake subprocess.run boundary returning scripted CompletedProcess values."""
-
-    def __init__(self, responses: dict[str, tuple[int, str]]) -> None:
-        self._responses = responses
-        self.calls: list[tuple[tuple[str, ...], Path]] = []
-
-    def __call__(self, cmd: tuple[str, ...], *, cwd: Path, **_kwargs: object) -> subprocess.CompletedProcess[str]:
-        self.calls.append((tuple(cmd), cwd))
-        if "-s" in cmd:
-            rc, output = self._responses[cmd[cmd.index("-s") + 1]]
-            return subprocess.CompletedProcess(cmd, rc, stdout=output, stderr="")
-        if "combine" in cmd:
-            rc, output = self._responses.get("coverage:combine", (0, ""))
-            return subprocess.CompletedProcess(cmd, rc, stdout=output, stderr="")
-        if "json" in cmd:
-            rc, output = self._responses.get("coverage:json", (0, ""))
-            if rc == 0 and "-o" in cmd:
-                Path(cmd[cmd.index("-o") + 1]).write_text('{"files": {}, "totals": {}}\n', encoding="utf-8")
-            return subprocess.CompletedProcess(cmd, rc, stdout=output, stderr="")
-        raise KeyError(f"Unexpected command: {cmd!r}")
 
 
 class RunnerGuardTest(unittest.TestCase):

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import subprocess
 import sys
 import tarfile
 import tempfile
@@ -23,6 +22,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from fakes import FakeEnv  # noqa: E402
 from node_toolchain import (  # noqa: E402
     DEFAULT_NODE_VERSION,
     NodeToolchainError,
@@ -49,19 +49,6 @@ def _make_fake_node_tarball(root_name: str, version_stdout: str = "v22.23.5") ->
     return raw, hashlib.sha256(raw).hexdigest()
 
 
-class _FakeEnv:
-    def __init__(self, bins: dict[str, str], versions: dict[str, tuple[int, str]]) -> None:
-        self._bins = bins
-        self._versions = versions
-
-    def which(self, name: str) -> str | None:
-        return self._bins.get(name)
-
-    def run_cmd(self, cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-        rc, out = self._versions.get(cmd[0], (1, ""))
-        return subprocess.CompletedProcess(cmd, rc, stdout=out, stderr="")
-
-
 class NodeToolchainTest(unittest.TestCase):
     def test_parse_node_major_accepts_semver_and_rejects_garbage(self) -> None:
         self.assertEqual(parse_node_major("v22.23.5\n"), 22)
@@ -69,17 +56,17 @@ class NodeToolchainTest(unittest.TestCase):
         self.assertIsNone(parse_node_major("not-a-version"))
 
     def test_detect_system_node_accepts_v20_plus_and_rejects_old(self) -> None:
-        modern = _FakeEnv({"node": "/usr/bin/node", "npm": "/usr/bin/npm"}, {"/usr/bin/node": (0, "v22.1.0\n")})
+        modern = FakeEnv({"node": "/usr/bin/node", "npm": "/usr/bin/npm"}, {"/usr/bin/node": (0, "v22.1.0\n")})
         found = detect_system_node(which=modern.which, run_cmd=modern.run_cmd, base_env={"PATH": "/usr/bin"})
         self.assertIsNotNone(found)
         assert found is not None
         self.assertEqual(found.node_bin, Path("/usr/bin/node"))
 
-        old = _FakeEnv({"node": "/usr/bin/node", "npm": "/usr/bin/npm"}, {"/usr/bin/node": (0, "v18.19.0\n")})
+        old = FakeEnv({"node": "/usr/bin/node", "npm": "/usr/bin/npm"}, {"/usr/bin/node": (0, "v18.19.0\n")})
         self.assertIsNone(detect_system_node(which=old.which, run_cmd=old.run_cmd))
 
     def test_ensure_skips_download_when_system_node_is_sufficient(self) -> None:
-        modern = _FakeEnv({"node": "/usr/bin/node", "npm": "/usr/bin/npm"}, {"/usr/bin/node": (0, "v22.5.0\n")})
+        modern = FakeEnv({"node": "/usr/bin/node", "npm": "/usr/bin/npm"}, {"/usr/bin/node": (0, "v22.5.0\n")})
         downloads: list[str] = []
 
         def fake_download(url: str, dest: Path) -> None:
@@ -102,7 +89,7 @@ class NodeToolchainTest(unittest.TestCase):
             downloads.append(url)
             dest.write_bytes(tar_bytes)
 
-        absent = _FakeEnv({}, {})
+        absent = FakeEnv({}, {})
         spec = PlatformSpec(os_name="linux", arch="x64")
         with tempfile.TemporaryDirectory() as tmp:
             cache = Path(tmp)
@@ -132,7 +119,7 @@ class NodeToolchainTest(unittest.TestCase):
             self.assertEqual(tc2.node_bin, tc1.node_bin)
 
     def test_ensure_rejects_sha256_mismatch_and_unsupported_platform(self) -> None:
-        absent = _FakeEnv({}, {})
+        absent = FakeEnv({}, {})
         spec = PlatformSpec(os_name="linux", arch="x64")
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(NodeToolchainError):
