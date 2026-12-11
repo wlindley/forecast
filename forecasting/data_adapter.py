@@ -7,9 +7,8 @@ User docs:
     `ForecastContext`s, and fetch realized `HistoryPoint` actuals.
 
 Maintainer docs:
-    Depends only on `DuckDbParquetStore`, `forecast_data.models`,
-    `forecasting.models`, `forecasting.base`, `duckdb`, and Python stdlib
-    (zero concrete source imports). Uses `timestamp_utc >= start AND
+    Depends only on `forecast_data`, `forecasting.models`, `forecasting.base`,
+    `duckdb`, and Python stdlib (zero concrete source imports). Uses `timestamp_utc >= start AND
     timestamp_utc < as_of_utc + 300` so lookahead leakage is structurally
     impossible, and preserves raw `None` on all-missing slots.
 """

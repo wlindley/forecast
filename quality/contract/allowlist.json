@@ -1,8 +1,6 @@
 {
   "schemaVersion": 1,
   "entries": [
-    {"key": "fake_missing_boundary:status_page/tests/fakes.py:FakeRunCmd", "reason": "Pre-existing main baseline; helper fake lacks boundaries ABC base."},
-    {"key": "fake_missing_boundary:status_page/tests/fakes.py:InMemoryHistoryStore", "reason": "Pre-existing main baseline; implements status_page.history_store rather than boundaries/."},
     {"key": "stray_fake:forecast_data/tests/test_ingest.py:_FakeSource", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
     {"key": "stray_fake:forecasting/tests/test_base.py:_DummyForecaster", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
     {"key": "stray_fake:forecasting/tests/test_base.py:_DummyTrainable", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},

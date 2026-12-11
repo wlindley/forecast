@@ -7,8 +7,8 @@ User docs:
     Pass `ForecasterRegistry` (or any `CodecLookup`) as `codecs`.
 
 Maintainer docs:
-    Depends only on stdlib, `forecast_data.models`, `forecasting.models`, and
-    `forecasting.base` (zero DuckDB/SQLite/source/pickle imports). Both stores
+    Depends only on stdlib, `forecast_data`, `forecasting.models`, and
+    `forecasting.base` (zero SQLite/source/pickle imports). Both stores
     share payload hashing, format-version checks, spec verification, and
     anti-leakage manifest filtering (`trained_as_of_max_utc`).
 """

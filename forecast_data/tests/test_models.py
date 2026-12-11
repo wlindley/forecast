@@ -178,6 +178,15 @@ class RecordsAndSpecsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             HierarchyLevel("fleet_total", "Reserved")
 
+    def test_public_facade_exports_expected_symbols(self) -> None:
+        import forecast_data
+
+        for name in forecast_data.__all__:
+            self.assertTrue(hasattr(forecast_data, name), f"missing export: {name}")
+        self.assertIs(forecast_data.INTERVAL_SECONDS, INTERVAL_SECONDS)
+        self.assertIs(forecast_data.RollupAgg, RollupAgg)
+        self.assertIs(forecast_data.SourceSpec, SourceSpec)
+
 
 if __name__ == "__main__":
     unittest.main()

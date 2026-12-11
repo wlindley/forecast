@@ -6,7 +6,7 @@ User docs:
     `ContextLoader` interface with zero DuckDB or filesystem dependencies.
 
 Maintainer docs:
-    Depends only on stdlib, `forecast_data.models`, `forecasting.models`, and
+    Depends only on stdlib, `forecast_data`, `forecasting.models`, and
     `forecasting.base`. Uses `bisect` over validated ascending timestamps so
     repeated point-in-time window slices run in O(log N + K) time.
 """

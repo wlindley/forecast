@@ -8,7 +8,7 @@ User docs:
     `validate_fit_inputs` in `fit()`.
 
 Maintainer docs:
-    Depends only on stdlib, `forecast_data.models`, and `forecasting.models`.
+    Depends only on stdlib, `forecast_data`, and `forecasting.models`.
     All interfaces use `abc.ABC` + `@abstractmethod` so both `mypy` (signatures
     and overrides) and runtime instantiation enforce the contract explicitly.
     `TrainableForecaster` intentionally does not inherit `Forecaster` so an
