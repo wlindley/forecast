@@ -176,6 +176,30 @@ class CheckpointStoreContractTest(unittest.TestCase):
                 SqliteCheckpointStore(missing_meta)
 
 
+class RunLockTest(unittest.TestCase):
+    def test_run_lock_acquire_contention_exception_cleanup_and_reacquire(self) -> None:
+        self.assertTrue(issubclass(BacktestLockError, RuntimeError))
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_path = pathlib.Path(tmp) / "locks" / "backtest.lock"
+            lock1 = RunLock(lock_path)
+            self.assertEqual(lock1.lock_path, lock_path)
+            lock1.release()  # Safe no-op before acquire
+
+            with lock1:
+                self.assertTrue(lock_path.exists())
+                with self.assertRaises(BacktestLockError):
+                    lock1.acquire()
+                with self.assertRaises(BacktestLockError):
+                    with RunLock(lock_path):
+                        pass
+
+            # Released cleanly on normal exit and on exception
+            with self.assertRaises(ValueError):
+                with RunLock(lock_path):
+                    raise ValueError("boom")
+            with RunLock(lock_path) as lock_after:
+                self.assertEqual(lock_after.lock_path, lock_path)
+
 
 if __name__ == "__main__":
     unittest.main()
