@@ -19,9 +19,14 @@ Maintainer docs:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
+import json
 import math
+from pathlib import Path
 from typing import Any, Final
 
+from forecast_common.clock import Clock, format_iso_utc, require_utc
+from forecast_common.files import atomic_write_text
 from forecasting import CANONICAL_TIMEZONE, format_pacific_iso
 
 from backtesting.engine import BacktestRunResult, SavedArtifactRecord, SeriesModelResult
@@ -45,6 +50,8 @@ __all__ = [
     "MODELS_SCHEMA_VERSION",
     "MODELS_SECTION_ID",
     "MODELS_TITLE",
+    "build_models_snapshot",
+    "write_models_snapshot",
 ]
 
 
@@ -168,3 +175,154 @@ def _series_ids_for_run(run_result: BacktestRunResult) -> list[str]:
     return [s.canonical_id for s in run_result.spec.series]
 
 
+def _serialize_latest_run(run_result: BacktestRunResult, series_ids: Sequence[str]) -> dict[str, Any]:
+    spec = run_result.spec
+    return {
+        "runId": run_result.run_id, "specName": spec.name, "specSha256": run_result.spec_sha256,
+        "mode": spec.mode.value, "startedUtc": run_result.started_utc, "completedUtc": run_result.completed_utc,
+        "startedPacific": format_pacific_iso(run_result.started_utc),
+        "completedPacific": format_pacific_iso(run_result.completed_utc),
+        "seriesIds": list(series_ids), "horizonsSeconds": list(spec.horizons_seconds),
+        "targetQuantiles": list(spec.target_quantiles),
+        "includePersistenceBaseline": spec.include_persistence_baseline,
+    }
+
+
+def _serialize_recent_run_entry(
+    run_result: BacktestRunResult,
+    series_ids: Sequence[str],
+    sorted_results: Sequence[SeriesModelResult],
+    best: SeriesModelResult | None,
+) -> dict[str, Any]:
+    return {
+        "runId": run_result.run_id, "specName": run_result.spec.name, "mode": run_result.spec.mode.value,
+        "startedUtc": run_result.started_utc, "completedUtc": run_result.completed_utc,
+        "completedPacific": format_pacific_iso(run_result.completed_utc),
+        "seriesCount": len(series_ids), "modelCount": len({r.model_alias for r in sorted_results}),
+        "resultCount": len(sorted_results), "bestModelAlias": None if best is None else best.model_alias,
+        "bestSeriesId": None if best is None else best.series.canonical_id,
+        "bestMeanPinballKw": None if best is None else best.overall.mean_pinball_kw,
+        "bestCoveragePct": None if best is None else best.overall.coverage_pct,
+    }
+
+
+def _merge_recent_runs(
+    current: dict[str, Any], previous_snapshot: Mapping[str, Any] | None,
+) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = [current]
+    seen: set[str] = {str(current["runId"])}
+    prev_payload = previous_snapshot.get("payload") if isinstance(previous_snapshot, Mapping) else None
+    raw_prev = prev_payload.get("recentRuns") if isinstance(prev_payload, Mapping) else None
+    if not isinstance(raw_prev, (list, tuple)):
+        return merged
+    for item in raw_prev:
+        if len(merged) >= MAX_RECENT_RUNS or not isinstance(item, Mapping):
+            continue
+        rid = item.get("runId")
+        if not isinstance(rid, str) or not rid.strip() or rid in seen:
+            continue
+        ok, coerced = _coerce_finite_json(item)
+        if ok and isinstance(coerced, dict):
+            seen.add(rid)
+            merged.append(coerced)
+    return merged
+
+
+def _best_pinball_by_series(sorted_results: Sequence[SeriesModelResult]) -> dict[str, float | None]:
+    best: dict[str, float | None] = {}
+    for res in sorted_results:
+        sid = res.series.canonical_id
+        pb = res.overall.mean_pinball_kw
+        if sid not in best:
+            best[sid] = pb
+        else:
+            cur = best[sid]
+            if pb is not None and (cur is None or pb < cur):
+                best[sid] = pb
+    return best
+
+
+def _build_history_point(
+    run_result: BacktestRunResult, now_dt: datetime, sorted_results: Sequence[SeriesModelResult],
+) -> dict[str, Any]:
+    return {
+        "pointId": f"{run_result.run_id}-{MODELS_SECTION_ID}",
+        "timestamp": format_iso_utc(now_dt),
+        "metrics": {
+            "runId": run_result.run_id, "mode": run_result.spec.mode.value,
+            "specName": run_result.spec.name, "modelCount": len({r.model_alias for r in sorted_results}),
+            "bestPinballBySeries": _best_pinball_by_series(sorted_results),
+        },
+    }
+
+
+def _build_summary_text(
+    run_result: BacktestRunResult, sorted_results: Sequence[SeriesModelResult], best: SeriesModelResult | None,
+) -> str:
+    if best is None:
+        return f"Run {run_result.run_id} ({run_result.spec.mode.value}): no evaluated results."
+    model_count = len({r.model_alias for r in sorted_results})
+    pb = best.overall.mean_pinball_kw
+    cov = best.overall.coverage_pct
+    pb_str = "n/a" if pb is None else f"{pb:.3f} kW"
+    cov_str = "n/a" if cov is None else f"{cov:.1f}%"
+    return (
+        f"Run {run_result.run_id} ({run_result.spec.mode.value}) · "
+        f"{model_count} models · best: {best.model_alias} (pinball {pb_str}, cov {cov_str})"
+    )
+
+
+
+def _validate_snapshot_inputs(
+    run_result: object, clock: object, previous_snapshot: object,
+) -> datetime:
+    if not isinstance(run_result, BacktestRunResult):
+        raise TypeError(f"run_result must be BacktestRunResult, got {type(run_result).__name__}")
+    if not isinstance(clock, Clock):
+        raise TypeError(f"clock must be Clock, got {type(clock).__name__}")
+    if previous_snapshot is not None and not isinstance(previous_snapshot, Mapping):
+        raise TypeError(f"previous_snapshot must be Mapping or None, got {type(previous_snapshot).__name__}")
+    return require_utc(clock.now_utc(), "clock.now_utc()")
+
+
+def build_models_snapshot(
+    run_result: BacktestRunResult,
+    clock: Clock,
+    *,
+    predictions_csv_path: Path | str | None = None,
+    previous_snapshot: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a schema-v1 `SectionSnapshot`-compatible dict for `"models"`."""
+    now_dt = _validate_snapshot_inputs(run_result, clock, previous_snapshot)
+    del predictions_csv_path
+    sorted_results = sorted(run_result.results, key=_leaderboard_sort_key)
+    series_ids = _series_ids_for_run(run_result)
+    best = _best_result(sorted_results)
+    recent_entry = _serialize_recent_run_entry(run_result, series_ids, sorted_results, best)
+    payload: dict[str, Any] = {
+        "schemaVersion": MODELS_SCHEMA_VERSION, "timezone": CANONICAL_TIMEZONE,
+        "latestRun": _serialize_latest_run(run_result, series_ids),
+        "leaderboard": [_serialize_leaderboard_entry(r) for r in sorted_results],
+        "traces": [],
+        "monteCarloDistributions": [_serialize_mc_distribution(r) for r in sorted_results if r.monte_carlo is not None],
+        "recentRuns": _merge_recent_runs(recent_entry, previous_snapshot),
+    }
+    return {
+        "schemaVersion": MODELS_SCHEMA_VERSION, "sectionId": MODELS_SECTION_ID,
+        "category": MODELS_CATEGORY, "title": MODELS_TITLE,
+        "generatedAt": format_iso_utc(now_dt), "status": "ok" if sorted_results else "pending",
+        "freshnessMaxAgeSeconds": MODELS_FRESHNESS_SECONDS,
+        "summary": _build_summary_text(run_result, sorted_results, best),
+        "payload": payload, "history": [_build_history_point(run_result, now_dt, sorted_results)],
+    }
+
+
+def write_models_snapshot(snapshot: Mapping[str, Any], path: Path | str) -> Path:
+    """Validate finite JSON (`allow_nan=False`) and write a models snapshot atomically."""
+    if not isinstance(snapshot, Mapping):
+        raise TypeError(f"snapshot must be a Mapping, got {type(snapshot).__name__}")
+    ok, normalized = _coerce_finite_json(snapshot)
+    if not ok:
+        raise ValueError("snapshot must contain only finite JSON-serializable values")
+    rendered = json.dumps(normalized, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
+    return atomic_write_text(path, rendered)
