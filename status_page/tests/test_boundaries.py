@@ -10,10 +10,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from forecast_common.subprocess_util import RunCommand
-from status_page.boundaries import GitReadError, SubprocessGitReader
+from status_page.boundaries import (
+    GitReadError,
+    HistoryStore,
+    HistoryStoreError,
+    SubprocessGitReader,
+    SubprocessRunner,
+)
 from status_page.boundaries.git_history import SubprocessGitHistoryReader, parse_numstat_log
 from status_page.boundaries.test_runner import SKIP_TESTS_ENV_VAR, SubprocessTestSuiteRunner
-from status_page.tests.fakes import FakeRunCmd
+from status_page.history_store import (
+    HistoryStore as StoreHistoryStore,
+    HistoryStoreError as StoreHistoryStoreError,
+)
+from status_page.tests.fakes import FakeRunCmd, InMemoryHistoryStore
 
 FULL_SHA = "0123456789abcdef0123456789abcdef01234567"
 SHORT_SHA = "0123456"
@@ -152,6 +162,14 @@ class SubprocessTestSuiteRunnerTest(unittest.TestCase):
         self.assertEqual(seen_envs[0].get(SKIP_TESTS_ENV_VAR), "1")
         self.assertEqual(snap.coverage_version, "7.6.10")
         self.assertEqual(snap.coverage_files[0].branch_coverage_pct, 60.0)
+
+
+class BoundariesFacadeTest(unittest.TestCase):
+    def test_boundaries_facade_exports_history_and_subprocess_contracts(self) -> None:
+        self.assertIs(HistoryStore, StoreHistoryStore)
+        self.assertIs(HistoryStoreError, StoreHistoryStoreError)
+        self.assertTrue(issubclass(InMemoryHistoryStore, HistoryStore))
+        self.assertTrue(issubclass(FakeRunCmd, SubprocessRunner))
 
 
 if __name__ == "__main__":

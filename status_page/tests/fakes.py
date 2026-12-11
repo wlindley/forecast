@@ -7,11 +7,16 @@ from datetime import datetime
 from pathlib import Path
 
 from forecast_common.clock import require_utc
-from status_page.boundaries.git import GitReader
-from status_page.boundaries.git_history import GitHistoryReader, GitHistorySnapshot
-from status_page.boundaries.test_runner import TestRunSnapshot, TestSuiteRunner
+from status_page.boundaries import (
+    GitHistoryReader,
+    GitReader,
+    HistoryStore,
+    SubprocessRunner,
+    TestSuiteRunner,
+)
+from status_page.boundaries.git_history import GitHistorySnapshot
+from status_page.boundaries.test_runner import TestRunSnapshot
 from status_page.codecs import validate_section_id
-from status_page.history_store import HistoryStore
 from status_page.models import GitMetadata, HistoryPoint, SectionSnapshot
 
 
@@ -51,7 +56,7 @@ class FakeTestSuiteRunner(TestSuiteRunner):
         return self._snapshot
 
 
-class FakeRunCmd:
+class FakeRunCmd(SubprocessRunner):
     """Fake `subprocess.run` callable returning a scripted `CompletedProcess` or error."""
 
     def __init__(

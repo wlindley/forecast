@@ -6,48 +6,25 @@ User docs:
     and append section snapshots and time-series history points.
 
 Maintainer docs:
-    Depends only on `status_page.models` and `status_page.codecs`. Writes use
-    same-directory temporary files followed by `os.replace` so partial writes
-    never leave corrupted JSON/JSONL files. Keeping storage behind the
-    `HistoryStore` ABC lets callers swap git for object storage without
-    changing collectors or the site builder.
+    Depends on `status_page.boundaries.history`, `status_page.models`, and
+    `status_page.codecs`. Writes use same-directory temporary files followed
+    by `os.replace` so partial writes never leave corrupted JSON/JSONL files.
+    Keeping storage behind the `HistoryStore` ABC lets callers swap git for
+    object storage without changing collectors or the site builder.
 """
 from __future__ import annotations
 
 import json
 import shutil
-from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 
 from forecast_common.clock import format_iso_utc
 from forecast_common.files import atomic_write_text
+from status_page.boundaries.history import HistoryStore, HistoryStoreError
 from status_page.codecs import canonical_json, read_json_object, validate_section_id
 from status_page.models import SCHEMA_VERSION, HistoryPoint, SectionSnapshot
-
-
-class HistoryStoreError(RuntimeError):
-    """Raised when stored history files are corrupted or violate schema."""
-
-
-class HistoryStore(ABC):
-    """Abstract persistence boundary for latest section snapshots and history."""
-
-    @abstractmethod
-    def load_latest(self, section_id: str) -> SectionSnapshot | None: ...
-
-    @abstractmethod
-    def save_latest(self, snapshot: SectionSnapshot) -> None: ...
-
-    @abstractmethod
-    def load_history(self, section_id: str) -> tuple[HistoryPoint, ...]: ...
-
-    @abstractmethod
-    def append_history(self, section_id: str, point: HistoryPoint) -> bool: ...
-
-    @abstractmethod
-    def write_meta(self, updated_at: datetime) -> None: ...
 
 
 class FileSystemHistoryStore(HistoryStore):

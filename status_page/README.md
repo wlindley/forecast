@@ -76,14 +76,16 @@ python3 tools/run_tests.py status_page/tests
   `SubprocessGitReader` (inject `run_cmd` in tests).
 - `boundaries/git_history.py` → `forecast_common`: `GitHistoryReader` ABC and
   `SubprocessGitHistoryReader` for commit-hygiene, hotspot, and merge-diff data.
+- `boundaries/history.py` → `models.py`: `HistoryStore` ABC and `HistoryStoreError`.
+- `boundaries/subprocess_runner.py` *(leaf)*: callable `SubprocessRunner` protocol for injected `run_cmd` fakes.
 - `boundaries/test_runner.py` → `forecast_common.subprocess_util`: `TestSuiteRunner`
   ABC and `SubprocessTestSuiteRunner` wrapping `tools/run_tests.py --coverage`.
 - `coverage_metrics.py` → `boundaries/{git_history,test_runner}`, `code_quality_models.py`:
   pure per-package branch coverage and latest-merge diff-coverage calculators.
 - `git_metrics.py` → `boundaries/git_history`, `code_quality_models.py`:
   pure rolling 7-day commit-size hygiene, SLOC, and Top-15 Tornhill hotspot calculators.
-- `history_store.py` → `models.py`, `codecs.py`, `forecast_common`: `HistoryStore`
-  ABC, atomic `FileSystemHistoryStore`, and history-merge helpers.
+- `history_store.py` → `boundaries/history.py`, `models.py`, `codecs.py`, `forecast_common`:
+  atomic `FileSystemHistoryStore` and history-merge helpers.
 - `validator.py` → `models.py`, `codecs.py`: read-only `validate_bundle` + `ValidationError`.
 - `collectors/base.py` → `codecs.py`, `history_store.py`, `models.py`, `forecast_common`:
   `SectionDescriptor`, `CollectionContext`, `CollectionResult`, `SectionCollector` ABC.
