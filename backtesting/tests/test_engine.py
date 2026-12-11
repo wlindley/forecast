@@ -1,0 +1,208 @@
+"""Boundary tests for `backtesting.engine`."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import pathlib
+import tempfile
+import unittest
+
+from forecast_common.testing import FakeClock
+from forecast_data import INTERVAL_SECONDS
+from forecasting import (
+    ArtifactProvenance,
+    EvaluatedSlot,
+    ForecastRequest,
+    InMemoryForecasterStore,
+    LocalForecasterStore,
+)
+
+from backtesting.engine import (
+    BacktestRunResult,
+    FoldResult,
+    FoldUnitRecord,
+    SavedArtifactRecord,
+    SeriesModelResult,
+    TrialUnitRecord,
+    build_artifact_id,
+    fit_and_save_final_model,
+    merge_evaluation_summaries,
+    run_walk_forward_candidate,
+)
+from backtesting.metrics import (
+    ComputeCost,
+    aggregate_trial_summaries,
+    default_metric_registry,
+    summarize_backtest_slots,
+)
+from backtesting.specs import (
+    ExperimentSpec,
+    HistorySubset,
+    ModelCandidateSpec,
+    ModelKind,
+    RunMode,
+    WalkForwardPolicy,
+)
+from backtesting.staging import StagingConfig
+from backtesting.tests.fixtures import (
+    SERIES,
+    T0,
+    MaxPredMetric,
+    QuantileMarginForecaster,
+    RecordingObjectStore,
+    build_test_registry,
+    make_diurnal_loader,
+)
+
+
+class ResultModelsAndMergeTest(unittest.TestCase):
+    def test_result_models_round_trip_and_validation(self) -> None:
+        slots = (
+            EvaluatedSlot(T0 + 3600, T0, 100.0, 110.0, quantile=0.999),
+            EvaluatedSlot(T0 + 3900, T0 + 300, 105.0, 102.0, quantile=0.999),
+        )
+        summary = summarize_backtest_slots(slots, compute=ComputeCost(0.1, 0.2, 32.0))
+        fold = FoldResult(0, T0, T0 + 3600, T0 + 7200, T0 + 10800, summary)
+        self.assertEqual(FoldResult.from_dict(json.loads(json.dumps(fold.to_dict()))), fold)
+        saved = SavedArtifactRecord("m1", SERIES.canonical_id, 3600, 0.999, "art-1", T0 + 3600, "gs://b/p/art-1")
+        self.assertEqual(SavedArtifactRecord.from_dict(json.loads(json.dumps(saved.to_dict()))), saved)
+        mc_dist = aggregate_trial_summaries((summary,))
+        res = SeriesModelResult("m1", "persistence", "1", ModelKind.DIRECT, SERIES, 3600, 0.999, summary, (fold,), mc_dist, saved)
+        self.assertEqual(SeriesModelResult.from_dict(json.loads(json.dumps(res.to_dict()))), res)
+        spec = ExperimentSpec(
+            "demo", RunMode.VERIFY, (ModelCandidateSpec("p", "persistence", ModelKind.DIRECT),),
+            (SERIES,), HistorySubset(T0, T0 + 14400), WalkForwardPolicy("expanding", 3600),
+        )
+        run = BacktestRunResult("run-1", spec, "a" * 64, T0, T0 + 10, (res,), "/tmp/predictions.csv")
+        self.assertEqual(BacktestRunResult.from_dict(json.loads(json.dumps(run.to_dict()))), run)
+        fold_unit = FoldUnitRecord(fold, "1", 2, 2)
+        self.assertEqual(FoldUnitRecord.from_dict(fold_unit.to_dict()), fold_unit)
+        trial_unit = TrialUnitRecord(0, summary, "1", 2, 2)
+        self.assertEqual(TrialUnitRecord.from_dict(trial_unit.to_dict()), trial_unit)
+        with self.assertRaises(ValueError):
+            SavedArtifactRecord("m1", SERIES.canonical_id, 3600, 0.999, "art-1", T0, "https://not-gcs")
+        with self.assertRaises(ValueError):
+            FoldResult(0, T0 + 3600, T0, T0 + 7200, T0 + 10800, summary)
+        with self.assertRaises(ValueError):
+            BacktestRunResult("run-1", spec, "a" * 64, T0 + 10, T0, (res,))
+
+    def test_build_artifact_id_and_merge_evaluation_summaries_parity(self) -> None:
+        aid1 = build_artifact_id("bt", "ridge", "nz_emi/network/VECTOR", 3600, 0.999)
+        aid2 = build_artifact_id("bt", "ridge", "nz_emi_network_VECTOR", 3600, 0.999)
+        self.assertNotEqual(aid1, aid2)
+        self.assertLessEqual(len(build_artifact_id("p" * 60, "m" * 60, "s" * 90, 3600, 0.999)), 128)
+        s1 = (EvaluatedSlot(T0 + 3600, T0, 100.0, 110.0), EvaluatedSlot(T0 + 3900, T0 + 300, 120.0, None))
+        s2 = (EvaluatedSlot(T0 + 7200, T0 + 3600, 90.0, 80.0), EvaluatedSlot(T0 + 7500, T0 + 3900, 110.0, 115.0))
+        b1 = (EvaluatedSlot(T0 + 3600, T0, 100.0, 95.0), EvaluatedSlot(T0 + 3900, T0 + 300, 120.0, 100.0))
+        b2 = (EvaluatedSlot(T0 + 7200, T0 + 3600, 90.0, 92.0), EvaluatedSlot(T0 + 7500, T0 + 3900, 110.0, 105.0))
+        sum1 = summarize_backtest_slots(s1, baseline_slots=b1, compute=ComputeCost(1.0, 0.2, 40.0))
+        sum2 = summarize_backtest_slots(s2, baseline_slots=b2, compute=ComputeCost(0.5, 0.3, 64.0))
+        expected = summarize_backtest_slots(s1 + s2, baseline_slots=b1 + b2, compute=ComputeCost(1.5, 0.5, 64.0))
+        merged = merge_evaluation_summaries((sum1, sum2), baseline_counts=(2, 2), fallback_counts=(2, 2))
+        self.assertAlmostEqual(merged.mean_pinball_kw or 0.0, expected.mean_pinball_kw or 0.0, places=12)
+        self.assertAlmostEqual(merged.rmse_kw or 0.0, expected.rmse_kw or 0.0, places=12)
+        self.assertAlmostEqual(merged.baseline_pinball_kw or 0.0, expected.baseline_pinball_kw or 0.0, places=12)
+        self.assertAlmostEqual(merged.fallback_pinball_kw or 0.0, expected.fallback_pinball_kw or 0.0, places=12)
+        self.assertEqual(merged.compute, expected.compute)
+        with self.assertRaises(ValueError):
+            merge_evaluation_summaries(())
+
+
+class WalkForwardAndSaveTest(unittest.TestCase):
+    def test_direct_and_artifact_verify_with_future_artifact_rejection(self) -> None:
+        loader = make_diurnal_loader(T0, steps=120)  # 10 hours
+        reg = build_test_registry()
+        store = InMemoryForecasterStore(reg)
+        subset = HistorySubset(T0, T0 + 10 * 3600)
+        policy = WalkForwardPolicy("expanding", initial_train_seconds=3 * 3600, refit_cadence_seconds=2 * 3600, origin_stride_seconds=1800)
+
+        direct_cand = ModelCandidateSpec("persist", "persistence", ModelKind.DIRECT)
+        direct_res = run_walk_forward_candidate(
+            direct_cand, SERIES, subset, policy, loader, horizon_seconds=3600, target_quantile=0.999,
+            forecaster_registry=reg, staging_config=StagingConfig(chunk_seconds=2 * 3600),
+        )
+        self.assertEqual(len(direct_res.folds), 3)
+        self.assertGreater(direct_res.overall.evaluated_slots, 0)
+        self.assertAlmostEqual(direct_res.overall.pinball_skill_score or 0.0, 0.0, places=12)
+        self.assertGreater(direct_res.overall.compute.peak_rss_mb or 0.0, 0.0)
+
+        # Valid artifact trained strictly before fold 0 first_eval_origin_utc (T0 + 4h - 300s)
+        valid_art = ArtifactProvenance("art-ok", SERIES, T0 + 3 * 3600 - INTERVAL_SECONDS, 3600, 0.999, T0)
+        store.save(QuantileMarginForecaster(15.0), valid_art)
+        art_cand = ModelCandidateSpec("saved_ok", "quantile_margin", ModelKind.ARTIFACT, artifact_id="art-ok")
+        art_res = run_walk_forward_candidate(
+            art_cand, SERIES, subset, policy, loader, horizon_seconds=3600, target_quantile=0.999,
+            forecaster_registry=reg, forecaster_store=store,
+        )
+        self.assertGreater(art_res.overall.pinball_skill_score or -1.0, 0.0)
+
+        # Future-trained artifact must fail fast on lookahead leakage
+        future_art = ArtifactProvenance("art-future", SERIES, T0 + 5 * 3600, 3600, 0.999, T0)
+        store.save(QuantileMarginForecaster(15.0), future_art)
+        future_cand = ModelCandidateSpec("saved_bad", "quantile_margin", ModelKind.ARTIFACT, artifact_id="art-future")
+        with self.assertRaisesRegex(ValueError, "Lookahead violation"):
+            run_walk_forward_candidate(
+                future_cand, SERIES, subset, policy, loader, horizon_seconds=3600, target_quantile=0.999,
+                forecaster_registry=reg, forecaster_store=store,
+            )
+        with self.assertRaisesRegex(ValueError, "forecaster_store"):
+            run_walk_forward_candidate(
+                art_cand, SERIES, subset, policy, loader, horizon_seconds=3600, target_quantile=0.999,
+                forecaster_registry=reg, forecaster_store=None,
+            )
+
+    def test_trainable_zero_lookahead_sliding_clamping_fallback_and_final_save_gcs(self) -> None:
+        loader = make_diurnal_loader(T0, steps=144)  # 12 hours
+        fit_log: list[tuple[int, int, int, int]] = []
+        reg = build_test_registry(fit_log=fit_log)
+        metric_reg = default_metric_registry()
+        metric_reg.register(MaxPredMetric())
+        subset = HistorySubset(T0, T0 + 12 * 3600)
+        policy = WalkForwardPolicy("sliding", initial_train_seconds=3 * 3600, refit_cadence_seconds=2 * 3600, origin_stride_seconds=1800)
+        # Request 10h train_history to prove engine clamps strictly to each 3h sliding fold window!
+        cand = ModelCandidateSpec(
+            "qm", "quantile_margin", ModelKind.TRAINABLE,
+            params=(("lookback_seconds", 10 * 3600), ("scale", 0.5), ("abstain_mod", 5)),
+        )
+        res = run_walk_forward_candidate(
+            cand, SERIES, subset, policy, loader, horizon_seconds=3600, target_quantile=0.999,
+            forecaster_registry=reg, metric_registry=metric_reg, include_persistence_baseline=True,
+        )
+        self.assertEqual(len(fit_log), len(res.folds))
+        for fold, (as_of, min_ts, max_ts, _) in zip(res.folds, fit_log, strict=True):
+            self.assertEqual(as_of, fold.train_as_of_utc)
+            self.assertGreaterEqual(min_ts, fold.train_start_utc)
+            self.assertLessEqual(max_ts, fold.train_as_of_utc)
+        self.assertGreater(res.overall.abstained_slots, 0)
+        self.assertIsNotNone(res.overall.fallback_pinball_kw)
+        self.assertIsNotNone(res.overall.baseline_pinball_kw)
+        self.assertIn("max_pred_kw", res.overall.custom_metrics_dict)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = LocalForecasterStore(pathlib.Path(tmp) / "artifacts", reg)
+            gcs = RecordingObjectStore()
+            clock = FakeClock(datetime(2025, 12, 2, 12, 0, tzinfo=timezone.utc))
+            saved = fit_and_save_final_model(
+                cand, SERIES, subset, loader, store, run_id="run-tv-1", horizon_seconds=3600,
+                target_quantile=0.999, overall_summary=res.overall, forecaster_registry=reg,
+                save_artifact_prefix="tv", object_store=gcs, artifact_bucket_uri="gs://my-bucket/backtest-artifacts",
+                clock=clock,
+            )
+            self.assertEqual(saved.trained_as_of_utc, subset.end_utc - INTERVAL_SECONDS)
+            self.assertEqual(saved.gcs_uri, f"gs://my-bucket/backtest-artifacts/{saved.artifact_id}")
+            self.assertEqual(len(gcs.calls), 1)
+            self.assertEqual(gcs.calls[0][0], "rsync")
+            self.assertIn(f"{saved.gcs_uri}/manifest.json", gcs.objects)
+            self.assertIn(f"{saved.gcs_uri}/payload.bin", gcs.objects)
+            loaded = store.load(saved.artifact_id)
+            tags = loaded.manifest.tags_dict
+            for key in ("run_id", "model_alias", "mean_pinball_kw", "coverage_pct", "subset_start_utc", "subset_end_utc"):
+                self.assertIn(key, tags)
+            self.assertEqual(tags["run_id"], "run-tv-1")
+            ctx = loader.load_context(SERIES, subset.end_utc - INTERVAL_SECONDS, loaded.forecaster.spec.history)
+            req = ForecastRequest(subset.end_utc - INTERVAL_SECONDS, 3600, 0.999)
+            self.assertIsNotNone(loaded.forecaster.predict(ctx, req))
+
+
+if __name__ == "__main__":
+    unittest.main()
