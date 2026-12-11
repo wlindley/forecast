@@ -8,10 +8,13 @@ from zoneinfo import ZoneInfo
 import numpy as np
 
 from backtesting.monte_carlo import (
+    EmpiricalCopulaGenerator,
     FittedSeriesDistribution,
     MstlBlockBootstrapGenerator,
+    SyntheticGeneratorRegistry,
     SyntheticSeriesGenerator,
     apply_stress,
+    default_generator_registry,
 )
 from backtesting.specs import PACIFIC_TZ_NAME, StressConfig
 from forecast_data import INTERVAL_SECONDS
@@ -83,6 +86,20 @@ def _diurnal_profile(points: tuple[HistoryPoint, ...], tz_name: str) -> np.ndarr
 
 def _lag1_autocorr(values: np.ndarray) -> float:
     return float(np.corrcoef(values[:-1], values[1:])[0, 1])
+
+
+def _residual_lag1_autocorr(points: tuple[HistoryPoint, ...], tz_name: str) -> float:
+    zone = ZoneInfo(tz_name)
+    profile = _diurnal_profile(points, tz_name)
+    resids = np.array(
+        [
+            pt.load_kw - profile[datetime.fromtimestamp(pt.timestamp_utc, tz=zone).hour * 12 + datetime.fromtimestamp(pt.timestamp_utc, tz=zone).minute // 5]
+            for pt in points
+            if pt.load_kw is not None
+        ],
+        dtype=np.float64,
+    )
+    return _lag1_autocorr(resids)
 
 
 class FittedDistributionValidationTest(unittest.TestCase):
@@ -190,6 +207,7 @@ class MstlBlockBootstrapGeneratorTest(unittest.TestCase):
         diurnal_corr = float(np.corrcoef(_diurnal_profile(history.points, PACIFIC_TZ_NAME), _diurnal_profile(syn_a.points, PACIFIC_TZ_NAME))[0, 1])
         self.assertGreater(diurnal_corr, 0.90)
         self.assertGreater(_lag1_autocorr(syn_vals), 0.90)
+        self.assertGreater(_residual_lag1_autocorr(syn_a.points, PACIFIC_TZ_NAME), 0.50)
         self.assertAlmostEqual(float(np.quantile(syn_vals, 0.95)), float(np.quantile(real_vals, 0.95)), delta=8.0)
         self.assertAlmostEqual(float(np.quantile(syn_vals, 0.99)), float(np.quantile(real_vals, 0.99)), delta=10.0)
 
@@ -242,8 +260,15 @@ class MstlBlockBootstrapGeneratorTest(unittest.TestCase):
             gen.fit(short, PACIFIC_TZ_NAME)
         dist = gen.fit(_make_load_history(3), PACIFIC_TZ_NAME)
         wrong_dist = FittedSeriesDistribution(SERIES, PACIFIC_TZ_NAME, "empirical_copula", T0, T0 + DAY, 288, state=1)
+        bad_state = FittedSeriesDistribution(SERIES, PACIFIC_TZ_NAME, "mstl_block_bootstrap", T0, T0 + DAY, 288, state=1)
+        with self.assertRaises(ValueError):
+            gen.fit("not-a-history", PACIFIC_TZ_NAME)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            gen.fit(_make_load_history(3), "Invalid/Zone")
         for bad_kwargs in (
+            dict(dist="not-dist", start_utc=T0, duration_seconds=DAY, seed=0),
             dict(dist=wrong_dist, start_utc=T0, duration_seconds=DAY, seed=0),
+            dict(dist=bad_state, start_utc=T0, duration_seconds=DAY, seed=0),
             dict(dist=dist, start_utc=T0 + 1, duration_seconds=DAY, seed=0),
             dict(dist=dist, start_utc=T0, duration_seconds=0, seed=0),
             dict(dist=dist, start_utc=T0, duration_seconds=DAY, seed=-1),
@@ -253,6 +278,127 @@ class MstlBlockBootstrapGeneratorTest(unittest.TestCase):
             with self.subTest(bad_kwargs=bad_kwargs):
                 with self.assertRaises(ValueError):
                     gen.sample(**bad_kwargs)  # type: ignore[arg-type]
+
+
+class EmpiricalCopulaGeneratorTest(unittest.TestCase):
+    def test_reproducibility_fidelity_weekend_separation_and_loader_integration(self) -> None:
+        history = _make_load_history(15)
+        gen = EmpiricalCopulaGenerator()
+        self.assertEqual(gen.name, "empirical_copula")
+        dist = gen.fit(history, PACIFIC_TZ_NAME)
+        self.assertEqual(dist.generator_name, "empirical_copula")
+        self.assertEqual(dist.valid_point_count, 15 * 288)
+
+        sample_start = T0 + 20 * DAY
+        syn_a = gen.sample(dist, start_utc=sample_start, duration_seconds=15 * DAY, seed=42)
+        syn_b = gen.sample(dist, start_utc=sample_start, duration_seconds=15 * DAY, seed=42)
+        syn_c = gen.sample(dist, start_utc=sample_start, duration_seconds=15 * DAY, seed=43)
+        self.assertEqual(syn_a, syn_b)
+        self.assertNotEqual(syn_a, syn_c)
+        self.assertEqual(len(syn_a.points), 15 * 288)
+
+        real_vals = np.array([pt.load_kw for pt in history.points if pt.load_kw is not None], dtype=np.float64)
+        syn_vals = np.array([pt.load_kw for pt in syn_a.points if pt.load_kw is not None], dtype=np.float64)
+        diurnal_corr = float(
+            np.corrcoef(_diurnal_profile(history.points, PACIFIC_TZ_NAME), _diurnal_profile(syn_a.points, PACIFIC_TZ_NAME))[0, 1]
+        )
+        self.assertGreater(diurnal_corr, 0.90)
+        self.assertGreater(_lag1_autocorr(syn_vals), 0.90)
+        self.assertGreater(_residual_lag1_autocorr(syn_a.points, PACIFIC_TZ_NAME), 0.50)
+        self.assertAlmostEqual(float(np.quantile(syn_vals, 0.95)), float(np.quantile(real_vals, 0.95)), delta=8.0)
+        self.assertAlmostEqual(float(np.quantile(syn_vals, 0.99)), float(np.quantile(real_vals, 0.99)), delta=10.0)
+
+        # Verify weekend shift (-10 kW in fixture) is preserved.
+        zone = ZoneInfo(PACIFIC_TZ_NAME)
+        wkday = [pt.load_kw for pt in syn_a.points if pt.load_kw is not None and datetime.fromtimestamp(pt.timestamp_utc, tz=zone).weekday() < 5]
+        wkend = [pt.load_kw for pt in syn_a.points if pt.load_kw is not None and datetime.fromtimestamp(pt.timestamp_utc, tz=zone).weekday() >= 5]
+        self.assertGreater(float(np.mean(wkday)) - float(np.mean(wkend)), 4.0)
+
+        loader = InMemoryContextLoader([syn_a])
+        origin = sample_start + DAY
+        ctx = loader.load_context(SERIES, origin, HistorySpec(lookback_seconds=3600))
+        self.assertEqual(ctx.target.as_of_utc, origin)
+        forecast = PersistenceForecaster().predict(ctx, ForecastRequest(origin_utc=origin, horizon_seconds=3600))
+        self.assertEqual(forecast.predicted_kw, ctx.target.latest_valid.load_kw)  # type: ignore[union-attr]
+
+    def test_short_weekday_only_history_missing_gaps_constant_and_stress(self) -> None:
+        gen = EmpiricalCopulaGenerator()
+        gapped = _make_load_history(3, none_indices=frozenset(range(20, 40)))
+        before_points = gapped.points
+        dist_3d = gen.fit(gapped, PACIFIC_TZ_NAME)
+        self.assertEqual(gapped.points, before_points)
+        # Sampling 7 days crosses a weekend even though calibration only saw Mon-Wed.
+        syn_week = gen.sample(dist_3d, start_utc=T0, duration_seconds=7 * DAY, seed=17)
+        self.assertEqual(len(syn_week.points), 7 * 288)
+        diurnal_corr = float(
+            np.corrcoef(_diurnal_profile(gapped.points, PACIFIC_TZ_NAME), _diurnal_profile(syn_week.points, PACIFIC_TZ_NAME))[0, 1]
+        )
+        self.assertGreater(diurnal_corr, 0.85)
+
+        dist_const = gen.fit(_make_load_history(3, constant_kw=42.0), PACIFIC_TZ_NAME)
+        syn_const = gen.sample(dist_const, start_utc=T0, duration_seconds=DAY, seed=5)
+        self.assertTrue(all(pt.load_kw is not None and abs(pt.load_kw - 42.0) < 1e-9 for pt in syn_const.points))
+
+        dist_1d = EmpiricalCopulaGenerator(ar_order=1).fit(_make_load_history(1), PACIFIC_TZ_NAME)
+        self.assertEqual(len(EmpiricalCopulaGenerator(ar_order=1).sample(dist_1d, start_utc=T0, duration_seconds=DAY, seed=4).points), 288)
+        dist_ar1 = EmpiricalCopulaGenerator(ar_order=1).fit(_make_load_history(3), PACIFIC_TZ_NAME)
+        self.assertEqual(len(EmpiricalCopulaGenerator(ar_order=1).sample(dist_ar1, start_utc=T0, duration_seconds=DAY, seed=4).points), 288)
+
+        base_syn = gen.sample(dist_3d, start_utc=T0, duration_seconds=3 * DAY, seed=9)
+        stressed = gen.sample(
+            dist_3d,
+            start_utc=T0,
+            duration_seconds=3 * DAY,
+            seed=9,
+            stress=StressConfig(residual_scale=1.5, upper_tail_boost=2.0, level_shift_kw=20.0, missingness_rate=0.1, outage_block_steps=0),
+        )
+        base_vals = np.array([pt.load_kw for pt in base_syn.points if pt.load_kw is not None], dtype=np.float64)
+        st_vals = np.array([pt.load_kw for pt in stressed.points if pt.load_kw is not None], dtype=np.float64)
+        self.assertGreater(float(np.mean(st_vals)), float(np.mean(base_vals)) + 15.0)
+        self.assertGreater(len(stressed.points) - len(st_vals), 0)
+        loader = InMemoryContextLoader([stressed])
+        self.assertEqual(loader.load_context(SERIES, T0 + DAY, HistorySpec(lookback_seconds=3600)).as_of_utc, T0 + DAY)
+
+    def test_copula_validation_and_error_guards(self) -> None:
+        with self.assertRaises(ValueError):
+            EmpiricalCopulaGenerator(ar_order=0)
+        with self.assertRaises(ValueError):
+            EmpiricalCopulaGenerator(ar_order=True)
+        gen = EmpiricalCopulaGenerator()
+        short = SeriesHistory(SERIES, T0, T0 + 286 * INTERVAL_SECONDS, tuple(HistoryPoint(T0 + i * 300, 10.0, 1) for i in range(287)))
+        with self.assertRaises(ValueError):
+            gen.fit(short, PACIFIC_TZ_NAME)
+        mstl_dist = MstlBlockBootstrapGenerator().fit(_make_load_history(3), PACIFIC_TZ_NAME)
+        bad_state = FittedSeriesDistribution(SERIES, PACIFIC_TZ_NAME, "empirical_copula", T0, T0 + DAY, 288, state=1)
+        with self.assertRaises(ValueError):
+            gen.sample(mstl_dist, start_utc=T0, duration_seconds=DAY, seed=1)
+        with self.assertRaises(ValueError):
+            gen.sample(bad_state, start_utc=T0, duration_seconds=DAY, seed=1)
+        copula_dist = gen.fit(_make_load_history(3), PACIFIC_TZ_NAME)
+        with self.assertRaises(ValueError):
+            gen.sample(copula_dist, start_utc=T0, duration_seconds=DAY, seed=False)
+        with self.assertRaises(ValueError):
+            gen.sample(copula_dist, start_utc=T0, duration_seconds=DAY, seed=-5)
+
+
+class SyntheticGeneratorRegistryTest(unittest.TestCase):
+    def test_default_registry_and_error_guards(self) -> None:
+        reg = default_generator_registry()
+        self.assertEqual(reg.names, ("mstl_block_bootstrap", "empirical_copula"))
+        self.assertIsInstance(reg.get("mstl_block_bootstrap"), MstlBlockBootstrapGenerator)
+        self.assertIsInstance(reg.get("empirical_copula"), EmpiricalCopulaGenerator)
+
+        with self.assertRaises(ValueError):
+            reg.register(MstlBlockBootstrapGenerator())
+        with self.assertRaises(KeyError):
+            reg.get("unknown_generator")
+        with self.assertRaises(TypeError):
+            reg.register("not-a-generator")  # type: ignore[arg-type]
+
+        custom = SyntheticGeneratorRegistry()
+        self.assertEqual(custom.names, ())
+        custom.register(EmpiricalCopulaGenerator())
+        self.assertEqual(custom.names, ("empirical_copula",))
 
 
 if __name__ == "__main__":
