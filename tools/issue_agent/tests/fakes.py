@@ -81,17 +81,22 @@ class FakeGh(GhRunner):
         prs: Iterable[dict[str, Any]] = (),
         api: Mapping[str, list[dict[str, Any]]] | None = None,
         pages: Mapping[str, list[list[dict[str, Any]]]] | None = None,
+        objects: Mapping[str, dict[str, Any]] | None = None,
     ) -> None:
         self.issues, self.prs = issues, prs
         self.calls: list[list[str]] = []
         self.pages = {path: [items] for path, items in (api or {}).items()} | dict(pages or {})
+        self.objects = dict(objects or {})
 
     def __call__(self, args: list[str]) -> str:
         self.calls.append(args)
         if args[0] == "api":
             if "--method" in args:
                 return "{}"
-            return json.dumps(self.pages.get(args[-1].split("?")[0], [[]]))
+            path = args[-1].split("?")[0]
+            if "--slurp" not in args:
+                return json.dumps(self.objects.get(path, {}))
+            return json.dumps(self.pages.get(path, [[]]))
         return json.dumps(list(self.issues if args[0] == "issue" else self.prs))
 
 

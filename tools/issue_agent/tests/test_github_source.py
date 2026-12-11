@@ -4,6 +4,7 @@ import unittest
 from contextlib import redirect_stdout
 
 from issue_agent.github_source import GitHubSource, main, make_gh_runner
+from issue_agent.shepherd_policy import CheckStatus, ReviewState
 from issue_agent.tests.fakes import FakeGh
 from issue_agent.thread import MARKER, CodeLocation, Kind
 
@@ -217,6 +218,75 @@ class MakeGhRunnerTest(unittest.TestCase):
         runner(["issue", "list"])
         runner(["pr", "list"])
         self.assertEqual([e["GH_TOKEN"] for _, e in seen], ["t1", "t2"])
+
+
+class PullRequestStatesTest(unittest.TestCase):
+    def _pr_raw(self, number: int, head_oid: str = "a" * 40, **extra: object) -> dict:
+        return {
+            **raw(number, f"{MARKER} PR", GH_BOT),
+            "headRefName": f"issue-{number}-fix",
+            "headRefOid": head_oid,
+            "baseRefName": "main",
+            "isDraft": False,
+            "isCrossRepository": False,
+            "autoMergeRequest": None,
+            **extra,
+        }
+
+    def test_parses_reviews_and_filters_check_runs_to_github_actions_latest(self) -> None:
+        sha = "b" * 40
+        api = {
+            f"repos/{REPO}/pulls/4/reviews": [
+                {"id": 10, "user": {"login": OWNER}, "state": "APPROVED", "body": "",
+                 "submitted_at": "2026-01-01T00:05:00Z"},
+            ],
+        }
+        objects = {
+            f"repos/{REPO}/commits/{sha}/check-runs": {
+                "check_runs": [
+                    # Wrong app ID (spoofed third-party check) -> ignored
+                    {"id": 999, "name": "unit-tests", "app": {"id": 99999}, "status": "completed", "conclusion": "success"},
+                    # Older Actions run failed, newer Actions run passed -> PASSED
+                    {"id": 100, "name": "unit-tests", "app": {"id": 15368}, "status": "completed", "conclusion": "failure"},
+                    {"id": 101, "name": "unit-tests", "app": {"id": 15368}, "status": "completed", "conclusion": "success"},
+                ],
+            },
+            f"repos/{REPO}/git/ref/heads/main": {"object": {"sha": "c" * 40}},
+        }
+        fake = FakeGh(prs=[self._pr_raw(4, sha, autoMergeRequest={"enabledAt": "2026-01-01T00:06:00Z"})],
+                      api=api, objects=objects)
+        src = GitHubSource(REPO, OWNER, fake, agent_logins={BOT})
+        [st] = src.pull_request_states()
+        self.assertEqual(st.check_status, CheckStatus.PASSED)
+        self.assertIsNone(st.failed_check_run_id)
+        self.assertTrue(st.auto_merge_enabled)
+        self.assertEqual(st.reviews[0].state, ReviewState.APPROVED)
+        self.assertEqual(src.main_head_oid(), "c" * 40)
+
+    def test_failed_and_pending_checks_and_skips_checks_when_unapproved(self) -> None:
+        sha_fail, sha_unapproved = "1" * 40, "2" * 40
+        api = {
+            f"repos/{REPO}/pulls/5/reviews": [
+                {"id": 11, "user": {"login": OWNER}, "state": "APPROVED", "body": "",
+                 "submitted_at": "2026-01-01T00:05:00Z"},
+            ],
+            f"repos/{REPO}/pulls/6/reviews": [],
+        }
+        objects = {
+            f"repos/{REPO}/commits/{sha_fail}/check-runs": {
+                "check_runs": [
+                    {"id": 202, "name": "unit-tests", "app": {"id": 15368}, "status": "completed", "conclusion": "failure"},
+                ],
+            },
+        }
+        fake = FakeGh(prs=[self._pr_raw(5, sha_fail), self._pr_raw(6, sha_unapproved)],
+                      api=api, objects=objects)
+        states = GitHubSource(REPO, OWNER, fake, agent_logins={BOT}).pull_request_states()
+        self.assertEqual(states[0].check_status, CheckStatus.FAILED)
+        self.assertEqual(states[0].failed_check_run_id, 202)
+        self.assertEqual(states[1].check_status, CheckStatus.PENDING)
+        # No check-runs API call was made for the unapproved PR #6
+        self.assertFalse(any(sha_unapproved in " ".join(c) for c in fake.calls))
 
 
 if __name__ == "__main__":
