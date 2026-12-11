@@ -95,6 +95,27 @@ class FakeGh(GhRunner):
         return json.dumps(list(self.issues if args[0] == "issue" else self.prs))
 
 
+class ScriptedGh(GhRunner):
+    """`GhRunner` fake returning scripted outputs/errors and capturing `--body-file` text."""
+
+    def __init__(self, outcomes: Iterable[str | BaseException] = ()) -> None:
+        self._outcomes = list(outcomes)
+        self.calls: list[list[str]] = []
+        self.comment_bodies: list[str] = []
+
+    def __call__(self, args: list[str]) -> str:
+        self.calls.append(list(args))
+        if "--body-file" in args:
+            idx = args.index("--body-file")
+            self.comment_bodies.append(Path(args[idx + 1]).read_text(encoding="utf-8"))
+        if not self._outcomes:
+            return ""
+        outcome = self._outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
 class FakeGit(GitRunner):
     """Hand-written fake of the git subprocess boundary."""
 
