@@ -256,3 +256,114 @@ def is_trivial_hunk(
     return _walk_3way_edits(base, ours, theirs, resolved, _line_shared_insert, is_trivial_single_line_merge)
 
 
+def _verify_file_hunks(diff3: Diff3File, resolved_lines: tuple[str, ...]) -> bool:
+    first, last = diff3.clean_segments[0], diff3.clean_segments[-1]
+    if resolved_lines[: len(first)] != first:
+        return False
+    end_limit = len(resolved_lines) - len(last)
+    if end_limit < len(first) or resolved_lines[end_limit:] != last:
+        return False
+    return _align_hunk(diff3, resolved_lines, 0, len(first), end_limit, {})
+
+
+def _align_hunk(
+    diff3: Diff3File, resolved: tuple[str, ...], hunk_idx: int, pos: int, end_limit: int,
+    memo: dict[tuple[int, int], bool],
+) -> bool:
+    if hunk_idx == len(diff3.hunks):
+        return pos == end_limit
+    key = (hunk_idx, pos)
+    if key in memo:
+        return memo[key]
+    hunk = diff3.hunks[hunk_idx]
+    if hunk_idx == len(diff3.hunks) - 1:
+        ok = is_trivial_hunk(hunk.base, hunk.ours, hunk.theirs, resolved[pos:end_limit])
+    else:
+        ok = _match_next_segment(diff3, resolved, hunk_idx, pos, end_limit, memo)
+    memo[key] = ok
+    return ok
+
+
+def _match_next_segment(
+    diff3: Diff3File, resolved: tuple[str, ...], hunk_idx: int, pos: int, end_limit: int,
+    memo: dict[tuple[int, int], bool],
+) -> bool:
+    hunk, seg = diff3.hunks[hunk_idx], diff3.clean_segments[hunk_idx + 1]
+    seg_len = len(seg)
+    for cand in range(pos, end_limit - seg_len + 1):
+        if resolved[cand : cand + seg_len] != seg:
+            continue
+        if is_trivial_hunk(hunk.base, hunk.ours, hunk.theirs, resolved[pos:cand]):
+            if _align_hunk(diff3, resolved, hunk_idx + 1, cand + seg_len, end_limit, memo):
+                return True
+    return False
+
+
+def _check_tree_invariance(
+    snapshot: MergeSnapshot, resolved_blobs: Mapping[str, tuple[str, str]]
+) -> list[str]:
+    reasons: list[str] = []
+    expected = set(snapshot.clean_blobs)
+    actual = {p for p in resolved_blobs if p not in snapshot.conflicted_paths}
+    if added := sorted(actual - expected):
+        reasons.append(f"added files outside conflict: {', '.join(added)}")
+    if deleted := sorted(expected - actual):
+        reasons.append(f"deleted files outside conflict: {', '.join(deleted)}")
+    if modified := sorted(p for p in (expected & actual) if resolved_blobs[p] != snapshot.clean_blobs[p]):
+        reasons.append(f"modified non-conflicted files: {', '.join(modified)}")
+    return reasons
+
+
+def _check_conflicted_file(
+    path: str, snapshot: MergeSnapshot,
+    resolved_blobs: Mapping[str, tuple[str, str]], resolved_texts: Mapping[str, bytes],
+) -> str | None:
+    blob = resolved_blobs.get(path)
+    if blob is None:
+        return f"conflicted file deleted: {path}"
+    expected_mode = snapshot.conflicted_modes.get(path)
+    if blob[0] not in _REGULAR_MODES or (expected_mode is not None and blob[0] != expected_mode):
+        return f"mode changed on {path}: {blob[0]}"
+    raw, diff3 = resolved_texts.get(path), snapshot.diff3_files.get(path)
+    if raw is None or diff3 is None or b"\x00" in raw:
+        return f"binary or unparseable conflict in {path}"
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return f"non-UTF-8 content in {path}"
+    if has_conflict_markers(text):
+        return f"leftover conflict markers in {path}"
+    if not _verify_file_hunks(diff3, tuple(text.splitlines(keepends=True))):
+        return f"non-trivial edits in {path}"
+    return None
+
+
+def verify_trivial_merge(
+    snapshot: MergeSnapshot,
+    resolved_blobs: Mapping[str, tuple[str, str]],
+    resolved_texts: Mapping[str, bytes],
+) -> TrivialCheckResult:
+    """Verify whether a resolved merge tree satisfies every trivial-merge rule."""
+    reasons: list[str] = [f"structural conflict ({c.path}: {c.reason})" for c in snapshot.structural_conflicts]
+    reasons.extend(_check_tree_invariance(snapshot, resolved_blobs))
+    for path in sorted(snapshot.conflicted_paths):
+        issue = _check_conflicted_file(path, snapshot, resolved_blobs, resolved_texts)
+        if issue is not None:
+            reasons.append(issue)
+    return TrivialCheckResult(is_trivial=not reasons, reasons=tuple(reasons))
+
+
+def parse_agent_verdict(path: Path) -> AgentVerdict:
+    """Read and validate the agent's JSON verdict; fail closed to SIGNIFICANT."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return AgentVerdict(Verdict.SIGNIFICANT, "agent verdict missing or invalid JSON")
+    if not isinstance(data, dict):
+        return AgentVerdict(Verdict.SIGNIFICANT, "agent verdict must be a JSON object")
+    raw_verdict, summary = data.get("verdict"), data.get("summary")
+    if raw_verdict not in ("trivial", "significant"):
+        return AgentVerdict(Verdict.SIGNIFICANT, "agent verdict value missing or unrecognized")
+    if not isinstance(summary, str) or not summary.strip():
+        return AgentVerdict(Verdict.SIGNIFICANT, "agent verdict summary missing or empty")
+    return AgentVerdict(Verdict(raw_verdict), summary.strip())
