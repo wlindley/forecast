@@ -358,3 +358,56 @@ class SqliteCheckpointStore(CheckpointStore):
             result[key] = CompletedWorkUnit(key, str(row[5]), int(row[6]))
         return result
 
+
+class RunLock:
+    """Single-flight non-blocking `flock` context manager for backtest runs."""
+
+    def __init__(self, lock_path: Path | str) -> None:
+        self._lock_path = Path(lock_path)
+        self._handle: TextIO | None = None
+
+    @property
+    def lock_path(self) -> Path:
+        return self._lock_path
+
+    def acquire(self) -> RunLock:
+        if self._handle is not None:
+            raise BacktestLockError(f"RunLock already held on {self._lock_path}")
+        self._lock_path.parent.mkdir(parents=True, exist_ok=True)
+        # Open in append+ mode so a contending caller never truncates the active holder's PID file.
+        handle = self._lock_path.open("a+", encoding="utf-8")
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            handle.close()
+            if isinstance(exc, BlockingIOError) or exc.errno in (errno.EACCES, errno.EAGAIN):
+                raise BacktestLockError(f"Backtest lock already held: {self._lock_path}") from exc
+            raise
+        handle.seek(0)
+        handle.truncate()
+        handle.write(f"{os.getpid()}\n")
+        handle.flush()
+        self._handle = handle
+        return self
+
+    def release(self) -> None:
+        if self._handle is None:
+            return
+        handle = self._handle
+        self._handle = None
+        try:
+            # Never unlink the lockfile inode: unlinking introduces a POSIX flock race between waiters.
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
+
+    def __enter__(self) -> RunLock:
+        return self.acquire()
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        self.release()
