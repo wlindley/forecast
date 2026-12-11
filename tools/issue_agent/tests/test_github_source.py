@@ -2,6 +2,7 @@ import io
 import json
 import unittest
 from contextlib import redirect_stdout
+from typing import Any
 
 from issue_agent.github_source import GitHubSource, main, make_gh_runner
 from issue_agent.shepherd_policy import CheckStatus, ReviewState
@@ -221,7 +222,7 @@ class MakeGhRunnerTest(unittest.TestCase):
 
 
 class PullRequestStatesTest(unittest.TestCase):
-    def _pr_raw(self, number: int, head_oid: str = "a" * 40, **extra: object) -> dict:
+    def _pr_raw(self, number: int, head_oid: str = "a" * 40, **extra: object) -> dict[str, Any]:
         return {
             **raw(number, f"{MARKER} PR", GH_BOT),
             "headRefName": f"issue-{number}-fix",
@@ -241,7 +242,7 @@ class PullRequestStatesTest(unittest.TestCase):
                  "submitted_at": "2026-01-01T00:05:00Z"},
             ],
         }
-        objects = {
+        objects: dict[str, dict[str, Any]] = {
             f"repos/{REPO}/commits/{sha}/check-runs": {
                 "check_runs": [
                     # Wrong app ID (spoofed third-party check) -> ignored
