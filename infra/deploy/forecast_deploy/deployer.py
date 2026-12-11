@@ -9,8 +9,8 @@ User docs:
     - `list_releases()` to list staged releases newest-first.
 
 Maintainer docs:
-    Depends on `models`, `boundaries`, and `unit_validator`. Runs as the
-    unprivileged `forecast-deploy` user; only privileged step is invoking
+    Depends on `models`, `boundaries`, `unit_validator`, and `drift`. Runs as
+    the unprivileged `forecast-deploy` user; only privileged step is invoking
     `apply_cmd` (`sudo /usr/local/libexec/forecast-deploy-apply`).
 """
 
@@ -26,8 +26,10 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from forecast_deploy.boundaries import Clock, CommandRunner, HttpClient, acquire_deploy_lock, read_current_release_id
+from forecast_deploy.drift import format_helper_drift_hint
 from forecast_deploy.models import (
     DeployError, DeployOutcome, DeployPaths, HealthConfig, HealthOutcome, ReleaseId, ReleaseMetadata, UnitFile,
+    UnitValidationError,
 )
 from forecast_deploy.unit_validator import validate_release_units
 
@@ -64,6 +66,7 @@ class Deployer:
         health_cfg: HealthConfig = HealthConfig(),
         keep_releases: int = 5,
         python_bin: str = sys.executable,
+        installed_pkg_dir: Path | None = None,
     ) -> None:
         if keep_releases < 1:
             raise ValueError(f"keep_releases must be >= 1, got {keep_releases!r}")
@@ -75,6 +78,7 @@ class Deployer:
         self._health_cfg = health_cfg
         self._keep_releases = keep_releases
         self._python_bin = python_bin
+        self._installed_pkg_dir = installed_pkg_dir
 
     def list_releases(self) -> tuple[str, ...]:
         """List valid staged release IDs sorted newest-first (`bootstrap` last)."""
@@ -153,7 +157,14 @@ class Deployer:
     def _preflight_source(self, source_dir: Path) -> tuple[UnitFile, ...]:
         if not (source_dir / "forecast_data").is_dir() or not (source_dir / "requirements.txt").is_file():
             raise DeployError(f"Source missing forecast_data/ or requirements.txt: {source_dir}")
-        return validate_release_units(source_dir / "infra" / "forecast-data" / "systemd")
+        try:
+            return validate_release_units(source_dir / "infra" / "forecast-data" / "systemd")
+        except UnitValidationError as exc:
+            # Why: surface stale /usr/local/lib/forecast-deploy on validation failures without blocking rollbacks.
+            hint = format_helper_drift_hint(source_dir, installed_dir=self._installed_pkg_dir)
+            if hint is not None:
+                raise UnitValidationError(f"{exc}\n{hint}") from exc
+            raise
 
     def _ensure_venv(self, req_hash: str, req_file: Path) -> Path:
         venv_dir = self._paths.venv_dir(req_hash)

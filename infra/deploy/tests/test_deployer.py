@@ -229,6 +229,43 @@ class DeployerTest(unittest.TestCase):
             self.assertNotIn("forecast_common", smoke_calls[0][2])
             self.assertNotIn("forecasting", smoke_calls[0][2])
 
+    def test_validation_failure_emits_drift_hint_only_when_helper_differs_and_never_blocks_valid_deploy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = DeployPaths(root / "opt")
+            installed = root / "installed"
+            installed.mkdir()
+            (installed / "unit_validator.py").write_text("old\n", encoding="utf-8")
+
+            runner = FakeCommandRunner(_venv_creating_handler(paths))
+            deployer = Deployer(
+                paths, runner, FakeHttpClient([HttpResponse(200, '{"status":"ok"}')]), FakeClock(),
+                installed_pkg_dir=installed,
+            )
+
+            # Validation failure with drifted checkout includes actionable setup.sh hint.
+            drifted_bad = _make_checkout(root / "drifted_bad", units={"forecast-data-web.service": "[Unit]\n"})
+            pkg_dir = drifted_bad / "infra" / "deploy" / "forecast_deploy"
+            pkg_dir.mkdir(parents=True)
+            (pkg_dir / "unit_validator.py").write_text("new\n", encoding="utf-8")
+            with self.assertRaises(UnitValidationError) as drifted_ctx:
+                deployer.deploy(drifted_bad, SHA_A)
+            self.assertIn("sudo bash infra/deploy/setup.sh", str(drifted_ctx.exception))
+            self.assertIn("unit_validator.py", str(drifted_ctx.exception))
+
+            # Validation failure with matching helper emits no drift hint.
+            (pkg_dir / "unit_validator.py").write_text("old\n", encoding="utf-8")
+            with self.assertRaises(UnitValidationError) as matched_ctx:
+                deployer.deploy(drifted_bad, SHA_A)
+            self.assertNotIn("setup.sh", str(matched_ctx.exception))
+
+            # Valid deploy (e.g. older-SHA rollback) with drifted helper is never blocked.
+            drifted_ok = _make_checkout(root / "drifted_ok")
+            ok_pkg = drifted_ok / "infra" / "deploy" / "forecast_deploy"
+            ok_pkg.mkdir(parents=True)
+            (ok_pkg / "unit_validator.py").write_text("older-sha\n", encoding="utf-8")
+            self.assertTrue(deployer.deploy(drifted_ok, SHA_B).ok)
+
 
 if __name__ == "__main__":
     unittest.main()

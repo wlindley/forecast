@@ -71,12 +71,18 @@ You can also re-deploy any prior commit SHA directly via GitHub Actions →
 - **What intentionally remains manual:** `infra/deploy/` (the root-owned trust
   anchor itself cannot self-modify), `infra/agents-vm/`, Cloud Run functions,
   and `/etc/forecast-data/env` (secrets). Re-run `sudo bash infra/deploy/setup.sh`
-  after changes to `infra/deploy/`.
+  after changes to `infra/deploy/`. If unit validation fails while the installed
+  `/usr/local/lib/forecast-deploy` differs from the checked-out
+  `infra/deploy/forecast_deploy`, `forecast_deploy` appends a read-only hint
+  pointing to `sudo bash infra/deploy/setup.sh` without blocking valid older-SHA
+  rollbacks.
 - **Module DAG** (`forecast_deploy/`, Python 3.12 stdlib only):
   - `cli.py` → `deployer.py`, `boundaries.py`, `models.py`
   - `apply_cli.py` → `apply_release.py`, `boundaries.py`, `models.py`
-  - `deployer.py`, `apply_release.py` → `unit_validator.py`, `boundaries.py`, `models.py`
+  - `deployer.py` → `unit_validator.py`, `drift.py`, `boundaries.py`, `models.py`
+  - `apply_release.py` → `unit_validator.py`, `boundaries.py`, `models.py`
   - `unit_validator.py`, `boundaries.py` → `models.py`
+  - `drift.py` → stdlib only
 - **Security invariants:**
   - `/usr/local/libexec/forecast-deploy-apply` runs with `#!/usr/bin/python3 -I`
     and rejects all CLI flags/path overrides.
