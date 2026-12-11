@@ -145,3 +145,114 @@ def _step_diff3(
     return state
 
 
+def _leading_ws(line: str) -> str:
+    return line[: len(line) - len(line.lstrip(" \t"))]
+
+
+def _tokenize_line(line: str) -> tuple[str, ...]:
+    return tuple(_TOKEN_RE.findall(line.rstrip("\r\n")))
+
+
+def _index_edits(base: Sequence[str], side: Sequence[str]) -> tuple[_InsertMap, _SpanMap]:
+    inserts: dict[int, tuple[str, ...]] = {}
+    spans: dict[int, tuple[int, tuple[str, ...]]] = {}
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, base, side, autojunk=False).get_opcodes():
+        if tag == "insert":
+            inserts[i1] = tuple(side[j1:j2])
+        elif tag == "replace" and (i2 - i1) == (j2 - j1):
+            for off in range(i2 - i1):
+                spans[i1 + off] = (i1 + off + 1, (side[j1 + off],))
+        elif tag in ("replace", "delete"):
+            spans[i1] = (i2, tuple(side[j1:j2]))
+    return inserts, spans
+
+
+def _has_interior_touch(start: int, end: int, inserts: _InsertMap, spans: _SpanMap) -> bool:
+    return any(start < idx < end for idx in inserts) or any(s < end and e > start for s, (e, _) in spans.items())
+
+
+def _match_insert(
+    o_ins: tuple[str, ...] | None, t_ins: tuple[str, ...] | None,
+    resolved: tuple[str, ...], pos: int, shared_ok: _SharedInsertCheck,
+) -> int | None:
+    if o_ins is not None and t_ins is not None:
+        total = len(o_ins) + len(t_ins)
+        chunk = resolved[pos : pos + total]
+        return pos + total if len(chunk) == total and shared_ok(o_ins, t_ins, chunk) else None
+    ins = o_ins if o_ins is not None else t_ins
+    if ins is None:
+        return pos
+    return pos + len(ins) if resolved[pos : pos + len(ins)] == ins else None
+
+
+def _consume_span(
+    i: int, base: tuple[str, ...], o_ins: _InsertMap, o_spans: _SpanMap,
+    t_ins: _InsertMap, t_spans: _SpanMap, resolved: tuple[str, ...], pos: int,
+    single_ok: _SingleConflictCheck | None,
+) -> tuple[int, int] | None:
+    o_sp, t_sp = o_spans.get(i), t_spans.get(i)
+    if o_sp is None and t_sp is None:
+        return (i + 1, pos + 1) if pos < len(resolved) and resolved[pos] == base[i] else None
+    if o_sp is not None and t_sp is not None:
+        if o_sp == t_sp:
+            end, repl = o_sp
+            return (end, pos + len(repl)) if resolved[pos : pos + len(repl)] == repl else None
+        if single_ok and o_sp[0] == i + 1 and t_sp[0] == i + 1 and len(o_sp[1]) == 1 and len(t_sp[1]) == 1:
+            if pos < len(resolved) and single_ok(base[i], o_sp[1][0], t_sp[1][0], resolved[pos]):
+                return (i + 1, pos + 1)
+        return None
+    single = o_sp if o_sp is not None else t_sp
+    assert single is not None
+    end, repl = single
+    other_ins, other_spans = (t_ins, t_spans) if o_sp is not None else (o_ins, o_spans)
+    if _has_interior_touch(i, end, other_ins, other_spans):
+        return None
+    return (end, pos + len(repl)) if resolved[pos : pos + len(repl)] == repl else None
+
+
+def _walk_3way_edits(
+    base: tuple[str, ...], ours: tuple[str, ...], theirs: tuple[str, ...], resolved: tuple[str, ...],
+    shared_ok: _SharedInsertCheck, single_ok: _SingleConflictCheck | None = None,
+) -> bool:
+    o_ins, o_spans = _index_edits(base, ours)
+    t_ins, t_spans = _index_edits(base, theirs)
+    i, pos, n = 0, 0, len(base)
+    while i <= n:
+        next_pos = _match_insert(o_ins.get(i), t_ins.get(i), resolved, pos, shared_ok)
+        if next_pos is None:
+            return False
+        pos = next_pos
+        if i == n:
+            break
+        step = _consume_span(i, base, o_ins, o_spans, t_ins, t_spans, resolved, pos, single_ok)
+        if step is None:
+            return False
+        i, pos = step
+    return pos == len(resolved)
+
+
+def _token_shared_insert(o_ins: tuple[str, ...], t_ins: tuple[str, ...], chunk: tuple[str, ...]) -> bool:
+    return chunk == o_ins + t_ins or chunk == t_ins + o_ins
+
+
+def _line_shared_insert(o_ins: tuple[str, ...], t_ins: tuple[str, ...], chunk: tuple[str, ...]) -> bool:
+    return Counter(chunk) == Counter(o_ins + t_ins)
+
+
+def is_trivial_single_line_merge(base: str, ours: str, theirs: str, resolved: str) -> bool:
+    """Return True iff `resolved` merges disjoint token edits with matching indent."""
+    if not (_leading_ws(ours) == _leading_ws(theirs) == _leading_ws(resolved)):
+        return False
+    return _walk_3way_edits(
+        _tokenize_line(base), _tokenize_line(ours), _tokenize_line(theirs), _tokenize_line(resolved),
+        _token_shared_insert,
+    )
+
+
+def is_trivial_hunk(
+    base: tuple[str, ...], ours: tuple[str, ...], theirs: tuple[str, ...], resolved: tuple[str, ...],
+) -> bool:
+    """Return True iff `resolved` keeps both sides' changes without extra edits."""
+    return _walk_3way_edits(base, ours, theirs, resolved, _line_shared_insert, is_trivial_single_line_merge)
+
+
