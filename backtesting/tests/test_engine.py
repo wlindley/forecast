@@ -27,6 +27,7 @@ from backtesting.engine import (
     build_artifact_id,
     fit_and_save_final_model,
     merge_evaluation_summaries,
+    run_monte_carlo_candidate,
     run_walk_forward_candidate,
 )
 from backtesting.metrics import (
@@ -36,11 +37,14 @@ from backtesting.metrics import (
     summarize_backtest_slots,
 )
 from backtesting.specs import (
+    CalendarFilter,
     ExperimentSpec,
     HistorySubset,
     ModelCandidateSpec,
     ModelKind,
+    MonteCarloSpec,
     RunMode,
+    StressConfig,
     WalkForwardPolicy,
 )
 from backtesting.staging import StagingConfig
@@ -202,6 +206,98 @@ class WalkForwardAndSaveTest(unittest.TestCase):
             ctx = loader.load_context(SERIES, subset.end_utc - INTERVAL_SECONDS, loaded.forecaster.spec.history)
             req = ForecastRequest(subset.end_utc - INTERVAL_SECONDS, 3600, 0.999)
             self.assertIsNotNone(loaded.forecaster.predict(ctx, req))
+
+            # Error guards on save & GCS sync
+            with self.assertRaises(ValueError):
+                fit_and_save_final_model(
+                    ModelCandidateSpec("p", "persistence", ModelKind.DIRECT), SERIES, subset, loader, store,
+                    run_id="r", horizon_seconds=3600, target_quantile=0.999, overall_summary=res.overall,
+                )
+            with self.assertRaises(ValueError):
+                fit_and_save_final_model(
+                    cand, SERIES, subset, loader, store, run_id="r", horizon_seconds=3600, target_quantile=0.999,
+                    overall_summary=res.overall, forecaster_registry=reg, object_store=gcs, artifact_bucket_uri=None,
+                )
+            with self.assertRaises(TypeError):
+                fit_and_save_final_model(
+                    cand, SERIES, subset, loader, InMemoryForecasterStore(reg), run_id="r", horizon_seconds=3600,
+                    target_quantile=0.999, overall_summary=res.overall, forecaster_registry=reg,
+                    object_store=gcs, artifact_bucket_uri="gs://my-bucket/backtest-artifacts",
+                )
+
+
+class MonteCarloEngineTest(unittest.TestCase):
+    def test_monte_carlo_eval_on_synthetic_is_deterministic_and_leak_free(self) -> None:
+        cal_end = T0 + 2 * 86400
+        loader = make_diurnal_loader(T0, steps=2 * 288)
+        fit_log_a: list[tuple[int, int, int, int]] = []
+        reg_a = build_test_registry(fit_log=fit_log_a)
+        cand = ModelCandidateSpec("qm", "quantile_margin", ModelKind.TRAINABLE, params=(("scale", 0.3),))
+        subset = HistorySubset(T0, cal_end, calendar_filter=CalendarFilter(pacific_hours=(0, 1, 2, 3, 4, 5, 12, 13, 14, 15, 16, 17)))
+        policy = WalkForwardPolicy("expanding", initial_train_seconds=86400, origin_stride_seconds=3600)
+        mc = MonteCarloSpec(
+            T0, cal_end, duration_seconds=24 * 3600, generator="empirical_copula", trials=3,
+            seed_base=100, train_on_synthetic=False, stress=StressConfig(residual_scale=1.2, upper_tail_boost=1.25),
+        )
+        res_a = run_monte_carlo_candidate(
+            cand, SERIES, mc, subset, policy, loader, horizon_seconds=3600, target_quantile=0.999, forecaster_registry=reg_a
+        )
+        self.assertEqual(len(fit_log_a), 1)
+        self.assertEqual(fit_log_a[0][0], cal_end - INTERVAL_SECONDS)
+        self.assertLessEqual(fit_log_a[0][2], cal_end - INTERVAL_SECONDS)
+        self.assertEqual(res_a.folds, ())
+        self.assertIsNotNone(res_a.monte_carlo)
+        assert res_a.monte_carlo is not None
+        self.assertEqual(res_a.monte_carlo.trial_count, 3)
+        self.assertEqual(res_a.monte_carlo.mean_pinball_kw.n_valid, 3)
+        self.assertIsNotNone(res_a.overall.baseline_pinball_kw)
+
+        # Rerunning with identical seed_base reproduces identical metrics bit-for-bit
+        res_b = run_monte_carlo_candidate(
+            cand, SERIES, mc, subset, policy, loader, horizon_seconds=3600, target_quantile=0.999,
+            forecaster_registry=build_test_registry(),
+        )
+        self.assertEqual(res_a.monte_carlo, res_b.monte_carlo)
+        self.assertAlmostEqual(res_a.overall.mean_pinball_kw or 0.0, res_b.overall.mean_pinball_kw or 0.0, places=12)
+
+    def test_monte_carlo_train_on_synthetic_and_error_guards(self) -> None:
+        cal_end = T0 + 2 * 86400
+        loader = make_diurnal_loader(T0, steps=2 * 288)
+        fit_log: list[tuple[int, int, int, int]] = []
+        reg = build_test_registry(fit_log=fit_log)
+        cand = ModelCandidateSpec("qm", "quantile_margin", ModelKind.TRAINABLE, params=(("scale", 0.4),))
+        subset = HistorySubset(T0, cal_end)
+        policy = WalkForwardPolicy("expanding", initial_train_seconds=4 * 3600, refit_cadence_seconds=4 * 3600, origin_stride_seconds=3600)
+        mc = MonteCarloSpec(
+            T0, cal_end, duration_seconds=12 * 3600, generator="empirical_copula",
+            trials=2, seed_base=7, train_on_synthetic=True,
+        )
+        res = run_monte_carlo_candidate(
+            cand, SERIES, mc, subset, policy, loader, horizon_seconds=3600, target_quantile=0.999, forecaster_registry=reg
+        )
+        self.assertEqual(len(fit_log), 4)  # 2 trials x 2 folds
+        for as_of, min_ts, max_ts, _ in fit_log:
+            self.assertGreaterEqual(min_ts, cal_end)
+            self.assertLessEqual(max_ts, as_of)
+        assert res.monte_carlo is not None
+        self.assertEqual(res.monte_carlo.trial_count, 2)
+        self.assertIsNotNone(res.overall.baseline_pinball_kw)
+
+        # Reject duration_seconds <= horizon_seconds and future-trained ARTIFACT
+        short_mc = MonteCarloSpec(T0, cal_end, duration_seconds=3600, generator="empirical_copula", trials=1, train_on_synthetic=False)
+        with self.assertRaisesRegex(ValueError, "must exceed horizon_seconds"):
+            run_monte_carlo_candidate(
+                ModelCandidateSpec("p", "persistence", ModelKind.DIRECT), SERIES, short_mc, subset, policy, loader,
+                horizon_seconds=3600, target_quantile=0.999, forecaster_registry=reg,
+            )
+        store = InMemoryForecasterStore(reg)
+        store.save(QuantileMarginForecaster(5.0), ArtifactProvenance("fut", SERIES, cal_end + 3600, 3600, 0.999, T0))
+        with self.assertRaisesRegex(ValueError, "Lookahead violation"):
+            run_monte_carlo_candidate(
+                ModelCandidateSpec("a", "quantile_margin", ModelKind.ARTIFACT, artifact_id="fut"), SERIES,
+                MonteCarloSpec(T0, cal_end, duration_seconds=6 * 3600, generator="empirical_copula", trials=1, train_on_synthetic=False),
+                subset, policy, loader, horizon_seconds=3600, target_quantile=0.999, forecaster_registry=reg, forecaster_store=store,
+            )
 
 
 if __name__ == "__main__":
