@@ -1,0 +1,39 @@
+[Unit]
+Description=GitHub Actions self-hosted runner for forecast-backtest (cgroup v2 isolated)
+After=network-online.target
+Wants=network-online.target
+# Skip cleanly until the runner is registered via ./config.sh (creates .runner).
+ConditionFileNotEmpty=@@RUNNER_DIR@@/.runner
+
+[Service]
+Type=simple
+Slice=forecast-backtest.slice
+User=forecast-backtest
+Group=forecast-backtest
+SupplementaryGroups=forecast-data-ro
+WorkingDirectory=@@RUNNER_DIR@@
+ExecStart=@@RUNNER_DIR@@/run.sh
+Restart=always
+RestartSec=10
+# Terminate the whole control group on stop so stray training/DuckDB workers never linger.
+KillMode=control-group
+TimeoutStopSec=30
+Nice=19
+IOSchedulingClass=idle
+EnvironmentFile=/etc/forecast-backtest/config.env
+# Pin native BLAS/OpenMP thread pools to 1 so single-worker jobs cannot spawn hidden threads.
+Environment=OMP_NUM_THREADS=1
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=1
+Environment=NUMEXPR_NUM_THREADS=1
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/forecast-backtest /home/forecast-backtest
+ReadOnlyPaths=/var/lib/forecast-data
+# Defense-in-depth on top of Unix modes (600 forecast-data:forecast-data, 700 agent homes).
+InaccessiblePaths=-/etc/forecast-data -/home/forecast-agent -/home/forecast-deploy
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

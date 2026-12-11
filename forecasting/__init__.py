@@ -69,6 +69,7 @@ from forecasting.models import (
     HistorySpec,
     SeriesHistory,
     SeriesRef,
+    require_aligned_span,
     validate_artifact_id,
 )
 from forecasting.registry import ForecasterRegistry, default_registry
@@ -142,6 +143,7 @@ __all__ = [
     "is_pacific_weekend",
     "pinball_loss",
     "previous_pacific_saturday_utc",
+    "require_aligned_span",
     "require_pacific_weekend",
     "summarize_window",
     "validate_artifact_id",
