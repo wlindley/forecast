@@ -164,6 +164,126 @@ class Shepherd:
         return self._handle_conflict(pr, cwd, main_oid)
 
     def _handle_conflict(self, pr: PullRequestState, cwd: str, main_oid: str) -> ShepherdResult:
-        raise NotImplementedError
+        if err := self._disarm_or_error(pr.thread.number):
+            self._git.abort_merge(cwd)
+            return ShepherdResult(False, ShepherdAction.FAILED, err, head_oid=pr.head_oid)
+        snapshot = self._git.snapshot_merge(cwd, pr.head_oid, main_oid)
+        if wf := sorted(p for p in snapshot.conflicted_paths if is_workflow_path(p)):
+            self._git.abort_merge(cwd)
+            return self._escalate_workflow(pr, pr.head_oid, wf)
+        with tempfile.TemporaryDirectory(prefix="shepherd-verdict-") as tmp:
+            verdict_path = Path(tmp) / "verdict.json"
+            prompt = shepherd_conflict_prompt(pr, self._trust, sorted(snapshot.conflicted_paths), verdict_path)
+            run_res = self._runner.run(prompt, cwd)
+            return self._finalize_conflict(pr, cwd, snapshot, run_res, verdict_path)
+
+    def _finalize_conflict(
+        self, pr: PullRequestState, cwd: str, snapshot: MergeSnapshot,
+        run_res: RunResult, verdict_path: Path,
+    ) -> ShepherdResult:
+        if not run_res.ok:
+            self._git.abort_merge(cwd)
+            self._post_escalation(
+                pr, pr.head_oid, "merge conflict resolution failed",
+                ["offline conflict-resolution agent did not succeed"],
+                "Manual conflict resolution is needed.", sorted(snapshot.conflicted_paths),
+            )
+            return _from_run(False, ShepherdAction.ESCALATED, run_res, pr.head_oid)
+        state = self._commit_and_inspect_conflict(cwd, snapshot)
+        if isinstance(state, str):
+            self._git.abort_merge(cwd)
+            self._post_escalation(
+                pr, pr.head_oid, "unresolved merge conflict",
+                [state], "Conflict could not be committed cleanly.", sorted(snapshot.conflicted_paths),
+            )
+            return _from_run(True, ShepherdAction.ESCALATED, run_res, pr.head_oid)
+        return self._classify_and_push_conflict(pr, cwd, snapshot, state, run_res, verdict_path)
+
+    def _commit_and_inspect_conflict(self, cwd: str, snapshot: MergeSnapshot) -> ResolvedTreeState | str:
+        try:
+            self._git.commit_merge(cwd)
+            state = self._git.inspect_resolution(cwd, snapshot.conflicted_paths)
+        except Exception as exc:
+            return f"failed to commit resolved merge ({type(exc).__name__})"
+        return _merge_state_invalid_reason(snapshot, state) or state
+
+    def _classify_and_push_conflict(
+        self, pr: PullRequestState, cwd: str, snapshot: MergeSnapshot,
+        state: ResolvedTreeState, run_res: RunResult, verdict_path: Path,
+    ) -> ShepherdResult:
+        det = verify_trivial_merge(snapshot, state.blobs, state.resolved_texts)
+        verdict = parse_agent_verdict(verdict_path)
+        if det.is_trivial and not state.untracked_files and verdict.verdict is Verdict.TRIVIAL:
+            self._git.push_branch(cwd, pr.head_ref)
+            self._gh.enable_auto_merge(pr.thread.number, state.head_oid)
+            return _from_run(True, ShepherdAction.RESOLVED_TRIVIAL, run_res, state.head_oid)
+        # Re-verify auto-merge is disarmed right before pushing any non-trivial commit.
+        if err := self._disarm_or_error(pr.thread.number):
+            return _from_run(False, ShepherdAction.FAILED, run_res, pr.head_oid, error=err)
+        self._git.push_branch(cwd, pr.head_ref)
+        reasons = list(det.reasons)
+        if state.untracked_files:
+            reasons.append(f"untracked files left in workspace: {', '.join(state.untracked_files)}")
+        if verdict.verdict is Verdict.SIGNIFICANT:
+            reasons.append("agent classified resolution as significant")
+        self._post_escalation(
+            pr, state.head_oid, "non-trivial merge conflict resolution",
+            reasons, verdict.summary, _changed_from_snapshot(snapshot, state),
+        )
+        return _from_run(True, ShepherdAction.ESCALATED, run_res, state.head_oid)
+
+    def _fetch_failure_log(self, pr: PullRequestState) -> str:
+        if pr.failed_check_run_id is None:
+            return "(failed check run ID unavailable)"
+        try:
+            return self._gh.fetch_failed_job_log(pr.failed_check_run_id)
+        except Exception as exc:
+            return f"(could not fetch CI job log: {type(exc).__name__})"
+
     def _handle_ci_failure(self, pr: PullRequestState, cwd: str, head: str) -> ShepherdResult:
-        raise NotImplementedError
+        if err := self._disarm_or_error(pr.thread.number):
+            return ShepherdResult(False, ShepherdAction.FAILED, err, head_oid=head)
+        failure_log = self._fetch_failure_log(pr)
+        with tempfile.TemporaryDirectory(prefix="shepherd-verdict-") as tmp:
+            verdict_path = Path(tmp) / "verdict.json"
+            prompt = shepherd_ci_fix_prompt(pr, self._trust, failure_log, verdict_path)
+            run_res = self._runner.run(prompt, cwd)
+            return self._finalize_ci_fix(pr, cwd, head, run_res, verdict_path)
+
+    def _finalize_ci_fix(
+        self, pr: PullRequestState, cwd: str, head: str, run_res: RunResult, verdict_path: Path
+    ) -> ShepherdResult:
+        if not run_res.ok:
+            self._post_escalation(
+                pr, head, "unit-tests check failed",
+                ["offline CI-fix agent did not succeed"], "Manual fix is required.", [],
+            )
+            return _from_run(False, ShepherdAction.ESCALATED, run_res, head)
+        summary = parse_agent_verdict(verdict_path).summary
+        new_sha = self._git.commit_all(cwd, f"Fix unit-tests failure on PR #{pr.thread.number}")
+        if new_sha is None:
+            self._post_escalation(
+                pr, head, "unit-tests check failed with no fix committed",
+                ["agent made no repository changes"], summary, [],
+            )
+            return _from_run(True, ShepherdAction.ESCALATED, run_res, head)
+        return self._push_and_escalate_ci_fix(pr, cwd, head, new_sha, run_res, summary)
+
+    def _push_and_escalate_ci_fix(
+        self, pr: PullRequestState, cwd: str, head: str, new_sha: str, run_res: RunResult, summary: str
+    ) -> ShepherdResult:
+        changed = list(self._git.changed_files(cwd, f"{head}..{new_sha}"))
+        if any(is_workflow_path(p) for p in changed):
+            self._post_escalation(
+                pr, head, "CI fix touched .github/workflows/",
+                ["CI fix attempted to modify workflow files and was not pushed"], summary, changed,
+            )
+            return _from_run(True, ShepherdAction.ESCALATED, run_res, head)
+        if err := self._disarm_or_error(pr.thread.number):
+            return _from_run(False, ShepherdAction.FAILED, run_res, head, error=err)
+        self._git.push_branch(cwd, pr.head_ref)
+        self._post_escalation(
+            pr, new_sha, "unit-tests failure fixed (requires re-review)",
+            ["required unit-tests check failed and required code changes"], summary, changed,
+        )
+        return _from_run(True, ShepherdAction.ESCALATED, run_res, new_sha)
