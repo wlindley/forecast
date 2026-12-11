@@ -5,21 +5,7 @@ import sys
 import unittest
 
 from issue_agent.agy_runner import AgyRunner, RunResult, make_subprocess_exec
-
-
-class FakeExec:
-    """Hand-written fake of the subprocess boundary: records argv, replays one outcome."""
-
-    def __init__(self, stdout="", stderr="", returncode=0, raises=None):
-        self.calls = []
-        self._done = subprocess.CompletedProcess([], returncode, stdout, stderr)
-        self._raises = raises
-
-    def __call__(self, argv, cwd, timeout):
-        self.calls.append((argv, cwd, timeout))
-        if self._raises:
-            raise self._raises
-        return self._done
+from issue_agent.tests.fakes import FakeExec
 
 
 def envelope(status, error="", usage=None):

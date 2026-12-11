@@ -1,10 +1,14 @@
 """Shared hand-written boundary fakes for `issue_agent` unit tests."""
 from __future__ import annotations
 
+import json
+import subprocess
 import threading
 from collections.abc import Iterable, Mapping
+from pathlib import Path
+from typing import Any
 
-from issue_agent.boundaries import AgentRunner, RunResult
+from issue_agent.boundaries import AgentRunner, GhRunner, GitRunner, RunResult, SubprocessExec
 
 
 class ModelFakeRunner(AgentRunner):
@@ -34,3 +38,87 @@ class SequenceFakeRunner(AgentRunner):
             self.calls.append((prompt, cwd))
             self._events.append("run")
             return next(self._results)
+
+
+class FakeExec(SubprocessExec):
+    """Hand-written fake of `SubprocessExec`: records argv and replays one outcome."""
+
+    def __init__(
+        self,
+        stdout: str = "",
+        stderr: str = "",
+        returncode: int = 0,
+        raises: BaseException | None = None,
+    ) -> None:
+        self.calls: list[tuple[list[str], str, float]] = []
+        self._done: subprocess.CompletedProcess[str] = subprocess.CompletedProcess([], returncode, stdout, stderr)
+        self._raises = raises
+
+    def __call__(self, argv: list[str], cwd: str, timeout: float) -> subprocess.CompletedProcess[str]:
+        self.calls.append((argv, cwd, timeout))
+        if self._raises is not None:
+            raise self._raises
+        return self._done
+
+
+class FakeGh(GhRunner):
+    """Hand-written fake of the external `gh` CLI boundary."""
+
+    def __init__(
+        self,
+        issues: Iterable[dict[str, Any]] = (),
+        prs: Iterable[dict[str, Any]] = (),
+        api: Mapping[str, list[dict[str, Any]]] | None = None,
+        pages: Mapping[str, list[list[dict[str, Any]]]] | None = None,
+    ) -> None:
+        self.issues, self.prs = issues, prs
+        self.calls: list[list[str]] = []
+        self.pages = {path: [items] for path, items in (api or {}).items()} | dict(pages or {})
+
+    def __call__(self, args: list[str]) -> str:
+        self.calls.append(args)
+        if args[0] == "api":
+            if "--method" in args:
+                return "{}"
+            return json.dumps(self.pages.get(args[-1].split("?")[0], [[]]))
+        return json.dumps(list(self.issues if args[0] == "issue" else self.prs))
+
+
+class FakeGit(GitRunner):
+    """Hand-written fake of the git subprocess boundary."""
+
+    def __init__(
+        self,
+        *,
+        origin: str = "https://github.com/wlindley/forecast.git",
+        config: Mapping[str, str] | None = None,
+        fail_on: list[str] | None = None,
+        config_rc: Mapping[str, int] | None = None,
+    ) -> None:
+        self.origin = origin
+        self.config = dict(config or {})
+        self.fail_on = fail_on
+        self.config_rc = dict(config_rc or {})
+        self.calls: list[tuple[list[str], str | None, Mapping[str, str] | None]] = []
+
+    def __call__(
+        self,
+        argv: list[str],
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        self.calls.append((list(argv), cwd, env))
+        if self.fail_on and argv[:len(self.fail_on)] == list(self.fail_on):
+            return subprocess.CompletedProcess(argv, 128, "", "boom")
+        if argv == ["remote", "get-url", "origin"]:
+            return subprocess.CompletedProcess(argv, 0, self.origin + "\n", "")
+        if argv[:3] == ["config", "--local", "--get"]:
+            key = argv[3]
+            if key in self.config_rc:
+                return subprocess.CompletedProcess(argv, self.config_rc[key], "", "err")
+            if key in self.config:
+                return subprocess.CompletedProcess(argv, 0, self.config[key] + "\n", "")
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        if argv[:2] == ["clone", "--local"]:
+            Path(argv[3]).mkdir(parents=True, exist_ok=True)
+        return subprocess.CompletedProcess(argv, 0, "", "")
