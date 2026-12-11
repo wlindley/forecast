@@ -1,25 +1,35 @@
-"""Hand-written boundary fakes for forecast_data tests (no mocking frameworks).
+"""Hand-written boundary and domain-ABC fakes for forecast_data tests.
 
 User docs:
-    Import `FakeHttpClient` and `FakeObjectStore` in unit tests to control
-    HTTP responses and GCS object storage deterministically without network or
-    subprocess I/O. Use `forecast_common.testing.FakeClock` for UTC time.
+    Import `FakeHttpClient`, `FakeObjectStore`, and `FakeDataSource` in unit
+    tests to control HTTP responses, GCS object storage, and synthetic data
+    sources deterministically without network or subprocess I/O. Use
+    `forecast_common.testing.FakeClock` for UTC time.
 
 Maintainer docs:
     Keep fakes minimal and faithful to their corresponding ABCs in
-    `forecast_data.boundaries`.
+    `forecast_data.boundaries` and `forecast_data.sources.base`.
 """
 from __future__ import annotations
 
 import pathlib
 import subprocess
-from collections.abc import Callable, Mapping
+import threading
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date, datetime, timezone
 
 import requests
 
 from forecast_data.boundaries.http import HttpClient
 from forecast_data.boundaries.object_store import ObjectStore
+from forecast_data.models import (
+    CatalogBatch, Covariate, CovariateSpec, Entity, HierarchyEntry, HierarchyLevel,
+    Observation, Quality, RollupAgg, SourceBatch, SourceSpec, to_epoch_utc,
+)
+from forecast_data.sources.base import (
+    BackfillPlan, BackfillUnit, DataSource, PollBatch, PollContext, ReconcileUnit,
+)
 
 
 @dataclass(frozen=True)
@@ -151,3 +161,79 @@ class FakeObjectStore(ObjectStore):
             rest = key[len(prefix):]
             found.add(f"{prefix}{rest.split('/', 1)[0]}/" if "/" in rest else key)
         return tuple(sorted(found))
+
+
+class FakeDataSource(DataSource):
+    """Minimal fake `DataSource` proving `IngestService` is source-agnostic."""
+
+    def __init__(
+        self,
+        *,
+        fail_once_key: str | None = None,
+        on_fetch: Callable[[str], None] | None = None,
+    ) -> None:
+        self._spec = SourceSpec(
+            source_id="grid_sim", display_name="Grid Sim", timezone="UTC", earliest_date=date(2026, 12, 1),
+            covariates=(CovariateSpec("wind_kw", "Wind (kW)", RollupAgg.SUM),),
+            hierarchy_levels=(HierarchyLevel("total", "Total", default_key="ALL"),),
+            supports_live=True, supports_reconcile=True,
+        )
+        self._fail_once = fail_once_key
+        self._on_fetch = on_fetch
+        self._lock = threading.Lock()
+        self.fetched_units: list[str] = []
+
+    @property
+    def spec(self) -> SourceSpec:
+        return self._spec
+
+    def fetch_catalog(self) -> CatalogBatch:
+        return CatalogBatch(
+            entities=(Entity("grid_sim", "N1", "Node 1"),),
+            hierarchy=(HierarchyEntry("grid_sim", "N1", "total", "ALL", date(2026, 1, 1)),),
+        )
+
+    def plan_backfill(
+        self, start_date: date, end_date: date, *, entity_ids: Sequence[str] | None = None,
+        workers: int = 1, known_entities: Sequence[Entity] = (),
+    ) -> BackfillPlan:
+        del entity_ids, workers, known_entities
+        units = tuple(
+            BackfillUnit(date.fromordinal(o).isoformat(), date.fromordinal(o))
+            for o in range(start_date.toordinal(), end_date.toordinal() + 1)
+        )
+        return BackfillPlan("backfill_day", units)
+
+    def fetch_backfill_unit(self, unit: BackfillUnit) -> SourceBatch:
+        with self._lock:
+            self.fetched_units.append(unit.cursor_key)
+        if self._on_fetch is not None:
+            self._on_fetch(unit.cursor_key)
+        if self._fail_once == unit.cursor_key:
+            self._fail_once = None
+            raise make_http_error(503, f"https://sim/{unit.cursor_key}")
+        day: date = unit.payload  # type: ignore[assignment]
+        ts = to_epoch_utc(datetime(day.year, day.month, day.day, tzinfo=timezone.utc))
+        return SourceBatch(
+            observations=(Observation(ts, "grid_sim", "N1", 100.0 + day.day, False, Quality.RECONCILED),),
+            covariates=(Covariate(ts, "grid_sim", "N1", "wind_kw", 25.0, Quality.RECONCILED),),
+        )
+
+    def fetch_live(self, ctx: PollContext) -> PollBatch:
+        ts = to_epoch_utc(datetime(2026, 12, 3, 0, 0, tzinfo=timezone.utc))
+        return PollBatch(SourceBatch(
+            observations=(Observation(ts, "grid_sim", "N1", 90.0, False, Quality.LIVE),),
+            covariates=(Covariate(ts, "grid_sim", "N1", "wind_kw", 20.0, Quality.LIVE),),
+            entities=(Entity("grid_sim", "N1", "Node 1", last_seen_utc=ts),),
+        ), new_cursor=str(ts))
+
+    def plan_reconcile(self, now_utc: datetime, days_back: int) -> tuple[ReconcileUnit, ...]:
+        del now_utc, days_back
+        ts = to_epoch_utc(datetime(2026, 12, 3, 0, 0, tzinfo=timezone.utc))
+        return (ReconcileUnit("2026-12-03", date(2026, 12, 3), ts, ts + 600, "backfill_day", "2026-12-03"),)
+
+    def fetch_reconcile_unit(self, unit: ReconcileUnit) -> SourceBatch | None:
+        return SourceBatch(observations=(
+            Observation(unit.start_utc, "grid_sim", "N1", 100.0, False, Quality.RECONCILED),
+            Observation(unit.start_utc + 300, "grid_sim", "N1", 120.0, False, Quality.RECONCILED),
+        ))

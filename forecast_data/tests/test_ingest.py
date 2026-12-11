@@ -4,21 +4,13 @@ from __future__ import annotations
 import json
 import pathlib
 import tempfile
-import threading
 import time
 import unittest
-from collections.abc import Callable, Sequence
 from datetime import date, datetime, timezone
 
 from forecast_data.ingest import IngestService
-from forecast_data.models import (
-    CatalogBatch, Covariate, CovariateSpec, Entity, HierarchyEntry,
-    HierarchyLevel, Observation, Quality, RollupAgg, SourceBatch, SourceSpec,
-    to_epoch_utc,
-)
-from forecast_data.sources.base import (
-    BackfillPlan, BackfillUnit, DataSource, PollBatch, PollContext, ReconcileUnit, SourceAuthError,
-)
+from forecast_data.models import Covariate, Observation, Quality, SourceBatch, to_epoch_utc
+from forecast_data.sources.base import BackfillUnit, SourceAuthError
 from forecast_data.sources.heatpump import HeatpumpClient, HeatpumpSource
 from forecast_data.sources.nz_emi import NzEmiSource
 from forecast_data.sources.nz_emi_hist import DEFAULT_NSP_DIR_URL, NzEmiHistoricalClient, dispatch_csv_url
@@ -26,7 +18,7 @@ from forecast_data.sources.nz_emi_live import NzEmiLiveClient
 from forecast_data.state import StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
 from forecast_common.testing import FakeClock
-from forecast_data.tests.fakes import FakeHttpClient, make_http_error
+from forecast_data.tests.fakes import FakeDataSource, FakeHttpClient, make_http_error
 
 _NSP_DIR_HTML = b'<a href="20261204_NetworkSupplyPointsTable.csv">nsp</a>'
 _NSP_CSV = (
@@ -34,82 +26,6 @@ _NSP_CSV = (
     "Reconciliation type,Start date,End date,Embedded under POC code\n"
     "OTA2201,VECT,NI,Auckland,1,GN,2020-09-10,,\n"
 ).encode("utf-8")
-
-
-class _FakeSource(DataSource):
-    """Minimal fake `DataSource` proving `IngestService` is source-agnostic."""
-
-    def __init__(
-        self,
-        *,
-        fail_once_key: str | None = None,
-        on_fetch: Callable[[str], None] | None = None,
-    ) -> None:
-        self._spec = SourceSpec(
-            source_id="grid_sim", display_name="Grid Sim", timezone="UTC", earliest_date=date(2026, 12, 1),
-            covariates=(CovariateSpec("wind_kw", "Wind (kW)", RollupAgg.SUM),),
-            hierarchy_levels=(HierarchyLevel("total", "Total", default_key="ALL"),),
-            supports_live=True, supports_reconcile=True,
-        )
-        self._fail_once = fail_once_key
-        self._on_fetch = on_fetch
-        self._lock = threading.Lock()
-        self.fetched_units: list[str] = []
-
-    @property
-    def spec(self) -> SourceSpec:
-        return self._spec
-
-    def fetch_catalog(self) -> CatalogBatch:
-        return CatalogBatch(
-            entities=(Entity("grid_sim", "N1", "Node 1"),),
-            hierarchy=(HierarchyEntry("grid_sim", "N1", "total", "ALL", date(2026, 1, 1)),),
-        )
-
-    def plan_backfill(
-        self, start_date: date, end_date: date, *, entity_ids: Sequence[str] | None = None,
-        workers: int = 1, known_entities: Sequence[Entity] = (),
-    ) -> BackfillPlan:
-        del entity_ids, workers, known_entities
-        units = tuple(
-            BackfillUnit(date.fromordinal(o).isoformat(), date.fromordinal(o))
-            for o in range(start_date.toordinal(), end_date.toordinal() + 1)
-        )
-        return BackfillPlan("backfill_day", units)
-
-    def fetch_backfill_unit(self, unit: BackfillUnit) -> SourceBatch:
-        with self._lock:
-            self.fetched_units.append(unit.cursor_key)
-        if self._on_fetch is not None:
-            self._on_fetch(unit.cursor_key)
-        if self._fail_once == unit.cursor_key:
-            self._fail_once = None
-            raise make_http_error(503, f"https://sim/{unit.cursor_key}")
-        day: date = unit.payload  # type: ignore[assignment]
-        ts = to_epoch_utc(datetime(day.year, day.month, day.day, tzinfo=timezone.utc))
-        return SourceBatch(
-            observations=(Observation(ts, "grid_sim", "N1", 100.0 + day.day, False, Quality.RECONCILED),),
-            covariates=(Covariate(ts, "grid_sim", "N1", "wind_kw", 25.0, Quality.RECONCILED),),
-        )
-
-    def fetch_live(self, ctx: PollContext) -> PollBatch:
-        ts = to_epoch_utc(datetime(2026, 12, 3, 0, 0, tzinfo=timezone.utc))
-        return PollBatch(SourceBatch(
-            observations=(Observation(ts, "grid_sim", "N1", 90.0, False, Quality.LIVE),),
-            covariates=(Covariate(ts, "grid_sim", "N1", "wind_kw", 20.0, Quality.LIVE),),
-            entities=(Entity("grid_sim", "N1", "Node 1", last_seen_utc=ts),),
-        ), new_cursor=str(ts))
-
-    def plan_reconcile(self, now_utc: datetime, days_back: int) -> tuple[ReconcileUnit, ...]:
-        del now_utc, days_back
-        ts = to_epoch_utc(datetime(2026, 12, 3, 0, 0, tzinfo=timezone.utc))
-        return (ReconcileUnit("2026-12-03", date(2026, 12, 3), ts, ts + 600, "backfill_day", "2026-12-03"),)
-
-    def fetch_reconcile_unit(self, unit: ReconcileUnit) -> SourceBatch | None:
-        return SourceBatch(observations=(
-            Observation(unit.start_utc, "grid_sim", "N1", 100.0, False, Quality.RECONCILED),
-            Observation(unit.start_utc + 300, "grid_sim", "N1", 120.0, False, Quality.RECONCILED),
-        ))
 
 
 class IngestServiceTest(unittest.TestCase):
@@ -126,7 +42,7 @@ class IngestServiceTest(unittest.TestCase):
 
     def test_generic_source_backfill_resume_fail_fast_poll_and_reconcile(self) -> None:
         d1, d2 = date(2026, 12, 1), date(2026, 12, 2)
-        src = _FakeSource(fail_once_key="2026-12-02")
+        src = FakeDataSource(fail_once_key="2026-12-02")
         svc = IngestService(self.state, self.store, self.clock, {"grid_sim": src})
 
         # Fail-fast raises on d2 while preserving d1 checkpoint.
@@ -229,7 +145,7 @@ class IngestServiceTest(unittest.TestCase):
             if key == "2026-12-03":
                 mid_run_parquet_exists.append(target_part.is_file())
 
-        src = _FakeSource(on_fetch=_check_mid_run)
+        src = FakeDataSource(on_fetch=_check_mid_run)
         svc = IngestService(self.state, self.store, self.clock, {"grid_sim": src})
         with self.assertRaises(ValueError):
             svc.backfill("grid_sim", date(2026, 12, 1), date(2026, 12, 1), compact_every_rows=-1)
@@ -248,7 +164,7 @@ class IngestServiceTest(unittest.TestCase):
         self.assertTrue(self.store.partition_path("observations", "grid_sim", 2026, 11).is_file())
 
     def test_backfill_worker_pool_bounds_in_flight_units(self) -> None:
-        src = _FakeSource()
+        src = FakeDataSource()
         svc = IngestService(self.state, self.store, self.clock, {"grid_sim": src})
         plan = src.plan_backfill(date(2026, 12, 1), date(2026, 12, 10))
         it = iter(svc._iter_unit_results(src, plan.units, workers=2))
@@ -266,7 +182,7 @@ class IngestServiceTest(unittest.TestCase):
         snapshots: dict[str, tuple[bool, bool, int, frozenset[str]]] = {}
         crash_once = {"armed": True}
 
-        class _StraddleSource(_FakeSource):
+        class _StraddleSource(FakeDataSource):
             def fetch_backfill_unit(self, unit: BackfillUnit) -> SourceBatch:
                 with self._lock:
                     self.fetched_units.append(unit.cursor_key)
@@ -312,7 +228,7 @@ class IngestServiceTest(unittest.TestCase):
             self.assertEqual(row[0], 6)
 
         # compact=False keeps rows staged in SQLite without writing Parquet.
-        svc_noc = IngestService(self.state, self.store, self.clock, {"grid_sim": _FakeSource()})
+        svc_noc = IngestService(self.state, self.store, self.clock, {"grid_sim": FakeDataSource()})
         svc_noc.backfill("grid_sim", date(2026, 12, 1), date(2026, 12, 1), workers=1, compact=False, refresh_catalog=False)
         self.assertEqual(len(self.state.fetch_live_observations("grid_sim", 0, 2_000_000_000)), 1)
         self.assertFalse(self.store.partition_path("observations", "grid_sim", 2026, 12).is_file())
