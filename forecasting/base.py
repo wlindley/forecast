@@ -19,7 +19,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
-from forecast_data.models import INTERVAL_SECONDS, validate_5m_timestamp
+from forecast_data import INTERVAL_SECONDS, validate_5m_timestamp
 from forecasting.models import (
     ArtifactManifest,
     ArtifactProvenance,
