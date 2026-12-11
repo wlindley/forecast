@@ -24,7 +24,7 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 import hashlib
 import math
 import re
@@ -32,6 +32,7 @@ import resource
 import sys
 import time
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from forecast_common.clock import Clock, SystemClock
 from forecast_common.validation import (
@@ -42,16 +43,20 @@ from forecast_data import INTERVAL_SECONDS, ObjectStore, validate_5m_timestamp, 
 from forecasting import (
     ArtifactManifest, ArtifactProvenance, ContextLoader, EvaluatedSlot, Forecast,
     Forecaster, ForecasterRegistry, ForecasterStore, ForecastRequest, HistorySpec,
-    LocalForecasterStore, SeriesRef, default_registry, evaluate_slots,
+    InMemoryContextLoader, LocalForecasterStore, SeriesRef, default_registry, evaluate_slots,
     require_aligned_span, validate_artifact_id,
 )
 
 from backtesting.metrics import (
     BacktestEvaluationSummary, ComputeCost, MetricRegistry, ScoringMetric,
-    TrialDistributionSummary, default_metric_registry, summarize_backtest_slots,
+    TrialDistributionSummary, aggregate_trial_summaries, default_metric_registry, summarize_backtest_slots,
+)
+from backtesting.monte_carlo import (
+    FittedSeriesDistribution, SyntheticGeneratorRegistry, default_generator_registry,
 )
 from backtesting.specs import (
-    ExperimentSpec, HistorySubset, ModelCandidateSpec, ModelKind, WalkForwardPolicy,
+    PACIFIC_TZ_NAME, CalendarFilter, ExperimentSpec, HistorySubset, ModelCandidateSpec,
+    ModelKind, MonteCarloSpec, WalkForwardPolicy,
 )
 from backtesting.splitter import BacktestFold, build_folds
 from backtesting.staging import StagingConfig, compute_top_peak_days_pacific, iter_staged_chunks
@@ -77,6 +82,7 @@ _TRIAL_UNIT_KEYS = frozenset(
 )
 _ARTIFACT_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _BUILTIN_METRIC_NAMES = frozenset(default_metric_registry().names)
+_PACIFIC_TZ = ZoneInfo(PACIFIC_TZ_NAME)
 
 FoldCompleteCallback = Callable[
     ["FoldUnitRecord", tuple[EvaluatedSlot, ...], tuple[EvaluatedSlot, ...] | None], None
@@ -749,4 +755,192 @@ def fit_and_save_final_model(
     return SavedArtifactRecord(
         candidate.alias, resolved.canonical_id, horizon_seconds, target_quantile,
         manifest.artifact_id, final_as_of, gcs_uri=gcs_uri,
+    )
+
+
+def fit_calibration_distribution(
+    context_loader: ContextLoader, series: SeriesRef, mc: MonteCarloSpec,
+    generator_registry: SyntheticGeneratorRegistry | None = None,
+) -> FittedSeriesDistribution:
+    """Fit a leak-free synthetic generator strictly on `[mc.calibration_start_utc, mc.calibration_end_utc)`."""
+    gen_reg = generator_registry if generator_registry is not None else default_generator_registry()
+    resolved = context_loader.resolve_series(series)
+    cal_as_of = mc.calibration_end_utc - INTERVAL_SECONDS
+    cal_ctx = context_loader.load_context(
+        resolved, as_of_utc=cal_as_of, history_spec=HistorySpec(mc.calibration_duration_seconds)
+    )
+    return gen_reg.get(mc.generator).fit(cal_ctx.target, cal_ctx.timezone)
+
+
+def _matches_calendar(
+    ts: int, months: frozenset[int], weekdays: frozenset[int], hours: frozenset[int], peak_days: frozenset[date] | None
+) -> bool:
+    local = datetime.fromtimestamp(ts, tz=_PACIFIC_TZ)
+    return (
+        (not months or local.month in months)
+        and (not weekdays or local.weekday() in weekdays)
+        and (not hours or local.hour in hours)
+        and (peak_days is None or local.date() in peak_days)
+    )
+
+
+def _select_synthetic_eval_origins(
+    synth_loader: ContextLoader, resolved: SeriesRef, synth_start: int, synth_end: int, *,
+    horizon_seconds: int, stride_seconds: int, calendar_filter: CalendarFilter | None,
+    staging_config: StagingConfig,
+) -> tuple[int, ...]:
+    eval_end = synth_end - horizon_seconds
+    if synth_start >= eval_end:
+        raise ValueError(
+            f"Monte Carlo duration_seconds ({synth_end - synth_start}) must exceed horizon_seconds ({horizon_seconds})"
+        )
+    candidates = range(synth_start, eval_end, stride_seconds)
+    if calendar_filter is None or calendar_filter.is_empty:
+        return tuple(candidates)
+    peak_days = (
+        compute_top_peak_days_pacific(
+            synth_loader, resolved, start_utc=synth_start, end_utc=synth_end,
+            top_k=calendar_filter.top_peak_days, config=staging_config,
+        )
+        if calendar_filter.top_peak_days is not None else None
+    )
+    months, weekdays, hours = frozenset(calendar_filter.months), frozenset(calendar_filter.weekdays), frozenset(calendar_filter.pacific_hours)
+    matched = tuple(ts for ts in candidates if _matches_calendar(ts, months, weekdays, hours, peak_days))
+    if not matched:
+        raise ValueError("No synthetic evaluation origins matched the calendar filter")
+    return matched
+
+
+def _run_mc_trial_on_path(
+    trial_index: int, candidate: ModelCandidateSpec, forecaster: Forecaster, manifest: ArtifactManifest | None,
+    synth_env: _EvalEnv, synth_start: int, synth_end: int, *, policy: WalkForwardPolicy,
+    calendar_filter: CalendarFilter | None, fit_seconds: float,
+) -> tuple[TrialUnitRecord, tuple[EvaluatedSlot, ...], tuple[EvaluatedSlot, ...] | None]:
+    origins = _select_synthetic_eval_origins(
+        synth_env.loader, synth_env.series, synth_start, synth_end,
+        horizon_seconds=synth_env.horizon_seconds, stride_seconds=policy.origin_stride_seconds,
+        calendar_filter=calendar_filter, staging_config=synth_env.staging_config,
+    )
+    if manifest is not None:
+        _verify_artifact_no_lookahead(manifest, origins[0], candidate.alias)
+    slots, pred_s = _evaluate_forecaster_on_origins(forecaster, synth_env, origins)
+    base_slots = (
+        _evaluate_forecaster_on_origins(synth_env.registry.create("persistence"), synth_env, origins)[0]
+        if synth_env.include_baseline else None
+    )
+    cost = ComputeCost(fit_seconds=fit_seconds, predict_seconds=pred_s, peak_rss_mb=_current_peak_rss_mb())
+    summary = summarize_backtest_slots(
+        slots, target_quantile=synth_env.target_quantile, baseline_slots=base_slots,
+        custom_metrics=synth_env.custom_metrics, compute=cost,
+    )
+    base_n, fb_n = _count_baseline_and_fallback_slots(slots, base_slots)
+    return TrialUnitRecord(trial_index, summary, forecaster.spec.version, base_n, fb_n), slots, base_slots
+
+
+def _run_mc_trial_train_on_synthetic(
+    trial_index: int, candidate: ModelCandidateSpec, static_fc: Forecaster | None, manifest: ArtifactManifest | None,
+    synth_env: _EvalEnv, synth_start: int, synth_end: int, *, subset: HistorySubset, policy: WalkForwardPolicy,
+) -> tuple[TrialUnitRecord, tuple[EvaluatedSlot, ...], tuple[EvaluatedSlot, ...] | None]:
+    synth_subset = HistorySubset(synth_start, synth_end, calendar_filter=subset.calendar_filter, reconciled_only=subset.reconciled_only)
+    peak_days = _resolve_peak_days(synth_env.loader, synth_env.series, synth_subset, synth_env.staging_config, None)
+    folds = build_folds(synth_subset, policy, horizon_seconds=synth_env.horizon_seconds, peak_day_dates_pacific=peak_days)
+    if manifest is not None:
+        for fold in folds:
+            _verify_artifact_no_lookahead(manifest, fold.first_eval_origin_utc, candidate.alias)
+    fold_recs: list[FoldUnitRecord] = []
+    all_slots: list[EvaluatedSlot] = []
+    all_base: list[EvaluatedSlot] = []
+    for fold in folds:
+        rec, slots, base_slots = _execute_single_fold(fold, candidate, static_fc, synth_env, None)
+        fold_recs.append(rec)
+        all_slots.extend(slots)
+        if base_slots is not None:
+            all_base.extend(base_slots)
+    summary = merge_evaluation_summaries(
+        [r.fold_result.summary for r in fold_recs],
+        baseline_counts=[r.baseline_valid_slots for r in fold_recs], fallback_counts=[r.fallback_valid_slots for r in fold_recs],
+    )
+    base_n, fb_n = sum(r.baseline_valid_slots for r in fold_recs), sum(r.fallback_valid_slots for r in fold_recs)
+    return TrialUnitRecord(trial_index, summary, fold_recs[-1].model_version, base_n, fb_n), tuple(all_slots), (
+        tuple(all_base) if synth_env.include_baseline else None
+    )
+
+
+def _run_one_mc_trial(
+    idx: int, candidate: ModelCandidateSpec, mc: MonteCarloSpec, subset: HistorySubset, policy: WalkForwardPolicy,
+    real_env: _EvalEnv, synth_loader: ContextLoader, static_fc: Forecaster | None,
+    manifest: ArtifactManifest | None, fit_seconds: float,
+) -> tuple[TrialUnitRecord, tuple[EvaluatedSlot, ...], tuple[EvaluatedSlot, ...] | None]:
+    synth_start, synth_end = mc.calibration_end_utc, mc.calibration_end_utc + mc.duration_seconds
+    synth_env = _EvalEnv(
+        synth_loader, real_env.series, real_env.horizon_seconds, real_env.target_quantile,
+        real_env.registry, real_env.custom_metrics, real_env.include_baseline, real_env.staging_config,
+    )
+    if mc.train_on_synthetic:
+        return _run_mc_trial_train_on_synthetic(
+            idx, candidate, static_fc, manifest, synth_env, synth_start, synth_end, subset=subset, policy=policy,
+        )
+    assert static_fc is not None
+    return _run_mc_trial_on_path(
+        idx, candidate, static_fc, manifest, synth_env, synth_start, synth_end,
+        policy=policy, calendar_filter=subset.calendar_filter, fit_seconds=fit_seconds,
+    )
+
+
+def _execute_mc_trials(
+    candidate: ModelCandidateSpec, series: SeriesRef, mc: MonteCarloSpec, subset: HistorySubset,
+    policy: WalkForwardPolicy, real_env: _EvalEnv, dist: FittedSeriesDistribution,
+    gen_reg: SyntheticGeneratorRegistry, static_fc: Forecaster | None, manifest: ArtifactManifest | None,
+    cached_trials: Mapping[int, TrialUnitRecord] | None, on_trial_complete: TrialCompleteCallback | None,
+) -> list[TrialUnitRecord]:
+    generator = gen_reg.get(mc.generator)
+    resolved = real_env.series
+    default_keys = {(series.source, series.level): resolved.key} if (series.key is None and resolved.key is not None) else None
+    has_uncached = any(cached_trials is None or i not in cached_trials for i in range(mc.trials))
+    cal_fit_s = 0.0
+    if not mc.train_on_synthetic and static_fc is None and has_uncached:
+        static_fc, cal_fit_s = _fit_trainable_for_window(candidate, real_env, mc.calibration_start_utc, mc.calibration_end_utc - INTERVAL_SECONDS)
+    records: list[TrialUnitRecord] = []
+    fit_attributed = False
+    for idx in range(mc.trials):
+        if cached_trials is not None and idx in cached_trials:
+            records.append(cached_trials[idx])
+            continue
+        synth_data = generator.sample(dist, start_utc=mc.calibration_end_utc, duration_seconds=mc.duration_seconds, seed=mc.seed_base + idx, stress=mc.stress)
+        rec, slots, base_slots = _run_one_mc_trial(
+            idx, candidate, mc, subset, policy, real_env, InMemoryContextLoader((synth_data,), default_keys=default_keys),
+            static_fc, manifest, 0.0 if fit_attributed else cal_fit_s,
+        )
+        fit_attributed = True
+        if on_trial_complete is not None:
+            on_trial_complete(rec, slots, base_slots)
+        records.append(rec)
+    return records
+
+
+def run_monte_carlo_candidate(
+    candidate: ModelCandidateSpec, series: SeriesRef, mc: MonteCarloSpec, subset: HistorySubset,
+    policy: WalkForwardPolicy, context_loader: ContextLoader, *, horizon_seconds: int, target_quantile: float,
+    forecaster_registry: ForecasterRegistry | None = None, generator_registry: SyntheticGeneratorRegistry | None = None,
+    forecaster_store: ForecasterStore | None = None, metric_registry: MetricRegistry | None = None,
+    include_persistence_baseline: bool = True, staging_config: StagingConfig = StagingConfig(),
+    fitted_distribution: FittedSeriesDistribution | None = None,
+    cached_trials: Mapping[int, TrialUnitRecord] | None = None, on_trial_complete: TrialCompleteCallback | None = None,
+) -> SeriesModelResult:
+    """Evaluate one candidate across `mc.trials` synthetic Monte Carlo trajectories."""
+    reg = forecaster_registry if forecaster_registry is not None else default_registry()
+    gen_reg = generator_registry if generator_registry is not None else default_generator_registry()
+    resolved = context_loader.resolve_series(series)
+    dist = fitted_distribution or fit_calibration_distribution(context_loader, resolved, mc, gen_reg)
+    static_fc, manifest, model_version = _prepare_static_candidate(candidate, reg, forecaster_store)
+    real_env = _EvalEnv(
+        context_loader, resolved, horizon_seconds, target_quantile, reg,
+        _extract_custom_metrics(metric_registry), include_persistence_baseline, staging_config,
+    )
+    recs = _execute_mc_trials(candidate, series, mc, subset, policy, real_env, dist, gen_reg, static_fc, manifest, cached_trials, on_trial_complete)
+    summaries = [r.summary for r in recs]
+    overall = merge_evaluation_summaries(summaries, baseline_counts=[r.baseline_valid_slots for r in recs], fallback_counts=[r.fallback_valid_slots for r in recs])
+    return SeriesModelResult(
+        candidate.alias, candidate.name, recs[-1].model_version if recs else model_version, candidate.kind,
+        resolved, horizon_seconds, target_quantile, overall, folds=(), monte_carlo=aggregate_trial_summaries(summaries),
     )
