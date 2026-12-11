@@ -160,6 +160,7 @@ function parseOverviewDescriptor(item: unknown): OverviewSectionDescriptor {
   };
 }
 
+export { parseActiveModelPayload } from "./activeModelValidator";
 export { parseCodeQualityPayload } from "./codeQualityValidator";
 export { parseCodeReviewPayload } from "./codeReviewValidator";
 
