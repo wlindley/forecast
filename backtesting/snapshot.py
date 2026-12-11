@@ -19,7 +19,10 @@ Maintainer docs:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import csv
+from dataclasses import dataclass, field
 from datetime import datetime
+import heapq
 import json
 import math
 from pathlib import Path
@@ -27,10 +30,12 @@ from typing import Any, Final
 
 from forecast_common.clock import Clock, format_iso_utc, require_utc
 from forecast_common.files import atomic_write_text
+from forecast_data import INTERVAL_SECONDS
 from forecasting import CANONICAL_TIMEZONE, format_pacific_iso
 
 from backtesting.engine import BacktestRunResult, SavedArtifactRecord, SeriesModelResult
 from backtesting.metrics import MetricQuantiles, TrialDistributionSummary
+from backtesting.runner import PREDICTION_CSV_COLUMNS
 
 MODELS_SCHEMA_VERSION: Final[int] = 1
 MODELS_SECTION_ID: Final[str] = "models"
@@ -272,6 +277,185 @@ def _build_summary_text(
     )
 
 
+_TraceKey = tuple[str, str, int, float]
+
+
+@dataclass
+class _HourlyBucketAcc:
+    """Streaming O(1)-memory accumulator for one hourly envelope bucket."""
+
+    actual_min: float | None = None
+    actual_max: float | None = None
+    actual_sum: float = 0.0
+    actual_count: int = 0
+    peak_key: tuple[float, float] | None = None
+    forecast_at_max_actual: float | None = None
+    pred_sum: float = 0.0
+    pred_count: int = 0
+    exceedance_count: int = 0
+    abstained_count: int = 0
+    slot_count: int = 0
+
+    def add(self, actual_kw: float | None, pred_kw: float | None, *, is_exc: bool, abstained: bool) -> None:
+        self.slot_count += 1
+        if actual_kw is not None:
+            self.actual_min = actual_kw if self.actual_min is None else min(self.actual_min, actual_kw)
+            self.actual_max = actual_kw if self.actual_max is None else max(self.actual_max, actual_kw)
+            self.actual_sum += actual_kw
+            self.actual_count += 1
+            sf = max(0.0, actual_kw - pred_kw) if pred_kw is not None else 0.0
+            key = (actual_kw, sf)
+            if self.peak_key is None or key > self.peak_key:
+                self.peak_key = key
+                self.forecast_at_max_actual = pred_kw
+        if pred_kw is not None:
+            self.pred_sum += pred_kw
+            self.pred_count += 1
+        if is_exc:
+            self.exceedance_count += 1
+        if abstained:
+            self.abstained_count += 1
+
+    def to_dict(self, bucket_start: int) -> dict[str, Any]:
+        return {
+            "bucketStartUtc": bucket_start, "actualMinKw": self.actual_min,
+            "actualMeanKw": (self.actual_sum / self.actual_count) if self.actual_count else None,
+            "actualMaxKw": self.actual_max, "forecastAtMaxActualKw": self.forecast_at_max_actual,
+            "forecastMeanKw": (self.pred_sum / self.pred_count) if self.pred_count else None,
+            "exceedanceCount": self.exceedance_count, "abstainedCount": self.abstained_count,
+            "slotCount": self.slot_count,
+        }
+
+
+@dataclass
+class _TraceAcc:
+    """Bounded streaming trace accumulator (detail tail, hourly buckets, worst exceedances)."""
+
+    detail_heap: list[tuple[int, int, dict[str, Any]]] = field(default_factory=list)
+    exc_heap: list[tuple[float, int, int, dict[str, Any]]] = field(default_factory=list)
+    buckets: dict[int, _HourlyBucketAcc] = field(default_factory=dict)
+    total_exceedances: int = 0
+    selected_trial: int | None = None
+    seq: int = 0
+
+    def add_row(
+        self, unit_type: str, unit_index: int, target_utc: int,
+        actual_kw: float | None, pred_kw: float | None, base_kw: float | None,
+    ) -> None:
+        # Monte Carlo trials share identical timestamps; keep the first representative trial for trace plotting.
+        if unit_type == "trial":
+            if self.selected_trial is None:
+                self.selected_trial = unit_index
+            elif unit_index != self.selected_trial:
+                return
+        if actual_kw is None and pred_kw is None:
+            return
+        self.seq += 1
+        is_exc = actual_kw is not None and pred_kw is not None and pred_kw < actual_kw
+        abstained = actual_kw is not None and pred_kw is None
+        self._record_detail(target_utc, actual_kw, pred_kw, base_kw, is_exc)
+        # Half-open (bucket_start, bucket_start + 3600] matches `forecasting.snapshot` 12-slot hourly envelopes.
+        bucket_start = ((target_utc - INTERVAL_SECONDS) // 3600) * 3600
+        self.buckets.setdefault(bucket_start, _HourlyBucketAcc()).add(
+            actual_kw, pred_kw, is_exc=is_exc, abstained=abstained,
+        )
+        if is_exc and actual_kw is not None and pred_kw is not None:
+            self._record_exceedance(target_utc, actual_kw, pred_kw)
+
+    def _record_detail(
+        self, target_utc: int, actual_kw: float | None, pred_kw: float | None,
+        base_kw: float | None, is_exc: bool,
+    ) -> None:
+        pt = {
+            "tsUtc": target_utc, "actualKw": actual_kw, "forecastKw": pred_kw,
+            "baselineKw": base_kw, "isExceedance": is_exc,
+        }
+        entry = (target_utc, self.seq, pt)
+        if len(self.detail_heap) < MAX_DETAIL_POINTS:
+            heapq.heappush(self.detail_heap, entry)
+        elif (target_utc, self.seq) > (self.detail_heap[0][0], self.detail_heap[0][1]):
+            heapq.heapreplace(self.detail_heap, entry)
+
+    def _record_exceedance(self, target_utc: int, actual_kw: float, pred_kw: float) -> None:
+        self.total_exceedances += 1
+        shortfall = actual_kw - pred_kw
+        marker = {"tsUtc": target_utc, "actualKw": actual_kw, "forecastKw": pred_kw, "shortfallKw": shortfall}
+        # Min-heap on (shortfall, -target_utc) evicts smallest shortfall (and later timestamps on ties).
+        entry = (shortfall, -target_utc, self.seq, marker)
+        if len(self.exc_heap) < MAX_EXCEEDANCE_MARKERS:
+            heapq.heappush(self.exc_heap, entry)
+        elif (shortfall, -target_utc) > (self.exc_heap[0][0], self.exc_heap[0][1]):
+            heapq.heapreplace(self.exc_heap, entry)
+
+    def to_dict(self, key: _TraceKey) -> dict[str, Any]:
+        series_id, model_alias, horizon_s, quantile = key
+        detail = [item[2] for item in sorted(self.detail_heap, key=lambda x: (x[0], x[1]))]
+        hourly = [self.buckets[b].to_dict(b) for b in sorted(self.buckets)]
+        exceedances = [item[3] for item in sorted(self.exc_heap, key=lambda x: (x[3]["tsUtc"], x[2]))]
+        return {
+            "seriesId": series_id, "modelAlias": model_alias,
+            "horizonSeconds": horizon_s, "targetQuantile": quantile,
+            "detailTail": detail, "hourly": hourly, "exceedances": exceedances,
+            "totalExceedances": self.total_exceedances,
+            "exceedancesTruncated": self.total_exceedances > MAX_EXCEEDANCE_MARKERS,
+        }
+
+
+def _parse_opt_float(raw: str, field_name: str) -> float | None:
+    text = raw.strip()
+    if not text:
+        return None
+    val = float(text)
+    if not math.isfinite(val):
+        raise ValueError(f"Non-finite float in predictions CSV column {field_name!r}: {raw!r}")
+    return val
+
+
+def _consume_csv_row(row: Mapping[str, str], accumulators: dict[_TraceKey, _TraceAcc]) -> None:
+    quantile = float(row["target_quantile"])
+    if not math.isfinite(quantile):
+        raise ValueError(f"Non-finite target_quantile in predictions CSV: {row['target_quantile']!r}")
+    key: _TraceKey = (row["series_id"], row["model_alias"], int(row["horizon_seconds"]), quantile)
+    acc = accumulators.setdefault(key, _TraceAcc())
+    acc.add_row(
+        row["unit_type"], int(row["unit_index"]), int(row["target_utc"]),
+        _parse_opt_float(row["actual_kw"], "actual_kw"),
+        _parse_opt_float(row["predicted_kw"], "predicted_kw"),
+        _parse_opt_float(row["baseline_predicted_kw"], "baseline_predicted_kw"),
+    )
+
+
+def _resolve_predictions_path(
+    predictions_csv_path: Path | str | None, run_result: BacktestRunResult,
+) -> Path | None:
+    if predictions_csv_path is not None:
+        if not isinstance(predictions_csv_path, (Path, str)):
+            raise TypeError(
+                f"predictions_csv_path must be Path, str, or None, got {type(predictions_csv_path).__name__}"
+            )
+        return Path(predictions_csv_path)
+    return Path(run_result.predictions_path) if run_result.predictions_path is not None else None
+
+
+def _extract_traces_from_csv(path: Path | None) -> list[dict[str, Any]]:
+    if path is None or not path.is_file():
+        return []
+    try:
+        handle = path.open("r", encoding="utf-8", newline="")
+    except OSError:
+        return []
+    accumulators: dict[_TraceKey, _TraceAcc] = {}
+    with handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames:
+            return []
+        missing = sorted(set(PREDICTION_CSV_COLUMNS) - set(reader.fieldnames))
+        if missing:
+            raise ValueError(f"predictions CSV missing required columns: {missing}")
+        for row in reader:
+            _consume_csv_row(row, accumulators)
+    return [accumulators[k].to_dict(k) for k in sorted(accumulators)]
+
 
 def _validate_snapshot_inputs(
     run_result: object, clock: object, previous_snapshot: object,
@@ -294,7 +478,7 @@ def build_models_snapshot(
 ) -> dict[str, Any]:
     """Build a schema-v1 `SectionSnapshot`-compatible dict for `"models"`."""
     now_dt = _validate_snapshot_inputs(run_result, clock, previous_snapshot)
-    del predictions_csv_path
+    csv_path = _resolve_predictions_path(predictions_csv_path, run_result)
     sorted_results = sorted(run_result.results, key=_leaderboard_sort_key)
     series_ids = _series_ids_for_run(run_result)
     best = _best_result(sorted_results)
@@ -303,7 +487,7 @@ def build_models_snapshot(
         "schemaVersion": MODELS_SCHEMA_VERSION, "timezone": CANONICAL_TIMEZONE,
         "latestRun": _serialize_latest_run(run_result, series_ids),
         "leaderboard": [_serialize_leaderboard_entry(r) for r in sorted_results],
-        "traces": [],
+        "traces": _extract_traces_from_csv(csv_path),
         "monteCarloDistributions": [_serialize_mc_distribution(r) for r in sorted_results if r.monte_carlo is not None],
         "recentRuns": _merge_recent_runs(recent_entry, previous_snapshot),
     }
