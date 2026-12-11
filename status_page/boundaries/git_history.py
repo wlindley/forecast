@@ -151,10 +151,34 @@ class SubprocessGitHistoryReader(GitHistoryReader):
             return None
         return MergeDiffRecord(lines[0], lines[1], lines[2], False, diff.stdout)
 
+    def _is_head_shallow(self, repo_dir: Path) -> bool:
+        # Why check HEAD roots against `.git/shallow`: `git fetch --depth 1` of an
+        # unrelated orphan branch (such as `status-data`) makes the repository report
+        # shallow even when `HEAD` itself was checked out with full history.
+        shallow_proc = self._git(repo_dir, ("rev-parse", "--is-shallow-repository"))
+        if shallow_proc is None or shallow_proc.returncode != 0 or shallow_proc.stdout.strip() != "true":
+            return False
+        path_proc = self._git(repo_dir, ("rev-parse", "--git-path", "shallow"))
+        if path_proc is None or path_proc.returncode != 0 or not path_proc.stdout.strip():
+            return True
+        shallow_path = Path(path_proc.stdout.strip())
+        if not shallow_path.is_absolute():
+            shallow_path = repo_dir / shallow_path
+        try:
+            shallow_shas = {ln.strip() for ln in shallow_path.read_text(encoding="utf-8").splitlines() if ln.strip()}
+        except OSError:
+            return True
+        if not shallow_shas:
+            return False
+        roots_proc = self._git(repo_dir, ("rev-list", "--max-parents=0", "HEAD"))
+        if roots_proc is None or roots_proc.returncode != 0:
+            return True
+        head_roots = {ln.strip() for ln in roots_proc.stdout.splitlines() if ln.strip()}
+        return bool(head_roots & shallow_shas)
+
     def read_history(self, repo_dir: Path, since_utc: datetime) -> GitHistorySnapshot:
         since_iso = format_iso_utc(require_utc(since_utc, "since_utc"))
-        shallow_proc = self._git(repo_dir, ("rev-parse", "--is-shallow-repository"))
-        is_shallow = shallow_proc is not None and shallow_proc.returncode == 0 and shallow_proc.stdout.strip() == "true"
+        is_shallow = self._is_head_shallow(repo_dir)
         oldest = self._oldest_commit_time(repo_dir)
         log_proc = self._git(
             repo_dir, ("log", "--no-merges", f"--since={since_iso}", "--format=COMMIT:%H%x09%cI", "--numstat", "HEAD")

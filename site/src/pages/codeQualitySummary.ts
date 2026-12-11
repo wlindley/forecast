@@ -60,8 +60,14 @@ export interface QualityFinding {
   readonly severity: Exclude<FindingSeverity, "ok">;
   readonly label: string;
   readonly count: number;
+  readonly metric?: string;
   readonly detail: string;
 }
+
+const MIN_BRANCH_COVERAGE_PCT = 80;
+const MIN_COMMIT_HYGIENE_PCT = 80;
+const MIN_MUTATION_SCORE_PCT = 70;
+const MAX_LISTED_FAILING_SUITES = 3;
 
 export interface SectionSummary {
   readonly severity: FindingSeverity;
@@ -90,18 +96,41 @@ function worstSeverity(severities: readonly FindingSeverity[]): FindingSeverity 
   return worst;
 }
 
-function collectFindings(data: CodeQualityPayload): QualityFinding[] {
-  const findings: QualityFinding[] = [];
-  const c = data.conformance;
-  const weakHotspots = data.hotspots.entries.filter((e) => e.weaklyTested).length;
-  if (weakHotspots > 0) {
-    findings.push({ id: "hot_weak", severity: "critical", label: "Hot & weakly tested files", count: weakHotspots, detail: "High churn files with <80% branch coverage or <70% mutation score" });
+function effectiveViolationCounts(data: CodeQualityPayload): Map<string, number> {
+  const { conformance: c, moduleDag } = data;
+  const counts = new Map<string, number>();
+  for (const [kind, count] of Object.entries(c.violationCounts)) {
+    if (count > 0) counts.set(kind, count);
   }
+  const fallbacks: readonly [string, number][] = [
+    ["mock_import", c.testHygiene.mockUsageCount],
+    ["function_too_long", c.overLimitFunctionCount],
+    ["stray_fake", c.testHygiene.strayFakeCount],
+    ["fake_missing_boundary", c.testHygiene.fakeMissingBoundaryCount],
+    ["missing_doc_section", Math.max(c.docs.missingUserCount, c.docs.missingMaintainerCount)],
+  ];
+  for (const [kind, fallback] of fallbacks) {
+    if (fallback > 0 && !counts.has(kind)) counts.set(kind, fallback);
+  }
+  const dagCounts = new Map<string, number>();
+  for (const edge of moduleDag.edges) {
+    for (const kind of edge.violationKinds) dagCounts.set(kind, (dagCounts.get(kind) ?? 0) + 1);
+  }
+  for (const [kind, edgeCount] of dagCounts) {
+    if (!counts.has(kind)) counts.set(kind, edgeCount);
+  }
+  return counts;
+}
+
+function collectConformanceFindings(data: CodeQualityPayload): QualityFinding[] {
+  const c = data.conformance;
+  const findings: QualityFinding[] = [];
   if (c.newViolationCount > 0) {
     findings.push({ id: "new_viol", severity: "critical", label: "New conformance violations", count: c.newViolationCount, detail: "Not in ratchet allowlist — blocks CI" });
+  } else if (!c.passed) {
+    findings.push({ id: "conformance_failed", severity: "critical", label: "Conformance gate failing", count: 1, metric: "failed", detail: "Deterministic conformance check returned failed status" });
   }
-  for (const [kind, count] of Object.entries(c.violationCounts)) {
-    if (count <= 0) continue;
+  for (const [kind, count] of effectiveViolationCounts(data)) {
     const info = classifyViolationKind(kind);
     findings.push({ id: `viol_${kind}`, severity: info.severity, label: info.label, count, detail: info.detail });
   }
@@ -114,7 +143,66 @@ function collectFindings(data: CodeQualityPayload): QualityFinding[] {
   if (c.testHygiene.privateAttrAccessCount > 0) {
     findings.push({ id: "priv_attr", severity: "info", label: "Private attribute accesses in tests", count: c.testHygiene.privateAttrAccessCount, detail: "Tests reaching into _private internals" });
   }
-  return findings.sort((a, b) => SEVERITY_META[a.severity].rank - SEVERITY_META[b.severity].rank || b.count - a.count);
+  return findings;
+}
+
+function collectHotspotFindings(data: CodeQualityPayload): QualityFinding[] {
+  const findings: QualityFinding[] = [];
+  const weakHotspots = data.hotspots.entries.filter((e) => e.weaklyTested).length;
+  if (weakHotspots > 0) {
+    findings.push({ id: "hot_weak", severity: "critical", label: "Hot & weakly tested files", count: weakHotspots, detail: "High churn files with <80% branch coverage or <70% mutation score" });
+  }
+  if (data.hotspots.isShallow) {
+    findings.push({ id: "shallow_history", severity: "info", label: "Shallow git history", count: 1, metric: "shallow", detail: "Hotspot churn scores are incomplete without full git history" });
+  }
+  return findings;
+}
+
+function formatFailingSuitesDetail(failingDirs: readonly string[]): string {
+  if (failingDirs.length === 0) return "One or more test suites failed during collection";
+  const listed = failingDirs.slice(0, MAX_LISTED_FAILING_SUITES).join(", ");
+  const extra = failingDirs.length - MAX_LISTED_FAILING_SUITES;
+  return extra > 0 ? `Failed suites: ${listed} +${extra} more` : `Failed suites: ${listed}`;
+}
+
+function collectCoverageFindings(data: CodeQualityPayload): QualityFinding[] {
+  const { coverage: cov, testSpeed: spd, commitHygiene: hyg } = data;
+  const findings: QualityFinding[] = [];
+  if (spd.available && !spd.allPassed) {
+    const failingDirs = spd.suites.filter((s) => !s.passed).map((s) => s.startDir);
+    const count = failingDirs.length > 0 ? failingDirs.length : 1;
+    const metric = failingDirs.length > 0 ? `${failingDirs.length}/${spd.suites.length}` : "failed";
+    findings.push({ id: "failing_tests", severity: "critical", label: "Failing test suites", count, metric, detail: formatFailingSuitesDetail(failingDirs) });
+  }
+  if (cov.available && cov.overallBranchCoveragePct !== null && cov.overallBranchCoveragePct < MIN_BRANCH_COVERAGE_PCT) {
+    findings.push({ id: "low_coverage", severity: "warning", label: "Low branch coverage", count: 1, metric: `${cov.overallBranchCoveragePct.toFixed(1)}%`, detail: `Overall branch coverage is below the ${MIN_BRANCH_COVERAGE_PCT}% target` });
+  }
+  if (hyg.pctUnderLimit !== null && hyg.pctUnderLimit < MIN_COMMIT_HYGIENE_PCT) {
+    const oversized = Math.max(1, hyg.commitCount - hyg.underLimitCount);
+    findings.push({ id: "commit_hygiene", severity: "warning", label: "Oversized commits", count: oversized, metric: `${hyg.pctUnderLimit.toFixed(1)}%`, detail: `Below ${MIN_COMMIT_HYGIENE_PCT}% target of commits <=${hyg.limitLoc} LOC (${hyg.underLimitCount}/${hyg.commitCount} in ${hyg.windowDays}d)` });
+  }
+  if (!cov.available) {
+    findings.push({ id: "coverage_unavail", severity: "info", label: "Branch coverage unavailable", count: 1, metric: "n/a", detail: cov.reason ?? "Coverage package not installed or collection skipped" });
+  }
+  return findings;
+}
+
+function collectMutationFindings(data: CodeQualityPayload): QualityFinding[] {
+  const mut = data.mutation;
+  if (!mut) return [];
+  if (!mut.available) {
+    return mut.status === "unavailable"
+      ? [{ id: "mutation_unavail", severity: "warning", label: "Mutation snapshot unavailable", count: 1, metric: "unavailable", detail: mut.reason ?? "Nightly mutation snapshot could not be loaded" }]
+      : [];
+  }
+  const findings: QualityFinding[] = [];
+  if (mut.status === "stale") {
+    findings.push({ id: "mutation_stale", severity: "warning", label: "Stale mutation snapshot", count: 1, metric: "stale", detail: "Nightly mutation snapshot is older than the freshness threshold" });
+  }
+  if (mut.overallMutationScorePct !== null && mut.overallMutationScorePct < MIN_MUTATION_SCORE_PCT) {
+    findings.push({ id: "low_mutation", severity: "warning", label: "Low mutation score", count: Math.max(1, mut.totalSurvived), metric: `${mut.overallMutationScorePct.toFixed(1)}%`, detail: `Overall mutation score is below the ${MIN_MUTATION_SCORE_PCT}% target (${mut.totalSurvived} surviving mutants)` });
+  }
+  return findings;
 }
 
 function summarizeConformanceSection(data: CodeQualityPayload): SectionSummary {
@@ -155,48 +243,47 @@ function summarizeDagSection(data: CodeQualityPayload): SectionSummary {
   };
 }
 
-function summarizeHotspotsSection(data: CodeQualityPayload): SectionSummary {
+function summarizeHotspotsSection(data: CodeQualityPayload, hotspotFindings: readonly QualityFinding[]): SectionSummary {
   const weak = data.hotspots.entries.filter((e) => e.weaklyTested).length;
-  const severity: FindingSeverity = weak > 0 ? "critical" : data.hotspots.isShallow ? "info" : "ok";
   const headline = weak > 0
     ? `${weak} hot & weakly tested of ${data.hotspots.entries.length}`
     : `${data.hotspots.entries.length} tracked · 0 weakly tested`;
-  return { severity, headline };
+  return { severity: worstSeverity(hotspotFindings.map((f) => f.severity)), headline };
 }
 
-function summarizeCoverageSection(data: CodeQualityPayload): SectionSummary {
-  const { coverage: cov, testSpeed: spd, commitHygiene: hyg } = data;
-  const sevList: FindingSeverity[] = [];
-  if (spd.available && !spd.allPassed) sevList.push("critical");
-  if (cov.available && cov.overallBranchCoveragePct !== null && cov.overallBranchCoveragePct < 80) sevList.push("warning");
-  if (hyg.pctUnderLimit !== null && hyg.pctUnderLimit < 80) sevList.push("warning");
-  if (!cov.available) sevList.push("info");
+function summarizeCoverageSection(data: CodeQualityPayload, covFindings: readonly QualityFinding[]): SectionSummary {
+  const { coverage: cov, testSpeed: spd } = data;
   const covText = cov.available && cov.overallBranchCoveragePct !== null
     ? `${cov.overallBranchCoveragePct.toFixed(1)}% branch cov`
     : "coverage unavailable";
   const spdText = spd.available ? `${spd.totalTests} tests (${spd.totalDurationSeconds.toFixed(1)}s)` : "timings unavailable";
-  return { severity: worstSeverity(sevList), headline: `${covText} · ${spdText}` };
+  return { severity: worstSeverity(covFindings.map((f) => f.severity)), headline: `${covText} · ${spdText}` };
 }
 
-function summarizeMutationSection(data: CodeQualityPayload): SectionSummary {
+function summarizeMutationSection(data: CodeQualityPayload, mutFindings: readonly QualityFinding[]): SectionSummary {
   const mut = data.mutation;
   if (!mut || !mut.available) {
     return mut?.status === "unavailable"
-      ? { severity: "warning", headline: "snapshot unavailable" }
+      ? { severity: worstSeverity(mutFindings.map((f) => f.severity)), headline: "snapshot unavailable" }
       : { severity: "info", headline: "awaiting first nightly run" };
   }
-  const sevList: FindingSeverity[] = [];
-  if (mut.status === "stale") sevList.push("warning");
-  if (mut.overallMutationScorePct !== null && mut.overallMutationScorePct < 70) sevList.push("warning");
   const scoreTxt = mut.overallMutationScorePct !== null ? `${mut.overallMutationScorePct.toFixed(1)}% score` : "no mutants";
   return {
-    severity: worstSeverity(sevList),
+    severity: worstSeverity(mutFindings.map((f) => f.severity)),
     headline: `${scoreTxt} · ${mut.measuredModuleCount}/${mut.eligibleModuleCount} modules · ${mut.totalSurvived} survivors`,
   };
 }
 
 export function summarizeCodeQuality(data: CodeQualityPayload): CodeQualitySummary {
-  const findings = collectFindings(data);
+  const hotspotFindings = collectHotspotFindings(data);
+  const covFindings = collectCoverageFindings(data);
+  const mutFindings = collectMutationFindings(data);
+  const findings = [
+    ...collectConformanceFindings(data),
+    ...hotspotFindings,
+    ...covFindings,
+    ...mutFindings,
+  ].sort((a, b) => SEVERITY_META[a.severity].rank - SEVERITY_META[b.severity].rank || b.count - a.count);
   const counts = {
     critical: findings.filter((f) => f.severity === "critical").length,
     warning: findings.filter((f) => f.severity === "warning").length,
@@ -206,20 +293,13 @@ export function summarizeCodeQuality(data: CodeQualityPayload): CodeQualitySumma
     conformance: summarizeConformanceSection(data),
     depth: summarizeDepthSection(data),
     dag: summarizeDagSection(data),
-    hotspots: summarizeHotspotsSection(data),
-    coverage: summarizeCoverageSection(data),
-    mutation: summarizeMutationSection(data),
+    hotspots: summarizeHotspotsSection(data, hotspotFindings),
+    coverage: summarizeCoverageSection(data, covFindings),
+    mutation: summarizeMutationSection(data, mutFindings),
   };
-  const activeMutationSeverity: readonly FindingSeverity[] =
-    data.mutation?.available || data.mutation?.status === "unavailable" ? [sections.mutation.severity] : [];
-  const overallSeverity = worstSeverity([
-    ...findings.map((f) => f.severity),
-    sections.conformance.severity,
-    sections.depth.severity,
-    sections.dag.severity,
-    sections.hotspots.severity,
-    sections.coverage.severity,
-    ...activeMutationSeverity,
-  ]);
+  // Why derive overallSeverity strictly from `findings`: every non-pending section
+  // escalation has a matching finding, so the top badge and Active Findings list
+  // can never contradict each other.
+  const overallSeverity = worstSeverity(findings.map((f) => f.severity));
   return { overallSeverity, counts, findings, sections };
 }
