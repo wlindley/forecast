@@ -9,6 +9,7 @@ Electrical load data ingestion, probabilistic forecasting, architecture conforma
 | `forecast_common/` | Stdlib-only shared primitives (`clock`, `validation`, `files`, `subprocess_util`, `testing`) | [`forecast_common/README.md`](forecast_common/README.md) |
 | `forecast_data/` | Pluggable 5-minute load data ingestion, DuckDB/Parquet + SQLite WAL storage, GCS backup/restore, and localhost Plotly explorer | [`forecast_data/README.md`](forecast_data/README.md) |
 | `forecasting/` | Forecasting contracts (`Forecaster`, `TrainableForecaster`), point-in-time DuckDB context adapter, artifact store, and persistence baseline | [`forecasting/README.md`](forecasting/README.md) |
+| `backtesting/` | Validated experiment/subset/Monte Carlo specs and leak-free walk-forward fold & Pacific-calendar origin splitter | [`backtesting/README.md`](backtesting/README.md) |
 | `quality/` | Deterministic architectural conformance analyzers (DAG, function depth, test hygiene, docs) and ratchet gates | [`quality/README.md`](quality/README.md) |
 | `code_review/` | Advisory nightly anchored qualitative LLM code review (BARS rubrics, quote grounding, content-hash cache, quota guard) | [`code_review/README.md`](code_review/README.md), [`docs/code-review.md`](docs/code-review.md) |
 | `mutation_testing/` | Advisory nightly time-boxed rotating mutation testing (Cosmic Ray adapter, hotspot x staleness scheduler, content-hash cache) | [`mutation_testing/README.md`](mutation_testing/README.md), [`docs/mutation-testing.md`](docs/mutation-testing.md) |
