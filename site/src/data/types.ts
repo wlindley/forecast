@@ -443,3 +443,108 @@ export interface CodeReviewPayload {
   readonly modules: readonly CodeReviewModule[];
   readonly judgeHealth: CodeReviewJudgeHealth;
 }
+
+export const ACTIVE_MODEL_WINDOW_KEYS = ["1h", "24h", "30d"] as const;
+export type ActiveModelWindowKey = (typeof ACTIVE_MODEL_WINDOW_KEYS)[number];
+
+export interface ActiveModelObjective {
+  readonly name: string;
+  readonly quantile: number;
+  readonly shortfallWeight: number;
+  readonly excessWeight: number;
+  readonly ratioLabel: string;
+  readonly unit: string;
+  readonly lowerIsBetter: boolean;
+}
+
+export interface ActiveForecasterTimelineEntry {
+  readonly forecasterId: string;
+  readonly modelName: string;
+  readonly modelVersion: string;
+  readonly effectiveFromUtc: number;
+  readonly effectiveFromPacific: string;
+  readonly recordedAtUtc: number;
+  readonly artifactId: string | null;
+  readonly reason: string;
+}
+
+export interface ActiveModelWindowSummary {
+  readonly windowKey: ActiveModelWindowKey;
+  readonly windowSeconds: number;
+  readonly startUtc: number;
+  readonly endUtc: number;
+  readonly totalSlots: number;
+  readonly scoredSlots: number;
+  readonly evaluatedSlots: number;
+  readonly abstainedSlots: number;
+  readonly missingActualSlots: number;
+  readonly coveredSlots: number;
+  readonly exceedanceCount: number;
+  readonly coveragePct: number | null;
+  readonly abstentionRatePct: number | null;
+  readonly meanPinballKw: number | null;
+  readonly normalizedPinballPct: number | null;
+  readonly meanExcessKw: number | null;
+  readonly meanExcessPct: number | null;
+  readonly maxShortfallKw: number | null;
+  readonly meanActualKw: number | null;
+}
+
+export interface ActiveModelDetailPoint {
+  readonly tsUtc: number;
+  readonly actualKw: number | null;
+  readonly forecastKw: number | null;
+  readonly forecasterId: string | null;
+  readonly isExceedance: boolean;
+}
+
+export interface ActiveModelHourlyBucket {
+  readonly bucketStartUtc: number;
+  readonly actualMinKw: number | null;
+  readonly actualMeanKw: number | null;
+  readonly actualMaxKw: number | null;
+  readonly forecastAtMaxActualKw: number | null;
+  readonly forecastMeanKw: number | null;
+  readonly forecasterId: string | null;
+  readonly exceedanceCount: number;
+  readonly abstainedCount: number;
+  readonly slotCount: number;
+}
+
+export interface ActiveModelExceedance {
+  readonly tsUtc: number;
+  readonly actualKw: number;
+  readonly forecastKw: number;
+  readonly shortfallKw: number;
+  readonly forecasterId: string | null;
+}
+
+export interface ActiveModelSeriesPayload {
+  readonly seriesId: string;
+  readonly source: string;
+  readonly level: string;
+  readonly key: string | null;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly latestActualUtc: number | null;
+  readonly referenceMeanActualKw: number | null;
+  readonly windows: Readonly<Record<ActiveModelWindowKey, ActiveModelWindowSummary>>;
+  readonly detail24h: readonly ActiveModelDetailPoint[];
+  readonly hourly30d: readonly ActiveModelHourlyBucket[];
+  readonly exceedances30d: readonly ActiveModelExceedance[];
+  readonly totalExceedances30d: number;
+  readonly exceedancesTruncated: boolean;
+}
+
+export interface ActiveModelPayload {
+  readonly schemaVersion: number;
+  readonly timezone: string;
+  readonly horizonSeconds: number;
+  readonly targetQuantile: number;
+  readonly windowDays: number;
+  readonly asOfUtc: number;
+  readonly objective: ActiveModelObjective;
+  readonly activeForecaster: ActiveForecasterTimelineEntry | null;
+  readonly timeline: readonly ActiveForecasterTimelineEntry[];
+  readonly series: readonly ActiveModelSeriesPayload[];
+}
