@@ -19,8 +19,10 @@ from forecasting import (
 
 from backtesting.checkpoint import (
     BacktestLockError,
+    CheckpointMismatchError,
     InMemoryCheckpointStore,
     RunLock,
+    SqliteCheckpointStore,
 )
 from backtesting.engine import BacktestRunResult
 from backtesting.runner import PREDICTION_CSV_COLUMNS, BacktestRunner, compute_spec_sha256
@@ -29,7 +31,9 @@ from backtesting.specs import (
     HistorySubset,
     ModelCandidateSpec,
     ModelKind,
+    MonteCarloSpec,
     RunMode,
+    StressConfig,
     WalkForwardPolicy,
 )
 from backtesting.staging import StagingConfig
@@ -178,6 +182,120 @@ class VerifyAndTrainRunnerTest(unittest.TestCase):
                 loader, forecaster_store=InMemoryForecasterStore(build_test_registry()),
                 object_store=RecordingObjectStore(), artifact_bucket_uri="gs://bucket/prefix",
             )
+
+
+class CheckpointResumeAndMonteCarloRunnerTest(unittest.TestCase):
+    def test_sqlite_checkpoint_interrupt_resume_skips_completed_folds_and_rejects_mismatch(self) -> None:
+        loader = make_diurnal_loader(T0, steps=120)
+        spec = ExperimentSpec(
+            "resume-exp", RunMode.TRAIN_AND_VERIFY,
+            (ModelCandidateSpec("qm", "quantile_margin", ModelKind.TRAINABLE, params=(("scale", 0.35),)),),
+            (SERIES,), HistorySubset(T0, T0 + 10 * 3600),
+            WalkForwardPolicy("expanding", initial_train_seconds=3 * 3600, refit_cadence_seconds=2 * 3600, origin_stride_seconds=1800),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            db_path, out_dir = root / "ckpt.sqlite3", root / "out"
+            art_store = LocalForecasterStore(root / "artifacts", build_test_registry())
+            log1: list[tuple[int, int, int, int]] = []
+            with SqliteCheckpointStore(db_path) as ckpt:
+                failing_runner = BacktestRunner(
+                    loader, forecaster_registry=build_test_registry(fit_log=log1, fail_on_call=2),
+                    forecaster_store=art_store, checkpoint_store=ckpt,
+                )
+                with self.assertRaisesRegex(RuntimeError, "Simulated crash"):
+                    failing_runner.run(spec, run_id="run-crash", out_dir=out_dir)
+                self.assertEqual(len(ckpt.list_completed("run-crash")), 1)
+                self.assertEqual(len(log1), 2)
+
+            csv_lines_after_crash = (out_dir / "predictions.csv").read_text(encoding="utf-8").splitlines()
+            self.assertGreater(len(csv_lines_after_crash), 1)
+
+            # Mismatched spec_sha256 must fail fast with CheckpointMismatchError
+            altered = ExperimentSpec(
+                spec.name, spec.mode, spec.models, spec.series, spec.subset,
+                WalkForwardPolicy("expanding", initial_train_seconds=3 * 3600, refit_cadence_seconds=2 * 3600, origin_stride_seconds=3600),
+            )
+            with SqliteCheckpointStore(db_path) as ckpt:
+                reg2_log: list[tuple[int, int, int, int]] = []
+                resumed_runner = BacktestRunner(
+                    loader, forecaster_registry=build_test_registry(fit_log=reg2_log),
+                    forecaster_store=art_store, checkpoint_store=ckpt,
+                )
+                with self.assertRaises(CheckpointMismatchError):
+                    resumed_runner.run(altered, run_id="run-crash", out_dir=out_dir, resume=True)
+                self.assertEqual(len((out_dir / "predictions.csv").read_text(encoding="utf-8").splitlines()), len(csv_lines_after_crash))
+
+                resumed = resumed_runner.run(spec, run_id="run-crash", out_dir=out_dir, resume=True)
+                # Fold 0 skipped -> only folds 1, 2 + final fit executed (3 fits, not 4!)
+                self.assertEqual(len(reg2_log), 3)
+                self.assertEqual(len(resumed.results[0].folds), 3)
+                self.assertIsNotNone(resumed.results[0].saved_artifact)
+
+            # Parity against clean uninterrupted run and exact CSV row count (no duplicates)
+            clean = BacktestRunner(loader, forecaster_registry=build_test_registry()).run(spec, run_id="run-clean")
+            self.assertAlmostEqual(
+                resumed.results[0].overall.mean_pinball_kw or 0.0,
+                clean.results[0].overall.mean_pinball_kw or 0.0,
+                places=12,
+            )
+            with (out_dir / "predictions.csv").open("r", encoding="utf-8", newline="") as fh:
+                all_rows = list(csv.reader(fh))
+            self.assertEqual(len(all_rows) - 1, clean.results[0].overall.total_slots)
+
+    def test_monte_carlo_both_modes_determinism_and_trial_checkpoint_resume(self) -> None:
+        cal_end = T0 + 2 * 86400
+        loader = make_diurnal_loader(T0, steps=2 * 288)
+        mc_eval = MonteCarloSpec(
+            T0, cal_end, duration_seconds=12 * 3600, generator="empirical_copula",
+            trials=2, seed_base=55, train_on_synthetic=False, stress=StressConfig(residual_scale=1.15),
+        )
+        spec_eval = ExperimentSpec(
+            "mc-eval", RunMode.MONTE_CARLO,
+            (ModelCandidateSpec("qm", "quantile_margin", ModelKind.TRAINABLE, params=(("scale", 0.3),)),),
+            (SERIES,), HistorySubset(T0, cal_end),
+            WalkForwardPolicy("expanding", initial_train_seconds=86400, origin_stride_seconds=3600),
+            monte_carlo=mc_eval,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = pathlib.Path(tmp) / "mc-out"
+            r1 = BacktestRunner(loader, forecaster_registry=build_test_registry()).run(spec_eval, run_id="mc-1", out_dir=out_dir)
+            r2 = BacktestRunner(loader, forecaster_registry=build_test_registry()).run(spec_eval, run_id="mc-2")
+            self.assertEqual(r1.results[0].monte_carlo, r2.results[0].monte_carlo)
+            assert r1.results[0].monte_carlo is not None
+            self.assertEqual(r1.results[0].monte_carlo.trial_count, 2)
+            with (out_dir / "predictions.csv").open("r", encoding="utf-8", newline="") as fh:
+                rows = list(csv.reader(fh))
+            self.assertTrue(all(row[4] == "trial" for row in rows[1:]))
+
+        # train_on_synthetic=True with mid-run crash on trial 1 and clean resume skipping trial 0
+        mc_train = MonteCarloSpec(
+            T0, cal_end, duration_seconds=8 * 3600, generator="empirical_copula",
+            trials=2, seed_base=9, train_on_synthetic=True,
+        )
+        spec_train = ExperimentSpec(
+            "mc-train", RunMode.MONTE_CARLO,
+            (ModelCandidateSpec("qm", "quantile_margin", ModelKind.TRAINABLE, params=(("scale", 0.3),)),),
+            (SERIES,), HistorySubset(T0, cal_end),
+            WalkForwardPolicy("expanding", initial_train_seconds=4 * 3600, origin_stride_seconds=3600),
+            monte_carlo=mc_train,
+        )
+        ckpt = InMemoryCheckpointStore()
+        crash_log: list[tuple[int, int, int, int]] = []
+        with self.assertRaisesRegex(RuntimeError, "Simulated crash"):
+            BacktestRunner(
+                loader, forecaster_registry=build_test_registry(fit_log=crash_log, fail_on_call=2),
+                checkpoint_store=ckpt,
+            ).run(spec_train, run_id="mc-resume")
+        self.assertEqual(len(ckpt.list_completed("mc-resume")), 1)
+        resume_log: list[tuple[int, int, int, int]] = []
+        resumed = BacktestRunner(
+            loader, forecaster_registry=build_test_registry(fit_log=resume_log), checkpoint_store=ckpt,
+        ).run(spec_train, run_id="mc-resume", resume=True)
+        # Trial 0 skipped -> only trial 1 fitted once!
+        self.assertEqual(len(resume_log), 1)
+        assert resumed.results[0].monte_carlo is not None
+        self.assertEqual(resumed.results[0].monte_carlo.trial_count, 2)
 
 
 if __name__ == "__main__":
