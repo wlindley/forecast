@@ -4,11 +4,22 @@ from __future__ import annotations
 import json
 import subprocess
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from issue_agent.boundaries import AgentRunner, GhRunner, GitRunner, RunResult, SubprocessExec
+from issue_agent.boundaries import (
+    AgentRunner,
+    GhRunner,
+    GitRunner,
+    MonotonicClock,
+    RunResult,
+    SubprocessExec,
+    ThreadSource,
+    WorkspaceFactory,
+)
+from issue_agent.thread import Thread
 
 
 class ModelFakeRunner(AgentRunner):
@@ -122,3 +133,76 @@ class FakeGit(GitRunner):
         if argv[:2] == ["clone", "--local"]:
             Path(argv[3]).mkdir(parents=True, exist_ok=True)
         return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+class FakeClock(MonotonicClock):
+    """Thread-safe fake monotonic clock returning a controllable float."""
+
+    def __init__(self, initial: float = 0.0) -> None:
+        self._now = initial
+        self._lock = threading.Lock()
+
+    def __call__(self) -> float:
+        with self._lock:
+            return self._now
+
+    def set(self, value: float) -> None:
+        with self._lock:
+            self._now = value
+
+
+class FakeWorkspace(WorkspaceFactory):
+    """Recording `WorkspaceFactory` fake yielding synthetic `/work/<id>` paths."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.opened: list[str] = []
+        self.closed: list[str] = []
+
+    @contextmanager
+    def open(self, thread_id: str) -> Iterator[str]:
+        path = f"/work/{thread_id}"
+        with self._lock:
+            self.opened.append(path)
+        try:
+            yield path
+        finally:
+            with self._lock:
+                self.closed.append(path)
+
+
+class FakeSource(ThreadSource):
+    """Scripted `ThreadSource` fake supporting multi-poll sequences and ack failures."""
+
+    def __init__(
+        self,
+        threads: Iterable[Thread],
+        *,
+        events: list[str] | None = None,
+        fail_ack: Iterable[int] = frozenset(),
+        polls: Iterable[list[Thread] | Exception] | None = None,
+    ) -> None:
+        self._threads = list(threads)
+        self._polls = list(polls) if polls is not None else None
+        self._poll_idx = 0
+        self._events = events if events is not None else []
+        self._fail_ack = set(fail_ack)
+        self.acked: list[int] = []
+        self.poll_count = 0
+
+    def pending(self) -> list[Thread]:
+        self.poll_count += 1
+        if self._polls is not None:
+            idx = min(self._poll_idx, len(self._polls) - 1)
+            self._poll_idx += 1
+            item = self._polls[idx]
+            if isinstance(item, Exception):
+                raise item
+            return list(item)
+        return list(self._threads)
+
+    def acknowledge(self, thread: Thread) -> None:
+        self._events.append(f"ack:{thread.number}")
+        if thread.number in self._fail_ack:
+            raise RuntimeError("secret error body should not leak")
+        self.acked.append(thread.number)
