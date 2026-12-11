@@ -153,3 +153,88 @@ def _cmd_switch(
     appended = switch_active_forecaster(sched, flog, ForecasterResolver(registry, art_store), entry)
     out.write(json.dumps({"command": "switch", "entry": appended.to_dict()}, indent=2) + "\n")
     return 0
+
+
+def _cmd_run(
+    args: argparse.Namespace, data_dir: pathlib.Path, svc: ActiveForecasterService,
+    sched: SqliteForecasterScheduleStore, flog: SqliteForecastLogStore, loader: ContextLoader,
+    clock: Clock, out: TextIO,
+) -> int:
+    boot = svc.ensure_bootstrapped(bootstrap_days=args.bootstrap_days) if args.bootstrap_days > 0 else None
+    if args.bootstrap_days > 0 and (boot is not None or flog.latest_origin_utc() is None):
+        summary = replace(svc.backfill(days=args.bootstrap_days, bootstrap=False), bootstrapped_entry=boot)
+    else:
+        summary = svc.issue_due_forecasts(lookback_minutes=args.lookback_minutes)
+    snap = build_active_model_snapshot(sched, flog, loader, clock, window_days=30)
+    snap_path = args.snapshot_out or (data_dir / "snapshots" / ACTIVE_MODEL_SECTION_ID / "latest.json")
+    atomic_write_text(snap_path, json.dumps(snap, indent=2) + "\n")
+    out.write(json.dumps({
+        "command": "run", "issue": summary.to_dict(), "snapshotPath": str(snap_path), "snapshotStatus": snap["status"],
+    }, indent=2) + "\n")
+    return 0
+
+
+def _cmd_snapshot(
+    args: argparse.Namespace, sched: SqliteForecasterScheduleStore, flog: SqliteForecastLogStore,
+    loader: ContextLoader, clock: Clock, out: TextIO,
+) -> int:
+    snap = build_active_model_snapshot(sched, flog, loader, clock, window_days=args.days)
+    rendered = json.dumps(snap, indent=2) + "\n"
+    if args.out is not None:
+        atomic_write_text(args.out, rendered)
+        out.write(json.dumps({"command": "snapshot", "out": str(args.out), "status": snap["status"]}, indent=2) + "\n")
+    else:
+        out.write(rendered)
+    return 0
+
+
+def _dispatch(
+    args: argparse.Namespace, data_dir: pathlib.Path, sched: SqliteForecasterScheduleStore,
+    flog: SqliteForecastLogStore, registry: ForecasterRegistry, art_store: ForecasterStore,
+    loader: ContextLoader | None, clock: Clock, out: TextIO,
+) -> int:
+    if args.command == "status":
+        return _cmd_status(args, sched, flog, clock, out)
+    if args.command == "switch":
+        return _cmd_switch(args, sched, flog, registry, art_store, clock, out)
+    active_loader = loader if loader is not None else _default_loader(data_dir)
+    if args.command == "snapshot":
+        return _cmd_snapshot(args, sched, flog, active_loader, clock, out)
+    svc = ActiveForecasterService(sched, flog, active_loader, ForecasterResolver(registry, art_store), clock)
+    if args.command == "backfill":
+        res = svc.backfill(days=args.days, bootstrap=args.bootstrap)
+        out.write(json.dumps({"command": "backfill", "result": res.to_dict()}, indent=2) + "\n")
+        return 0
+    return _cmd_run(args, data_dir, svc, sched, flog, active_loader, clock, out)
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    clock: Clock | None = None,
+    registry: ForecasterRegistry | None = None,
+    context_loader: ContextLoader | None = None,
+    artifact_store: ForecasterStore | None = None,
+    env: Mapping[str, str] | None = None,
+    stdout: TextIO | None = None,
+    stderr: TextIO | None = None,
+) -> int:
+    """Parse CLI args, open `forecasting.sqlite`, dispatch subcommand, and return exit code."""
+    out, err = stdout or sys.stdout, stderr or sys.stderr
+    active_env = os.environ if env is None else env
+    args = _build_parser().parse_args(list(argv) if argv is not None else None)
+    data_dir = pathlib.Path(getattr(args, "data_dir", None) or active_env.get("FORECAST_DATA_DIR", DEFAULT_DATA_DIR))
+    active_clock = clock or SystemClock()
+    active_reg = registry or default_registry()
+    active_art = artifact_store or LocalForecasterStore(data_dir / "models", active_reg)
+    db_path = data_dir / "forecasting.sqlite"
+    try:
+        with SqliteForecasterScheduleStore(db_path) as sched, SqliteForecastLogStore(db_path) as flog:
+            return _dispatch(args, data_dir, sched, flog, active_reg, active_art, context_loader, active_clock, out)
+    except (ScheduleRuleError, ForecastingSchemaError, KeyError, ValueError, TypeError, OSError) as exc:
+        err.write(f"error: {exc}\n")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
