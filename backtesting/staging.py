@@ -2,9 +2,11 @@
 
 User docs:
     Configure DuckDB memory/thread limits and chunk duration via `StagingConfig`,
-    stage single spans (`stage_window_from_loader`) or contiguous chunks
+    open a bounded `DuckDbContextLoader` with `open_bounded_duckdb_loader`, stage
+    single spans (`stage_window_from_loader`) or contiguous chunks
     (`iter_staged_chunks`) into leak-free `InMemoryContextLoader` windows
-    (`StagedWindow`), open bounded DuckDB loaders, and scan Pacific peak days.
+    (`StagedWindow`), and compute top Pacific peak-load calendar dates via
+    `compute_top_peak_days_pacific`.
 
 Maintainer docs:
     Depends strictly on stdlib, `forecast_common.validation`, and public
@@ -15,13 +17,24 @@ Maintainer docs:
 """
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from forecast_common.validation import require_pos_int
-from forecast_data import INTERVAL_SECONDS, validate_5m_timestamp
+from forecast_data import (
+    INTERVAL_SECONDS,
+    DuckDbParquetStore,
+    SourceSpec,
+    default_source_specs,
+    validate_5m_timestamp,
+)
 from forecasting import (
     ContextLoader,
+    DuckDbContextLoader,
+    HistoryPoint,
     HistorySpec,
     InMemoryContextLoader,
     InMemorySeriesData,
@@ -29,7 +42,10 @@ from forecasting import (
     require_aligned_span,
 )
 
+from backtesting.specs import PACIFIC_TZ_NAME
+
 _MIN_DUCKDB_MEMORY_LIMIT_MB = 64
+_PACIFIC_TZ = ZoneInfo(PACIFIC_TZ_NAME)
 
 
 @dataclass(frozen=True)
@@ -172,3 +188,53 @@ def iter_staged_chunks(
         loader, ref, eval_start_utc, eval_end_utc, horizon_seconds,
         max_lookback_seconds, config, covariates, include_children, children_lookback_seconds,
     )
+
+
+def open_bounded_duckdb_loader(
+    data_dir: Path | str,
+    specs: Sequence[SourceSpec] | None = None,
+    *,
+    config: StagingConfig = StagingConfig(),
+) -> DuckDbContextLoader:
+    """Open a `DuckDbContextLoader` with explicit memory and thread bounds."""
+    if not isinstance(config, StagingConfig):
+        raise TypeError(f"config must be StagingConfig, got {type(config).__name__}")
+    resolved_specs = default_source_specs() if specs is None else tuple(specs)
+    store = DuckDbParquetStore(
+        data_dir, memory_limit_mb=config.duckdb_memory_limit_mb, threads=config.duckdb_threads
+    )
+    return DuckDbContextLoader(store, resolved_specs)
+
+
+def _update_daily_peaks_pacific(points: tuple[HistoryPoint, ...], daily_peaks: dict[date, float]) -> None:
+    for pt in points:
+        if pt.load_kw is None:
+            continue
+        local_day = datetime.fromtimestamp(pt.timestamp_utc, tz=_PACIFIC_TZ).date()
+        # Compare against prior seen peak (never 0.0) so negative net-export series rank accurately.
+        if local_day not in daily_peaks or pt.load_kw > daily_peaks[local_day]:
+            daily_peaks[local_day] = pt.load_kw
+
+
+def compute_top_peak_days_pacific(
+    loader: ContextLoader, series: SeriesRef, *, start_utc: int, end_utc: int,
+    top_k: int, config: StagingConfig = StagingConfig(),
+) -> frozenset[date]:
+    """Scan `[start_utc, end_utc)` in bounded chunks and return top-K Pacific peak-load dates."""
+    src_loader, ref = _require_loader_and_series(loader, series)
+    if not isinstance(config, StagingConfig):
+        raise TypeError(f"config must be StagingConfig, got {type(config).__name__}")
+    _require_half_open_span(start_utc, end_utc, "start_utc", "end_utc")
+    require_pos_int(top_k, "top_k")
+    resolved = src_loader.resolve_series(ref)
+    daily_peaks: dict[date, float] = {}
+    c_start = start_utc
+    while c_start < end_utc:
+        c_end = min(c_start + config.chunk_seconds, end_utc)
+        ctx = src_loader.load_context(
+            resolved, as_of_utc=c_end - INTERVAL_SECONDS, history_spec=HistorySpec(lookback_seconds=c_end - c_start)
+        )
+        _update_daily_peaks_pacific(ctx.target.points, daily_peaks)
+        c_start = c_end
+    ranked = sorted(daily_peaks.items(), key=lambda item: (-item[1], item[0]))
+    return frozenset(day for day, _ in ranked[:top_k])
