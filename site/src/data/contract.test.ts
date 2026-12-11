@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  parseActiveModelPayload,
   parseCodeQualityPayload,
   parseCodeReviewPayload,
   parseManifest,
@@ -18,6 +19,7 @@ describe("Python-to-TypeScript status_page JSON contract", () => {
     const manifest = parseManifest(rawManifest);
     expect(manifest.sections.length).toBeGreaterThanOrEqual(1);
 
+    let seenActiveModel = false;
     for (const entry of manifest.sections) {
       const rawSnap = JSON.parse(readFileSync(join(contractDir, entry.dataPath), "utf8"));
       const snap = parseSectionSnapshot(rawSnap);
@@ -25,6 +27,17 @@ describe("Python-to-TypeScript status_page JSON contract", () => {
       if (entry.id === "overview") {
         const overview = parseOverviewPayload(snap.payload);
         expect(overview.sections.length).toBe(manifest.sections.length);
+      }
+      if (entry.id === "active_model" && snap.status !== "pending") {
+        seenActiveModel = true;
+        const am = parseActiveModelPayload(snap.payload);
+        expect(am.timezone).toBe("America/Los_Angeles");
+        expect(am.activeForecaster?.forecasterId).toBe("persistence@1");
+        expect(am.timeline.length).toBeGreaterThanOrEqual(1);
+        expect(am.series).toHaveLength(2);
+        expect(am.series[0].detail24h.length).toBeGreaterThan(0);
+        expect(am.series[0].hourly30d.length).toBeGreaterThan(0);
+        expect(am.series[0].windows["30d"].scoredSlots).toBeGreaterThan(0);
       }
       if (entry.id === "code_quality") {
         const cq = parseCodeQualityPayload(snap.payload);
@@ -41,5 +54,6 @@ describe("Python-to-TypeScript status_page JSON contract", () => {
         expect(cr.versionTag.length).toBeGreaterThan(0);
       }
     }
+    expect(seenActiveModel).toBe(true);
   });
 });
