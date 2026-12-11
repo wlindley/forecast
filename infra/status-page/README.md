@@ -38,6 +38,52 @@ git show origin/status-data:meta.json
 git show origin/status-data:snapshots/overview/history.jsonl
 ```
 
+### Publishing `active_model` Snapshots from `agents-vm`
+`forecast-data-forecast.timer` writes `/var/lib/forecast-data/snapshots/active_model/latest.json`
+every 5 minutes as the unprivileged `forecast-data` user (zero GitHub credentials),
+and `forecast-data-web.service` serves it read-only on loopback at
+`http://127.0.0.1:8080/api/snapshots/active_model`.
+
+To publish daily snapshots to `status-data` before the 11:00 UTC Pages rebuild,
+add `.github/workflows/active-model-snapshot.yml` (owner-managed workflow) on `main`:
+
+```yaml
+name: Publish Active Forecaster Snapshot
+on:
+  schedule:
+    - cron: "30 10 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: status-data-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, forecast-agent]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Import active_model snapshot from loopback web API
+        run: |
+          rm -rf "${RUNNER_TEMP}/status-data"
+          mkdir -p "${RUNNER_TEMP}/status-data"
+          python3 -m status_page import-external \
+            --section active_model \
+            --url http://127.0.0.1:8080/api/snapshots/active_model \
+            --history-dir "${RUNNER_TEMP}/status-data"
+      - name: Push active_model snapshot and history to status-data
+        run: |
+          bash infra/status-page/push_history.sh \
+            --repo-dir . \
+            --history-dir "${RUNNER_TEMP}/status-data" \
+            --branch status-data \
+            --message "Update active_model status snapshot"
+```
+
 ---
 
 ## Developer / Maintainer Guide
