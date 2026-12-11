@@ -21,19 +21,37 @@ Maintainer docs:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import ExitStack
 import csv
+from dataclasses import dataclass, field, replace
+from datetime import date
 import hashlib
 import json
 from pathlib import Path
 from types import TracebackType
 from typing import Any, TextIO
 
-from forecast_common.clock import Clock
-from forecasting import EvaluatedSlot
+from forecast_common.clock import Clock, SystemClock
+from forecast_common.files import atomic_write_text
+from forecast_common.validation import require_non_empty_str, validate_path_id
+from forecast_data import ObjectStore
+from forecasting import (
+    ContextLoader, EvaluatedSlot, ForecasterRegistry, ForecasterStore,
+    LocalForecasterStore, SeriesRef, default_registry,
+)
 
-from backtesting.checkpoint import CheckpointStore, CompletedWorkUnit, WorkUnitKey
-from backtesting.engine import FoldUnitRecord, TrialUnitRecord
-from backtesting.specs import ExperimentSpec
+from backtesting.checkpoint import CheckpointStore, CompletedWorkUnit, RunLock, WorkUnitKey
+from backtesting.engine import (
+    BacktestRunResult, FoldUnitRecord, SeriesModelResult, TrialUnitRecord,
+    fit_and_save_final_model, fit_calibration_distribution,
+    run_monte_carlo_candidate, run_walk_forward_candidate,
+)
+from backtesting.metrics import MetricRegistry, default_metric_registry
+from backtesting.monte_carlo import (
+    FittedSeriesDistribution, SyntheticGeneratorRegistry, default_generator_registry,
+)
+from backtesting.specs import ExperimentSpec, ModelCandidateSpec, ModelKind, RunMode
+from backtesting.staging import StagingConfig, compute_top_peak_days_pacific
 
 PREDICTION_CSV_COLUMNS: tuple[str, ...] = (
     "model_alias", "series_id", "horizon_seconds", "target_quantile",
@@ -171,3 +189,181 @@ def _extract_cached_trials(
         ):
             out[key.unit_index] = TrialUnitRecord.from_dict(unit.payload)
     return out
+
+
+def _validate_gcs_config(
+    object_store: ObjectStore | None, artifact_bucket_uri: str | None, forecaster_store: ForecasterStore | None
+) -> str | None:
+    if object_store is None and artifact_bucket_uri is None:
+        return None
+    if object_store is None or artifact_bucket_uri is None:
+        raise ValueError("object_store and artifact_bucket_uri must both be set or both be None")
+    if not isinstance(object_store, ObjectStore):
+        raise TypeError(f"object_store must implement ObjectStore, got {type(object_store).__name__}")
+    uri = require_non_empty_str(artifact_bucket_uri, "artifact_bucket_uri", trimmed=True)
+    if not uri.startswith("gs://") or not uri[5:].strip("/"):
+        raise ValueError(f"artifact_bucket_uri must be a valid gs://<bucket>/... URI, got {uri!r}")
+    if not isinstance(forecaster_store, LocalForecasterStore):
+        raise TypeError("GCS artifact sync requires forecaster_store to be a LocalForecasterStore")
+    return uri.rstrip("/")
+
+
+@dataclass
+class _RunSession:
+    completed: dict[WorkUnitKey, CompletedWorkUnit]
+    csv_stream: _PredictionCsvStream | None
+    resolved_series: dict[SeriesRef, SeriesRef] = field(default_factory=dict)
+    peak_days: dict[SeriesRef, frozenset[date] | None] = field(default_factory=dict)
+    baseline_caches: dict[tuple[SeriesRef, int, float], dict[int, tuple[EvaluatedSlot, ...]]] = field(default_factory=dict)
+    mc_dists: dict[SeriesRef, FittedSeriesDistribution] = field(default_factory=dict)
+
+
+class BacktestRunner:
+    """Checkpointed, single-flight orchestrator for walk-forward, training, and Monte Carlo runs."""
+
+    def __init__(
+        self, context_loader: ContextLoader, *,
+        forecaster_registry: ForecasterRegistry | None = None, generator_registry: SyntheticGeneratorRegistry | None = None,
+        metric_registry: MetricRegistry | None = None, forecaster_store: ForecasterStore | None = None,
+        checkpoint_store: CheckpointStore | None = None, object_store: ObjectStore | None = None,
+        artifact_bucket_uri: str | None = None, staging_config: StagingConfig = StagingConfig(),
+        clock: Clock | None = None,
+    ) -> None:
+        if not isinstance(context_loader, ContextLoader):
+            raise TypeError(f"context_loader must implement ContextLoader, got {type(context_loader).__name__}")
+        if not isinstance(staging_config, StagingConfig):
+            raise TypeError(f"staging_config must be StagingConfig, got {type(staging_config).__name__}")
+        self._loader = context_loader
+        self._forecaster_registry = forecaster_registry if forecaster_registry is not None else default_registry()
+        self._generator_registry = generator_registry if generator_registry is not None else default_generator_registry()
+        self._metric_registry = metric_registry if metric_registry is not None else default_metric_registry()
+        self._forecaster_store, self._checkpoint_store, self._object_store = forecaster_store, checkpoint_store, object_store
+        self._artifact_bucket_uri = _validate_gcs_config(object_store, artifact_bucket_uri, forecaster_store)
+        self._staging_config = staging_config
+        self._clock = clock if clock is not None else SystemClock()
+
+    def _prepare_checkpoints(
+        self, run_id: str, spec_sha256: str, started_utc: int, *, resume: bool
+    ) -> dict[WorkUnitKey, CompletedWorkUnit]:
+        if self._checkpoint_store is None:
+            if resume:
+                raise ValueError("resume=True requires a checkpoint_store")
+            return {}
+        if resume:
+            self._checkpoint_store.verify_resume(run_id, spec_sha256)
+            return self._checkpoint_store.list_completed(run_id)
+        self._checkpoint_store.init_run(run_id, spec_sha256, started_utc)
+        return {}
+
+    def _resolve_series(self, session: _RunSession, series: SeriesRef) -> SeriesRef:
+        if series not in session.resolved_series:
+            session.resolved_series[series] = self._loader.resolve_series(series)
+        return session.resolved_series[series]
+
+    def _get_peak_days(self, session: _RunSession, spec: ExperimentSpec, resolved: SeriesRef) -> frozenset[date] | None:
+        if resolved not in session.peak_days:
+            cf = spec.subset.calendar_filter
+            session.peak_days[resolved] = (
+                compute_top_peak_days_pacific(
+                    self._loader, resolved, start_utc=spec.subset.start_utc, end_utc=spec.subset.end_utc,
+                    top_k=cf.top_peak_days, config=self._staging_config,
+                )
+                if (cf is not None and cf.top_peak_days is not None) else None
+            )
+        return session.peak_days[resolved]
+
+    def _get_mc_dist(self, session: _RunSession, spec: ExperimentSpec, resolved: SeriesRef) -> FittedSeriesDistribution:
+        assert spec.monte_carlo is not None
+        if resolved not in session.mc_dists:
+            session.mc_dists[resolved] = fit_calibration_distribution(self._loader, resolved, spec.monte_carlo, self._generator_registry)
+        return session.mc_dists[resolved]
+
+    def _run_walk_forward_slice(
+        self, session: _RunSession, spec: ExperimentSpec, run_id: str,
+        cand: ModelCandidateSpec, resolved: SeriesRef, horizon: int, quantile: float,
+    ) -> SeriesModelResult:
+        recorder = _UnitRecorder(
+            run_id, cand.alias, resolved.canonical_id, horizon, quantile,
+            self._checkpoint_store, session.csv_stream, self._clock,
+        )
+        cached = _extract_cached_folds(session.completed, cand.alias, resolved.canonical_id, horizon, quantile)
+        base_cache = session.baseline_caches.setdefault((resolved, horizon, quantile), {})
+        res = run_walk_forward_candidate(
+            cand, resolved, spec.subset, spec.walk_forward, self._loader,
+            horizon_seconds=horizon, target_quantile=quantile, forecaster_registry=self._forecaster_registry,
+            forecaster_store=self._forecaster_store, metric_registry=self._metric_registry,
+            include_persistence_baseline=spec.include_persistence_baseline, staging_config=self._staging_config,
+            peak_day_dates_pacific=self._get_peak_days(session, spec, resolved),
+            cached_folds=cached, on_fold_complete=recorder.on_fold, baseline_cache=base_cache,
+        )
+        if spec.mode is RunMode.TRAIN_AND_VERIFY and cand.kind is ModelKind.TRAINABLE and self._forecaster_store is not None:
+            saved = fit_and_save_final_model(
+                cand, resolved, spec.subset, self._loader, self._forecaster_store, run_id=run_id,
+                horizon_seconds=horizon, target_quantile=quantile, overall_summary=res.overall,
+                forecaster_registry=self._forecaster_registry, save_artifact_prefix=spec.save_artifact_prefix,
+                object_store=self._object_store, artifact_bucket_uri=self._artifact_bucket_uri, clock=self._clock,
+            )
+            return replace(res, saved_artifact=saved)
+        return res
+
+    def _run_monte_carlo_slice(
+        self, session: _RunSession, spec: ExperimentSpec, run_id: str,
+        cand: ModelCandidateSpec, resolved: SeriesRef, horizon: int, quantile: float,
+    ) -> SeriesModelResult:
+        assert spec.monte_carlo is not None
+        recorder = _UnitRecorder(
+            run_id, cand.alias, resolved.canonical_id, horizon, quantile,
+            self._checkpoint_store, session.csv_stream, self._clock,
+        )
+        cached = _extract_cached_trials(session.completed, cand.alias, resolved.canonical_id, horizon, quantile)
+        return run_monte_carlo_candidate(
+            cand, resolved, spec.monte_carlo, spec.subset, spec.walk_forward, self._loader,
+            horizon_seconds=horizon, target_quantile=quantile, forecaster_registry=self._forecaster_registry,
+            generator_registry=self._generator_registry, forecaster_store=self._forecaster_store,
+            metric_registry=self._metric_registry, include_persistence_baseline=spec.include_persistence_baseline,
+            staging_config=self._staging_config, fitted_distribution=self._get_mc_dist(session, spec, resolved),
+            cached_trials=cached, on_trial_complete=recorder.on_trial,
+        )
+
+    def _execute_spec(self, session: _RunSession, spec: ExperimentSpec, run_id: str) -> tuple[SeriesModelResult, ...]:
+        results: list[SeriesModelResult] = []
+        for cand in spec.models:
+            for ref in spec.series:
+                resolved = self._resolve_series(session, ref)
+                for horizon in spec.horizons_seconds:
+                    for quantile in spec.target_quantiles:
+                        if spec.mode is RunMode.MONTE_CARLO:
+                            results.append(self._run_monte_carlo_slice(session, spec, run_id, cand, resolved, horizon, quantile))
+                        else:
+                            results.append(self._run_walk_forward_slice(session, spec, run_id, cand, resolved, horizon, quantile))
+        return tuple(results)
+
+    def run(
+        self, spec: ExperimentSpec, *, run_id: str, out_dir: Path | str | None = None,
+        lock_path: Path | str | None = None, resume: bool = False,
+    ) -> BacktestRunResult:
+        """Execute `spec` with optional locking, checkpoint resume, and atomic artifact export."""
+        rid = validate_path_id(run_id, "run_id", max_len=128)
+        if not isinstance(resume, bool):
+            raise ValueError(f"resume must be bool, got {resume!r}")
+        spec_sha256 = compute_spec_sha256(spec)
+        out_path = Path(out_dir) if out_dir is not None else None
+        predictions_path = str(out_path / "predictions.csv") if out_path is not None else None
+        with ExitStack() as stack:
+            if lock_path is not None:
+                stack.enter_context(RunLock(lock_path))
+            started_utc = int(self._clock.now_utc().timestamp())
+            completed = self._prepare_checkpoints(rid, spec_sha256, started_utc, resume=resume)
+            csv_stream = (
+                stack.enter_context(_PredictionCsvStream(out_path / "predictions.csv", resume=resume))
+                if out_path is not None else None
+            )
+            results = self._execute_spec(_RunSession(completed, csv_stream), spec, rid)
+            completed_utc = max(started_utc, int(self._clock.now_utc().timestamp()))
+            run_result = BacktestRunResult(rid, spec, spec_sha256, started_utc, completed_utc, results, predictions_path)
+            if out_path is not None:
+                atomic_write_text(
+                    out_path / "run_result.json",
+                    json.dumps(run_result.to_dict(), indent=2, sort_keys=True, allow_nan=False) + "\n",
+                )
+        return run_result
