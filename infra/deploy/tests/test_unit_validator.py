@@ -139,6 +139,34 @@ class UnitValidatorTest(unittest.TestCase):
                 with self.assertRaises(UnitValidationError):
                     validate_release_units(_write_units(Path(tmp), {"forecast-data-web.service": bad_web}))
 
+    def test_accepts_forecasting_module_and_rejects_disallowed_modules(self) -> None:
+        forecast_svc = VALID_POLL.replace(
+            "ConditionFileNotEmpty=/etc/forecast-data/env\n", ""
+        ).replace(
+            "-m forecast_data.cli poll --source nz_emi",
+            "-m forecasting.cli run --bootstrap-days 30 --lookback-minutes 60",
+        )
+        forecast_timer = VALID_TIMER.replace(
+            "Unit=forecast-data-poll-nz.service",
+            "Unit=forecast-data-forecast.service",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            units = validate_release_units(_write_units(Path(tmp), {
+                "forecast-data-web.service": VALID_WEB,
+                "forecast-data-forecast.service": forecast_svc,
+                "forecast-data-forecast.timer": forecast_timer,
+            }))
+        self.assertIn("forecast-data-forecast.service", {u.name for u in units})
+
+        for bad_mod in ("os", "forecasting_evil.cli", "evil.forecasting"):
+            with self.subTest(module=bad_mod), tempfile.TemporaryDirectory() as tmp:
+                bad_svc = forecast_svc.replace("-m forecasting.cli", f"-m {bad_mod}")
+                with self.assertRaises(UnitValidationError):
+                    validate_release_units(_write_units(Path(tmp), {
+                        "forecast-data-web.service": VALID_WEB,
+                        "forecast-data-forecast.service": bad_svc,
+                    }))
+
     def test_rejects_timer_targeting_missing_service_or_bad_wantedby(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = _write_units(Path(tmp), {
