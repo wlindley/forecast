@@ -26,12 +26,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from forecast_common.validation import (
-    require_finite_float, require_non_empty_str, require_non_neg_int, validate_path_id,
+    require_finite_float, require_non_empty_str, require_non_neg_int,
+    validate_path_id, validate_sha256_hex,
 )
-from forecast_data import validate_5m_timestamp
-from forecasting import require_aligned_span, validate_artifact_id
+from forecast_data import validate_5m_timestamp, validate_identifier
+from forecasting import SeriesRef, require_aligned_span, validate_artifact_id
 
-from backtesting.metrics import BacktestEvaluationSummary
+from backtesting.metrics import BacktestEvaluationSummary, TrialDistributionSummary
+from backtesting.specs import ExperimentSpec, ModelKind
 
 _SAVED_ARTIFACT_REQ = frozenset(
     {"model_alias", "series_id", "horizon_seconds", "target_quantile", "artifact_id", "trained_as_of_utc"}
@@ -40,6 +42,14 @@ _SAVED_ARTIFACT_ALL = _SAVED_ARTIFACT_REQ | frozenset({"gcs_uri"})
 _FOLD_RESULT_KEYS = frozenset(
     {"fold_index", "train_start_utc", "train_as_of_utc", "eval_start_utc", "eval_end_utc", "summary"}
 )
+_SERIES_MODEL_REQ = frozenset(
+    {"model_alias", "model_name", "model_version", "model_kind", "series", "horizon_seconds", "target_quantile", "overall"}
+)
+_SERIES_MODEL_ALL = _SERIES_MODEL_REQ | frozenset({"folds", "monte_carlo", "saved_artifact"})
+_RUN_RESULT_REQ = frozenset({"run_id", "spec", "spec_sha256", "started_utc", "completed_utc", "results"})
+_RUN_RESULT_ALL = _RUN_RESULT_REQ | frozenset({"predictions_path"})
+_SERIES_REF_KEYS = frozenset({"source", "level", "key", "cohort_before_utc"})
+_SERIES_REF_REQ = frozenset({"source", "level"})
 
 
 def _require_quantile(value: object, field_name: str = "target_quantile") -> float:
@@ -145,4 +155,142 @@ class FoldResult:
             fold_index=m["fold_index"], train_start_utc=m["train_start_utc"],
             train_as_of_utc=m["train_as_of_utc"], eval_start_utc=m["eval_start_utc"],
             eval_end_utc=m["eval_end_utc"], summary=BacktestEvaluationSummary.from_dict(m["summary"]),
+        )
+
+
+def _parse_series_ref(raw: object) -> SeriesRef:
+    return SeriesRef.from_dict(_validate_keys(raw, allowed=_SERIES_REF_KEYS, required=_SERIES_REF_REQ, context="SeriesRef"))
+
+
+def _parse_model_kind(raw: object) -> ModelKind:
+    if isinstance(raw, ModelKind):
+        return raw
+    if isinstance(raw, str):
+        try:
+            return ModelKind(raw)
+        except ValueError as exc:
+            raise ValueError(f"Invalid model_kind: {raw!r}") from exc
+    raise ValueError(f"model_kind must be ModelKind or str, got {raw!r}")
+
+
+def _validate_folds(folds: object) -> tuple[FoldResult, ...]:
+    if not isinstance(folds, tuple):
+        raise ValueError(f"folds must be a tuple of FoldResult, got {folds!r}")
+    prev_idx = -1
+    for item in folds:
+        if not isinstance(item, FoldResult):
+            raise ValueError(f"folds entries must be FoldResult, got {item!r}")
+        if item.fold_index <= prev_idx:
+            raise ValueError(f"folds must have strictly ascending fold_index: {prev_idx} -> {item.fold_index}")
+        prev_idx = item.fold_index
+    return folds
+
+
+@dataclass(frozen=True)
+class SeriesModelResult:
+    """Immutable backtest outcome for one `(model, series, horizon, quantile)` slice."""
+
+    model_alias: str
+    model_name: str
+    model_version: str
+    model_kind: ModelKind
+    series: SeriesRef
+    horizon_seconds: int
+    target_quantile: float
+    overall: BacktestEvaluationSummary
+    folds: tuple[FoldResult, ...] = ()
+    monte_carlo: TrialDistributionSummary | None = None
+    saved_artifact: SavedArtifactRecord | None = None
+
+    def __post_init__(self) -> None:
+        validate_path_id(self.model_alias, "model_alias")
+        validate_identifier(self.model_name, "model_name")
+        require_non_empty_str(self.model_version, "model_version", trimmed=True)
+        if not isinstance(self.model_kind, ModelKind):
+            raise ValueError(f"model_kind must be ModelKind, got {self.model_kind!r}")
+        if not isinstance(self.series, SeriesRef):
+            raise ValueError(f"series must be SeriesRef, got {self.series!r}")
+        require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
+        object.__setattr__(self, "target_quantile", _require_quantile(self.target_quantile))
+        if not isinstance(self.overall, BacktestEvaluationSummary):
+            raise ValueError(f"overall must be BacktestEvaluationSummary, got {self.overall!r}")
+        _validate_folds(self.folds)
+        if self.monte_carlo is not None and not isinstance(self.monte_carlo, TrialDistributionSummary):
+            raise ValueError(f"monte_carlo must be TrialDistributionSummary or None, got {self.monte_carlo!r}")
+        if self.saved_artifact is not None and not isinstance(self.saved_artifact, SavedArtifactRecord):
+            raise ValueError(f"saved_artifact must be SavedArtifactRecord or None, got {self.saved_artifact!r}")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "model_alias": self.model_alias, "model_name": self.model_name,
+            "model_version": self.model_version, "model_kind": self.model_kind.value,
+            "series": self.series.to_dict(), "horizon_seconds": self.horizon_seconds,
+            "target_quantile": self.target_quantile, "overall": self.overall.to_dict(),
+            "folds": [f.to_dict() for f in self.folds],
+            "monte_carlo": self.monte_carlo.to_dict() if self.monte_carlo is not None else None,
+            "saved_artifact": self.saved_artifact.to_dict() if self.saved_artifact is not None else None,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SeriesModelResult:
+        m = _validate_keys(data, allowed=_SERIES_MODEL_ALL, required=_SERIES_MODEL_REQ, context="SeriesModelResult")
+        raw_folds = m.get("folds", ())
+        if not isinstance(raw_folds, (list, tuple)):
+            raise ValueError(f"folds must be a list or tuple, got {raw_folds!r}")
+        raw_mc, raw_art = m.get("monte_carlo"), m.get("saved_artifact")
+        return cls(
+            model_alias=m["model_alias"], model_name=m["model_name"], model_version=m["model_version"],
+            model_kind=_parse_model_kind(m["model_kind"]), series=_parse_series_ref(m["series"]),
+            horizon_seconds=m["horizon_seconds"], target_quantile=m["target_quantile"],
+            overall=BacktestEvaluationSummary.from_dict(m["overall"]),
+            folds=tuple(FoldResult.from_dict(item) for item in raw_folds),
+            monte_carlo=TrialDistributionSummary.from_dict(raw_mc) if raw_mc is not None else None,
+            saved_artifact=SavedArtifactRecord.from_dict(raw_art) if raw_art is not None else None,
+        )
+
+
+@dataclass(frozen=True)
+class BacktestRunResult:
+    """Top-level immutable output produced by a completed backtesting run."""
+
+    run_id: str
+    spec: ExperimentSpec
+    spec_sha256: str
+    started_utc: int
+    completed_utc: int
+    results: tuple[SeriesModelResult, ...]
+    predictions_path: str | None = None
+
+    def __post_init__(self) -> None:
+        validate_path_id(self.run_id, "run_id", max_len=128)
+        if not isinstance(self.spec, ExperimentSpec):
+            raise ValueError(f"spec must be ExperimentSpec, got {self.spec!r}")
+        validate_sha256_hex(self.spec_sha256, "spec_sha256")
+        require_non_neg_int(self.started_utc, "started_utc")
+        require_non_neg_int(self.completed_utc, "completed_utc")
+        if self.completed_utc < self.started_utc:
+            raise ValueError(f"completed_utc ({self.completed_utc}) must be >= started_utc ({self.started_utc})")
+        if not isinstance(self.results, tuple) or any(not isinstance(r, SeriesModelResult) for r in self.results):
+            raise ValueError("results must be a tuple of SeriesModelResult")
+        if self.predictions_path is not None:
+            require_non_empty_str(self.predictions_path, "predictions_path", trimmed=True)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id, "spec": self.spec.to_dict(), "spec_sha256": self.spec_sha256,
+            "started_utc": self.started_utc, "completed_utc": self.completed_utc,
+            "results": [r.to_dict() for r in self.results], "predictions_path": self.predictions_path,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> BacktestRunResult:
+        m = _validate_keys(data, allowed=_RUN_RESULT_ALL, required=_RUN_RESULT_REQ, context="BacktestRunResult")
+        raw_results = m["results"]
+        if not isinstance(raw_results, (list, tuple)):
+            raise ValueError(f"results must be a list or tuple, got {raw_results!r}")
+        return cls(
+            run_id=m["run_id"], spec=ExperimentSpec.from_dict(m["spec"]), spec_sha256=m["spec_sha256"],
+            started_utc=m["started_utc"], completed_utc=m["completed_utc"],
+            results=tuple(SeriesModelResult.from_dict(item) for item in raw_results),
+            predictions_path=m.get("predictions_path"),
         )
