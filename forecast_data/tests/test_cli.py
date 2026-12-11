@@ -24,6 +24,7 @@ from forecast_data.sources.base import (
 from forecast_data.sources.nz_emi_hist import DEFAULT_NSP_DIR_URL, dispatch_csv_url
 from forecast_data.sources.registry import SourceRegistry, default_registry
 from forecast_data.state import StateDb
+from forecast_data.web import ForecastHttpServer
 from forecast_common.testing import FakeClock
 from forecast_data.tests.fakes import FakeHttpClient, FakeObjectStore, make_http_error
 
@@ -203,18 +204,18 @@ class CliTest(unittest.TestCase):
         (snap_dir / "latest.json").write_text('{"sectionId": "active_model", "status": "ok"}', encoding="utf-8")
         observed: dict[str, object] = {}
 
-        def _probe_and_stop(server: object) -> None:
-            port = server.server_address[1]  # type: ignore[attr-defined]
-            analytics = server.analytics  # type: ignore[attr-defined]
-            observed["limits"] = (analytics._store.memory_limit_mb, analytics._store.threads, analytics.max_concurrent_queries)
-            t = threading.Thread(target=server.serve_forever, daemon=True)  # type: ignore[attr-defined]
+        def _probe_and_stop(server: ForecastHttpServer) -> None:
+            port = server.server_address[1]
+            analytics = server.analytics
+            observed["limits"] = (analytics.store.memory_limit_mb, analytics.store.threads, analytics.max_concurrent_queries)
+            t = threading.Thread(target=server.serve_forever, daemon=True)
             t.start()
             try:
                 observed["health"] = requests.get(f"http://127.0.0.1:{port}/api/health", timeout=5).json()
                 observed["snapshot"] = requests.get(f"http://127.0.0.1:{port}/api/snapshots/active_model", timeout=5).json()
                 observed["index_status"] = requests.get(f"http://127.0.0.1:{port}/", timeout=5).status_code
             finally:
-                server.shutdown()  # type: ignore[attr-defined]
+                server.shutdown()
                 t.join(timeout=5.0)
 
         out, err = io.StringIO(), io.StringIO()
@@ -237,7 +238,7 @@ class CliTest(unittest.TestCase):
             ],
             clock=self.clock, stdout=io.StringIO(), stderr=io.StringIO(),
             serve_runner=lambda s: override.update(
-                limits=(s.analytics._store.memory_limit_mb, s.analytics._store.threads, s.analytics.max_concurrent_queries)
+                limits=(s.analytics.store.memory_limit_mb, s.analytics.store.threads, s.analytics.max_concurrent_queries)
             ),
         )
         self.assertEqual(code2, 0)

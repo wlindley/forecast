@@ -357,7 +357,11 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             source="nz_emi", start_utc=TS_DEC, end_utc=TS_DEC2, include_covariates=True
         ) as con:
             self.assertEqual(con.execute("SELECT value FROM v_covariates").fetchall(), [(12.0,)])
-        self.assertIn(dec_cov, self.store._verified_cov_schemas)
+        self.assertIn(dec_cov, self.store.verified_covariate_paths)
+        with self.store.open_query_connection(
+            source="nz_emi", start_utc=TS_DEC, end_utc=TS_DEC2, include_covariates=True
+        ) as con:
+            self.assertEqual(con.execute("SELECT value FROM v_covariates").fetchall(), [(12.0,)])
 
         # Replacing dec_cov with a bad v1 schema invalidates the cache via (mtime_ns, size).
         with duckdb.connect(":memory:") as con:

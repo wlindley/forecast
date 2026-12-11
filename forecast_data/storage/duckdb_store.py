@@ -779,6 +779,12 @@ class DuckDbParquetStore:
     def threads(self) -> int:
         return self._threads
 
+    @property
+    def verified_covariate_paths(self) -> frozenset[pathlib.Path]:
+        """Return an immutable snapshot of covariate Parquet paths currently verified in cache."""
+        with self._verified_cov_lock:
+            return frozenset(self._verified_cov_schemas)
+
     def partition_path(self, dataset: str, source: str, year: int, month: int) -> pathlib.Path:
         src = validate_source_id(source)
         root = self.observations_dir if dataset == "observations" else self.covariates_dir
