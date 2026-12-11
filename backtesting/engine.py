@@ -21,22 +21,35 @@ Maintainer docs:
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from bisect import bisect_left
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import math
 import re
+import resource
+import sys
+import time
 from typing import Any
 
 from forecast_common.validation import (
     require_finite_float, require_non_empty_str, require_non_neg_int,
     validate_path_id, validate_sha256_hex,
 )
-from forecast_data import validate_5m_timestamp, validate_identifier
-from forecasting import SeriesRef, require_aligned_span, validate_artifact_id
+from forecast_data import INTERVAL_SECONDS, validate_5m_timestamp, validate_identifier
+from forecasting import (
+    ArtifactManifest, ContextLoader, EvaluatedSlot, Forecast,
+    Forecaster, ForecasterRegistry, ForecasterStore, ForecastRequest, HistorySpec,
+    SeriesRef, evaluate_slots,
+    require_aligned_span, validate_artifact_id,
+)
 
-from backtesting.metrics import BacktestEvaluationSummary, ComputeCost, TrialDistributionSummary
-from backtesting.specs import ExperimentSpec, ModelKind
+from backtesting.metrics import (
+    BacktestEvaluationSummary, ComputeCost, MetricRegistry, ScoringMetric,
+    TrialDistributionSummary, default_metric_registry,
+)
+from backtesting.specs import ExperimentSpec, ModelCandidateSpec, ModelKind
+from backtesting.staging import StagingConfig, iter_staged_chunks
 
 _SAVED_ARTIFACT_REQ = frozenset(
     {"model_alias", "series_id", "horizon_seconds", "target_quantile", "artifact_id", "trained_as_of_utc"}
@@ -58,6 +71,14 @@ _TRIAL_UNIT_KEYS = frozenset(
     {"kind", "trial_index", "model_version", "summary", "baseline_valid_slots", "fallback_valid_slots"}
 )
 _ARTIFACT_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_BUILTIN_METRIC_NAMES = frozenset(default_metric_registry().names)
+
+FoldCompleteCallback = Callable[
+    ["FoldUnitRecord", tuple[EvaluatedSlot, ...], tuple[EvaluatedSlot, ...] | None], None
+]
+TrialCompleteCallback = Callable[
+    ["TrialUnitRecord", tuple[EvaluatedSlot, ...], tuple[EvaluatedSlot, ...] | None], None
+]
 
 
 def _require_quantile(value: object, field_name: str = "target_quantile") -> float:
@@ -457,3 +478,123 @@ def merge_evaluation_summaries(
         fallback_pinball_kw=_weighted_mean([s.fallback_pinball_kw for s in summaries], fb_w),
         custom_metrics=_merge_custom_metrics(summaries), compute=_merge_compute_cost(summaries),
     )
+
+
+def _current_peak_rss_mb() -> float:
+    ru_maxrss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    divisor = (1024.0 * 1024.0) if sys.platform == "darwin" else 1024.0
+    return max(0.0, float(ru_maxrss) / divisor)
+
+
+def _clamp_train_history_spec(train_history: HistorySpec, train_start_utc: int, train_as_of_utc: int) -> HistorySpec:
+    # Clamp lookback strictly to [train_start_utc, train_as_of_utc] so sliding folds never pull prior history.
+    max_window = train_as_of_utc - train_start_utc + INTERVAL_SECONDS
+    lookback = min(train_history.lookback_seconds, max_window)
+    child_lb = train_history.children_lookback_seconds
+    if child_lb is not None:
+        child_lb = min(child_lb, max_window)
+    return HistorySpec(
+        lookback_seconds=lookback, covariates=train_history.covariates,
+        include_children=train_history.include_children, children_lookback_seconds=child_lb,
+    )
+
+
+def _extract_custom_metrics(metric_registry: MetricRegistry | None) -> tuple[ScoringMetric, ...]:
+    if metric_registry is None:
+        return ()
+    return tuple(metric_registry.get(name) for name in metric_registry.names if name not in _BUILTIN_METRIC_NAMES)
+
+
+def _count_baseline_and_fallback_slots(
+    slots: Sequence[EvaluatedSlot], baseline_slots: Sequence[EvaluatedSlot] | None
+) -> tuple[int, int]:
+    if baseline_slots is None:
+        return 0, 0
+    base_by_ts = {s.target_utc: s for s in baseline_slots}
+    base_valid, fb_valid = 0, 0
+    for slot in slots:
+        if slot.actual_kw is None:
+            continue
+        base = base_by_ts.get(slot.target_utc)
+        if base is not None and base.actual_kw is not None and base.predicted_kw is not None:
+            base_valid += 1
+        eff = slot.predicted_kw if slot.predicted_kw is not None else (base.predicted_kw if base is not None else None)
+        if eff is not None:
+            fb_valid += 1
+    return base_valid, fb_valid
+
+
+def _verify_artifact_no_lookahead(manifest: ArtifactManifest, first_eval_origin_utc: int, alias: str) -> None:
+    if manifest.trained_as_of_utc > first_eval_origin_utc:
+        raise ValueError(
+            f"Lookahead violation for ARTIFACT {alias!r} ({manifest.artifact_id!r}): "
+            f"trained_as_of_utc ({manifest.trained_as_of_utc}) > first_eval_origin_utc ({first_eval_origin_utc})"
+        )
+
+
+def _prepare_static_candidate(
+    candidate: ModelCandidateSpec, registry: ForecasterRegistry, forecaster_store: ForecasterStore | None
+) -> tuple[Forecaster | None, ArtifactManifest | None, str]:
+    if candidate.kind is ModelKind.DIRECT:
+        fc = registry.create(candidate.name, candidate.params_dict)
+        return fc, None, fc.spec.version
+    if candidate.kind is ModelKind.ARTIFACT:
+        if forecaster_store is None:
+            raise ValueError(f"forecaster_store is required to load ARTIFACT candidate {candidate.alias!r}")
+        assert candidate.artifact_id is not None
+        loaded = forecaster_store.load(candidate.artifact_id)
+        if loaded.manifest.model_name != candidate.name:
+            raise ValueError(
+                f"ARTIFACT {candidate.artifact_id!r} model_name={loaded.manifest.model_name!r} != {candidate.name!r}"
+            )
+        return loaded.forecaster, loaded.manifest, loaded.manifest.model_version
+    return None, None, registry.get_trainable_spec(candidate.name).version
+
+
+@dataclass(frozen=True)
+class _EvalEnv:
+    loader: ContextLoader
+    series: SeriesRef
+    horizon_seconds: int
+    target_quantile: float
+    registry: ForecasterRegistry
+    custom_metrics: tuple[ScoringMetric, ...]
+    include_baseline: bool
+    staging_config: StagingConfig
+
+
+def _fit_trainable_for_window(
+    candidate: ModelCandidateSpec, env: _EvalEnv, train_start_utc: int, train_as_of_utc: int
+) -> tuple[Forecaster, float]:
+    trainable = env.registry.create_trainable(candidate.name, candidate.params_dict)
+    clamped = _clamp_train_history_spec(trainable.train_history, train_start_utc, train_as_of_utc)
+    train_ctx = env.loader.load_context(env.series, as_of_utc=train_as_of_utc, history_spec=clamped)
+    t0 = time.perf_counter()
+    fitted = trainable.fit(train_ctx, horizon_seconds=env.horizon_seconds, target_quantile=env.target_quantile)
+    return fitted, max(0.0, time.perf_counter() - t0)
+
+
+def _evaluate_forecaster_on_origins(
+    forecaster: Forecaster, env: _EvalEnv, origins: tuple[int, ...]
+) -> tuple[tuple[EvaluatedSlot, ...], float]:
+    h = forecaster.spec.history
+    forecasts: dict[int, Forecast | None] = {}
+    actuals: dict[int, float | None] = {}
+    predict_seconds = 0.0
+    for win in iter_staged_chunks(
+        env.loader, env.series, eval_start_utc=origins[0], eval_end_utc=origins[-1] + INTERVAL_SECONDS,
+        horizon_seconds=env.horizon_seconds, max_lookback_seconds=h.lookback_seconds, config=env.staging_config,
+        covariates=h.covariates, include_children=h.include_children, children_lookback_seconds=h.children_lookback_seconds,
+    ):
+        lo, hi = bisect_left(origins, win.chunk_start_utc), bisect_left(origins, win.chunk_end_utc)
+        for origin_utc in origins[lo:hi]:
+            ctx = win.loader.load_context(env.series, as_of_utc=origin_utc, history_spec=h)
+            req = ForecastRequest(origin_utc, env.horizon_seconds, env.target_quantile)
+            t0 = time.perf_counter()
+            forecasts[origin_utc + env.horizon_seconds] = forecaster.predict(ctx, req)
+            predict_seconds += max(0.0, time.perf_counter() - t0)
+            actual_pt = win.loader.load_actual(env.series, origin_utc + env.horizon_seconds)
+            actuals[origin_utc + env.horizon_seconds] = None if actual_pt is None else actual_pt.load_kw
+    targets = tuple(o + env.horizon_seconds for o in origins)
+    slots = evaluate_slots(targets, actuals, forecasts, horizon_seconds=env.horizon_seconds, quantile=env.target_quantile)
+    return slots, predict_seconds
