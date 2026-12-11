@@ -28,6 +28,9 @@ from zoneinfo import ZoneInfo
 from arch.bootstrap import StationaryBootstrap, optimal_block_length
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+from scipy import stats
+from scipy.signal import lfilter
+from statsmodels.regression.linear_model import yule_walker
 from statsmodels.tsa.seasonal import MSTL
 
 from backtesting.specs import StressConfig
@@ -42,6 +45,8 @@ MIN_BLOCK_LENGTH = 6
 MAX_BLOCK_LENGTH = 288
 DEFAULT_AR_ORDER = 6
 _STL_JUMP = 24
+_AR_BURN_IN = 256
+_COPULA_BUCKETS = 2 * DAILY_STEPS
 
 
 @dataclass(frozen=True)
@@ -370,3 +375,172 @@ class MstlBlockBootstrapGenerator(SyntheticSeriesGenerator):
         bs = StationaryBootstrap(dist.state.block_length, resid_arr, seed=rng)
         sampled_resid = np.concatenate([np.asarray(pos[0], dtype=np.float64) for pos, _ in bs.bootstrap(n_draws)])[:n_steps]
         return _build_series_data(dist, timestamps, baseline + sampled_resid, baseline, stress, rng)
+
+
+@dataclass(frozen=True)
+class _EmpiricalCopulaState:
+    marginals: tuple[tuple[float, ...], ...]
+    baseline_means: tuple[float, ...]
+    ar_coeffs: tuple[float, ...]
+    innovation_std: float
+
+
+def _is_stationary_ar(coeffs: NDArray[np.float64]) -> bool:
+    if coeffs.size == 0 or not np.all(np.isfinite(coeffs)):
+        return False
+    p = int(coeffs.size)
+    companion = np.zeros((p, p), dtype=np.float64)
+    companion[0, :] = coeffs
+    if p > 1:
+        companion[1:, :-1] = np.eye(p - 1, dtype=np.float64)
+    return bool(float(np.max(np.abs(np.linalg.eigvals(companion)))) < 0.99)
+
+
+def _fit_stationary_ar(scores: NDArray[np.float64], order: int) -> tuple[tuple[float, ...], float]:
+    z_std = float(np.std(scores))
+    if scores.size <= order + 1 or z_std <= 1e-12:
+        return (), 1.0
+    try:
+        rho_raw, sigma_raw = yule_walker(scores, order=order, method="mle", demean=True, result_object=False)
+        rho = np.asarray(rho_raw, dtype=np.float64)
+        sigma = float(sigma_raw)
+        if _is_stationary_ar(rho) and math.isfinite(sigma) and sigma > 0.0:
+            # Rescale innovations so the latent Gaussian copula process has unit stationary variance.
+            return tuple(float(c) for c in rho), sigma / z_std
+    except (np.linalg.LinAlgError, ValueError):
+        pass
+    phi1 = float(np.corrcoef(scores[:-1], scores[1:])[0, 1])
+    if math.isfinite(phi1) and abs(phi1) > 1e-6:
+        clamped = max(-0.95, min(0.95, phi1))
+        return (clamped,), math.sqrt(1.0 - clamped * clamped)
+    return (), 1.0
+
+
+def _build_copula_buckets(
+    dense: NDArray[np.float64], weekdays: NDArray[np.int64], slots: NDArray[np.int64]
+) -> tuple[tuple[tuple[float, ...], ...], tuple[float, ...], NDArray[np.float64]]:
+    buckets = (weekdays >= 5).astype(np.int64) * DAILY_STEPS + slots
+    uniforms = np.full(dense.size, 0.5, dtype=np.float64)
+    daily_pool: list[list[float]] = [[] for _ in range(DAILY_STEPS)]
+    bucket_vals: list[list[float]] = [[] for _ in range(_COPULA_BUCKETS)]
+    for i, b in enumerate(buckets):
+        val = float(dense[i])
+        bucket_vals[int(b)].append(val)
+        daily_pool[int(slots[i])].append(val)
+    for b in range(_COPULA_BUCKETS):
+        idx = np.flatnonzero(buckets == b)
+        if idx.size > 0:
+            uniforms[idx] = stats.rankdata(dense[idx], method="average") / (idx.size + 1.0)
+    scores = np.asarray(stats.norm.ppf(uniforms), dtype=np.float64)
+    fallback_all = sorted(float(v) for v in dense)
+    marginals: list[tuple[float, ...]] = []
+    means: list[float] = []
+    for b in range(_COPULA_BUCKETS):
+        raw_vals = bucket_vals[b] or daily_pool[b % DAILY_STEPS] or fallback_all
+        sorted_vals = tuple(sorted(raw_vals))
+        marginals.append(sorted_vals)
+        means.append(float(np.mean(sorted_vals)))
+    return tuple(marginals), tuple(means), scores
+
+
+def _simulate_ar_scores(
+    ar_coeffs: tuple[float, ...], innovation_std: float, n_steps: int, rng: np.random.Generator
+) -> NDArray[np.float64]:
+    if not ar_coeffs:
+        return np.asarray(rng.normal(0.0, 1.0, size=n_steps), dtype=np.float64)
+    innov = rng.normal(0.0, innovation_std, size=_AR_BURN_IN + n_steps)
+    denom = np.concatenate(([1.0], -np.asarray(ar_coeffs, dtype=np.float64)))
+    return np.asarray(lfilter([1.0], denom, innov), dtype=np.float64)[_AR_BURN_IN:]
+
+
+class EmpiricalCopulaGenerator(SyntheticSeriesGenerator):
+    """Gaussian-copula AR(p) generator with empirical `(is_weekend, slot_of_day)` marginals."""
+
+    def __init__(self, *, ar_order: int = DEFAULT_AR_ORDER) -> None:
+        self._ar_order = require_pos_int(ar_order, "ar_order")
+
+    @property
+    def name(self) -> str:
+        return "empirical_copula"
+
+    def fit(self, history: SeriesHistory, timezone: str) -> FittedSeriesDistribution:
+        timestamps, dense, valid_count = _build_dense_calibration_series(history, timezone)
+        weekdays, slots = _local_calendar_slots(timestamps, timezone)
+        marginals, baseline_means, scores = _build_copula_buckets(dense, weekdays, slots)
+        ar_coeffs, innovation_std = _fit_stationary_ar(scores, self._ar_order)
+        state = _EmpiricalCopulaState(
+            marginals=marginals,
+            baseline_means=baseline_means,
+            ar_coeffs=ar_coeffs,
+            innovation_std=innovation_std,
+        )
+        return FittedSeriesDistribution(
+            series=history.series,
+            timezone=timezone,
+            generator_name=self.name,
+            calibration_start_utc=history.start_utc,
+            calibration_as_of_utc=history.as_of_utc,
+            valid_point_count=valid_count,
+            state=state,
+        )
+
+    def sample(
+        self,
+        dist: FittedSeriesDistribution,
+        *,
+        start_utc: int,
+        duration_seconds: int,
+        seed: int,
+        stress: StressConfig | None = None,
+    ) -> InMemorySeriesData:
+        timestamps, rng = _validate_sample_inputs(
+            dist, self.name, start_utc=start_utc, duration_seconds=duration_seconds, seed=seed, stress=stress
+        )
+        if not isinstance(dist.state, _EmpiricalCopulaState):
+            raise ValueError(f"Invalid fitted state for {self.name!r}: {type(dist.state).__name__}")
+        weekdays, slots = _local_calendar_slots(timestamps, dist.timezone)
+        buckets = (weekdays >= 5).astype(np.int64) * DAILY_STEPS + slots
+        z_sim = _simulate_ar_scores(dist.state.ar_coeffs, dist.state.innovation_std, int(timestamps.size), rng)
+        u_sim = np.asarray(stats.norm.cdf(z_sim), dtype=np.float64)
+        values = np.empty(timestamps.size, dtype=np.float64)
+        for b in np.unique(buckets):
+            idx = np.flatnonzero(buckets == b)
+            sorted_vals = dist.state.marginals[int(b)]
+            if len(sorted_vals) == 1:
+                values[idx] = sorted_vals[0]
+            else:
+                values[idx] = np.interp(u_sim[idx], np.linspace(0.0, 1.0, len(sorted_vals)), sorted_vals)
+        baseline = np.asarray(dist.state.baseline_means, dtype=np.float64)[buckets]
+        return _build_series_data(dist, timestamps, values, baseline, stress, rng)
+
+
+class SyntheticGeneratorRegistry:
+    """Ordered registry mapping generator slugs to `SyntheticSeriesGenerator` instances."""
+
+    def __init__(self) -> None:
+        self._generators: dict[str, SyntheticSeriesGenerator] = {}
+
+    def register(self, generator: SyntheticSeriesGenerator) -> None:
+        if not isinstance(generator, SyntheticSeriesGenerator):
+            raise TypeError(f"generator must be SyntheticSeriesGenerator, got {type(generator).__name__}")
+        name = validate_identifier(generator.name, "generator.name")
+        if name in self._generators:
+            raise ValueError(f"Duplicate synthetic generator registration: {name!r}")
+        self._generators[name] = generator
+
+    def get(self, name: str) -> SyntheticSeriesGenerator:
+        if name not in self._generators:
+            raise KeyError(f"Unknown synthetic generator: {name!r}")
+        return self._generators[name]
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return tuple(self._generators)
+
+
+def default_generator_registry() -> SyntheticGeneratorRegistry:
+    """Build the default registry with built-in MSTL bootstrap and empirical copula generators."""
+    registry = SyntheticGeneratorRegistry()
+    registry.register(MstlBlockBootstrapGenerator())
+    registry.register(EmpiricalCopulaGenerator())
+    return registry
