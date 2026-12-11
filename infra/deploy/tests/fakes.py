@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from forecast_deploy.boundaries import CommandResult, HttpResponse
+from forecast_deploy.boundaries import Clock, CommandResult, CommandRunner, HttpClient, HttpResponse
 from forecast_deploy.models import DeployPaths, ReleaseId
 
 SAMPLE_WEB_UNIT = """[Unit]
@@ -75,7 +75,7 @@ DEFAULT_UNITS: dict[str, str] = {
 }
 
 
-class FakeCommandRunner:
+class FakeCommandRunner(CommandRunner):
     """In-memory `CommandRunner` recording commands and dispatching to a handler."""
 
     def __init__(
@@ -103,7 +103,7 @@ class FakeCommandRunner:
         return CommandResult(0, "", "")
 
 
-class FakeHttpClient:
+class FakeHttpClient(HttpClient):
     """Scripted `HttpClient` yielding queued `HttpResponse`s or raising `OSError`s."""
 
     def __init__(self, responses: Sequence[HttpResponse | Exception]) -> None:
@@ -119,7 +119,7 @@ class FakeHttpClient:
         return item
 
 
-class FakeClock:
+class FakeClock(Clock):
     """Deterministic `Clock` advancing monotonic time on `sleep`."""
 
     def __init__(self, now: datetime | None = None) -> None:

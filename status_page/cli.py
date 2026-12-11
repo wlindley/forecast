@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TextIO
 
 from forecast_common.clock import Clock, SystemClock, format_iso_utc
-from status_page.boundaries.git import GitReader, GitReadError, SubprocessGitReader
+from status_page.boundaries import GitReader, GitReadError, SubprocessGitReader
 from status_page.builder import BuildConfig, BuildError, SiteBuilder
 from status_page.history_store import FileSystemHistoryStore, HistoryStoreError, sync_history_dir
 from status_page.registry import CollectorRegistry, create_default_registry

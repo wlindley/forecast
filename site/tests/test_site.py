@@ -126,8 +126,10 @@ class SiteBuildAndTestSuite(unittest.TestCase):
                 env=build_env,
                 label="status_page build",
             )
+            self.assertTrue((bundle_dir / "data" / "manifest.json").is_file())
             env["STATUS_PAGE_CONTRACT_DIR"] = str(bundle_dir)
-            _run_checked([npm, "--prefix", str(_SITE_DIR), "test"], cwd=_REPO_ROOT, env=env, label="vitest")
+            vitest = _run_checked([npm, "--prefix", str(_SITE_DIR), "test"], cwd=_REPO_ROOT, env=env, label="vitest")
+            self.assertEqual(vitest.returncode, 0)
 
     def test_vite_production_build_uses_relative_asset_paths(self) -> None:
         env = dict(self._toolchain.env)
