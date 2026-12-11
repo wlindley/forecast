@@ -23,16 +23,32 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+import math
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
-from forecast_common.validation import require_finite_float
+from forecast_common.validation import require_finite_float, require_non_neg_int
 from forecast_data import validate_identifier
 from forecasting import CANONICAL_TARGET_QUANTILE, EvaluatedSlot, evaluate_slots, pinball_loss
 
 _COMPUTE_ALLOWED_KEYS = frozenset({"fit_seconds", "predict_seconds", "peak_rss_mb", "total_seconds"})
+_SUMMARY_REQUIRED_KEYS = frozenset(
+    {
+        "total_slots", "evaluated_slots", "abstained_slots", "covered_slots", "missing_actual_slots",
+        "target_quantile", "mean_pinball_kw", "reference_mean_actual_kw", "mean_excess_kw",
+        "mean_shortfall_kw", "max_shortfall_kw", "mae_kw", "rmse_kw", "mean_bias_kw",
+    }
+)
+_SUMMARY_ALLOWED_KEYS = _SUMMARY_REQUIRED_KEYS | frozenset(
+    {
+        "baseline_pinball_kw", "fallback_pinball_kw", "custom_metrics", "compute",
+        "scored_slots", "exceedance_count", "coverage_pct", "exceedance_rate_pct",
+        "abstention_rate_pct", "normalized_pinball_pct", "pinball_skill_score",
+        "conditional_shortfall_kw",
+    }
+)
 _ArrayReducer = Callable[[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]], float | None]
 
 
@@ -250,7 +266,182 @@ def default_metric_registry() -> MetricRegistry:
     return registry
 
 
+def _validate_custom_metrics(items: object) -> tuple[tuple[str, float | None], ...]:
+    if not isinstance(items, tuple):
+        raise ValueError(f"custom_metrics must be a tuple of (name, score) pairs, got {items!r}")
+    seen: set[str] = set()
+    validated: list[tuple[str, float | None]] = []
+    for entry in items:
+        if not isinstance(entry, tuple) or len(entry) != 2:
+            raise ValueError(f"Invalid custom_metrics entry: {entry!r}")
+        name = validate_identifier(entry[0], "custom_metrics name")
+        if name in seen:
+            raise ValueError(f"Duplicate custom_metrics entry: {name!r}")
+        seen.add(name)
+        validated.append((name, _validate_metric_score(entry[1], name)))
+    return tuple(validated)
+
+
+@dataclass(frozen=True)
+class BacktestEvaluationSummary:
+    """Immutable aggregate objective, coverage, anti-gaming, and error summary for one backtest."""
+
+    total_slots: int
+    evaluated_slots: int
+    abstained_slots: int
+    covered_slots: int
+    missing_actual_slots: int
+    target_quantile: float
+    mean_pinball_kw: float | None
+    reference_mean_actual_kw: float | None
+    mean_excess_kw: float | None
+    mean_shortfall_kw: float | None
+    max_shortfall_kw: float | None
+    mae_kw: float | None
+    rmse_kw: float | None
+    mean_bias_kw: float | None
+    baseline_pinball_kw: float | None = None
+    fallback_pinball_kw: float | None = None
+    custom_metrics: tuple[tuple[str, float | None], ...] = ()
+    compute: ComputeCost = ComputeCost()
+
+    def __post_init__(self) -> None:
+        self._validate_counts()
+        self._validate_eval_metrics()
+        self._validate_extras()
+
+    def _validate_counts(self) -> None:
+        for name in ("total_slots", "evaluated_slots", "abstained_slots", "covered_slots", "missing_actual_slots"):
+            require_non_neg_int(getattr(self, name), name)
+        if self.covered_slots > self.evaluated_slots:
+            raise ValueError("covered_slots cannot exceed evaluated_slots")
+        if self.evaluated_slots + self.abstained_slots + self.missing_actual_slots != self.total_slots:
+            raise ValueError("evaluated_slots + abstained_slots + missing_actual_slots must equal total_slots")
+        object.__setattr__(self, "target_quantile", _require_quantile(self.target_quantile, "target_quantile"))
+
+    def _validate_eval_metrics(self) -> None:
+        non_neg_fields = ("mean_pinball_kw", "mean_excess_kw", "mean_shortfall_kw", "max_shortfall_kw", "mae_kw", "rmse_kw")
+        for name in (*non_neg_fields, "mean_bias_kw"):
+            val = getattr(self, name)
+            if self.evaluated_slots == 0:
+                if val is not None:
+                    raise ValueError(f"{name} must be None when evaluated_slots == 0")
+            else:
+                if val is None:
+                    raise ValueError(f"{name} is required when evaluated_slots > 0")
+                checker = _require_non_neg_finite if name in non_neg_fields else require_finite_float
+                object.__setattr__(self, name, checker(val, name))
+        if self.evaluated_slots > 0:
+            assert self.mean_shortfall_kw is not None and self.max_shortfall_kw is not None
+            assert self.mae_kw is not None and self.rmse_kw is not None
+            if self.mean_shortfall_kw > self.max_shortfall_kw + 1e-12:
+                raise ValueError("mean_shortfall_kw cannot exceed max_shortfall_kw")
+            if self.exceedance_count == 0 and (self.mean_shortfall_kw > 0.0 or self.max_shortfall_kw > 0.0):
+                raise ValueError("shortfall metrics must be 0.0 when exceedance_count == 0")
+            if self.mae_kw > self.rmse_kw + 1e-12:
+                raise ValueError("mae_kw cannot exceed rmse_kw")
+
+    def _validate_extras(self) -> None:
+        if self.reference_mean_actual_kw is not None:
+            object.__setattr__(
+                self, "reference_mean_actual_kw",
+                require_finite_float(self.reference_mean_actual_kw, "reference_mean_actual_kw"),
+            )
+        for name in ("baseline_pinball_kw", "fallback_pinball_kw"):
+            val = getattr(self, name)
+            if val is not None:
+                object.__setattr__(self, name, _require_non_neg_finite(val, name))
+        object.__setattr__(self, "custom_metrics", _validate_custom_metrics(self.custom_metrics))
+        if not isinstance(self.compute, ComputeCost):
+            raise ValueError(f"compute must be ComputeCost, got {self.compute!r}")
+
+    @property
+    def scored_slots(self) -> int:
+        return self.evaluated_slots + self.abstained_slots
+
+    @property
+    def exceedance_count(self) -> int:
+        return self.evaluated_slots - self.covered_slots
+
+    @property
+    def coverage_pct(self) -> float | None:
+        return None if self.scored_slots == 0 else (self.covered_slots / self.scored_slots) * 100.0
+
+    @property
+    def exceedance_rate_pct(self) -> float | None:
+        # Scored-slot denominator partitions scored slots into covered + exceedance + abstained == 100%.
+        return None if self.scored_slots == 0 else (self.exceedance_count / self.scored_slots) * 100.0
+
+    @property
+    def abstention_rate_pct(self) -> float | None:
+        return None if self.scored_slots == 0 else (self.abstained_slots / self.scored_slots) * 100.0
+
+    @property
+    def normalized_pinball_pct(self) -> float | None:
+        if self.mean_pinball_kw is None or self.reference_mean_actual_kw is None or self.reference_mean_actual_kw <= 0.0:
+            return None
+        return (self.mean_pinball_kw / self.reference_mean_actual_kw) * 100.0
+
+    @property
+    def pinball_skill_score(self) -> float | None:
+        if self.mean_pinball_kw is None or self.baseline_pinball_kw is None or self.baseline_pinball_kw <= 0.0:
+            return None
+        return 1.0 - (self.mean_pinball_kw / self.baseline_pinball_kw)
+
+    @property
+    def conditional_shortfall_kw(self) -> float | None:
+        # Shortfall is zero on covered slots, so sum(shortfall) / exceedance_count is exact.
+        if self.mean_shortfall_kw is None or self.exceedance_count == 0:
+            return None
+        return self.mean_shortfall_kw * (self.evaluated_slots / self.exceedance_count)
+
+    @property
+    def custom_metrics_dict(self) -> dict[str, float | None]:
+        return dict(self.custom_metrics)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "total_slots": self.total_slots, "scored_slots": self.scored_slots,
+            "evaluated_slots": self.evaluated_slots, "abstained_slots": self.abstained_slots,
+            "missing_actual_slots": self.missing_actual_slots, "covered_slots": self.covered_slots,
+            "exceedance_count": self.exceedance_count, "coverage_pct": self.coverage_pct,
+            "exceedance_rate_pct": self.exceedance_rate_pct, "abstention_rate_pct": self.abstention_rate_pct,
+            "target_quantile": self.target_quantile, "mean_pinball_kw": self.mean_pinball_kw,
+            "reference_mean_actual_kw": self.reference_mean_actual_kw,
+            "normalized_pinball_pct": self.normalized_pinball_pct,
+            "mean_excess_kw": self.mean_excess_kw, "mean_shortfall_kw": self.mean_shortfall_kw,
+            "conditional_shortfall_kw": self.conditional_shortfall_kw, "max_shortfall_kw": self.max_shortfall_kw,
+            "baseline_pinball_kw": self.baseline_pinball_kw, "pinball_skill_score": self.pinball_skill_score,
+            "fallback_pinball_kw": self.fallback_pinball_kw, "mae_kw": self.mae_kw,
+            "rmse_kw": self.rmse_kw, "mean_bias_kw": self.mean_bias_kw,
+            "custom_metrics": self.custom_metrics_dict, "compute": self.compute.to_dict(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> BacktestEvaluationSummary:
+        m = _validate_keys(
+            data, allowed=_SUMMARY_ALLOWED_KEYS, required=_SUMMARY_REQUIRED_KEYS, context="BacktestEvaluationSummary"
+        )
+        raw_custom = m.get("custom_metrics", {})
+        if not isinstance(raw_custom, Mapping):
+            raise ValueError(f"custom_metrics must be a mapping, got {raw_custom!r}")
+        raw_compute = m.get("compute")
+        compute = ComputeCost() if raw_compute is None else ComputeCost.from_dict(raw_compute)
+        return cls(
+            total_slots=m["total_slots"], evaluated_slots=m["evaluated_slots"],
+            abstained_slots=m["abstained_slots"], covered_slots=m["covered_slots"],
+            missing_actual_slots=m["missing_actual_slots"], target_quantile=m["target_quantile"],
+            mean_pinball_kw=m["mean_pinball_kw"], reference_mean_actual_kw=m["reference_mean_actual_kw"],
+            mean_excess_kw=m["mean_excess_kw"], mean_shortfall_kw=m["mean_shortfall_kw"],
+            max_shortfall_kw=m["max_shortfall_kw"], mae_kw=m["mae_kw"],
+            rmse_kw=m["rmse_kw"], mean_bias_kw=m["mean_bias_kw"],
+            baseline_pinball_kw=m.get("baseline_pinball_kw"), fallback_pinball_kw=m.get("fallback_pinball_kw"),
+            custom_metrics=tuple((k, v) for k, v in raw_custom.items()), compute=compute,
+        )
+
+
+
 __all__ = [
-    "CANONICAL_TARGET_QUANTILE", "ComputeCost", "EvaluatedSlot", "MetricRegistry",
-    "ScoringMetric", "default_metric_registry", "evaluate_slots", "pinball_loss",
+    "BacktestEvaluationSummary", "CANONICAL_TARGET_QUANTILE", "ComputeCost", "EvaluatedSlot",
+    "MetricRegistry", "ScoringMetric", "default_metric_registry", "evaluate_slots", "pinball_loss",
 ]
