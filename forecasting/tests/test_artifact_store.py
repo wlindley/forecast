@@ -124,9 +124,13 @@ def _assert_shared_contract(test: unittest.TestCase, store: ForecasterStore) -> 
 
 class ArtifactStoreContractTest(unittest.TestCase):
     def test_in_memory_and_local_stores_pass_shared_contract(self) -> None:
-        _assert_shared_contract(self, InMemoryForecasterStore(_SimpleCodecLookup(_BiasCodec())))
+        mem_store = InMemoryForecasterStore(_SimpleCodecLookup(_BiasCodec()))
+        _assert_shared_contract(self, mem_store)
+        self.assertEqual([m.artifact_id for m in mem_store.list_manifests()], ["art-2"])
         with tempfile.TemporaryDirectory() as tmp:
-            _assert_shared_contract(self, LocalForecasterStore(pathlib.Path(tmp), _SimpleCodecLookup(_BiasCodec())))
+            local_store = LocalForecasterStore(pathlib.Path(tmp), _SimpleCodecLookup(_BiasCodec()))
+            _assert_shared_contract(self, local_store)
+            self.assertEqual([m.artifact_id for m in local_store.list_manifests()], ["art-2"])
 
     def test_local_store_tamper_format_mismatch_and_manifest_without_deserialize(self) -> None:
         ref = SeriesRef("nz_emi", "network", "VECTOR")
