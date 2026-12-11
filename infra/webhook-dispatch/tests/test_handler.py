@@ -8,6 +8,7 @@ import logging
 import unittest
 
 from handler import MAX_BODY_BYTES, Settings, handle
+from tests.fakes import FakeDispatcher
 from webhook import WebhookConfig
 
 SECRET = "test-webhook-secret"
@@ -28,17 +29,6 @@ def review_body(text: str = "Please split this function.") -> bytes:
         "action": "submitted", "repository": {"full_name": "wlindley/forecast"},
         "sender": {"login": "wlindley"}, "review": {"body": text},
     }).encode()
-
-
-class FakeDispatcher:
-    def __init__(self, error: Exception | None = None):
-        self.calls = 0
-        self._error = error
-
-    def dispatch(self) -> None:
-        self.calls += 1
-        if self._error is not None:
-            raise self._error
 
 
 class HandlerTest(unittest.TestCase):

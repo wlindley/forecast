@@ -22,6 +22,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Callable, Mapping
 
+from boundaries import HttpPost
 from validation import (
     require_git_ref,
     require_non_empty,
@@ -34,7 +35,6 @@ _JWT_SKEW_S, _JWT_LIFETIME_S, _HTTP_TIMEOUT_S = 60, 540, 20
 _API_ROOT, _API_VERSION = "https://api.github.com", "2022-11-28"
 
 Signer = Callable[[bytes, str], bytes]
-HttpPost = Callable[[str, Mapping[str, str], bytes], tuple[int, str]]
 
 
 class DispatchError(RuntimeError):

@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Mapping, Protocol
+from typing import Mapping
 
+from boundaries import Dispatcher
 from validation import (
     parse_positive_int,
     require_git_ref,
@@ -31,10 +32,6 @@ _ENV_KEYS = ("REPO", "OWNER", "WORKFLOW", "REF", "APP_ID", "INSTALLATION_ID",
 
 log = logging.getLogger("webhook_dispatch")
 log.setLevel(logging.INFO)
-
-
-class Dispatcher(Protocol):
-    def dispatch(self) -> None: ...
 
 
 @dataclass(frozen=True)

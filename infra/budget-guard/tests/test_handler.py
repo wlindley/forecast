@@ -5,23 +5,11 @@ import unittest
 
 from guard import Action, GuardConfig
 from handler import Settings, handle
+from tests.fakes import FakeActions
 
 ENV = {"PROJECT": "agents-wlindley", "ZONE": "us-west1-c",
        "INSTANCE": "agents-vm", "BUDGET_NAME": "agents-monthly"}
 CONFIG = GuardConfig(budget_name="agents-monthly")
-
-
-class FakeActions:
-    """Hand-written fake of the GCP boundary: records calls, touches nothing."""
-
-    def __init__(self):
-        self.calls = []
-
-    def stop_vm(self):
-        self.calls.append("stop_vm")
-
-    def unlink_billing(self):
-        self.calls.append("unlink_billing")
 
 
 def alert(cost, name="agents-monthly"):

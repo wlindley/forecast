@@ -1,9 +1,6 @@
 {
   "schemaVersion": 1,
   "entries": [
-    {"key": "stray_fake:infra/budget-guard/tests/test_handler.py:FakeActions", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:infra/webhook-dispatch/tests/test_github_dispatch.py:FakePost", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:infra/webhook-dispatch/tests/test_handler.py:FakeDispatcher", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
     {"key": "stray_fake:site/tests/test_node_toolchain.py:_FakeEnv", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
     {"key": "stray_fake:tools/tests/test_run_tests.py:FakeRunner", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."}
   ]
