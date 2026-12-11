@@ -3,11 +3,12 @@
 User docs:
     Construct `BackupService(store, object_store, clock)` to:
     - `backup(bucket_uri, compact=True, buffer_hours=48)`: compacts finalized
-      SQLite rows, snapshots `state.sqlite` via `sqlite3.Connection.backup`,
-      writes a SHA-256 `manifest.json` + `latest.json`, syncs Parquet via
-      `ObjectStore.rsync`, and records the run in `backup_history`.
-    - `verify(data_dir=None)`: verifies SQLite integrity and DuckDB/Parquet
-      readability.
+      SQLite rows, snapshots `state.sqlite` (and optional `forecasting.sqlite`
+      when present) via `sqlite3.Connection.backup`, writes a SHA-256
+      `manifest.json` + `latest.json`, syncs Parquet via `ObjectStore.rsync`,
+      and records the run in `backup_history`.
+    - `verify(data_dir=None)`: verifies SQLite integrity (`state.sqlite` and
+      optional `forecasting.sqlite`) and DuckDB/Parquet readability.
     - `restore(bucket_uri, snapshot_id="latest", catch_up=None)`: downloads
       into a staging directory, verifies every SHA-256 and DB/Parquet
       integrity before swapping the live data directory, and invokes the
@@ -23,6 +24,7 @@ Maintainer docs:
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -47,6 +49,8 @@ from forecast_data.storage.duckdb_store import CompactionSummary, DuckDbParquetS
 from forecast_data.storage.query_helpers import sql_quote
 
 _BUCKET_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$")
+_FORECASTING_DB_NAME = "forecasting.sqlite"
+_SQLITE_MANIFEST_PATHS = frozenset({"state.sqlite", _FORECASTING_DB_NAME})
 _REQUIRED_TABLES = frozenset({
     "schema_meta", "live_observations", "live_covariates", "entities",
     "entity_hierarchy", "checkpoints", "reconciliation_audit", "backup_history",
@@ -78,7 +82,7 @@ def validate_snapshot_id(snapshot_id: str) -> str:
 
 
 def _validate_manifest_rel_path(rel_path: str) -> str:
-    if rel_path == "state.sqlite":
+    if rel_path in _SQLITE_MANIFEST_PATHS:
         return rel_path
     parts = rel_path.split("/")
     valid_pq = (
@@ -142,6 +146,10 @@ class BackupManifest:
     def parquet_paths(self) -> frozenset[str]:
         return frozenset(e.rel_path for e in self.files if e.rel_path.startswith("parquet/"))
 
+    @property
+    def has_forecasting_db(self) -> bool:
+        return any(e.rel_path == _FORECASTING_DB_NAME for e in self.files)
+
     def to_json_bytes(self) -> bytes:
         payload = {
             "schema_version": self.schema_version,
@@ -203,8 +211,8 @@ class RestoreResult:
 
 def _sqlite_online_backup(src_path: pathlib.Path, dst_path: pathlib.Path) -> None:
     dst_path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(src_path, timeout=30.0) as src_con:
-        with sqlite3.connect(dst_path) as dst_con:
+    with contextlib.closing(sqlite3.connect(src_path, timeout=30.0)) as src_con:
+        with contextlib.closing(sqlite3.connect(dst_path)) as dst_con:
             src_con.backup(dst_con)
 
 
@@ -212,7 +220,7 @@ def _verify_sqlite(db_path: pathlib.Path) -> None:
     if not db_path.is_file():
         raise BackupVerificationError(f"Missing state.sqlite at {db_path}")
     try:
-        with sqlite3.connect(db_path, timeout=30.0) as con:
+        with contextlib.closing(sqlite3.connect(db_path, timeout=30.0)) as con:
             integrity = con.execute("PRAGMA integrity_check").fetchone()
             if not integrity or integrity[0] != "ok":
                 raise BackupVerificationError(f"SQLite integrity_check failed: {integrity!r}")
@@ -230,6 +238,18 @@ def _verify_sqlite(db_path: pathlib.Path) -> None:
         )
 
 
+def _verify_optional_sqlite(db_path: pathlib.Path) -> None:
+    if not db_path.is_file():
+        return
+    try:
+        with contextlib.closing(sqlite3.connect(db_path, timeout=30.0)) as con:
+            integrity = con.execute("PRAGMA integrity_check").fetchone()
+            if not integrity or integrity[0] != "ok":
+                raise BackupVerificationError(f"SQLite integrity_check failed for {db_path.name}: {integrity!r}")
+    except sqlite3.DatabaseError as exc:
+        raise BackupVerificationError(f"Unreadable SQLite database {db_path.name}: {exc}") from exc
+
+
 def _verify_parquet_dir(parquet_dir: pathlib.Path) -> int:
     files = sorted(parquet_dir.rglob("*.parquet")) if parquet_dir.is_dir() else []
     try:
@@ -242,9 +262,16 @@ def _verify_parquet_dir(parquet_dir: pathlib.Path) -> int:
     return len(files)
 
 
-def _build_manifest_entries(data_dir: pathlib.Path, staged_db: pathlib.Path) -> tuple[ManifestEntry, ...]:
+def _build_manifest_entries(
+    data_dir: pathlib.Path,
+    staged_db: pathlib.Path,
+    staged_forecasting_db: pathlib.Path | None = None,
+) -> tuple[ManifestEntry, ...]:
     db_sha, db_size = sha256_file(staged_db)
     entries = [ManifestEntry("state.sqlite", db_size, db_sha)]
+    if staged_forecasting_db is not None:
+        fdb_sha, fdb_size = sha256_file(staged_forecasting_db)
+        entries.append(ManifestEntry(_FORECASTING_DB_NAME, fdb_size, fdb_sha))
     parquet_dir = data_dir / "parquet"
     if parquet_dir.is_dir():
         for path in sorted(parquet_dir.rglob("*.parquet")):
@@ -281,15 +308,35 @@ def _prune_unlisted_parquet(stage_dir: pathlib.Path, expected_paths: frozenset[s
 
 
 def _rollback_swap(live_dir: pathlib.Path, old_dir: pathlib.Path) -> None:
-    if (old_dir / "parquet").exists() and not (live_dir / "parquet").exists():
-        os.replace(old_dir / "parquet", live_dir / "parquet")
-    if (old_dir / "state.sqlite").exists() and not (live_dir / "state.sqlite").exists():
-        os.replace(old_dir / "state.sqlite", live_dir / "state.sqlite")
+    old_pq, live_pq = old_dir / "parquet", live_dir / "parquet"
+    if old_pq.exists():
+        if live_pq.exists():
+            shutil.rmtree(live_pq, ignore_errors=True)
+        os.replace(old_pq, live_pq)
+    for db_name in ("state.sqlite", _FORECASTING_DB_NAME):
+        for suffix in ("", "-wal", "-shm"):
+            old_path = old_dir / f"{db_name}{suffix}"
+            if old_path.exists():
+                os.replace(old_path, live_dir / f"{db_name}{suffix}")
 
 
-def _swap_into_live_dir(stage_dir: pathlib.Path, live_dir: pathlib.Path, *, has_parquet: bool) -> None:
-    # Coordinate `parquet/` and `state.sqlite` under one shared rollback directory rather than
-    # independent directory swaps so a failure moving `state.sqlite` still rolls back `parquet/`.
+def _swap_sqlite_file(
+    stage_dir: pathlib.Path, live_dir: pathlib.Path, old_dir: pathlib.Path, filename: str, *, include_staged: bool
+) -> None:
+    # Stash the existing DB and its WAL/SHM sidecars in `old_dir` so rollback preserves live
+    # uncommitted frames while a successful swap discards stale sidecars cleanly.
+    for suffix in ("", "-wal", "-shm"):
+        live_path = live_dir / f"{filename}{suffix}"
+        if live_path.exists():
+            os.replace(live_path, old_dir / f"{filename}{suffix}")
+    if include_staged:
+        os.replace(stage_dir / filename, live_dir / filename)
+
+
+def _swap_into_live_dir(
+    stage_dir: pathlib.Path, live_dir: pathlib.Path, *, has_parquet: bool, has_forecasting_db: bool = False
+) -> None:
+    # Coordinate `parquet/`, `state.sqlite`, and optional `forecasting.sqlite` under one rollback dir.
     old_dir = live_dir / f".restore-old-{uuid.uuid4().hex}"
     old_dir.mkdir(parents=True, exist_ok=True)
     try:
@@ -298,13 +345,8 @@ def _swap_into_live_dir(stage_dir: pathlib.Path, live_dir: pathlib.Path, *, has_
             os.replace(live_pq, old_dir / "parquet")
         if has_parquet:
             os.replace(stage_dir / "parquet", live_pq)
-        live_db = live_dir / "state.sqlite"
-        if live_db.exists():
-            os.replace(live_db, old_dir / "state.sqlite")
-        # Drop old WAL/SHM sidecars so SQLite never replays stale frames onto the restored DB.
-        for suffix in ("-wal", "-shm"):
-            (live_dir / f"state.sqlite{suffix}").unlink(missing_ok=True)
-        os.replace(stage_dir / "state.sqlite", live_db)
+        _swap_sqlite_file(stage_dir, live_dir, old_dir, "state.sqlite", include_staged=True)
+        _swap_sqlite_file(stage_dir, live_dir, old_dir, _FORECASTING_DB_NAME, include_staged=has_forecasting_db)
     except Exception:
         _rollback_swap(live_dir, old_dir)
         raise
@@ -327,18 +369,30 @@ class BackupService:
         return self._store.compact_from_sqlite(cutoff_utc=cutoff, prune_sqlite=True)
 
     def _upload_snapshot(
-        self, base_uri: str, snapshot_id: str, stage_dir: pathlib.Path, has_parquet: bool
+        self,
+        base_uri: str,
+        snapshot_id: str,
+        stage_dir: pathlib.Path,
+        has_parquet: bool,
+        has_forecasting_db: bool,
     ) -> None:
         if has_parquet:
             self._object_store.rsync(self._store.data_dir / "parquet", f"{base_uri}/parquet", delete_unmatched=False)
         snap_uri = f"{base_uri}/snapshots/{snapshot_id}"
         self._object_store.cp(stage_dir / "state.sqlite", f"{snap_uri}/state.sqlite")
+        if has_forecasting_db:
+            self._object_store.cp(stage_dir / _FORECASTING_DB_NAME, f"{snap_uri}/{_FORECASTING_DB_NAME}")
         self._object_store.cp(stage_dir / "manifest.json", f"{snap_uri}/manifest.json")
         self._object_store.cp(stage_dir / "latest.json", f"{base_uri}/latest.json")
 
     def _stage_snapshot(self, snapshot_id: str, created_utc: int, stage_dir: pathlib.Path) -> tuple[BackupManifest, str]:
         _sqlite_online_backup(self._store.state_db_path, stage_dir / "state.sqlite")
-        entries = _build_manifest_entries(self._store.data_dir, stage_dir / "state.sqlite")
+        fdb_src = self._store.data_dir / _FORECASTING_DB_NAME
+        staged_fdb: pathlib.Path | None = None
+        if fdb_src.is_file():
+            staged_fdb = stage_dir / _FORECASTING_DB_NAME
+            _sqlite_online_backup(fdb_src, staged_fdb)
+        entries = _build_manifest_entries(self._store.data_dir, stage_dir / "state.sqlite", staged_fdb)
         manifest = BackupManifest(1, snapshot_id, created_utc, entries)
         manifest_bytes = manifest.to_json_bytes()
         (stage_dir / "manifest.json").write_bytes(manifest_bytes)
@@ -359,7 +413,9 @@ class BackupService:
         stage_dir = self._store.data_dir / f".backup-stage-{uuid.uuid4().hex}"
         try:
             manifest, manifest_sha = self._stage_snapshot(snapshot_id, created_utc, stage_dir)
-            self._upload_snapshot(base_uri, snapshot_id, stage_dir, bool(manifest.parquet_paths))
+            self._upload_snapshot(
+                base_uri, snapshot_id, stage_dir, bool(manifest.parquet_paths), manifest.has_forecasting_db
+            )
         finally:
             shutil.rmtree(stage_dir, ignore_errors=True)
         with StateDb(self._store.state_db_path) as db:
@@ -373,6 +429,7 @@ class BackupService:
         """Verify SQLite integrity, Parquet readability, and unified DuckDB views."""
         target = self._store.data_dir if data_dir is None else pathlib.Path(data_dir)
         _verify_sqlite(target / "state.sqlite")
+        _verify_optional_sqlite(target / _FORECASTING_DB_NAME)
         pq_count = _verify_parquet_dir(target / "parquet")
         store = (
             self._store
@@ -415,6 +472,8 @@ class BackupService:
             manifest_bytes = manifest_path.read_bytes()
             manifest = BackupManifest.from_json_bytes(manifest_bytes)
             self._object_store.cp(f"{snap_uri}/state.sqlite", stage_dir / "state.sqlite")
+            if manifest.has_forecasting_db:
+                self._object_store.cp(f"{snap_uri}/{_FORECASTING_DB_NAME}", stage_dir / _FORECASTING_DB_NAME)
             if manifest.parquet_paths:
                 self._object_store.rsync(f"{base_uri}/parquet", stage_dir / "parquet", delete_unmatched=True)
                 _prune_unlisted_parquet(stage_dir, manifest.parquet_paths)
@@ -440,7 +499,12 @@ class BackupService:
         try:
             resolved = self._resolve_snapshot_id(base_uri, snapshot_id, stage_dir)
             manifest, manifest_sha = self._download_and_verify_stage(base_uri, resolved, stage_dir)
-            _swap_into_live_dir(stage_dir, self._store.data_dir, has_parquet=bool(manifest.parquet_paths))
+            _swap_into_live_dir(
+                stage_dir,
+                self._store.data_dir,
+                has_parquet=bool(manifest.parquet_paths),
+                has_forecasting_db=manifest.has_forecasting_db,
+            )
         finally:
             shutil.rmtree(stage_dir, ignore_errors=True)
         verified = self.verify(self._store.data_dir)
