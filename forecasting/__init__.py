@@ -6,7 +6,10 @@ User docs:
     helpers (`forecasting.canonical`), asymmetric pinball loss & trailing-window
     scoring (`forecasting.scoring`), active-forecaster schedule & forecast-log
     stores (`SqliteForecasterScheduleStore`, `InMemoryForecasterScheduleStore`,
-    `SqliteForecastLogStore`, `InMemoryForecastLogStore`), point-in-time
+    `SqliteForecastLogStore`, `InMemoryForecastLogStore`), active-forecaster
+    runner & leak-free backfill (`ActiveForecasterService`, `ForecasterResolver`,
+    `IssueRunSummary`, `switch_active_forecaster`), `active_model` status
+    snapshot builder (`build_active_model_snapshot`), point-in-time
     context loaders (`DuckDbContextLoader`, `InMemoryContextLoader`), durable
     model artifact stores (`LocalForecasterStore`, `InMemoryForecasterStore`),
     baseline forecasters (`PersistenceForecaster`), and `ForecasterRegistry`.
@@ -73,6 +76,12 @@ from forecasting.models import (
     validate_artifact_id,
 )
 from forecasting.registry import ForecasterRegistry, default_registry
+from forecasting.runner import (
+    ActiveForecasterService,
+    ForecasterResolver,
+    IssueRunSummary,
+    switch_active_forecaster,
+)
 from forecasting.schedule_store import InMemoryForecasterScheduleStore, SqliteForecasterScheduleStore
 from forecasting.scoring import (
     TRAILING_WINDOWS,
@@ -84,17 +93,29 @@ from forecasting.scoring import (
     pinball_loss,
     summarize_window,
 )
+from forecasting.snapshot import (
+    ACTIVE_MODEL_FRESHNESS_SECONDS,
+    ACTIVE_MODEL_SCHEMA_VERSION,
+    ACTIVE_MODEL_SECTION_ID,
+    MAX_EXCEEDANCE_MARKERS,
+    build_active_model_snapshot,
+)
 from forecasting.sqlite_schema import FORECASTING_SCHEMA_VERSION, ForecastingSchemaError
 
 __all__ = [
+    "ACTIVE_MODEL_FRESHNESS_SECONDS",
+    "ACTIVE_MODEL_SCHEMA_VERSION",
+    "ACTIVE_MODEL_SECTION_ID",
     "CANONICAL_BENCHMARK_TARGETS",
     "CANONICAL_HORIZON_SECONDS",
     "CANONICAL_TARGET_QUANTILE",
     "CANONICAL_TIMEZONE",
     "FORECASTING_SCHEMA_VERSION",
+    "MAX_EXCEEDANCE_MARKERS",
     "PACIFIC_ZONE",
     "TRAILING_WINDOWS",
     "ActiveForecasterEntry",
+    "ActiveForecasterService",
     "ArtifactManifest",
     "ArtifactProvenance",
     "CanonicalSeriesTarget",
@@ -108,6 +129,7 @@ __all__ = [
     "Forecaster",
     "ForecasterCodec",
     "ForecasterRegistry",
+    "ForecasterResolver",
     "ForecasterScheduleStore",
     "ForecasterSpec",
     "ForecasterStore",
@@ -122,6 +144,7 @@ __all__ = [
     "InMemoryForecasterStore",
     "InMemoryForecastLogStore",
     "InMemorySeriesData",
+    "IssueRunSummary",
     "IssuedForecastRecord",
     "LoadedForecaster",
     "LocalForecasterStore",
@@ -135,6 +158,7 @@ __all__ = [
     "SqliteForecastLogStore",
     "TrainableForecaster",
     "WindowScoreSummary",
+    "build_active_model_snapshot",
     "compute_trailing_windows",
     "default_registry",
     "evaluate_slots",
@@ -146,6 +170,7 @@ __all__ = [
     "require_aligned_span",
     "require_pacific_weekend",
     "summarize_window",
+    "switch_active_forecaster",
     "validate_artifact_id",
     "validate_fit_inputs",
     "validate_forecaster_id",
