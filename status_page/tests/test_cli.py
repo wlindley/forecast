@@ -17,9 +17,9 @@ from status_page.collectors.base import (
     SectionCollector,
     SectionDescriptor,
 )
-from status_page.models import GitMetadata, SectionCategory
+from status_page.models import GitMetadata, HistoryPoint, SectionCategory, SectionSnapshot, SectionStatus
 from status_page.registry import CollectorRegistry
-from status_page.tests.fakes import FakeGitReader
+from status_page.tests.fakes import FakeGitReader, FakeHttpFetcher
 
 _SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 _SHORT = "a1b2c3d"
@@ -160,6 +160,65 @@ class StatusPageCliTest(unittest.TestCase):
             bad_err = io.StringIO()
             bad_code = main(
                 ["merge-history", "--src", str(root / "nope"), "--dst", str(dst)],
+                stream=io.StringIO(),
+                err_stream=bad_err,
+            )
+            self.assertEqual(bad_code, 1)
+            self.assertIn("Error:", bad_err.getvalue())
+
+    def test_import_external_subcommand_imports_url_and_file_and_reports_errors(self) -> None:
+        snap = SectionSnapshot(
+            section_id="active_model",
+            category=SectionCategory.FORECASTING,
+            title="Active Forecaster",
+            generated_at=_T0,
+            status=SectionStatus.OK,
+            summary="Active: persistence@1",
+            payload={"schemaVersion": 1},
+            history=(HistoryPoint("2026-12-08-active_model", _T0, {"coverage30dPct": 99.9}),),
+            freshness_max_age_seconds=129600,
+        )
+        raw = json.dumps(snap.to_dict())
+        url = "http://127.0.0.1:8080/api/snapshots/active_model"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hist_dir = root / "history"
+            out, err = io.StringIO(), io.StringIO()
+            code = main(
+                ["import-external", "--section", "active_model", "--url", url, "--history-dir", str(hist_dir)],
+                clock=FakeClock(_T1),
+                http_fetcher=FakeHttpFetcher({url: raw}),
+                stream=out,
+                err_stream=err,
+            )
+            self.assertEqual(code, 0, err.getvalue())
+            self.assertIn("Imported active_model", out.getvalue())
+            self.assertTrue((hist_dir / "snapshots" / "active_model" / "latest.json").is_file())
+            self.assertTrue((hist_dir / "snapshots" / "active_model" / "history.jsonl").is_file())
+
+            # Re-importing from --file deduplicates cleanly.
+            snap_file = root / "snap.json"
+            snap_file.write_text(raw, encoding="utf-8")
+            out2, err2 = io.StringIO(), io.StringIO()
+            code2 = main(
+                ["import-external", "--section", "active_model", "--file", str(snap_file), "--history-dir", str(hist_dir)],
+                clock=FakeClock(_T1),
+                stream=out2,
+                err_stream=err2,
+            )
+            self.assertEqual(code2, 0, err2.getvalue())
+            self.assertIn("0 added, 1 skipped", out2.getvalue())
+
+            # Non-loopback URL fails with exit code 1.
+            bad_err = io.StringIO()
+            bad_code = main(
+                [
+                    "import-external", "--section", "active_model",
+                    "--url", "http://example.com/api/snapshots/active_model",
+                    "--history-dir", str(hist_dir),
+                ],
+                clock=FakeClock(_T1),
+                http_fetcher=FakeHttpFetcher({}),
                 stream=io.StringIO(),
                 err_stream=bad_err,
             )
