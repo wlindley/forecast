@@ -1,14 +1,23 @@
 """Boundary tests for `issue_agent.conflict_check`."""
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from issue_agent.conflict_check import (
     ConflictHunk,
+    Diff3File,
+    MergeSnapshot,
+    StructuralConflict,
+    Verdict,
     has_conflict_markers,
     is_trivial_hunk,
     is_trivial_single_line_merge,
+    parse_agent_verdict,
     parse_diff3,
+    verify_trivial_merge,
 )
 
 M15_L = "<" * 15
@@ -140,6 +149,133 @@ class TrivialMergeRulesTest(unittest.TestCase):
             is_trivial_single_line_merge("foo(1)\n", "foo(1, a=1)\n", "foo(1, b=2)\n", "foo(1, a=1, b=2, c=3)\n")
         )
 
+
+class VerifyTrivialMergeTest(unittest.TestCase):
+    def _snapshot(
+        self,
+        diff3_text: str,
+        *,
+        clean_blobs: dict[str, tuple[str, str]] | None = None,
+        structural: tuple[StructuralConflict, ...] = (),
+    ) -> MergeSnapshot:
+        parsed = parse_diff3(diff3_text)
+        assert parsed is not None
+        return MergeSnapshot(
+            ours_sha="a" * 40,
+            theirs_sha="b" * 40,
+            base_sha="c" * 40,
+            clean_blobs=clean_blobs or {"clean.py": ("100644", "1" * 40)},
+            conflicted_paths=frozenset({"app.py"}),
+            structural_conflicts=structural,
+            diff3_files={"app.py": parsed},
+        )
+
+    def test_accepts_trivial_multi_hunk_resolution_with_repeated_blank_separator(self) -> None:
+        diff3 = (
+            "top\n"
+            + make_diff3_block("a\n\n", "", "b\n")
+            + "\n"
+            + make_diff3_block("from m import x, y, z\n", "from m import x, y\n", "from m import x, y, w\n")
+            + "end\n"
+        )
+        snap = self._snapshot(diff3)
+        resolved = b"top\na\n\nb\n\nfrom m import x, y, z, w\nend\n"
+        res = verify_trivial_merge(
+            snap,
+            {"clean.py": ("100644", "1" * 40), "app.py": ("100644", "2" * 40)},
+            {"app.py": resolved},
+        )
+        self.assertTrue(res.is_trivial, res.reasons)
+        self.assertEqual(res.reasons, ())
+
+    def test_rejects_edits_outside_hunk_or_non_conflicted_file_changes(self) -> None:
+        diff3 = "keep_me\n" + make_diff3_block("a\n", "", "b\n") + "end\n"
+        snap = self._snapshot(diff3)
+        # Edit outside hunk
+        r1 = verify_trivial_merge(
+            snap,
+            {"clean.py": ("100644", "1" * 40), "app.py": ("100644", "2" * 40)},
+            {"app.py": b"changed_me\na\nb\nend\n"},
+        )
+        self.assertFalse(r1.is_trivial)
+        # Non-conflicted file modified
+        r2 = verify_trivial_merge(
+            snap,
+            {"clean.py": ("100644", "9" * 40), "app.py": ("100644", "2" * 40)},
+            {"app.py": b"keep_me\na\nb\nend\n"},
+        )
+        self.assertFalse(r2.is_trivial)
+        # Extra file added
+        r3 = verify_trivial_merge(
+            snap,
+            {"clean.py": ("100644", "1" * 40), "app.py": ("100644", "2" * 40), "new.py": ("100644", "3" * 40)},
+            {"app.py": b"keep_me\na\nb\nend\n"},
+        )
+        self.assertFalse(r3.is_trivial)
+        # Clean file deleted
+        r4 = verify_trivial_merge(
+            snap,
+            {"app.py": ("100644", "2" * 40)},
+            {"app.py": b"keep_me\na\nb\nend\n"},
+        )
+        self.assertFalse(r4.is_trivial)
+
+    def test_rejects_structural_binary_and_leftover_marker_resolutions(self) -> None:
+        diff3 = "top\n" + make_diff3_block("a\n", "", "b\n")
+        snap_struct = self._snapshot(diff3, structural=(StructuralConflict("del.py", "delete/modify"),))
+        res_struct = verify_trivial_merge(
+            snap_struct,
+            {"clean.py": ("100644", "1" * 40), "app.py": ("100644", "2" * 40)},
+            {"app.py": b"top\na\nb\n"},
+        )
+        self.assertFalse(res_struct.is_trivial)
+
+        snap = self._snapshot(diff3)
+        res_bin = verify_trivial_merge(
+            snap,
+            {"clean.py": ("100644", "1" * 40), "app.py": ("100644", "2" * 40)},
+            {"app.py": b"top\x00a\nb\n"},
+        )
+        self.assertFalse(res_bin.is_trivial)
+
+        res_mark = verify_trivial_merge(
+            snap,
+            {"clean.py": ("100644", "1" * 40), "app.py": ("100644", "2" * 40)},
+            {"app.py": b"top\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n"},
+        )
+        self.assertFalse(res_mark.is_trivial)
+
+
+class ParseAgentVerdictTest(unittest.TestCase):
+    def test_parses_valid_trivial_and_significant_verdicts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "verdict.json"
+            p.write_text(json.dumps({"verdict": "trivial", "summary": "Kept both imports."}))
+            v = parse_agent_verdict(p)
+            self.assertEqual(v.verdict, Verdict.TRIVIAL)
+            self.assertEqual(v.summary, "Kept both imports.")
+
+            p.write_text(json.dumps({"verdict": "significant", "summary": "Adjusted call signature."}))
+            v2 = parse_agent_verdict(p)
+            self.assertEqual(v2.verdict, Verdict.SIGNIFICANT)
+            self.assertEqual(v2.summary, "Adjusted call signature.")
+
+    def test_missing_malformed_or_unknown_verdict_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            missing = Path(td) / "missing.json"
+            self.assertEqual(parse_agent_verdict(missing).verdict, Verdict.SIGNIFICANT)
+
+            bad_json = Path(td) / "bad.json"
+            bad_json.write_text("{not json")
+            self.assertEqual(parse_agent_verdict(bad_json).verdict, Verdict.SIGNIFICANT)
+
+            bad_val = Path(td) / "bad_val.json"
+            bad_val.write_text(json.dumps({"verdict": "maybe", "summary": "unsure"}))
+            self.assertEqual(parse_agent_verdict(bad_val).verdict, Verdict.SIGNIFICANT)
+
+            empty_summary = Path(td) / "empty.json"
+            empty_summary.write_text(json.dumps({"verdict": "trivial", "summary": "   "}))
+            self.assertEqual(parse_agent_verdict(empty_summary).verdict, Verdict.SIGNIFICANT)
 
 
 if __name__ == "__main__":
