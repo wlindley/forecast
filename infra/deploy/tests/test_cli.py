@@ -122,6 +122,34 @@ class DeployCliTest(unittest.TestCase):
             )
             self.assertEqual(rc_fail, 1)
 
+    def test_deploy_validation_error_prints_drift_hint_with_exit_code_2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = DeployPaths(root / "opt")
+            installed = root / "installed"
+            installed.mkdir()
+            (installed / "unit_validator.py").write_text("old\n", encoding="utf-8")
+            src = self._make_checkout(root)
+            (src / "infra" / "forecast-data" / "systemd" / "forecast-data-web.service").write_text(
+                "[Unit]\n", encoding="utf-8",
+            )
+            pkg = src / "infra" / "deploy" / "forecast_deploy"
+            pkg.mkdir(parents=True)
+            (pkg / "unit_validator.py").write_text("new\n", encoding="utf-8")
+
+            buf = io.StringIO()
+            rc = cli.main(
+                ["deploy", "--source", str(src), "--sha", "a1b2c3d4e5f6" + "0" * 28, "--root", str(paths.root)],
+                deployer_factory=lambda p, h, k: Deployer(
+                    p, FakeCommandRunner(), FakeHttpClient([]), FakeClock(),
+                    health_cfg=h, keep_releases=k, installed_pkg_dir=installed,
+                ),
+                stream=buf,
+            )
+            self.assertEqual(rc, 2)
+            self.assertIn("Validation error:", buf.getvalue())
+            self.assertIn("sudo bash infra/deploy/setup.sh", buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

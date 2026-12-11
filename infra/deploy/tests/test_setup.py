@@ -130,7 +130,13 @@ class DeployWorkflowSecurityTest(unittest.TestCase):
         self.assertIn("persist-credentials: false", non_comment)
         self.assertIn("github.event_name == 'workflow_dispatch' && github.actor == 'wlindley'", non_comment)
         self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", non_comment)
-        for path_glob in ("forecast_common/**", "forecast_data/**", "requirements.txt", "infra/forecast-data/**"):
+        for path_glob in (
+            "forecast_common/**",
+            "forecast_data/**",
+            "forecasting/**",
+            "requirements.txt",
+            "infra/forecast-data/**",
+        ):
             self.assertIn(path_glob, non_comment)
         self.assertTrue(re.search(r"PYTHONPATH:\s*/usr/local/lib/forecast-deploy", non_comment))
 
