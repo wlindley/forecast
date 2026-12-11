@@ -110,6 +110,10 @@ class ResultModelsAndMergeTest(unittest.TestCase):
         self.assertEqual(merged.compute, expected.compute)
         with self.assertRaises(ValueError):
             merge_evaluation_summaries(())
+        with self.assertRaises(ValueError):
+            merge_evaluation_summaries((sum1, summarize_backtest_slots(s2, target_quantile=0.95)))
+        with self.assertRaises(ValueError):
+            SeriesModelResult("m1", "persistence", "1", ModelKind.DIRECT, SERIES, 3600, 0.999, sum1, folds=(FoldResult(1, T0, T0 + 3600, T0 + 7200, T0 + 10800, sum1), FoldResult(1, T0, T0 + 3600, T0 + 7200, T0 + 10800, sum1)))
 
 
 class WalkForwardAndSaveTest(unittest.TestCase):
@@ -154,6 +158,18 @@ class WalkForwardAndSaveTest(unittest.TestCase):
                 art_cand, SERIES, subset, policy, loader, horizon_seconds=3600, target_quantile=0.999,
                 forecaster_registry=reg, forecaster_store=None,
             )
+        wrong_name_cand = ModelCandidateSpec("wrong_name", "persistence", ModelKind.ARTIFACT, artifact_id="art-ok")
+        with self.assertRaisesRegex(ValueError, "model_name"):
+            run_walk_forward_candidate(
+                wrong_name_cand, SERIES, subset, policy, loader, horizon_seconds=3600, target_quantile=0.999,
+                forecaster_registry=reg, forecaster_store=store,
+            )
+        peak_subset = HistorySubset(T0, T0 + 10 * 3600, calendar_filter=CalendarFilter(top_peak_days=2))
+        peak_res = run_walk_forward_candidate(
+            direct_cand, SERIES, peak_subset, policy, loader, horizon_seconds=3600, target_quantile=0.999,
+            forecaster_registry=reg,
+        )
+        self.assertGreater(peak_res.overall.evaluated_slots, 0)
 
     def test_trainable_zero_lookahead_sliding_clamping_fallback_and_final_save_gcs(self) -> None:
         loader = make_diurnal_loader(T0, steps=144)  # 12 hours

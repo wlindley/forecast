@@ -182,6 +182,20 @@ class VerifyAndTrainRunnerTest(unittest.TestCase):
                 loader, forecaster_store=InMemoryForecasterStore(build_test_registry()),
                 object_store=RecordingObjectStore(), artifact_bucket_uri="gs://bucket/prefix",
             )
+        with self.assertRaises(TypeError):
+            compute_spec_sha256("not-a-spec")  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            BacktestRunner("not-a-loader")  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            BacktestRunner(loader, staging_config="bad")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            runner.run(spec, run_id="bad-resume", resume="yes")  # type: ignore[arg-type]
+        with tempfile.TemporaryDirectory() as tmp:
+            local_store = LocalForecasterStore(pathlib.Path(tmp), build_test_registry())
+            with self.assertRaises(ValueError):
+                BacktestRunner(loader, forecaster_store=local_store, object_store=RecordingObjectStore(), artifact_bucket_uri="http://bad")
+            with self.assertRaises(TypeError):
+                BacktestRunner(loader, forecaster_store=local_store, object_store="bad", artifact_bucket_uri="gs://b/p")  # type: ignore[arg-type]
 
 
 class CheckpointResumeAndMonteCarloRunnerTest(unittest.TestCase):

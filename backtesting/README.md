@@ -1,35 +1,28 @@
 # `backtesting`
 
-Validated experiment, subset, walk-forward, and Monte Carlo specifications plus leak-free fold & origin splitting for `wlindley/forecast`.
+Validated experiment specs, leak-free walk-forward splitting, bounded DuckDB staging, SQLite WAL checkpoints, vectorized metrics, synthetic Monte Carlo generators, execution engine, and checkpointed runner for `wlindley/forecast`.
 
 ## User / Consumer Guide
 
-Import the public API directly from `backtesting`:
+Import specs and fold splitting from `backtesting`, and import engine/runner primitives from their submodules (`backtesting.engine`, `backtesting.runner`, `backtesting.checkpoint`, `backtesting.staging`, `backtesting.metrics`, `backtesting.monte_carlo`):
 
 ```python
-from backtesting import (
-    BacktestFold,
-    CalendarFilter,
-    ExperimentSpec,
-    HistorySubset,
-    ModelCandidateSpec,
-    ModelKind,
-    MonteCarloSpec,
-    RunMode,
-    StressConfig,
-    WalkForwardPolicy,
-    build_folds,
-    load_experiment_spec,
-)
+from backtesting import ExperimentSpec, build_folds, load_experiment_spec
+from backtesting.checkpoint import SqliteCheckpointStore
+from backtesting.runner import BacktestRunner
 ```
 
 ### Quick Start
 
-1. Load an experiment configuration from `.yaml`, `.yml`, or `.json` via `load_experiment_spec(path)` (or construct `ExperimentSpec` directly).
-2. Generate leak-free walk-forward folds with `build_folds(spec.subset, spec.walk_forward, horizon_seconds=3600)`:
-   - Expanding windows keep `train_start_utc == subset.start_utc`; sliding windows keep `train_window_seconds == initial_train_seconds`.
-   - `CalendarFilter` evaluates `months`, `weekdays`, `pacific_hours`, and `top_peak_days` in `America/Los_Angeles` via `zoneinfo` (handling DST spring-forward and fall-back transitions cleanly).
-   - Every returned `BacktestFold` guarantees `train_as_of_utc + embargo_seconds <= first_eval_origin_utc` with `embargo_seconds >= horizon_seconds` and `last_eval_origin_utc + horizon_seconds < subset.end_utc`.
+1. Load or construct an `ExperimentSpec` (`RunMode.VERIFY`, `RunMode.TRAIN_AND_VERIFY`, or `RunMode.MONTE_CARLO`).
+2. Instantiate `BacktestRunner(context_loader, forecaster_store=..., checkpoint_store=..., object_store=..., artifact_bucket_uri=...)`.
+3. Execute with optional single-flight lock, checkpoint resume, and atomic output export:
+   ```python
+   result = runner.run(spec, run_id="bt-001", out_dir="out/bt-001", lock_path="run.lock", resume=False)
+   ```
+   - `out_dir/run_result.json` is written atomically and round-trips via `BacktestRunResult.from_dict(...)`.
+   - `out_dir/predictions.csv` streams per-slot predictions fold-by-fold or trial-by-trial without buffering full runs in RAM.
+   - `RunMode.TRAIN_AND_VERIFY` fits a final `Forecaster` up to `subset.end_utc - 300s`, saves it to `ForecasterStore` with provenance tags, and optionally syncs it to `gs://<bucket>/backtest-artifacts/<artifact_id>` via `ObjectStore.rsync(...)` without touching `active_model`.
 
 Run the package test suite (including `mypy` static type checks):
 
@@ -42,22 +35,29 @@ python3 tools/run_tests.py backtesting/tests
 ### Strict One-Way Module DAG
 
 ```
-forecast_common.validation    forecast_data    forecasting
-         \                          |              /
-          +------------+------------+-------------+
+forecast_common   forecast_data   forecasting
+        \               |              /
+         +--------------+-------------+
+                        v
+        backtesting.specs   backtesting.checkpoint   backtesting.metrics
+          /      |      \                  |                |
+         v       v       v                 |                |
+    splitter  staging  monte_carlo         |                |
+          \      |      /                  |                |
+           +-----+-----+-------------------+----------------+
                        v
-              backtesting.specs (immutable specs, enums, JSON/YAML loaders)
+              backtesting.engine (result models, walk-forward, save, Monte Carlo)
                        |
                        v
-              backtesting.splitter (BacktestFold, build_folds)
-                       |
-                       v
-              backtesting.__init__ (public facade via __all__)
+              backtesting.runner (BacktestRunner, RunLock, checkpoints, CSV/JSON export)
 ```
 
 ### Key Invariants
 
-- **Strict layer discipline**: `backtesting` depends only on public entrypoints (`forecast_common.validation`, `forecast_data`, `forecasting`) as enforced by `quality/contract/layers.json`.
-- **Immutability & fail-fast validation**: Every domain type is `@dataclass(frozen=True)`. Booleans masquerading as ints, NaN/Inf floats, unaligned 5-minute timestamps, path-traversal IDs, duplicate keys/aliases, invalid mode combinations, and unknown YAML/JSON keys raise `ValueError` at construction or load time.
-- **Zero lookahead leakage by construction**: `WalkForwardPolicy.effective_embargo_seconds(horizon_seconds)` enforces `embargo >= horizon_seconds`, and `BacktestFold` rejects any origin before `eval_start_utc` or at/after `eval_end_utc`.
-- **Safe YAML loading**: `load_experiment_spec` exclusively uses `yaml.safe_load` and rejects non-mapping roots.
+- **Strict layer discipline**: `backtesting` depends only on public entrypoints (`forecast_common.*`, `forecast_data`, `forecasting`) as enforced by `quality/contract/layers.json`.
+- **Immutability & fail-fast validation**: Every domain spec, fold, metric summary, and result type is `@dataclass(frozen=True)` with strict `to_dict()` / `from_dict()` key validation.
+- **Zero lookahead leakage by construction**:
+  - `WalkForwardPolicy.effective_embargo_seconds(horizon_seconds)` enforces `embargo >= horizon_seconds`.
+  - `TRAINABLE` models receive training context loaded strictly `<= fold.train_as_of_utc` clamped to `[fold.train_start_utc, fold.train_as_of_utc]` bounded by `train_history`.
+  - `ARTIFACT` models fail fast if `manifest.trained_as_of_utc > fold.first_eval_origin_utc`.
+- **Resumable single-flight execution**: `BacktestRunner` acquires `RunLock` before validating `CheckpointStore` (`spec_sha256` match), skips completed `(model_alias, series_id, horizon_seconds, target_quantile, unit_index)` units on `resume=True`, and never modifies live `active_model` schedules.
