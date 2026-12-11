@@ -9,8 +9,11 @@ import unittest
 from backtesting.metrics import (
     BacktestEvaluationSummary,
     ComputeCost,
+    MetricQuantiles,
     MetricRegistry,
     ScoringMetric,
+    TrialDistributionSummary,
+    aggregate_trial_summaries,
     default_metric_registry,
     summarize_backtest_slots,
 )
@@ -311,6 +314,130 @@ class BacktestEvaluationSummaryTest(unittest.TestCase):
             )
         with self.assertRaises(ValueError):
             BacktestEvaluationSummary.from_dict({"unknown": 1})
+
+
+class TrialDistributionSummaryTest(unittest.TestCase):
+    def _make_trial(
+        self,
+        *,
+        pinball: float | None,
+        covered: int,
+        evaluated: int = 100,
+        abstained: int = 0,
+        missing: int = 0,
+        ref_mean: float | None = 100.0,
+        baseline_pinball: float | None = 2.0,
+        excess: float | None = 5.0,
+        max_shortfall: float | None = 1.0,
+        mae: float | None = 5.0,
+        rmse: float | None = 6.0,
+        quantile: float = 0.99,
+    ) -> BacktestEvaluationSummary:
+        mean_sf = 0.0 if (evaluated > 0 and covered == evaluated) else (0.5 if evaluated > 0 else None)
+        max_sf = 0.0 if (evaluated > 0 and covered == evaluated) else (max_shortfall if evaluated > 0 else None)
+        return BacktestEvaluationSummary(
+            total_slots=evaluated + abstained + missing,
+            evaluated_slots=evaluated,
+            abstained_slots=abstained,
+            covered_slots=covered,
+            missing_actual_slots=missing,
+            target_quantile=quantile,
+            mean_pinball_kw=pinball if evaluated > 0 else None,
+            reference_mean_actual_kw=ref_mean,
+            mean_excess_kw=excess if evaluated > 0 else None,
+            mean_shortfall_kw=mean_sf,
+            max_shortfall_kw=max_sf,
+            mae_kw=mae if evaluated > 0 else None,
+            rmse_kw=rmse if evaluated > 0 else None,
+            mean_bias_kw=1.0 if evaluated > 0 else None,
+            baseline_pinball_kw=baseline_pinball,
+        )
+
+    def test_exact_quantiles_sla_pass_rate_and_json_round_trip(self) -> None:
+        # 5 trials with pinball = [1, 2, 3, 4, 5], coverage = [98, 99, 99, 100, 100].
+        trials = tuple(
+            self._make_trial(
+                pinball=float(i + 1),
+                covered=cov,
+                excess=float(10 + i),
+                max_shortfall=float(i + 1),
+                mae=float(2 * (i + 1)),
+                rmse=float(3 * (i + 1)),
+            )
+            for i, cov in enumerate((98, 99, 99, 100, 100))
+        )
+        dist = aggregate_trial_summaries(trials)
+        self.assertEqual(dist.trial_count, 5)
+        self.assertAlmostEqual(dist.target_quantile, 0.99)
+        self.assertAlmostEqual(dist.sla_target_coverage_pct, 99.0)
+        self.assertEqual(dist.sla_pass_count, 4)
+        self.assertAlmostEqual(dist.sla_pass_rate_pct, 80.0, places=12)
+
+        pb = dist.mean_pinball_kw
+        self.assertEqual(pb.n_valid, 5)
+        self.assertAlmostEqual(pb.mean or 0.0, 3.0, places=12)
+        self.assertAlmostEqual(pb.std or 0.0, math.sqrt(2.0), places=12)
+        self.assertAlmostEqual(pb.min or 0.0, 1.0, places=12)
+        self.assertAlmostEqual(pb.p05 or 0.0, 1.2, places=12)
+        self.assertAlmostEqual(pb.p50 or 0.0, 3.0, places=12)
+        self.assertAlmostEqual(pb.p95 or 0.0, 4.8, places=12)
+        self.assertAlmostEqual(pb.max or 0.0, 5.0, places=12)
+
+        # skill scores: [0.5, 0.0, -0.5, -1.0, -1.5]
+        self.assertAlmostEqual(dist.pinball_skill_score.p50 or 0.0, -0.5, places=12)
+        self.assertAlmostEqual(dist.normalized_pinball_pct.p50 or 0.0, 3.0, places=12)
+        self.assertAlmostEqual(dist.coverage_pct.min or 0.0, 98.0, places=12)
+        self.assertAlmostEqual(dist.mean_excess_kw.p50 or 0.0, 12.0, places=12)
+        self.assertAlmostEqual(dist.max_shortfall_kw.max or 0.0, 3.0, places=12)
+        self.assertAlmostEqual(dist.abstention_rate_pct.max or 0.0, 0.0, places=12)
+        self.assertAlmostEqual(dist.mae_kw.p50 or 0.0, 6.0, places=12)
+        self.assertAlmostEqual(dist.rmse_kw.p50 or 0.0, 9.0, places=12)
+
+        custom_sla = aggregate_trial_summaries(trials, sla_target_coverage_pct=100.0)
+        self.assertEqual(custom_sla.sla_pass_count, 2)
+        self.assertAlmostEqual(custom_sla.sla_pass_rate_pct, 40.0, places=12)
+
+        rt = TrialDistributionSummary.from_dict(json.loads(json.dumps(dist.to_dict())))
+        self.assertEqual(rt, dist)
+
+    def test_partial_none_all_none_and_single_trial_aggregations(self) -> None:
+        valid_trial = self._make_trial(pinball=1.5, covered=100, baseline_pinball=None)
+        missing_trial = self._make_trial(
+            pinball=None, covered=0, evaluated=0, abstained=0, missing=10, ref_mean=None, baseline_pinball=None
+        )
+        dist = aggregate_trial_summaries((valid_trial, missing_trial))
+        self.assertEqual(dist.trial_count, 2)
+        self.assertEqual(dist.sla_pass_count, 1)
+        self.assertAlmostEqual(dist.sla_pass_rate_pct, 50.0)
+        self.assertEqual(dist.mean_pinball_kw.n_valid, 1)
+        self.assertEqual(dist.mean_pinball_kw.std, 0.0)
+        self.assertEqual(dist.mean_pinball_kw.min, 1.5)
+        self.assertEqual(dist.mean_pinball_kw.max, 1.5)
+        self.assertEqual(dist.pinball_skill_score, MetricQuantiles(0, None, None, None, None, None, None, None))
+        rt_empty_q = MetricQuantiles.from_dict(json.loads(json.dumps(dist.pinball_skill_score.to_dict())))
+        self.assertEqual(rt_empty_q, dist.pinball_skill_score)
+
+    def test_aggregation_and_quantile_validation_errors(self) -> None:
+        t1 = self._make_trial(pinball=1.0, covered=99, quantile=0.99)
+        t2 = self._make_trial(pinball=1.0, covered=99, quantile=0.95)
+        with self.assertRaises(ValueError):
+            aggregate_trial_summaries(())
+        with self.assertRaises(TypeError):
+            aggregate_trial_summaries(["not-a-summary"])  # type: ignore[list-item]
+        with self.assertRaises(ValueError):
+            aggregate_trial_summaries((t1, t2))
+        with self.assertRaises(ValueError):
+            aggregate_trial_summaries((t1,), sla_target_coverage_pct=101.0)
+        with self.assertRaises(ValueError):
+            MetricQuantiles(0, 1.0, None, None, None, None, None, None)
+        with self.assertRaises(ValueError):
+            MetricQuantiles(1, 1.0, -0.1, 1.0, 1.0, 1.0, 1.0, 1.0)
+        with self.assertRaises(ValueError):
+            MetricQuantiles(2, 2.0, 0.5, 3.0, 1.0, 2.0, 2.5, 3.0)
+        with self.assertRaises(ValueError):
+            MetricQuantiles.from_dict({"n_valid": 0})
+        with self.assertRaises(ValueError):
+            TrialDistributionSummary.from_dict({"unknown": 1})
 
 
 if __name__ == "__main__":
