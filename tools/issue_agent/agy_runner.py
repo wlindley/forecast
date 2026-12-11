@@ -23,15 +23,17 @@ import json
 import subprocess
 from typing import Callable, Mapping
 
-from issue_agent.boundaries import AgentRunner, RunResult
+from issue_agent.boundaries import AgentRunner, EnvFactory, RunResult, SubprocessExec
 
-Exec = Callable[[list[str], str, float], subprocess.CompletedProcess]
-EnvFactory = Callable[[], Mapping[str, str]]
+Exec = SubprocessExec
 
 # Grace on top of agy's own --print-timeout so agy can report its timeout itself.
 _KILL_GRACE_S = 30
 
-__all__ = ["AgentRunner", "AgyRunner", "EnvFactory", "Exec", "RunResult", "make_subprocess_exec", "subprocess_exec"]
+__all__ = [
+    "AgentRunner", "AgyRunner", "EnvFactory", "Exec", "RunResult",
+    "SubprocessExec", "make_subprocess_exec", "subprocess_exec",
+]
 
 
 def subprocess_exec(

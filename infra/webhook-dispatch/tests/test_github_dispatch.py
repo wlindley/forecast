@@ -6,6 +6,7 @@ import json
 import unittest
 
 from github_dispatch import DispatchConfig, DispatchError, GitHubDispatcher, build_jwt
+from tests.fakes import FakePost
 
 PEM = "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----\n"
 CONFIG = DispatchConfig(6053044, 188885366, "wlindley/forecast", "issue-agent.yml", "main", PEM)
@@ -13,16 +14,6 @@ CONFIG = DispatchConfig(6053044, 188885366, "wlindley/forecast", "issue-agent.ym
 
 def b64url_decode(part: str) -> bytes:
     return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
-
-
-class FakePost:
-    def __init__(self, responses: list[tuple[int, str]]):
-        self._responses = list(responses)
-        self.calls: list[tuple[str, dict[str, str], bytes]] = []
-
-    def __call__(self, url: str, headers: dict[str, str], body: bytes) -> tuple[int, str]:
-        self.calls.append((url, dict(headers), body))
-        return self._responses.pop(0)
 
 
 class GitHubDispatchTest(unittest.TestCase):

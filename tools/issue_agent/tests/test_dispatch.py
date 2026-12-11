@@ -3,13 +3,17 @@ import json
 import tempfile
 import threading
 import unittest
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 from issue_agent.agy_runner import RunResult
 from issue_agent.dispatch import _parse_args, dispatch
-from issue_agent.tests.fakes import SequenceFakeRunner as FakeRunner
+from issue_agent.tests.fakes import (
+    FakeClock,
+    FakeSource,
+    FakeWorkspace,
+    SequenceFakeRunner as FakeRunner,
+)
 from issue_agent.thread import Entry, Kind, Thread, Trust
 
 OWNER = "wlindley"
@@ -19,66 +23,6 @@ TRUST = Trust(OWNER, {"forecast-agent[bot]"})
 def make_thread(number: int, body: str = "do it", extra: tuple[Entry, ...] = ()) -> Thread:
     e = Entry(OWNER, body, datetime(2026, 1, 1, 0, number, tzinfo=timezone.utc))
     return Thread(Kind.ISSUE, number, f"Issue {number}", f"https://example.test/{number}", (e, *extra))
-
-
-class FakeClock:
-    def __init__(self, initial: float = 0.0):
-        self._now = initial
-        self._lock = threading.Lock()
-
-    def __call__(self) -> float:
-        with self._lock:
-            return self._now
-
-    def set(self, value: float) -> None:
-        with self._lock:
-            self._now = value
-
-
-class FakeWorkspace:
-    def __init__(self):
-        self._lock = threading.Lock()
-        self.opened: list[str] = []
-        self.closed: list[str] = []
-
-    @contextmanager
-    def open(self, thread_id: str):
-        path = f"/work/{thread_id}"
-        with self._lock:
-            self.opened.append(path)
-        try:
-            yield path
-        finally:
-            with self._lock:
-                self.closed.append(path)
-
-
-class FakeSource:
-    def __init__(self, threads, *, events=None, fail_ack=frozenset(), polls=None):
-        self._threads = list(threads)
-        self._polls = list(polls) if polls is not None else None
-        self._poll_idx = 0
-        self._events = events if events is not None else []
-        self._fail_ack = set(fail_ack)
-        self.acked = []
-        self.poll_count = 0
-
-    def pending(self):
-        self.poll_count += 1
-        if self._polls is not None:
-            idx = min(self._poll_idx, len(self._polls) - 1)
-            self._poll_idx += 1
-            item = self._polls[idx]
-            if isinstance(item, Exception):
-                raise item
-            return list(item)
-        return list(self._threads)
-
-    def acknowledge(self, thread):
-        self._events.append(f"ack:{thread.number}")
-        if thread.number in self._fail_ack:
-            raise RuntimeError("secret error body should not leak")
-        self.acked.append(thread.number)
 
 
 class DispatchTest(unittest.TestCase):

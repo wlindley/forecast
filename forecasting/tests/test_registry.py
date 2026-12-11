@@ -9,31 +9,15 @@ import forecasting
 from forecasting.artifact_store import InMemoryForecasterStore, LocalForecasterStore
 from forecasting.base import CodecLookup, Forecaster, TrainableForecaster
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
-from forecasting.models import ArtifactProvenance, ForecastContext, ForecasterSpec, HistorySpec, SeriesRef
+from forecasting.models import ArtifactProvenance, ForecasterSpec, HistorySpec, SeriesRef
 from forecasting.registry import ForecasterRegistry, default_registry
+from forecasting.tests.fakes import DummyTrainableForecaster
 
 T0 = 1_764_547_200
 
 
-class _StubTrainable(TrainableForecaster):
-    _spec = ForecasterSpec("stub_trainable", "1", HistorySpec(300))
-    _train_history = HistorySpec(3600)
-
-    @property
-    def spec(self) -> ForecasterSpec:
-        return self._spec
-
-    @property
-    def train_history(self) -> HistorySpec:
-        return self._train_history
-
-    def fit(self, training_context: ForecastContext, *, horizon_seconds: int, target_quantile: float = 0.999) -> Forecaster:
-        del training_context, horizon_seconds, target_quantile
-        return PersistenceForecaster(0)
-
-
 def _make_stub_trainable(_params: object) -> TrainableForecaster:
-    return _StubTrainable()
+    return DummyTrainableForecaster(name="stub_trainable")
 
 
 def _make_persistence(_params: object) -> Forecaster:

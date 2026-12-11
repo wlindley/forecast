@@ -18,18 +18,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Callable, Mapping, Protocol
+from typing import Callable, Mapping
 
+from boundaries import CloudActions
 from guard import Action, Decision, GuardConfig, decide
 
 log = logging.getLogger("budget_guard")
 _ENV_KEYS = ("PROJECT", "ZONE", "INSTANCE", "BUDGET_NAME")
-
-
-class CloudActions(Protocol):
-    def stop_vm(self) -> None: ...
-
-    def unlink_billing(self) -> None: ...
 
 
 @dataclass(frozen=True)

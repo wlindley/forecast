@@ -27,34 +27,9 @@ from forecasting.models import (
     SeriesHistory,
     SeriesRef,
 )
+from forecasting.tests.fakes import DummyForecaster, DummyTrainableForecaster
 
 T0 = 1_764_547_200
-
-
-class _DummyForecaster(Forecaster):
-    @property
-    def spec(self) -> ForecasterSpec:
-        return ForecasterSpec("dummy", "1", HistorySpec(300))
-
-    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
-        validate_predict_inputs(context, request)
-        return None
-
-
-class _DummyTrainable(TrainableForecaster):
-    @property
-    def spec(self) -> ForecasterSpec:
-        return ForecasterSpec("trainable_dummy", "1", HistorySpec(300))
-
-    @property
-    def train_history(self) -> HistorySpec:
-        return HistorySpec(3600)
-
-    def fit(
-        self, training_context: ForecastContext, *, horizon_seconds: int, target_quantile: float = 0.999
-    ) -> Forecaster:
-        validate_fit_inputs(training_context, horizon_seconds=horizon_seconds, target_quantile=target_quantile)
-        return _DummyForecaster()
 
 
 class _DuckTypedNotForecaster:
@@ -77,8 +52,8 @@ class _IncompleteForecaster(Forecaster):
 
 class BaseAbcsAndGuardsTest(unittest.TestCase):
     def test_forecaster_and_trainable_abcs_are_distinct_and_nominal(self) -> None:
-        fc = _DummyForecaster()
-        tr = _DummyTrainable()
+        fc = DummyForecaster()
+        tr = DummyTrainableForecaster()
         self.assertIsInstance(fc, Forecaster)
         self.assertNotIsInstance(fc, TrainableForecaster)
         self.assertIsInstance(tr, TrainableForecaster)
@@ -118,12 +93,12 @@ class BaseAbcsAndGuardsTest(unittest.TestCase):
                 validate_fit_inputs(ctx, **kwargs)  # type: ignore[arg-type]
 
         manifest = ArtifactManifest("m1", "dummy", "1", "1", ref, T0, 3600, 0.999, HistorySpec(300), T0, "0" * 64, 2)
-        loaded = LoadedForecaster(_DummyForecaster(), manifest)
+        loaded = LoadedForecaster(DummyForecaster(), manifest)
         self.assertEqual(loaded.manifest, manifest)
         with self.assertRaises(TypeError):
-            LoadedForecaster(_DummyTrainable(), manifest)  # type: ignore[arg-type]
+            LoadedForecaster(DummyTrainableForecaster(), manifest)  # type: ignore[arg-type]
         with self.assertRaises(TypeError):
-            LoadedForecaster(_DummyForecaster(), "bad")  # type: ignore[arg-type]
+            LoadedForecaster(DummyForecaster(), "bad")  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

@@ -1,20 +1,4 @@
 {
   "schemaVersion": 1,
-  "entries": [
-    {"key": "stray_fake:forecast_data/tests/test_ingest.py:_FakeSource", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:forecasting/tests/test_base.py:_DummyForecaster", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:forecasting/tests/test_base.py:_DummyTrainable", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:forecasting/tests/test_registry.py:_StubTrainable", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:infra/budget-guard/tests/test_handler.py:FakeActions", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:infra/webhook-dispatch/tests/test_github_dispatch.py:FakePost", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:infra/webhook-dispatch/tests/test_handler.py:FakeDispatcher", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:site/tests/test_node_toolchain.py:_FakeEnv", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:tools/issue_agent/tests/test_agy_runner.py:FakeExec", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:tools/issue_agent/tests/test_dispatch.py:FakeClock", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:tools/issue_agent/tests/test_dispatch.py:FakeSource", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:tools/issue_agent/tests/test_dispatch.py:FakeWorkspace", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:tools/issue_agent/tests/test_github_source.py:FakeGh", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:tools/issue_agent/tests/test_workspace.py:FakeGit", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."},
-    {"key": "stray_fake:tools/tests/test_run_tests.py:FakeRunner", "reason": "Pre-existing main baseline fake defined outside tests/fakes.py."}
-  ]
+  "entries": []
 }

@@ -4,6 +4,7 @@ import unittest
 from contextlib import redirect_stdout
 
 from issue_agent.github_source import GitHubSource, main, make_gh_runner
+from issue_agent.tests.fakes import FakeGh
 from issue_agent.thread import MARKER, CodeLocation, Kind
 
 OWNER, REPO, BOT = "wlindley", "wlindley/forecast", "forecast-agent[bot]"
@@ -28,26 +29,6 @@ def rest(body, minute, login=OWNER, when="created_at", comment_id=None):
 
 def review(body, minute, login=OWNER):
     return rest(body, minute, login, when="submitted_at")
-
-
-class FakeGh:
-    """Hand-written stand-in for the external `gh` CLI.
-
-    `api` maps a REST path (without query) to its list of items; they come back
-    as one page in `gh api --paginate --slurp` shape unless given as `pages`.
-    """
-
-    def __init__(self, issues=(), prs=(), api=None, pages=None):
-        self.issues, self.prs, self.calls = issues, prs, []
-        self.pages = {path: [items] for path, items in (api or {}).items()} | (pages or {})
-
-    def __call__(self, args):
-        self.calls.append(args)
-        if args[0] == "api":
-            if "--method" in args:
-                return "{}"
-            return json.dumps(self.pages.get(args[-1].split("?")[0], [[]]))
-        return json.dumps(list(self.issues if args[0] == "issue" else self.prs))
 
 
 def source(agent_logins=frozenset(), **fake):

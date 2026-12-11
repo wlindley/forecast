@@ -78,6 +78,51 @@ class TestsHygieneAnalyzerTest(unittest.TestCase):
         self.assertNotIn((ViolationKind.FAKE_MISSING_BOUNDARY, "pkg/tests/fakes.py", "GoodHttp"), triples)
         self.assertNotIn((ViolationKind.FAKE_MISSING_BOUNDARY, "pkg/tests/fakes.py", "Record"), triples)
 
+    def test_allows_imported_production_abcs_in_fakes_while_rejecting_non_abcs(self) -> None:
+        contract = LayerContract((PackageSpec("pkg", "pkg", ("pkg",), (), ("pkg",)),))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / "pkg" / "__init__.py", "from pkg.domain import DomainAbc\n")
+            _write(
+                root / "pkg" / "domain.py",
+                "from abc import ABC, abstractmethod\n"
+                "from typing import Protocol\n"
+                "class DomainAbc(ABC):\n"
+                "    @abstractmethod\n"
+                "    def run(self) -> int: ...\n"
+                "class SubDomainAbc(DomainAbc):\n"
+                "    pass\n"
+                "class NonBoundaryProto(Protocol):\n"
+                "    def ping(self) -> None: ...\n"
+                "class ConcreteHelper:\n"
+                "    pass\n",
+            )
+            _write(
+                root / "pkg" / "tests" / "fakes.py",
+                "from pkg import DomainAbc\n"
+                "import pkg.domain as dom\n"
+                "from pkg.domain import ConcreteHelper, NonBoundaryProto\n"
+                "class FakeDirect(DomainAbc):\n"
+                "    def run(self) -> int: return 1\n"
+                "class FakeAliased(dom.SubDomainAbc):\n"
+                "    def run(self) -> int: return 2\n"
+                "class FakeSub(FakeDirect):\n"
+                "    pass\n"
+                "class BadProtoFake(NonBoundaryProto):\n"
+                "    def ping(self) -> None: pass\n"
+                "class BadConcreteFake(ConcreteHelper):\n"
+                "    pass\n",
+            )
+            report = analyze_test_hygiene(discover_repo(root, contract))
+
+        triples = {(v.kind, v.path, v.symbol) for v in report.violations}
+        self.assertNotIn((ViolationKind.FAKE_MISSING_BOUNDARY, "pkg/tests/fakes.py", "FakeDirect"), triples)
+        self.assertNotIn((ViolationKind.FAKE_MISSING_BOUNDARY, "pkg/tests/fakes.py", "FakeAliased"), triples)
+        self.assertNotIn((ViolationKind.FAKE_MISSING_BOUNDARY, "pkg/tests/fakes.py", "FakeSub"), triples)
+        self.assertIn((ViolationKind.FAKE_MISSING_BOUNDARY, "pkg/tests/fakes.py", "BadProtoFake"), triples)
+        self.assertIn((ViolationKind.FAKE_MISSING_BOUNDARY, "pkg/tests/fakes.py", "BadConcreteFake"), triples)
+        self.assertEqual(report.fake_missing_boundary_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

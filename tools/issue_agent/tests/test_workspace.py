@@ -3,40 +3,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from issue_agent.tests.fakes import FakeGit
 from issue_agent.workspace import COPIED_CONFIG_KEYS, GitCloneWorkspace, StaticWorkspace
 
 
 def _git(*args: str, cwd: str | None = None) -> str:
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
-
-
-class FakeGit:
-    """Hand-written fake of the git subprocess boundary."""
-
-    def __init__(self, *, origin="https://github.com/wlindley/forecast.git",
-                 config=None, fail_on=None, config_rc=None):
-        self.origin = origin
-        self.config = dict(config or {})
-        self.fail_on = fail_on
-        self.config_rc = config_rc or {}
-        self.calls = []
-
-    def __call__(self, argv, cwd=None, env=None):
-        self.calls.append((list(argv), cwd, env))
-        if self.fail_on and argv[:len(self.fail_on)] == list(self.fail_on):
-            return subprocess.CompletedProcess(argv, 128, "", "boom")
-        if argv == ["remote", "get-url", "origin"]:
-            return subprocess.CompletedProcess(argv, 0, self.origin + "\n", "")
-        if argv[:3] == ["config", "--local", "--get"]:
-            key = argv[3]
-            if key in self.config_rc:
-                return subprocess.CompletedProcess(argv, self.config_rc[key], "", "err")
-            if key in self.config:
-                return subprocess.CompletedProcess(argv, 0, self.config[key] + "\n", "")
-            return subprocess.CompletedProcess(argv, 1, "", "")
-        if argv[:2] == ["clone", "--local"]:
-            Path(argv[3]).mkdir(parents=True, exist_ok=True)
-        return subprocess.CompletedProcess(argv, 0, "", "")
 
 
 class StaticWorkspaceTest(unittest.TestCase):
