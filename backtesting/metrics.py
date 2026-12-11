@@ -282,6 +282,16 @@ def _validate_custom_metrics(items: object) -> tuple[tuple[str, float | None], .
     return tuple(validated)
 
 
+def _validate_unique_slots(slots: Sequence[EvaluatedSlot], field_name: str) -> tuple[EvaluatedSlot, ...]:
+    validated = _validate_slots(slots, field_name)
+    seen: set[int] = set()
+    for slot in validated:
+        if slot.target_utc in seen:
+            raise ValueError(f"Duplicate target_utc {slot.target_utc} in {field_name}")
+        seen.add(slot.target_utc)
+    return validated
+
+
 @dataclass(frozen=True)
 class BacktestEvaluationSummary:
     """Immutable aggregate objective, coverage, anti-gaming, and error summary for one backtest."""
@@ -440,8 +450,101 @@ class BacktestEvaluationSummary:
         )
 
 
+def _compute_baseline_and_fallback(
+    scored: Sequence[EvaluatedSlot], baseline_slots: Sequence[EvaluatedSlot], quantile: float
+) -> tuple[float | None, float | None]:
+    baseline_by_ts = {s.target_utc: s for s in _validate_unique_slots(baseline_slots, "baseline_slots")}
+    base_preds: list[float] = []
+    base_actuals: list[float] = []
+    fb_preds: list[float] = []
+    fb_actuals: list[float] = []
+    for slot in scored:
+        assert slot.actual_kw is not None
+        base = baseline_by_ts.get(slot.target_utc)
+        if base is not None and base.actual_kw is not None:
+            if not math.isclose(slot.actual_kw, base.actual_kw, rel_tol=1e-9, abs_tol=1e-9):
+                raise ValueError(
+                    f"baseline actual_kw ({base.actual_kw}) != slot actual_kw ({slot.actual_kw}) at {slot.target_utc}"
+                )
+            if base.predicted_kw is not None:
+                base_preds.append(base.predicted_kw)
+                base_actuals.append(slot.actual_kw)
+        eff_pred = slot.predicted_kw if slot.predicted_kw is not None else (base.predicted_kw if base is not None else None)
+        if eff_pred is not None:
+            fb_preds.append(eff_pred)
+            fb_actuals.append(slot.actual_kw)
+    base_pb = None if not base_preds else float(np.mean(_vectorized_pinball(np.array(base_preds), np.array(base_actuals), quantile)))
+    fb_pb = None if not fb_preds else float(np.mean(_vectorized_pinball(np.array(fb_preds), np.array(fb_actuals), quantile)))
+    return base_pb, fb_pb
+
+
+def _evaluate_custom_metrics(
+    custom_metrics: Sequence[ScoringMetric], validated_slots: Sequence[EvaluatedSlot]
+) -> tuple[tuple[str, float | None], ...]:
+    if not custom_metrics:
+        return ()
+    reg = MetricRegistry()
+    for metric in custom_metrics:
+        reg.register(metric)
+    return reg.evaluate_all(validated_slots)
+
+
+def _compute_evaluated_stats(
+    evaluated: Sequence[EvaluatedSlot], quantile: float
+) -> tuple[int, float | None, float | None, float | None, float | None, float | None, float | None, float | None]:
+    if not evaluated:
+        return 0, None, None, None, None, None, None, None
+    preds = np.array([s.predicted_kw for s in evaluated], dtype=np.float64)
+    actuals = np.array([s.actual_kw for s in evaluated], dtype=np.float64)
+    diff = preds - actuals
+    shortfalls = np.maximum(0.0, -diff)
+    return (
+        int(np.count_nonzero(preds >= actuals)),
+        float(np.mean(_vectorized_pinball(preds, actuals, quantile))),
+        float(np.mean(np.maximum(0.0, diff))),
+        float(np.mean(shortfalls)),
+        float(np.max(shortfalls)),
+        float(np.mean(np.abs(diff))),
+        float(np.sqrt(np.mean(diff * diff))),
+        float(np.mean(diff)),
+    )
+
+
+def summarize_backtest_slots(
+    slots: Sequence[EvaluatedSlot],
+    *,
+    target_quantile: float = CANONICAL_TARGET_QUANTILE,
+    baseline_slots: Sequence[EvaluatedSlot] | None = None,
+    reference_mean_actual_kw: float | None = None,
+    custom_metrics: Sequence[ScoringMetric] = (),
+    compute: ComputeCost = ComputeCost(),
+) -> BacktestEvaluationSummary:
+    """Vectorized summary of `EvaluatedSlot`s with optional baseline skill & fallback scoring."""
+    q = _require_quantile(target_quantile, "target_quantile")
+    validated = _validate_unique_slots(slots, "slots")
+    scored = [s for s in validated if s.actual_kw is not None]
+    evaluated = [s for s in scored if s.predicted_kw is not None]
+    ref_mean = (
+        require_finite_float(reference_mean_actual_kw, "reference_mean_actual_kw")
+        if reference_mean_actual_kw is not None
+        else (float(np.mean(np.array([s.actual_kw for s in scored], dtype=np.float64))) if scored else None)
+    )
+    base_pb, fb_pb = (
+        _compute_baseline_and_fallback(scored, baseline_slots, q) if baseline_slots is not None else (None, None)
+    )
+    covered, mean_pb, mean_ex, mean_sf, max_sf, mae, rmse, bias = _compute_evaluated_stats(evaluated, q)
+    return BacktestEvaluationSummary(
+        total_slots=len(validated), evaluated_slots=len(evaluated), abstained_slots=len(scored) - len(evaluated),
+        covered_slots=covered, missing_actual_slots=len(validated) - len(scored), target_quantile=q,
+        mean_pinball_kw=mean_pb, reference_mean_actual_kw=ref_mean, mean_excess_kw=mean_ex,
+        mean_shortfall_kw=mean_sf, max_shortfall_kw=max_sf, mae_kw=mae, rmse_kw=rmse, mean_bias_kw=bias,
+        baseline_pinball_kw=base_pb, fallback_pinball_kw=fb_pb,
+        custom_metrics=_evaluate_custom_metrics(custom_metrics, validated), compute=compute,
+    )
+
 
 __all__ = [
     "BacktestEvaluationSummary", "CANONICAL_TARGET_QUANTILE", "ComputeCost", "EvaluatedSlot",
-    "MetricRegistry", "ScoringMetric", "default_metric_registry", "evaluate_slots", "pinball_loss",
+    "MetricRegistry", "ScoringMetric", "default_metric_registry", "evaluate_slots",
+    "pinball_loss", "summarize_backtest_slots",
 ]
