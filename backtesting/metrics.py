@@ -152,7 +152,105 @@ class ScoringMetric(ABC):
         """Compute a finite scalar score over `slots`, or `None` when undefined."""
 
 
+@dataclass(frozen=True)
+class _EvaluatedArrayMetric(ScoringMetric):
+    """Built-in metric computed over vectorized evaluated `(pred, actual, quantile)` arrays."""
+
+    _name: str
+    _lower_is_better: bool
+    _reducer: _ArrayReducer
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def lower_is_better(self) -> bool:
+        return self._lower_is_better
+
+    def score(self, slots: Sequence[EvaluatedSlot]) -> float | None:
+        preds, actuals, quantiles = _evaluated_arrays(slots)
+        return None if preds.size == 0 else self._reducer(preds, actuals, quantiles)
+
+
+class _CoverageMetric(ScoringMetric):
+    """Percentage of scored slots covered (`predicted_kw >= actual_kw`, abstentions miss)."""
+
+    @property
+    def name(self) -> str:
+        return "coverage_pct"
+
+    @property
+    def lower_is_better(self) -> bool:
+        return False
+
+    def score(self, slots: Sequence[EvaluatedSlot]) -> float | None:
+        scored = [s for s in _validate_slots(slots) if s.actual_kw is not None]
+        if not scored:
+            return None
+        return (sum(1 for s in scored if s.covered is True) / len(scored)) * 100.0
+
+
+def _reduce_conditional_shortfall(
+    preds: NDArray[np.float64], actuals: NDArray[np.float64], _: NDArray[np.float64]
+) -> float | None:
+    shortfalls = (actuals - preds)[actuals > preds]
+    return None if shortfalls.size == 0 else float(np.mean(shortfalls))
+
+
+def _validate_metric_score(value: object, metric_name: str) -> float | None:
+    return None if value is None else require_finite_float(value, f"metric {metric_name!r} score")
+
+
+class MetricRegistry:
+    """Ordered registry mapping metric identifiers to `ScoringMetric` instances."""
+
+    def __init__(self) -> None:
+        self._metrics: dict[str, ScoringMetric] = {}
+
+    def register(self, metric: ScoringMetric) -> None:
+        if not isinstance(metric, ScoringMetric):
+            raise TypeError(f"metric must be ScoringMetric, got {type(metric).__name__}")
+        name = validate_identifier(metric.name, "metric.name")
+        if not isinstance(metric.lower_is_better, bool):
+            raise ValueError(f"metric {name!r} lower_is_better must be bool, got {metric.lower_is_better!r}")
+        if name in self._metrics:
+            raise ValueError(f"Duplicate scoring metric registration: {name!r}")
+        self._metrics[name] = metric
+
+    def get(self, name: str) -> ScoringMetric:
+        if name not in self._metrics:
+            raise KeyError(f"Unknown scoring metric: {name!r}")
+        return self._metrics[name]
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return tuple(self._metrics)
+
+    def evaluate_all(self, slots: Sequence[EvaluatedSlot]) -> tuple[tuple[str, float | None], ...]:
+        validated = _validate_slots(slots)
+        return tuple(
+            (name, _validate_metric_score(metric.score(validated), name))
+            for name, metric in self._metrics.items()
+        )
+
+
+def default_metric_registry() -> MetricRegistry:
+    """Build a registry pre-populated with all built-in backtesting scoring metrics."""
+    registry = MetricRegistry()
+    registry.register(_EvaluatedArrayMetric("pinball_kw", True, lambda p, a, q: float(np.mean(_vectorized_pinball(p, a, q)))))
+    registry.register(_CoverageMetric())
+    registry.register(_EvaluatedArrayMetric("mae_kw", True, lambda p, a, _: float(np.mean(np.abs(p - a)))))
+    registry.register(_EvaluatedArrayMetric("rmse_kw", True, lambda p, a, _: float(np.sqrt(np.mean((p - a) ** 2)))))
+    registry.register(_EvaluatedArrayMetric("mean_bias_kw", True, lambda p, a, _: float(np.mean(p - a))))
+    registry.register(_EvaluatedArrayMetric("mean_excess_kw", True, lambda p, a, _: float(np.mean(np.maximum(0.0, p - a)))))
+    registry.register(_EvaluatedArrayMetric("mean_shortfall_kw", True, lambda p, a, _: float(np.mean(np.maximum(0.0, a - p)))))
+    registry.register(_EvaluatedArrayMetric("conditional_shortfall_kw", True, _reduce_conditional_shortfall))
+    registry.register(_EvaluatedArrayMetric("max_shortfall_kw", True, lambda p, a, _: float(np.max(np.maximum(0.0, a - p)))))
+    return registry
+
+
 __all__ = [
-    "CANONICAL_TARGET_QUANTILE", "ComputeCost", "EvaluatedSlot",
-    "ScoringMetric", "evaluate_slots", "pinball_loss",
+    "CANONICAL_TARGET_QUANTILE", "ComputeCost", "EvaluatedSlot", "MetricRegistry",
+    "ScoringMetric", "default_metric_registry", "evaluate_slots", "pinball_loss",
 ]
