@@ -129,6 +129,8 @@ class ArtifactStoreContractTest(unittest.TestCase):
         self.assertEqual([m.artifact_id for m in mem_store.list_manifests()], ["art-2"])
         with tempfile.TemporaryDirectory() as tmp:
             local_store = LocalForecasterStore(pathlib.Path(tmp), _SimpleCodecLookup(_BiasCodec()))
+            self.assertEqual(local_store.root_dir, pathlib.Path(tmp))
+            self.assertEqual(local_store.artifact_dir("art-2"), pathlib.Path(tmp) / "art-2")
             _assert_shared_contract(self, local_store)
             self.assertEqual([m.artifact_id for m in local_store.list_manifests()], ["art-2"])
 

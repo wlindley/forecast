@@ -15,6 +15,7 @@ Maintainer docs:
 """
 from __future__ import annotations
 
+from forecast_data.boundaries.object_store import GcsCliObjectStore, ObjectStore
 from forecast_data.models import (
     INTERVAL_SECONDS,
     RollupAgg,
@@ -35,7 +36,9 @@ from forecast_data.storage.duckdb_store import (
 
 __all__ = [
     "DuckDbParquetStore",
+    "GcsCliObjectStore",
     "INTERVAL_SECONDS",
+    "ObjectStore",
     "ResolvedHierarchySpan",
     "RollupAgg",
     "SourceSpec",

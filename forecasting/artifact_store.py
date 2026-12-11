@@ -145,13 +145,19 @@ class LocalForecasterStore(ForecasterStore):
         self._root_dir = pathlib.Path(root_dir)
         self._codecs = codecs
 
-    def _artifact_dir(self, artifact_id: str) -> pathlib.Path:
+    @property
+    def root_dir(self) -> pathlib.Path:
+        """Root directory holding persisted `<artifact_id>/` subdirectories."""
+        return self._root_dir
+
+    def artifact_dir(self, artifact_id: str) -> pathlib.Path:
+        """Return the validated on-disk directory path for `artifact_id`."""
         return self._root_dir / validate_artifact_id(artifact_id)
 
     def save(self, forecaster: Forecaster, provenance: ArtifactProvenance, *, overwrite: bool = False) -> ArtifactManifest:
         manifest, payload = _encode_artifact(forecaster, provenance, self._codecs)
         self._root_dir.mkdir(parents=True, exist_ok=True)
-        target_dir = self._artifact_dir(manifest.artifact_id)
+        target_dir = self.artifact_dir(manifest.artifact_id)
         if target_dir.exists() and not overwrite:
             raise FileExistsError(f"Artifact already exists: {manifest.artifact_id!r}")
         stage_dir = pathlib.Path(tempfile.mkdtemp(prefix=".stage-", dir=self._root_dir))
@@ -166,14 +172,14 @@ class LocalForecasterStore(ForecasterStore):
         return manifest
 
     def get_manifest(self, artifact_id: str) -> ArtifactManifest:
-        manifest_path = self._artifact_dir(artifact_id) / "manifest.json"
+        manifest_path = self.artifact_dir(artifact_id) / "manifest.json"
         if not manifest_path.is_file():
             raise KeyError(artifact_id)
         return ArtifactManifest.from_dict(json.loads(manifest_path.read_text(encoding="utf-8")))
 
     def load(self, artifact_id: str) -> LoadedForecaster:
         manifest = self.get_manifest(artifact_id)
-        payload_path = self._artifact_dir(artifact_id) / "payload.bin"
+        payload_path = self.artifact_dir(artifact_id) / "payload.bin"
         if not payload_path.is_file():
             raise ValueError(f"Artifact {artifact_id!r} missing payload.bin")
         return _decode_artifact(manifest, payload_path.read_bytes(), self._codecs)
@@ -197,7 +203,7 @@ class LocalForecasterStore(ForecasterStore):
         )
 
     def delete(self, artifact_id: str) -> None:
-        target_dir = self._artifact_dir(artifact_id)
+        target_dir = self.artifact_dir(artifact_id)
         if not target_dir.is_dir():
             raise KeyError(artifact_id)
         shutil.rmtree(target_dir)
