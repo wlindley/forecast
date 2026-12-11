@@ -6,7 +6,7 @@ User docs:
     to list source metadata (`list_sources`), query fingerprint-cached data
     freshness (`get_health`, `get_source_bounds`), entity/hierarchy catalogs
     (`list_entities`), native or downsampled time series with optional
-    covariates (`get_series`), single-pass native 5-minute summary statistics
+    covariates (`get_series`, `explain_series`), single-pass native 5-minute summary statistics
     (`get_stats`, defaulting to `24h`/`7d`/`selected` with `windows="all"` for
     extended windows), and diurnal/duration/histogram profiles (`get_profile`).
 
@@ -527,6 +527,10 @@ class AnalyticsService:
             self._specs[spec.source_id] = spec
 
     @property
+    def store(self) -> DuckDbParquetStore:
+        return self._store
+
+    @property
     def source_specs(self) -> tuple[SourceSpec, ...]:
         return tuple(self._specs.values())
 
@@ -633,6 +637,20 @@ class AnalyticsService:
             query.source, query.start_utc, query.end_utc, query.resolved_resolution,
             query.covariate, cov_label, series,
         )
+
+    def explain_series(self, query: SeriesQuery) -> str:
+        """Return the DuckDB `EXPLAIN` query plan for `get_series(query)` without executing it."""
+        resolved = self._resolve_query(query)
+        with self._query_slot(), self._store.open_query_connection(
+            source=query.source, start_utc=query.start_utc, end_utc=query.end_utc,
+            include_covariates=resolved.covariate_spec is not None,
+            include_dimensions=(resolved.level == "fixed_cohort"),
+        ) as con:
+            spans = _maybe_prepare_hier_map(con, self._store, resolved, query.keys, query.start_utc, query.end_utc)
+            sql, params = _build_series_sql(resolved, query.bucket_seconds, spans)
+            row = con.execute(f"EXPLAIN {sql}", params).fetchone()
+            assert row is not None
+            return str(row[1])
 
     def get_stats(
         self, query: SeriesQuery, *, anchor_utc: int | None = None, windows: str | Sequence[str] | None = None

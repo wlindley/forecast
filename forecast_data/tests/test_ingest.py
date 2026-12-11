@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import pathlib
 import tempfile
+import threading
 import time
 import unittest
 from datetime import date, datetime, timezone
@@ -99,12 +100,13 @@ class IngestServiceTest(unittest.TestCase):
         with self.assertRaises(SourceAuthError):
             no_key.poll("nz_emi")
 
+        poll_clock = FakeClock(datetime.fromtimestamp(ts_slot0 + 300, tz=timezone.utc))
         svc = IngestService(
-            self.state, self.store, FakeClock(datetime.fromtimestamp(ts_slot0 + 300, tz=timezone.utc)),
+            self.state, self.store, poll_clock,
             {"nz_emi": NzEmiSource(NzEmiHistoricalClient(http), NzEmiLiveClient(http, "secret"))},
         )
         self.assertEqual(svc.poll("nz_emi").succeeded_items, 1)
-        svc._clock.advance(2 * 86400)  # type: ignore[attr-defined]
+        poll_clock.advance(2 * 86400)
         rec = svc.reconcile(days_back=2, buffer_hours=12)
         self.assertEqual((rec.reconciled_days, rec.skipped_days), (1, 1))
         self.assertEqual(svc.reconcile(days_back=2, buffer_hours=12, refresh_catalogs=False).skipped_days, 2)
@@ -164,17 +166,33 @@ class IngestServiceTest(unittest.TestCase):
         self.assertTrue(self.store.partition_path("observations", "grid_sim", 2026, 11).is_file())
 
     def test_backfill_worker_pool_bounds_in_flight_units(self) -> None:
-        src = FakeDataSource()
+        window_filled = threading.Event()
+        nov_part = self.store.partition_path("observations", "grid_sim", 2026, 11)
+        fetched_while_blocked: list[str] = []
+        flags: dict[str, bool] = {}
+
+        def _on_fetch(key: str) -> None:
+            if key == "2026-12-03":
+                window_filled.set()
+            elif key == "2026-11-30":
+                window_filled.wait(timeout=2.0)
+                time.sleep(0.05)
+                fetched_while_blocked.extend(src.fetched_units)
+                flags["nov_flushed_early"] = nov_part.is_file()
+            elif key == "2026-12-09":
+                flags["nov_flushed_before_tail"] = nov_part.is_file()
+
+        src = FakeDataSource(on_fetch=_on_fetch)
         svc = IngestService(self.state, self.store, self.clock, {"grid_sim": src})
-        plan = src.plan_backfill(date(2026, 12, 1), date(2026, 12, 10))
-        it = iter(svc._iter_unit_results(src, plan.units, workers=2))
-        first = next(it)
-        time.sleep(0.05)
-        # At most 1 consumed + workers*2 (4) in-flight futures may have started while consumer pauses.
-        self.assertLessEqual(len(src.fetched_units), 5)
-        remaining = list(it)
-        self.assertEqual(len(remaining) + 1, len(plan.units))
-        self.assertEqual([u.cursor_key for u, _, _ in [first, *remaining]], [u.cursor_key for u in plan.units])
+        summary = svc.backfill("grid_sim", date(2026, 11, 30), date(2026, 12, 9), workers=2)
+        self.assertEqual((summary.succeeded_items, summary.failed_items), (10, 0))
+        # Bounded sliding window (workers*2 = 4): units 5..10 cannot start while unit 1 blocks.
+        self.assertEqual(set(fetched_while_blocked), {"2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03"})
+        # Submission-order delivery: Dec units cannot flush Nov before Nov completes,
+        # and Nov flushes once submission-ordered Dec 1 is recorded.
+        self.assertFalse(flags["nov_flushed_early"])
+        self.assertTrue(flags["nov_flushed_before_tail"])
+        self.assertEqual(len(src.fetched_units), 10)
 
     def test_direct_backfill_flushes_by_month_bypasses_sqlite_and_crash_resumes(self) -> None:
         oct_part = self.store.partition_path("observations", "grid_sim", 2026, 10)

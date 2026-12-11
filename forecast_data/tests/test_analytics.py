@@ -326,17 +326,8 @@ class AnalyticsServiceTest(unittest.TestCase):
         self.assertEqual(by_key, {"Auckland": [(t_day1, 100.0)], "AucklandMetro": [(t_day2, 200.0)]})
 
         # Confirm the DuckDB plan for hierarchy queries uses zero WINDOW operator.
-        from forecast_data.analytics import _base_5m_cte
-        spec = self.svc.get_spec("nz_emi")
-        resolved = self.svc._resolve_query(SeriesQuery("nz_emi", t_day1, t_day2 + 300, level="region", keys=("Auckland",)))
-        with self.store.open_query_connection(source="nz_emi", start_utc=t_day1, end_utc=t_day2 + 300, include_covariates=False) as con:
-            spans = self.store.prepare_hierarchy_map(
-                con, "nz_emi", "region", tz=spec.timezone, start_utc=t_day1, end_utc=t_day2 + 300, keys=("Auckland",),
-            )
-            sql, params = _base_5m_cte(resolved, t_day1, t_day2 + 300, hier_spans=spans)
-            row = con.execute(f"EXPLAIN {sql}", params).fetchone()
-            assert row is not None
-            plan = str(row[1])
+        plan = self.svc.explain_series(SeriesQuery("nz_emi", t_day1, t_day2 + 300, level="region", keys=("Auckland",)))
+        self.assertTrue(plan)
         self.assertNotIn("WINDOW", plan)
 
     def test_concurrent_cold_health_is_single_flight_and_dimensions_scoped(self) -> None:
