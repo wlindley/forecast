@@ -339,6 +339,166 @@ class ModelsSnapshotCoreTest(unittest.TestCase):
             write_models_snapshot("not_a_mapping", Path("/tmp/unused.json"))  # type: ignore[arg-type]
 
 
+class ModelsSnapshotTraceTest(unittest.TestCase):
+    def _dummy_run(self, predictions_path: str | None = None) -> BacktestRunResult:
+        spec = ExperimentSpec(
+            name="trace_spec",
+            mode=RunMode.VERIFY,
+            models=(ModelCandidateSpec("cand_a", "persistence", ModelKind.DIRECT),),
+            series=(SERIES,),
+            subset=_base_subset(96),
+            walk_forward=_base_wf(),
+        )
+        res = (SeriesModelResult("cand_a", "persistence", "1", ModelKind.DIRECT, SERIES, 3600, 0.999, _make_summary(0.4)),)
+        return BacktestRunResult("run-trace", spec, compute_spec_sha256(spec), T0, T0 + 120, res, predictions_path)
+
+    def test_streaming_csv_detail_cap_hourly_envelope_and_exceedance_truncation(self) -> None:
+        # 400 slots (> 288 detail cap): 300 exceedances (> 250 cap), 50 covered, 40 abstained, 10 empty.
+        start_ts = T0 + INTERVAL_SECONDS
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "predictions.csv"
+            with csv_path.open("w", encoding="utf-8", newline="") as fh:
+                writer = csv.writer(fh)
+                writer.writerow(PREDICTION_CSV_COLUMNS)
+                for idx in range(400):
+                    target_utc = start_ts + idx * INTERVAL_SECONDS
+                    origin_utc = target_utc - 3600
+                    actual = 800.0 + idx * 0.5
+                    if idx < 300:
+                        # Descending shortfall for idx >= 260 exercises heap non-replacement too.
+                        sf = (1.0 + idx * 0.1) if idx < 260 else (30.0 - (idx - 260) * 0.5)
+                        pred_s = f"{actual - sf:.6f}"
+                        act_s, cov_s = f"{actual:.6f}", "false"
+                    elif idx < 350:
+                        pred_s, act_s, cov_s = f"{actual + 10.0:.6f}", f"{actual:.6f}", "true"
+                    elif idx < 390:
+                        pred_s, act_s, cov_s = "", f"{actual:.6f}", "false"
+                    elif idx == 390:
+                        # Forecast present without actual exercises missing-actual branch.
+                        pred_s, act_s, cov_s = f"{actual + 1.0:.6f}", "", ""
+                    else:
+                        pred_s, act_s, cov_s = "", "", ""
+                    writer.writerow((
+                        "cand_a", SERIES.canonical_id, 3600, 0.999, "fold", 0,
+                        origin_utc, target_utc, act_s, pred_s, f"{actual + 2.0:.6f}", cov_s, "0.100000",
+                    ))
+                # Late-arriving older timestamp exercises detail heap non-replacement and peak non-update.
+                writer.writerow((
+                    "cand_a", SERIES.canonical_id, 3600, 0.999, "fold", 0,
+                    T0 - 3600, T0, "700.000000", "710.000000", "710.000000", "true", "0.010000",
+                ))
+
+            snap = build_models_snapshot(self._dummy_run(), FakeClock(_NOW), predictions_csv_path=csv_path)
+            serialized = json.dumps(snap, separators=(",", ":"), allow_nan=False)
+            parsed = SectionSnapshot.from_dict(json.loads(serialized))
+            self.assertEqual(parsed.status, SectionStatus.OK)
+            self.assertLess(len(serialized), 120_000)
+
+        traces = snap["payload"]["traces"]
+        self.assertEqual(len(traces), 1)
+        tr = traces[0]
+        self.assertEqual((tr["seriesId"], tr["modelAlias"], tr["horizonSeconds"], tr["targetQuantile"]), (SERIES.canonical_id, "cand_a", 3600, 0.999))
+
+        # Detail tail capped at latest 288 non-empty slots (indices 103..390), strictly chronological.
+        self.assertEqual(len(tr["detailTail"]), MAX_DETAIL_POINTS)
+        detail_ts = [p["tsUtc"] for p in tr["detailTail"]]
+        self.assertEqual(detail_ts, sorted(detail_ts))
+        self.assertEqual(detail_ts[0], start_ts + 103 * INTERVAL_SECONDS)
+        self.assertEqual(detail_ts[-1], start_ts + 390 * INTERVAL_SECONDS)
+
+        # Exceedances truncated to worst 250 shortfalls, sorted chronologically.
+        self.assertEqual(tr["totalExceedances"], 300)
+        self.assertTrue(tr["exceedancesTruncated"])
+        self.assertEqual(len(tr["exceedances"]), MAX_EXCEEDANCE_MARKERS)
+        exc_ts = [e["tsUtc"] for e in tr["exceedances"]]
+        self.assertEqual(exc_ts, sorted(exc_ts))
+        self.assertAlmostEqual(min(e["shortfallKw"] for e in tr["exceedances"]), 6.0, places=5)
+        self.assertAlmostEqual(max(e["shortfallKw"] for e in tr["exceedances"]), 30.0, places=5)
+
+        # Hourly bucket at T0 covers indices 0..11 (12 slots, all exceedances, peak at idx 11).
+        b0 = next(b for b in tr["hourly"] if b["bucketStartUtc"] == T0)
+        self.assertEqual((b0["slotCount"], b0["exceedanceCount"], b0["abstainedCount"]), (12, 12, 0))
+        self.assertAlmostEqual(b0["actualMinKw"], 800.0, places=5)
+        self.assertAlmostEqual(b0["actualMaxKw"], 805.5, places=5)
+        self.assertAlmostEqual(b0["actualMeanKw"], 802.75, places=5)
+        self.assertAlmostEqual(b0["forecastAtMaxActualKw"], 805.5 - 2.1, places=5)
+        self.assertTrue(all(b["slotCount"] <= 12 for b in tr["hourly"]))
+        # Abstained slots counted in final hourly buckets.
+        self.assertEqual(sum(b["abstainedCount"] for b in tr["hourly"]), 40)
+
+    def test_runner_predictions_path_auto_loaded_for_verify_and_monte_carlo(self) -> None:
+        loader = make_diurnal_loader(T0, steps=288 * 2)
+        clock = FakeClock(_NOW)
+        mc = MonteCarloSpec(
+            calibration_start_utc=T0,
+            calibration_end_utc=T0 + 288 * 2 * INTERVAL_SECONDS,
+            duration_seconds=3 * 3600,
+            generator="mstl_block_bootstrap",
+            trials=3,
+            seed_base=7,
+        )
+        spec = ExperimentSpec(
+            name="mc_traces",
+            mode=RunMode.MONTE_CARLO,
+            models=(ModelCandidateSpec("persistence", "persistence", ModelKind.DIRECT),),
+            series=(SERIES,),
+            subset=_base_subset(96),
+            walk_forward=_base_wf(),
+            monte_carlo=mc,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = BacktestRunner(loader, forecaster_registry=build_test_registry(), clock=clock)
+            run_result = runner.run(spec, run_id="run-mc-trace", out_dir=Path(tmp) / "out")
+            snap = build_models_snapshot(run_result, clock)
+
+        traces = snap["payload"]["traces"]
+        self.assertEqual(len(traces), 1)
+        # Single representative trial kept so hourly slot counts never exceed 12 and timestamps stay unique.
+        detail_ts = [p["tsUtc"] for p in traces[0]["detailTail"]]
+        self.assertEqual(len(detail_ts), len(set(detail_ts)))
+        self.assertTrue(all(b["slotCount"] <= 12 for b in traces[0]["hourly"]))
+
+    def test_missing_empty_and_malformed_predictions_csv_handling(self) -> None:
+        clock = FakeClock(_NOW)
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing.csv"
+            snap_missing = build_models_snapshot(self._dummy_run(str(missing)), clock)
+            self.assertEqual(snap_missing["payload"]["traces"], [])
+
+            empty_file = Path(tmp) / "empty.csv"
+            empty_file.write_text("", encoding="utf-8")
+            self.assertEqual(build_models_snapshot(self._dummy_run(), clock, predictions_csv_path=empty_file)["payload"]["traces"], [])
+
+            header_only = Path(tmp) / "header.csv"
+            header_only.write_text(",".join(PREDICTION_CSV_COLUMNS) + "\n", encoding="utf-8")
+            self.assertEqual(build_models_snapshot(self._dummy_run(), clock, predictions_csv_path=header_only)["payload"]["traces"], [])
+
+            bad_header = Path(tmp) / "bad_header.csv"
+            bad_header.write_text("model_alias,series_id\ncand_a,s1\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                build_models_snapshot(self._dummy_run(), clock, predictions_csv_path=bad_header)
+
+            nan_csv = Path(tmp) / "nan.csv"
+            nan_csv.write_text(
+                ",".join(PREDICTION_CSV_COLUMNS) + "\n"
+                f"cand_a,{SERIES.canonical_id},3600,0.999,fold,0,{T0},{T0 + 3600},NaN,100.0,100.0,false,0.1\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                build_models_snapshot(self._dummy_run(), clock, predictions_csv_path=nan_csv)
+
+            inf_q_csv = Path(tmp) / "inf_q.csv"
+            inf_q_csv.write_text(
+                ",".join(PREDICTION_CSV_COLUMNS) + "\n"
+                f"cand_a,{SERIES.canonical_id},3600,inf,fold,0,{T0},{T0 + 3600},100.0,100.0,100.0,true,0.0\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                build_models_snapshot(self._dummy_run(), clock, predictions_csv_path=inf_q_csv)
+
+            with self.assertRaises(TypeError):
+                build_models_snapshot(self._dummy_run(), clock, predictions_csv_path=123)  # type: ignore[arg-type]
+
 
 if __name__ == "__main__":
     unittest.main()
