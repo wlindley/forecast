@@ -21,11 +21,14 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime
+import math
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from arch.bootstrap import StationaryBootstrap, optimal_block_length
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+from statsmodels.tsa.seasonal import MSTL
 
 from backtesting.specs import StressConfig
 from forecast_common.validation import require_non_neg_int, require_pos_int, require_timezone
@@ -38,6 +41,7 @@ WEEKLY_STEPS = 2016
 MIN_BLOCK_LENGTH = 6
 MAX_BLOCK_LENGTH = 288
 DEFAULT_AR_ORDER = 6
+_STL_JUMP = 24
 
 
 @dataclass(frozen=True)
@@ -251,3 +255,118 @@ def _build_series_data(
     )
     return InMemorySeriesData(series=dist.series, timezone=dist.timezone, points=points)
 
+
+@dataclass(frozen=True)
+class _MstlBootstrapState:
+    daily_baseline: tuple[float, ...]
+    weekly_baseline: tuple[float, ...] | None
+    residuals: tuple[float, ...]
+    block_length: int
+
+
+def _decompose_mstl_trend(dense: NDArray[np.float64]) -> tuple[NDArray[np.float64], bool]:
+    # statsmodels MSTL requires nobs > 2 * period; seasonal_deg=0 avoids overfitting 2-week spans.
+    stl_kwargs: dict[str, int | bool | None] = {
+        "seasonal_deg": 0,
+        "seasonal_jump": _STL_JUMP,
+        "trend_jump": _STL_JUMP,
+        "low_pass_jump": _STL_JUMP,
+    }
+    if dense.size > 2 * WEEKLY_STEPS:
+        res = MSTL(dense, periods=(DAILY_STEPS, WEEKLY_STEPS), iterate=2, stl_kwargs=stl_kwargs).fit()
+        return np.asarray(res.trend, dtype=np.float64), True
+    if dense.size > 2 * DAILY_STEPS:
+        res = MSTL(dense, periods=(DAILY_STEPS,), iterate=2, stl_kwargs=stl_kwargs).fit()
+        return np.asarray(res.trend, dtype=np.float64), dense.size >= 2 * WEEKLY_STEPS
+    return np.full(dense.size, float(np.mean(dense)), dtype=np.float64), False
+
+
+def _compute_optimal_block_length(residuals: NDArray[np.float64], min_block: int, max_block: int) -> int:
+    if float(np.std(residuals)) <= 1e-12:
+        return min_block
+    opt = optimal_block_length(residuals)
+    raw = float(opt["stationary"].iloc[0])
+    if not math.isfinite(raw):
+        return min_block
+    return max(min_block, min(max_block, int(round(raw))))
+
+
+def _fit_mstl_baselines(
+    detrended: NDArray[np.float64],
+    level: float,
+    weekdays: NDArray[np.int64],
+    slots: NDArray[np.int64],
+    has_weekly: bool,
+) -> tuple[tuple[float, ...], tuple[float, ...] | None, NDArray[np.float64]]:
+    daily_seas = _slot_means(detrended, slots, DAILY_STEPS, fallback=0.0)
+    daily_baseline = tuple(float(v) for v in (level + daily_seas))
+    if not has_weekly:
+        return daily_baseline, None, detrended - daily_seas[slots]
+    weekly_slots = weekdays * DAILY_STEPS + slots
+    weekly_seas = _slot_means(detrended, weekly_slots, WEEKLY_STEPS, fallback=np.tile(daily_seas, 7))
+    weekly_baseline = tuple(float(v) for v in (level + weekly_seas))
+    return daily_baseline, weekly_baseline, detrended - weekly_seas[weekly_slots]
+
+
+class MstlBlockBootstrapGenerator(SyntheticSeriesGenerator):
+    """MSTL seasonal decomposition paired with Politis-White stationary block bootstrap."""
+
+    def __init__(self, *, min_block_length: int = MIN_BLOCK_LENGTH, max_block_length: int = MAX_BLOCK_LENGTH) -> None:
+        self._min_block = require_pos_int(min_block_length, "min_block_length")
+        self._max_block = require_pos_int(max_block_length, "max_block_length")
+        if self._min_block > self._max_block:
+            raise ValueError(f"min_block_length ({self._min_block}) must be <= max_block_length ({self._max_block})")
+
+    @property
+    def name(self) -> str:
+        return "mstl_block_bootstrap"
+
+    def fit(self, history: SeriesHistory, timezone: str) -> FittedSeriesDistribution:
+        timestamps, dense, valid_count = _build_dense_calibration_series(history, timezone)
+        weekdays, slots = _local_calendar_slots(timestamps, timezone)
+        trend, has_weekly = _decompose_mstl_trend(dense)
+        daily_base, weekly_base, residuals = _fit_mstl_baselines(
+            dense - trend, float(np.mean(trend)), weekdays, slots, has_weekly
+        )
+        block_length = _compute_optimal_block_length(residuals, self._min_block, self._max_block)
+        state = _MstlBootstrapState(
+            daily_baseline=daily_base,
+            weekly_baseline=weekly_base,
+            residuals=tuple(float(v) for v in residuals),
+            block_length=block_length,
+        )
+        return FittedSeriesDistribution(
+            series=history.series,
+            timezone=timezone,
+            generator_name=self.name,
+            calibration_start_utc=history.start_utc,
+            calibration_as_of_utc=history.as_of_utc,
+            valid_point_count=valid_count,
+            state=state,
+        )
+
+    def sample(
+        self,
+        dist: FittedSeriesDistribution,
+        *,
+        start_utc: int,
+        duration_seconds: int,
+        seed: int,
+        stress: StressConfig | None = None,
+    ) -> InMemorySeriesData:
+        timestamps, rng = _validate_sample_inputs(
+            dist, self.name, start_utc=start_utc, duration_seconds=duration_seconds, seed=seed, stress=stress
+        )
+        if not isinstance(dist.state, _MstlBootstrapState):
+            raise ValueError(f"Invalid fitted state for {self.name!r}: {type(dist.state).__name__}")
+        weekdays, slots = _local_calendar_slots(timestamps, dist.timezone)
+        if dist.state.weekly_baseline is not None:
+            baseline = np.asarray(dist.state.weekly_baseline, dtype=np.float64)[weekdays * DAILY_STEPS + slots]
+        else:
+            baseline = np.asarray(dist.state.daily_baseline, dtype=np.float64)[slots]
+        resid_arr = np.asarray(dist.state.residuals, dtype=np.float64)
+        n_steps = int(timestamps.size)
+        n_draws = math.ceil(n_steps / int(resid_arr.size))
+        bs = StationaryBootstrap(dist.state.block_length, resid_arr, seed=rng)
+        sampled_resid = np.concatenate([np.asarray(pos[0], dtype=np.float64) for pos, _ in bs.bootstrap(n_draws)])[:n_steps]
+        return _build_series_data(dist, timestamps, baseline + sampled_resid, baseline, stress, rng)
