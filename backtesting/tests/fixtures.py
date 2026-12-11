@@ -1,0 +1,211 @@
+"""Shared deterministic test models and boundary doubles for backtesting engine/runner tests."""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+import json
+import math
+import pathlib
+
+from forecast_data import INTERVAL_SECONDS, ObjectStore
+from forecasting import (
+    ArtifactManifest,
+    EvaluatedSlot,
+    Forecast,
+    ForecastContext,
+    Forecaster,
+    ForecasterCodec,
+    ForecasterRegistry,
+    ForecasterSpec,
+    ForecastRequest,
+    HistoryPoint,
+    HistorySpec,
+    InMemoryContextLoader,
+    InMemorySeriesData,
+    SeriesRef,
+    TrainableForecaster,
+    default_registry,
+    validate_fit_inputs,
+    validate_predict_inputs,
+)
+
+from backtesting.metrics import ScoringMetric
+
+T0 = 1_764_547_200  # 2025-12-01T00:00:00Z (5-minute aligned)
+SERIES = SeriesRef("nz_emi", "network", key="VECTOR")
+
+
+class QuantileMarginForecaster(Forecaster):
+    """Deterministic test forecaster adding a fitted margin to latest valid load."""
+
+    def __init__(self, margin_kw: float, *, abstain_mod: int = 0) -> None:
+        self.margin_kw = float(margin_kw)
+        self.abstain_mod = int(abstain_mod)
+        self._spec = ForecasterSpec("quantile_margin", "1", HistorySpec(3600))
+
+    @property
+    def spec(self) -> ForecasterSpec:
+        return self._spec
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        validate_predict_inputs(context, request)
+        if self.abstain_mod > 0 and ((request.origin_utc // INTERVAL_SECONDS) % self.abstain_mod == 0):
+            return None
+        latest = context.target.latest_valid
+        if latest is None or latest.load_kw is None:
+            return None
+        return Forecast(
+            context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
+            latest.load_kw + self.margin_kw, self.spec.name, self.spec.version,
+        )
+
+
+class QuantileMarginBlueprint(TrainableForecaster):
+    """Deterministic `TrainableForecaster` recording every `fit()` window for lookahead assertions."""
+
+    def __init__(
+        self,
+        *,
+        lookback_seconds: int = 7200,
+        scale: float = 0.25,
+        abstain_mod: int = 0,
+        fit_log: list[tuple[int, int, int, int]] | None = None,
+        fail_on_call: int | None = None,
+    ) -> None:
+        self._spec = ForecasterSpec("quantile_margin", "1", HistorySpec(3600))
+        self._train_history = HistorySpec(lookback_seconds)
+        self._scale = float(scale)
+        self._abstain_mod = int(abstain_mod)
+        self._fit_log = fit_log
+        self._fail_on_call = fail_on_call
+
+    @property
+    def spec(self) -> ForecasterSpec:
+        return self._spec
+
+    @property
+    def train_history(self) -> HistorySpec:
+        return self._train_history
+
+    def fit(self, training_context: ForecastContext, *, horizon_seconds: int, target_quantile: float = 0.999) -> Forecaster:
+        validate_fit_inputs(training_context, horizon_seconds=horizon_seconds, target_quantile=target_quantile)
+        pts = training_context.target.points
+        if self._fit_log is not None:
+            min_ts = pts[0].timestamp_utc if pts else -1
+            max_ts = pts[-1].timestamp_utc if pts else -1
+            self._fit_log.append((training_context.as_of_utc, min_ts, max_ts, len(pts)))
+            if self._fail_on_call is not None and len(self._fit_log) == self._fail_on_call:
+                raise RuntimeError(f"Simulated crash on fit call #{self._fail_on_call}")
+        vals = [p.load_kw for p in pts if p.load_kw is not None]
+        spread = (max(vals) - min(vals)) if vals else 0.0
+        return QuantileMarginForecaster(spread * self._scale, abstain_mod=self._abstain_mod)
+
+
+class QuantileMarginCodec(ForecasterCodec):
+    """JSON byte codec for `QuantileMarginForecaster`."""
+
+    @property
+    def model_name(self) -> str:
+        return "quantile_margin"
+
+    @property
+    def model_version(self) -> str:
+        return "1"
+
+    @property
+    def format_version(self) -> str:
+        return "1"
+
+    def serialize(self, forecaster: Forecaster) -> bytes:
+        assert isinstance(forecaster, QuantileMarginForecaster)
+        payload = {"margin_kw": forecaster.margin_kw, "abstain_mod": forecaster.abstain_mod}
+        return json.dumps(payload, sort_keys=True).encode("utf-8")
+
+    def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> Forecaster:
+        del manifest
+        data = json.loads(payload.decode("utf-8"))
+        return QuantileMarginForecaster(float(data["margin_kw"]), abstain_mod=int(data["abstain_mod"]))
+
+
+class _BlueprintFactory:
+    """Callable factory binding shared test telemetry without nested closures."""
+
+    def __init__(self, fit_log: list[tuple[int, int, int, int]] | None, fail_on_call: int | None) -> None:
+        self._fit_log = fit_log
+        self._fail_on_call = fail_on_call
+
+    def __call__(self, params: Mapping[str, object]) -> TrainableForecaster:
+        return QuantileMarginBlueprint(
+            lookback_seconds=int(params.get("lookback_seconds", 7200)),  # type: ignore[call-overload]
+            scale=float(params.get("scale", 0.25)),  # type: ignore[arg-type]
+            abstain_mod=int(params.get("abstain_mod", 0)),  # type: ignore[call-overload]
+            fit_log=self._fit_log,
+            fail_on_call=self._fail_on_call,
+        )
+
+
+def build_test_registry(
+    fit_log: list[tuple[int, int, int, int]] | None = None,
+    *,
+    fail_on_call: int | None = None,
+) -> ForecasterRegistry:
+    """Return a `ForecasterRegistry` with persistence plus `quantile_margin` trainable + codec."""
+    reg = default_registry()
+    reg.register_trainable(ForecasterSpec("quantile_margin", "1", HistorySpec(3600)), _BlueprintFactory(fit_log, fail_on_call))
+    reg.register_codec(QuantileMarginCodec())
+    return reg
+
+
+class RecordingObjectStore(ObjectStore):
+    """Hand-written `ObjectStore` boundary double recording uploaded files and calls."""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+        self.calls: list[tuple[str, str, str]] = []
+
+    def rsync(self, src: str | pathlib.Path, dst: str | pathlib.Path, *, delete_unmatched: bool = False) -> None:
+        del delete_unmatched
+        src_dir = pathlib.Path(src)
+        prefix = str(dst).rstrip("/") + "/"
+        self.calls.append(("rsync", str(src_dir), str(dst)))
+        for path in sorted(p for p in src_dir.rglob("*") if p.is_file()):
+            self.objects[f"{prefix}{path.relative_to(src_dir).as_posix()}"] = path.read_bytes()
+
+    def cp(self, src: str | pathlib.Path, dst: str | pathlib.Path) -> None:
+        self.calls.append(("cp", str(src), str(dst)))
+        self.objects[str(dst)] = pathlib.Path(src).read_bytes()
+
+    def ls(self, remote_prefix: str) -> tuple[str, ...]:
+        prefix = remote_prefix.rstrip("/") + "/"
+        return tuple(sorted(k for k in self.objects if k.startswith(prefix)))
+
+
+class MaxPredMetric(ScoringMetric):
+    """Custom scoring metric returning maximum predicted load across evaluated slots."""
+
+    @property
+    def name(self) -> str:
+        return "max_pred_kw"
+
+    @property
+    def lower_is_better(self) -> bool:
+        return False
+
+    def score(self, slots: Sequence[EvaluatedSlot]) -> float | None:
+        vals = [s.predicted_kw for s in slots if s.actual_kw is not None and s.predicted_kw is not None]
+        return max(vals) if vals else None
+
+
+def make_diurnal_loader(
+    start_utc: int, steps: int, *, series: SeriesRef = SERIES, missing_every: int = 0
+) -> InMemoryContextLoader:
+    """Create a deterministic 5-minute diurnal load series wrapped in `InMemoryContextLoader`."""
+    pts: list[HistoryPoint] = []
+    for i in range(steps):
+        ts = start_utc + i * INTERVAL_SECONDS
+        if missing_every > 0 and i % missing_every == (missing_every - 1):
+            pts.append(HistoryPoint(ts, None, 0))
+            continue
+        load = 100.0 + 20.0 * math.sin(2.0 * math.pi * (i % 288) / 288.0) + 2.5 * math.cos(i / 7.0)
+        pts.append(HistoryPoint(ts, round(load, 4), 1))
+    rec = InMemorySeriesData(series, "America/Los_Angeles", points=tuple(pts))
+    return InMemoryContextLoader((rec,), default_keys={(series.source, series.level): series.key or "VECTOR"})
