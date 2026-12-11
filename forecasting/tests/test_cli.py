@@ -114,16 +114,17 @@ class ForecastingCliTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("Saturday or Sunday", err)
 
-            # Reject bad JSON params and unknown model.
-            code, _, err = self._invoke(
-                ["switch", "--model", "persistence", "--effective-from", "now", "--params-json", "[]"], clock=clock, env=env
-            )
-            self.assertEqual(code, 1)
-            self.assertIn("JSON object", err)
+            # Reject bad JSON params and malformed JSON syntax.
+            for bad_json in ("[]", "{bad"):
+                code, _, err = self._invoke(
+                    ["switch", "--model", "persistence", "--effective-from", "now", "--params-json", bad_json], clock=clock, env=env
+                )
+                self.assertEqual(code, 1)
+                self.assertIn("--params-json", err)
 
-            # Valid switch at `now` (Saturday) succeeds and infers model version from registry.
+            # Valid switch at `now` (Saturday) with explicit --version succeeds.
             code, out, err = self._invoke(
-                ["switch", "--model", "persistence", "--effective-from", "now", "--reason", "Initial"],
+                ["switch", "--model", "persistence", "--version", "1", "--effective-from", "now", "--reason", "Initial"],
                 clock=clock, env=env,
             )
             self.assertEqual((code, err), (0, ""))

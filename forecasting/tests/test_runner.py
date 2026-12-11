@@ -143,6 +143,12 @@ class ActiveForecasterServiceTest(unittest.TestCase):
         future = ActiveForecasterEntry(_SAT2, "offset@1", "offset_model", "1", params=(("offset_kw", 25.0),), reason="Promote")
         self.assertEqual(svc.switch(future), future)
         self.assertEqual(sched.latest(), future)
+        self.assertEqual((len(svc.targets), svc.horizon_seconds, svc.target_quantile), (2, CANONICAL_HORIZON_SECONDS, 0.999))
+        # Monotonic guard even before issued forecasts.
+        with self.assertRaises(ScheduleRuleError):
+            svc.switch(ActiveForecasterEntry(_SAT2, "offset@1b", "offset_model", "1"))
+        with self.assertRaises(ValueError):
+            ActiveForecasterService(sched, flog, _make_loader(_SAT1, 2), ForecasterResolver(default_registry()), clock, targets=())
 
     def test_issue_due_forecasts_skips_existing_no_active_and_records_abstentions(self) -> None:
         clock = FakeClock(datetime.fromtimestamp(_SAT1 + 600, tz=timezone.utc))
