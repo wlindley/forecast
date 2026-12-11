@@ -7,8 +7,8 @@ User docs:
     module (or from `forecasting`).
 
 Maintainer docs:
-    Leaf module in the `forecasting` DAG (depends only on stdlib and
-    `forecast_data.models`). Every dataclass validates invariants at
+    Leaf module in the `forecasting` DAG (depends only on stdlib,
+    `forecast_common.validation`, and `forecast_data`). Every dataclass validates invariants at
     construction time so invalid states (unaligned timestamps, lookahead data,
     NaN/Inf, booleans masquerading as ints, path-traversal artifact IDs) are
     unrepresentable.
@@ -27,7 +27,7 @@ from forecast_common.validation import (
     validate_path_id,
     validate_sha256_hex,
 )
-from forecast_data.models import (
+from forecast_data import (
     INTERVAL_SECONDS,
     validate_5m_timestamp,
     validate_identifier,

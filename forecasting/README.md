@@ -34,7 +34,7 @@ python3 tools/run_tests.py forecasting/tests
 ### Strict One-Way Module DAG
 
 ```
-forecast_common.{validation,files}   forecast_data.models
+forecast_common.{validation,files}   forecast_data (public facade)
                 \                       /
                  v                     v
              forecasting.models (leaf value types & validators)
@@ -43,7 +43,7 @@ forecast_common.{validation,files}   forecast_data.models
              forecasting.base (ABCs: Forecaster, TrainableForecaster, ContextLoader, ForecasterStore, ForecasterCodec)
             /         |                \
            v          v                 v
-in_memory_loader  artifact_store  baselines/persistence.py   data_adapter.py (+ forecast_data.storage)
+in_memory_loader  artifact_store  baselines/persistence.py   data_adapter.py (+ duckdb)
                                        |
                                        v
                                   registry.py

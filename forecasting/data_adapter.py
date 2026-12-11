@@ -7,9 +7,8 @@ User docs:
     `ForecastContext`s, and fetch realized `HistoryPoint` actuals.
 
 Maintainer docs:
-    Depends only on `DuckDbParquetStore`, `forecast_data.models`,
-    `forecasting.models`, `forecasting.base`, `duckdb`, and Python stdlib
-    (zero concrete source imports). Uses `timestamp_utc >= start AND
+    Depends only on `forecast_data`, `forecasting.models`, `forecasting.base`,
+    `duckdb`, and Python stdlib (zero concrete source imports). Uses `timestamp_utc >= start AND
     timestamp_utc < as_of_utc + 300` so lookahead leakage is structurally
     impossible, and preserves raw `None` on all-missing slots.
 """
@@ -21,19 +20,17 @@ from typing import cast
 
 import duckdb
 
-from forecast_data.models import (
+from forecast_data import (
     INTERVAL_SECONDS,
+    DuckDbParquetStore,
+    ResolvedHierarchySpan,
     RollupAgg,
     SourceSpec,
+    hier_join_clauses,
+    query_cohort_size,
     validate_5m_timestamp,
     validate_identifier,
     validate_source_id,
-)
-from forecast_data.storage.duckdb_store import (
-    DuckDbParquetStore,
-    ResolvedHierarchySpan,
-    hier_join_clauses,
-    query_cohort_size,
 )
 from forecasting.base import ContextLoader, history_window_bounds
 from forecasting.models import CovariatePoint, ForecastContext, HistoryPoint, HistorySpec, SeriesHistory, SeriesRef

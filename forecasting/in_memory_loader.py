@@ -6,7 +6,7 @@ User docs:
     `ContextLoader` interface with zero DuckDB or filesystem dependencies.
 
 Maintainer docs:
-    Depends only on stdlib, `forecast_data.models`, `forecasting.models`, and
+    Depends only on stdlib, `forecast_data`, `forecasting.models`, and
     `forecasting.base`. Uses `bisect` over validated ascending timestamps so
     repeated point-in-time window slices run in O(log N + K) time.
 """
@@ -19,7 +19,7 @@ from operator import attrgetter
 from typing import TypeVar
 
 from forecast_common.validation import require_non_neg_int, require_timezone
-from forecast_data.models import validate_5m_timestamp, validate_identifier, validate_source_id
+from forecast_data import validate_5m_timestamp, validate_identifier, validate_source_id
 from forecasting.base import ContextLoader, history_window_bounds
 from forecasting.models import (
     CovariatePoint,
