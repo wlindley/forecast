@@ -84,10 +84,11 @@ storage/analytics modules use `duckdb` (all pinned in
   catalogs, logs live-vs-historical parity deltas per `(source, trading_date)`,
   and compacts rows older than the 48h buffer to Parquet).
 - `backup` (`BackupService`): compacts finalized SQLite rows, snapshots
-  `state.sqlite` safely via `sqlite3.Connection.backup`, writes a SHA-256
-  `manifest.json` + `latest.json`, syncs Parquet incrementally to GCS via
-  `ObjectStore.rsync`, and records `BackupRecord` in `backup_history`.
-  `verify` and `restore` enforce schema v2 + SHA-256 checks before atomic swap.
+  `state.sqlite` (and optional `forecasting.sqlite` when present) safely via
+  `sqlite3.Connection.backup`, writes a SHA-256 `manifest.json` + `latest.json`,
+  syncs Parquet incrementally to GCS via `ObjectStore.rsync`, and records
+  `BackupRecord` in `backup_history`. `verify` and `restore` enforce schema v2 +
+  SHA-256 + `PRAGMA integrity_check` before atomic swap with full rollback.
 - `analytics` (`AnalyticsService`, `SeriesQuery`, `choose_resolution`,
   `resolve_hierarchy_intervals`): read-only `SourceSpec`-driven DuckDB
   analytical service over scoped Parquet + SQLite views with fingerprint-cached
@@ -98,7 +99,9 @@ storage/analytics modules use `duckdb` (all pinned in
 - `web/app` (`create_server`, `ForecastHttpServer`) & `web/static/*`:
   localhost-only (`127.0.0.1:8080`) stdlib `ThreadingHTTPServer` exposing
   `/api/{sources,health,entities,series,stats,profile}` (with `/api/stats?windows=default|all|<list>`,
-  JSON 500 error handling, and non-finite float sanitization) and a zero-build
+  JSON 500 error handling, and non-finite float sanitization), read-only
+  `/api/snapshots/<section_id>` (serving validated JSON files up to 2 MiB from
+  `$FORECAST_DATA_DIR/snapshots/<section_id>/latest.json`), and a zero-build
   metadata-driven Plotly.js explorer with independent progressive panel loading,
   `AbortController` cancellation, auto-selection of populated sources, and
   prepopulated UTC ISO start/end window inputs anchored to each source's latest data.

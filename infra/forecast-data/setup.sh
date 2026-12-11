@@ -92,7 +92,8 @@ install_app() {
   venv_dir="${ROOT_DIR}/venvs/${req_hash}"
   mkdir -p "${rel_dir}/infra/forecast-data/systemd"
   rsync -a --delete --exclude='__pycache__' --exclude='*.pyc' \
-    "${REPO_ROOT}/forecast_data" "${REPO_ROOT}/forecast_common" "${REPO_ROOT}/requirements.txt" "${rel_dir}/"
+    "${REPO_ROOT}/forecast_data" "${REPO_ROOT}/forecast_common" "${REPO_ROOT}/forecasting" \
+    "${REPO_ROOT}/requirements.txt" "${rel_dir}/"
   rsync -a --delete "${HERE}/systemd/" "${rel_dir}/infra/forecast-data/systemd/"
   _ensure_bootstrap_venv "${rel_dir}/requirements.txt" "${venv_dir}"
   ln -sfn "../../venvs/${req_hash}" "${rel_dir}/venv"
@@ -114,7 +115,7 @@ install_systemd() {
   done
   systemctl daemon-reload
   for unit in forecast-data-poll-nz.timer forecast-data-poll-heatpump.timer \
-              forecast-data-reconcile.timer forecast-data-backup.timer; do
+              forecast-data-forecast.timer forecast-data-reconcile.timer forecast-data-backup.timer; do
     systemctl enable --now "${unit}"
   done
   if [[ -f ${CURRENT_LINK}/forecast_data/web/app.py ]]; then

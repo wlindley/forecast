@@ -1,0 +1,131 @@
+"""Boundary unit tests for `forecasting.canonical`."""
+from __future__ import annotations
+
+import unittest
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from forecast_data import INTERVAL_SECONDS
+from forecasting.canonical import (
+    CANONICAL_BENCHMARK_TARGETS,
+    CANONICAL_HORIZON_SECONDS,
+    CANONICAL_TARGET_QUANTILE,
+    CANONICAL_TIMEZONE,
+    PACIFIC_ZONE,
+    CanonicalSeriesTarget,
+    ScheduleRuleError,
+    format_pacific_iso,
+    is_pacific_weekend,
+    previous_pacific_saturday_utc,
+    require_pacific_weekend,
+)
+from forecasting.models import SeriesRef
+
+_PT = ZoneInfo("America/Los_Angeles")
+
+
+def _pt_epoch(year: int, month: int, day: int, hour: int = 0, minute: int = 0, *, fold: int = 0) -> int:
+    dt = datetime(year, month, day, hour, minute, 0, tzinfo=_PT, fold=fold)
+    return int(dt.timestamp())
+
+
+class CanonicalConstantsTest(unittest.TestCase):
+    def test_canonical_constants_and_targets(self) -> None:
+        self.assertEqual(CANONICAL_TIMEZONE, "America/Los_Angeles")
+        self.assertEqual(PACIFIC_ZONE, ZoneInfo("America/Los_Angeles"))
+        self.assertEqual(CANONICAL_HORIZON_SECONDS, 3600)
+        self.assertEqual(CANONICAL_TARGET_QUANTILE, 0.999)
+        self.assertEqual(len(CANONICAL_BENCHMARK_TARGETS), 2)
+        hp, nz = CANONICAL_BENCHMARK_TARGETS
+        self.assertEqual(hp.series, SeriesRef("heatpump", "fleet_total"))
+        self.assertEqual(hp.series_id, "heatpump/fleet_total")
+        self.assertEqual(nz.series, SeriesRef("nz_emi", "total", key="NZ"))
+        self.assertEqual(nz.series_id, "nz_emi/total/NZ")
+
+    def test_canonical_series_target_rejects_invalid_fields(self) -> None:
+        ref = SeriesRef("heatpump", "fleet_total")
+        with self.assertRaises(ValueError):
+            CanonicalSeriesTarget("not-a-ref", "Label", "Short")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            CanonicalSeriesTarget(ref, "  ", "Short")
+        with self.assertRaises(ValueError):
+            CanonicalSeriesTarget(ref, "Label ", "Short")
+        with self.assertRaises(ValueError):
+            CanonicalSeriesTarget(ref, "Label", "")
+
+
+class PacificWeekendAndTimeHelpersTest(unittest.TestCase):
+    def test_weekend_boundaries_in_pst_and_pdt(self) -> None:
+        # 2026-12-04 is Friday (PST, UTC-8); 2026-12-05 is Saturday; 2026-12-07 is Monday.
+        fri_2355 = _pt_epoch(2026, 12, 4, 23, 55)
+        sat_0000 = _pt_epoch(2026, 12, 5, 0, 0)
+        sun_2355 = _pt_epoch(2026, 12, 6, 23, 55)
+        mon_0000 = _pt_epoch(2026, 12, 7, 0, 0)
+
+        self.assertFalse(is_pacific_weekend(fri_2355))
+        self.assertTrue(is_pacific_weekend(sat_0000))
+        self.assertTrue(is_pacific_weekend(sun_2355))
+        self.assertFalse(is_pacific_weekend(mon_0000))
+
+        # PDT (summer): 2026-07-04 is Saturday (UTC-7).
+        sat_pdt = _pt_epoch(2026, 7, 4, 0, 0)
+        self.assertTrue(is_pacific_weekend(sat_pdt))
+        self.assertEqual(require_pacific_weekend(sat_pdt), sat_pdt)
+
+        with self.assertRaises(ScheduleRuleError):
+            require_pacific_weekend(fri_2355, "effective_from_utc")
+        with self.assertRaises(ScheduleRuleError):
+            require_pacific_weekend(mon_0000)
+
+    def test_dst_spring_forward_and_fall_back_sundays(self) -> None:
+        # Spring forward: Sunday 2026-03-08 (01:55 PST -> 03:00 PDT).
+        spring_before = _pt_epoch(2026, 3, 8, 1, 55)
+        spring_after = _pt_epoch(2026, 3, 8, 3, 0)
+        self.assertEqual(spring_after - spring_before, INTERVAL_SECONDS)
+        self.assertTrue(is_pacific_weekend(spring_before))
+        self.assertTrue(is_pacific_weekend(spring_after))
+        self.assertFalse(is_pacific_weekend(_pt_epoch(2026, 3, 9, 0, 0)))
+
+        # Fall back: Sunday 2026-11-01 (01:30 PDT fold=0 and 01:30 PST fold=1).
+        fall_pdt = _pt_epoch(2026, 11, 1, 1, 30, fold=0)
+        fall_pst = _pt_epoch(2026, 11, 1, 1, 30, fold=1)
+        self.assertEqual(fall_pst - fall_pdt, 3600)
+        self.assertTrue(is_pacific_weekend(fall_pdt))
+        self.assertTrue(is_pacific_weekend(fall_pst))
+        self.assertFalse(is_pacific_weekend(_pt_epoch(2026, 11, 2, 0, 0)))
+
+    def test_previous_pacific_saturday_utc_across_all_weekdays_and_dst(self) -> None:
+        sat_expected = _pt_epoch(2026, 12, 5, 0, 0)
+        for day_offset in range(7):
+            dt = datetime(2026, 12, 5, 13, 37, 0, tzinfo=_PT) + timedelta(days=day_offset)
+            ts = int(dt.timestamp())
+            result = previous_pacific_saturday_utc(ts)
+            self.assertEqual(result, sat_expected)
+            self.assertEqual(result % INTERVAL_SECONDS, 0)
+            self.assertLessEqual(result, ts)
+            self.assertTrue(is_pacific_weekend(result))
+
+        # Exact Saturday midnight maps to itself.
+        self.assertEqual(previous_pacific_saturday_utc(sat_expected), sat_expected)
+        # Fall-back Sunday maps to the preceding PDT Saturday midnight.
+        self.assertEqual(
+            previous_pacific_saturday_utc(_pt_epoch(2026, 11, 1, 1, 30, fold=1)),
+            _pt_epoch(2026, 10, 31, 0, 0),
+        )
+        # Pre-epoch Saturday (epoch 0 is 1969-12-31 PST) raises ValueError.
+        with self.assertRaises(ValueError):
+            previous_pacific_saturday_utc(0)
+
+    def test_format_pacific_iso_and_invalid_timestamp_rejection(self) -> None:
+        self.assertEqual(format_pacific_iso(_pt_epoch(2026, 11, 7, 0, 0)), "2026-11-07T00:00:00-08:00")
+        self.assertEqual(format_pacific_iso(_pt_epoch(2026, 7, 4, 0, 0)), "2026-07-04T00:00:00-07:00")
+        with self.assertRaises(ValueError):
+            is_pacific_weekend(_pt_epoch(2026, 12, 5, 0, 0) + 1)
+        with self.assertRaises(ValueError):
+            require_pacific_weekend(True)
+        with self.assertRaises(ValueError):
+            format_pacific_iso(-1)
+
+
+if __name__ == "__main__":
+    unittest.main()

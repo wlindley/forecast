@@ -8,7 +8,7 @@ User docs:
     `PersistenceCodec` via `ForecasterStore`.
 
 Maintainer docs:
-    Depends only on stdlib, `forecast_data.models`, `forecasting.models`, and
+    Depends only on stdlib, `forecast_data`, `forecasting.models`, and
     `forecasting.base`. Requests `lookback_seconds = max_staleness_seconds + 300`
     so `max_staleness_seconds == 0` includes `[origin_utc]` and a reading at
     exact staleness `== max_staleness_seconds` is always fetched.
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 
-from forecast_data.models import INTERVAL_SECONDS
+from forecast_data import INTERVAL_SECONDS
 from forecasting.base import Forecaster, ForecasterCodec, validate_predict_inputs
 from forecasting.models import (
     ArtifactManifest,

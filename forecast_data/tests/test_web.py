@@ -1,6 +1,7 @@
 """Boundary tests for `forecast_data.web.app` against a real loopback HTTP server."""
 from __future__ import annotations
 
+import http.client
 import pathlib
 import tempfile
 import threading
@@ -36,6 +37,8 @@ class WebAppTest(unittest.TestCase):
         self.store = DuckDbParquetStore(self.root / "data")
         self.static_dir = self.root / "static"
         self.static_dir.mkdir()
+        self.snapshots_dir = self.root / "snapshots"
+        self.snapshots_dir.mkdir()
         (self.static_dir / "index.html").write_text("<!doctype html><title>Explorer</title>", encoding="utf-8")
         (self.static_dir / "app.js").write_text("console.log('ok');", encoding="utf-8")
         (self.root / "secret.txt").write_text("nope", encoding="utf-8")
@@ -44,7 +47,8 @@ class WebAppTest(unittest.TestCase):
         self.specs = (*default_source_specs(), SYNTH_SPEC)
         self.server = create_server(
             AnalyticsService(self.store, self.clock, self.specs),
-            host="127.0.0.1", port=0, static_dir=self.static_dir, quiet=True,
+            host="127.0.0.1", port=0, static_dir=self.static_dir,
+            snapshots_dir=self.snapshots_dir, quiet=True,
         )
         self.port = self.server.server_address[1]
         self.base_url = f"http://127.0.0.1:{self.port}"
@@ -201,6 +205,53 @@ class WebAppTest(unittest.TestCase):
         for bad_path in ("/static/../secret.txt", "/static/%2e%2e/secret.txt", "/unknown"):
             resp = requests.get(f"{self.base_url}{bad_path}", timeout=5)
             self.assertEqual(resp.status_code, 404, f"expected 404 for {bad_path}")
+
+    def test_snapshots_endpoint_serves_valid_json_and_enforces_security_bounds(self) -> None:
+        active_dir = self.snapshots_dir / "active_model"
+        active_dir.mkdir()
+        (active_dir / "latest.json").write_text('{"sectionId": "active_model", "status": "ok"}', encoding="utf-8")
+
+        r_ok = requests.get(f"{self.base_url}/api/snapshots/active_model", timeout=5)
+        self.assertEqual(r_ok.status_code, 200)
+        self.assertEqual(r_ok.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(r_ok.headers.get("Cache-Control"), "no-store")
+        self.assertEqual(r_ok.json(), {"sectionId": "active_model", "status": "ok"})
+
+        self.assertEqual(requests.get(f"{self.base_url}/api/snapshots/missing_section", timeout=5).status_code, 404)
+
+        for bad_slug in ("", "%2e%2e", "a..b", "BadSlug", "a/b", "a" * 65, "-lead-dash"):
+            resp = requests.get(f"{self.base_url}/api/snapshots/{bad_slug}", timeout=5)
+            self.assertEqual(resp.status_code, 400, f"expected 400 for slug {bad_slug!r}: {resp.text}")
+
+        # Verify raw un-normalized `..` traversal path sent directly over HTTP returns 400.
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request("GET", "/api/snapshots/..")
+            raw_resp = conn.getresponse()
+            self.assertEqual(raw_resp.status, 400)
+        finally:
+            conn.close()
+
+        # Symlink escaping snapshots_dir is rejected (never reads outside root).
+        esc_dir = self.snapshots_dir / "escape_sec"
+        esc_dir.mkdir()
+        (esc_dir / "latest.json").symlink_to(self.root / "secret.txt")
+        self.assertEqual(requests.get(f"{self.base_url}/api/snapshots/escape_sec", timeout=5).status_code, 404)
+
+        # Oversized (> 2 MiB) and corrupt JSON snapshots fail closed with 500.
+        big_dir = self.snapshots_dir / "too_big"
+        big_dir.mkdir()
+        (big_dir / "latest.json").write_bytes(b" " * (2 * 1024 * 1024 + 16))
+        r_big = requests.get(f"{self.base_url}/api/snapshots/too_big", timeout=5)
+        self.assertEqual(r_big.status_code, 500)
+        self.assertIn("size", r_big.json()["error"].lower())
+
+        bad_dir = self.snapshots_dir / "corrupt_sec"
+        bad_dir.mkdir()
+        (bad_dir / "latest.json").write_text("{not-json", encoding="utf-8")
+        r_bad = requests.get(f"{self.base_url}/api/snapshots/corrupt_sec", timeout=5)
+        self.assertEqual(r_bad.status_code, 500)
+        self.assertIn("corrupt", r_bad.json()["error"].lower())
 
     def test_unhandled_error_returns_500_json_nan_sanitized_and_explicit_window_skips_bounds(self) -> None:
         from forecast_data.analytics import NamedSeries, SeriesPoint, SeriesResponse

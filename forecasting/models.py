@@ -7,8 +7,8 @@ User docs:
     module (or from `forecasting`).
 
 Maintainer docs:
-    Leaf module in the `forecasting` DAG (depends only on stdlib and
-    `forecast_data.models`). Every dataclass validates invariants at
+    Leaf module in the `forecasting` DAG (depends only on stdlib,
+    `forecast_common.validation`, and `forecast_data`). Every dataclass validates invariants at
     construction time so invalid states (unaligned timestamps, lookahead data,
     NaN/Inf, booleans masquerading as ints, path-traversal artifact IDs) are
     unrepresentable.
@@ -27,7 +27,7 @@ from forecast_common.validation import (
     validate_path_id,
     validate_sha256_hex,
 )
-from forecast_data.models import (
+from forecast_data import (
     INTERVAL_SECONDS,
     validate_5m_timestamp,
     validate_identifier,
@@ -54,14 +54,16 @@ def require_aligned_span(value: object, name: str, *, allow_zero: bool = False) 
     return span
 
 
-def _require_quantile(value: object, name: str = "target_quantile") -> float:
+def require_quantile(value: object, name: str = "target_quantile") -> float:
+    """Validate a finite quantile strictly inside `(0, 1)`."""
     q = require_finite_float(value, name)
     if not (0.0 < q < 1.0):
         raise ValueError(f"{name} must be strictly in (0, 1), got {q!r}")
     return q
 
 
-def _require_version(value: object, name: str = "version") -> str:
+def require_version(value: object, name: str = "version") -> str:
+    """Validate a version slug matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`."""
     if not isinstance(value, str) or not _VERSION_RE.match(value):
         raise ValueError(f"{name} must match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,31}}$, got {value!r}")
     return value
@@ -394,7 +396,7 @@ class ForecastRequest:
     def __post_init__(self) -> None:
         validate_5m_timestamp(self.origin_utc)
         require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
-        object.__setattr__(self, "target_quantile", _require_quantile(self.target_quantile))
+        object.__setattr__(self, "target_quantile", require_quantile(self.target_quantile))
 
     @property
     def target_utc(self) -> int:
@@ -423,10 +425,10 @@ class Forecast:
             raise ValueError(f"series must be SeriesRef, got {self.series!r}")
         validate_5m_timestamp(self.origin_utc)
         require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
-        object.__setattr__(self, "target_quantile", _require_quantile(self.target_quantile))
+        object.__setattr__(self, "target_quantile", require_quantile(self.target_quantile))
         object.__setattr__(self, "predicted_kw", require_finite_float(self.predicted_kw, "predicted_kw"))
         validate_identifier(self.model_name, "model_name")
-        _require_version(self.model_version, "model_version")
+        require_version(self.model_version, "model_version")
         _require_kv_pairs(self.metadata, "metadata")
 
     @property
@@ -449,7 +451,7 @@ class ForecasterSpec:
 
     def __post_init__(self) -> None:
         validate_identifier(self.name, "name")
-        _require_version(self.version, "version")
+        require_version(self.version, "version")
         if not isinstance(self.history, HistorySpec):
             raise ValueError(f"history must be HistorySpec, got {self.history!r}")
         if not isinstance(self.description, str):
@@ -474,7 +476,7 @@ class ArtifactProvenance:
             raise ValueError(f"series must be SeriesRef, got {self.series!r}")
         validate_5m_timestamp(self.trained_as_of_utc)
         require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
-        object.__setattr__(self, "target_quantile", _require_quantile(self.target_quantile))
+        object.__setattr__(self, "target_quantile", require_quantile(self.target_quantile))
         require_non_neg_int(self.created_utc, "created_utc")
         _require_kv_pairs(self.tags, "tags")
 
@@ -504,13 +506,13 @@ class ArtifactManifest:
     def __post_init__(self) -> None:
         validate_artifact_id(self.artifact_id)
         validate_identifier(self.model_name, "model_name")
-        _require_version(self.model_version, "model_version")
-        _require_version(self.format_version, "format_version")
+        require_version(self.model_version, "model_version")
+        require_version(self.format_version, "format_version")
         if not isinstance(self.series, SeriesRef):
             raise ValueError(f"series must be SeriesRef, got {self.series!r}")
         validate_5m_timestamp(self.trained_as_of_utc)
         require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
-        object.__setattr__(self, "target_quantile", _require_quantile(self.target_quantile))
+        object.__setattr__(self, "target_quantile", require_quantile(self.target_quantile))
         if not isinstance(self.history, HistorySpec):
             raise ValueError(f"history must be HistorySpec, got {self.history!r}")
         require_non_neg_int(self.created_utc, "created_utc")

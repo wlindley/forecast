@@ -2,16 +2,23 @@
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 
 from forecast_common.clock import require_utc
-from status_page.boundaries.git import GitReader
-from status_page.boundaries.git_history import GitHistoryReader, GitHistorySnapshot
-from status_page.boundaries.test_runner import TestRunSnapshot, TestSuiteRunner
+from status_page.boundaries import (
+    GitHistoryReader,
+    GitReader,
+    HistoryStore,
+    HttpFetcher,
+    HttpFetchError,
+    SubprocessRunner,
+    TestSuiteRunner,
+)
+from status_page.boundaries.git_history import GitHistorySnapshot
+from status_page.boundaries.test_runner import TestRunSnapshot
 from status_page.codecs import validate_section_id
-from status_page.history_store import HistoryStore
 from status_page.models import GitMetadata, HistoryPoint, SectionSnapshot
 
 
@@ -51,7 +58,7 @@ class FakeTestSuiteRunner(TestSuiteRunner):
         return self._snapshot
 
 
-class FakeRunCmd:
+class FakeRunCmd(SubprocessRunner):
     """Fake `subprocess.run` callable returning a scripted `CompletedProcess` or error."""
 
     def __init__(
@@ -114,3 +121,21 @@ class InMemoryHistoryStore(HistoryStore):
 
     def write_meta(self, updated_at: datetime) -> None:
         self.meta_updated_at = require_utc(updated_at, "updated_at")
+
+
+class FakeHttpFetcher(HttpFetcher):
+    """Deterministic `HttpFetcher` returning scripted response bodies by URL."""
+
+    def __init__(self, responses: Mapping[str, str | Exception]) -> None:
+        self._responses = dict(responses)
+        self.calls: list[str] = []
+
+    def fetch_text(self, url: str, *, timeout_seconds: float = 10.0) -> str:
+        del timeout_seconds
+        self.calls.append(url)
+        if url not in self._responses:
+            raise HttpFetchError(f"Unmocked URL: {url}")
+        outcome = self._responses[url]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
