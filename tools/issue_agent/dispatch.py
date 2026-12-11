@@ -36,6 +36,7 @@ import sys
 import threading
 import time
 from collections import deque
+from collections.abc import Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime
@@ -47,11 +48,18 @@ from forecast_common.validation import require_finite_float, require_pos_int
 from issue_agent.agy_runner import AgyRunner, make_subprocess_exec, subprocess_exec
 from issue_agent.app_token import DEFAULT_KEY_PATH, AppConfig, TokenCache
 from issue_agent.boundaries import (
-    AgentRunner, EnvFactory, MonotonicClock, RunResult, ThreadSource, WorkspaceFactory,
+    AgentRunner, EnvFactory, MonotonicClock, RunResult,
+    ShepherdPRSource, ThreadSource, WorkspaceFactory,
 )
 from issue_agent.github_source import GitHubSource, gh, make_gh_runner
 from issue_agent.model_policy import FallbackRunner, ModelChains
 from issue_agent.prompt import worker_prompt
+from issue_agent.shepherd import Shepherd, ShepherdAction, ShepherdResult
+from issue_agent.shepherd_git import GitShepherdRepo
+from issue_agent.shepherd_github import GitHubShepherdClient
+from issue_agent.shepherd_policy import (
+    CheckStatus, Eligibility, PullRequestState, classify_pr, latest_owner_approval,
+)
 from issue_agent.thread import Thread, Trust
 from issue_agent.workspace import GitCloneWorkspace, StaticWorkspace
 
@@ -61,8 +69,10 @@ DEFAULT_MAX_WORKERS = 2
 DEFAULT_POLL_INTERVAL_S = 30.0
 DEFAULT_PICKUP_WINDOW_S = 45 * 60.0
 _DEFAULT_CLOCK = SystemClock()
+_TOKEN_ENV_KEYS = frozenset({"GH_TOKEN", "GITHUB_TOKEN"})
 
 Fingerprint = tuple[tuple[datetime, str], ...]
+ShepherdFingerprint = tuple[str, str, CheckStatus, bool, datetime | None]
 
 
 @dataclass(frozen=True)
@@ -89,8 +99,27 @@ class _TokenEnv:
         return {**os.environ, "GH_TOKEN": self._cache.token()}
 
 
+class OfflineEnv:
+    """Builds a subprocess env mapping with GitHub credentials stripped."""
+
+    def __init__(self, base: Mapping[str, str] | None = None) -> None:
+        self._base = base
+
+    def __call__(self) -> dict[str, str]:
+        src = os.environ if self._base is None else self._base
+        return {k: v for k, v in src.items() if k not in _TOKEN_ENV_KEYS}
+
+
 def _request_fingerprint(thread: Thread, trust: Trust) -> Fingerprint:
     return tuple((e.created_at, e.body) for e in thread.unanswered_requests(trust))
+
+
+def _shepherd_fingerprint(pr: PullRequestState, main_oid: str, owner: str) -> ShepherdFingerprint:
+    approval = latest_owner_approval(pr, owner)
+    return (
+        pr.head_oid, main_oid, pr.check_status, pr.auto_merge_enabled,
+        approval.submitted_at if approval is not None else None,
+    )
 
 
 def _write_log(log_dir: Path, stamp: datetime, thread: Thread,
@@ -122,6 +151,37 @@ def _summary_line(thread: Thread, result: RunResult, duration_s: float) -> str:
             f"model={model} {duration_s:.1f}s {tokens} tokens")
 
 
+def _write_shepherd_log(log_dir: Path, stamp: datetime, pr: PullRequestState,
+                        result: ShepherdResult, duration_s: float) -> Path:
+    log_dir.mkdir(parents=True, exist_ok=True)
+    name = f"{stamp.strftime('%Y%m%dT%H%M%SZ')}-shepherd-{pr.thread.number}.json"
+    path = log_dir / name
+    record = {
+        "timestamp": stamp.isoformat(),
+        "kind": "shepherd",
+        "number": pr.thread.number,
+        "url": pr.thread.url,
+        "head_oid": result.head_oid or pr.head_oid,
+        "action": result.action.value,
+        "model": result.model,
+        "ok": result.ok,
+        "error": result.error,
+        "duration_s": round(duration_s, 2),
+        "usage": dict(result.usage),
+        "output": result.output,
+    }
+    path.write_text(json.dumps(record, indent=2) + "\n")
+    return path
+
+
+def _shepherd_summary_line(pr: PullRequestState, result: ShepherdResult, duration_s: float) -> str:
+    status = "ok" if result.ok else f"error ({result.error})"
+    model = result.model or "(none)"
+    tokens = result.usage.get("total_tokens", 0)
+    return (f"shepherd pr #{pr.thread.number}: {result.action.value} ({status}) "
+            f"model={model} {duration_s:.1f}s {tokens} tokens")
+
+
 class _Dispatcher:
     """Bounded worker pool with active re-polling and fingerprint deduplication."""
 
@@ -137,19 +197,31 @@ class _Dispatcher:
         out: TextIO,
         mono: MonotonicClock,
         utc_now: Callable[[], datetime],
+        shepherd: Shepherd | None = None,
+        pr_source: ShepherdPRSource | None = None,
     ):
         self._source, self._runner, self._trust = source, runner, trust
         self._workspace, self._log_dir, self._config = workspace, log_dir, config
         self._out, self._mono, self._utc_now = out, mono, utc_now
+        self._shepherd, self._pr_source = shepherd, pr_source
         self._out_lock = threading.Lock()
         self._queue: deque[Thread] = deque()
-        self._in_flight: dict[Future[bool], Thread] = {}
+        self._shepherd_queue: deque[tuple[PullRequestState, str]] = deque()
+        self._in_flight: dict[Future[bool], int] = {}
         self._dispatched: dict[int, Fingerprint] = {}
+        self._dispatched_shepherd: dict[int, ShepherdFingerprint] = {}
         self._failed = False
 
     def _emit(self, line: str) -> None:
         with self._out_lock:
             print(line, file=self._out)
+
+    def _claimed_numbers(self) -> set[int]:
+        return (
+            set(self._in_flight.values())
+            | {t.number for t in self._queue}
+            | {pr.thread.number for pr, _ in self._shepherd_queue}
+        )
 
     def _acknowledge(self, thread: Thread) -> None:
         try:
@@ -160,11 +232,10 @@ class _Dispatcher:
                        f"failed ({type(exc).__name__})")
 
     def _enqueue_new(self, threads: list[Thread]) -> None:
-        active = {t.number for t in self._in_flight.values()}
-        queued = {t.number for t in self._queue}
+        claimed = self._claimed_numbers()
         fresh: list[tuple[Thread, Fingerprint]] = []
         for thread in threads:
-            if thread.number in active or thread.number in queued:
+            if thread.number in claimed:
                 continue
             fp = _request_fingerprint(thread, self._trust)
             if self._dispatched.get(thread.number) == fp:
@@ -175,10 +246,29 @@ class _Dispatcher:
             self._dispatched[thread.number] = fp
             self._queue.append(thread)
 
+    def _enqueue_shepherd(self, prs: list[PullRequestState], main_oid: str) -> None:
+        claimed = self._claimed_numbers()
+        eligible = sorted(
+            (p for p in prs if classify_pr(p, self._trust) is Eligibility.ELIGIBLE),
+            key=lambda p: p.thread.number,
+        )
+        for pr in eligible:
+            if pr.thread.number in claimed:
+                continue
+            fp = _shepherd_fingerprint(pr, main_oid, self._trust.owner)
+            if self._dispatched_shepherd.get(pr.thread.number) == fp:
+                continue
+            self._dispatched_shepherd[pr.thread.number] = fp
+            self._shepherd_queue.append((pr, main_oid))
+            claimed.add(pr.thread.number)
+
     def _fill_slots(self, pool: ThreadPoolExecutor) -> None:
+        while self._shepherd_queue and len(self._in_flight) < self._config.max_workers:
+            pr, main_oid = self._shepherd_queue.popleft()
+            self._in_flight[pool.submit(self._run_shepherd, pr, main_oid)] = pr.thread.number
         while self._queue and len(self._in_flight) < self._config.max_workers:
             thread = self._queue.popleft()
-            self._in_flight[pool.submit(self._run_thread, thread)] = thread
+            self._in_flight[pool.submit(self._run_thread, thread)] = thread.number
 
     def _reap(self, done: set[Future[bool]]) -> None:
         for fut in done:
@@ -198,6 +288,20 @@ class _Dispatcher:
         self._emit(_summary_line(thread, result, duration))
         return result.ok
 
+    def _run_shepherd(self, pr: PullRequestState, main_oid: str) -> bool:
+        assert self._shepherd is not None
+        start = self._mono()
+        try:
+            with self._workspace.open(f"shepherd-{pr.thread.number}") as work_cwd:
+                result = self._shepherd.run(pr, work_cwd, main_oid)
+        except Exception as exc:
+            result = ShepherdResult(False, ShepherdAction.FAILED, f"shepherd error ({type(exc).__name__})",
+                                    head_oid=pr.head_oid)
+        duration = self._mono() - start
+        _write_shepherd_log(self._log_dir, self._utc_now(), pr, result, duration)
+        self._emit(_shepherd_summary_line(pr, result, duration))
+        return result.ok
+
     def _poll_more(self) -> list[Thread]:
         try:
             return self._source.pending()
@@ -205,21 +309,37 @@ class _Dispatcher:
             self._emit(f"dispatch: warn: poll failed ({type(exc).__name__})")
             return []
 
+    def _poll_shepherd(self) -> tuple[list[PullRequestState], str]:
+        if self._shepherd is None or self._pr_source is None:
+            return [], ""
+        try:
+            prs = self._pr_source.pull_request_states()
+            if not any(classify_pr(p, self._trust) is Eligibility.ELIGIBLE for p in prs):
+                return [], ""
+            return prs, self._pr_source.main_head_oid()
+        except Exception as exc:
+            self._emit(f"dispatch: warn: shepherd poll failed ({type(exc).__name__})")
+            return [], ""
+
     def _can_poll(self, run_start: float, next_poll_at: float) -> bool:
         cfg = self._config
-        if cfg.poll_interval_s <= 0 or self._queue or len(self._in_flight) >= cfg.max_workers:
+        if cfg.poll_interval_s <= 0 or self._queue or self._shepherd_queue:
+            return False
+        if len(self._in_flight) >= cfg.max_workers:
             return False
         now = self._mono()
         return (now - run_start) < cfg.pickup_window_s and (next_poll_at - run_start) < cfg.pickup_window_s
 
     def run(self) -> int:
         initial = self._source.pending()
-        if not initial:
+        initial_prs, main_oid = self._poll_shepherd()
+        self._enqueue_shepherd(initial_prs, main_oid)
+        self._enqueue_new(initial)
+        if not self._queue and not self._shepherd_queue:
             self._emit("dispatch: 0 pending threads")
             return 0
         run_start = self._mono() if self._config.poll_interval_s > 0 else 0.0
         next_poll_at = run_start + self._config.poll_interval_s
-        self._enqueue_new(initial)
         with ThreadPoolExecutor(max_workers=self._config.max_workers) as pool:
             self._fill_slots(pool)
             while self._in_flight:
@@ -227,6 +347,8 @@ class _Dispatcher:
                 done, _ = wait(set(self._in_flight), timeout=timeout, return_when=FIRST_COMPLETED)
                 self._reap(done)
                 if not done and self._in_flight and self._can_poll(run_start, next_poll_at):
+                    prs, poll_main = self._poll_shepherd()
+                    self._enqueue_shepherd(prs, poll_main)
                     self._enqueue_new(self._poll_more())
                     next_poll_at = self._mono() + self._config.poll_interval_s
                 self._fill_slots(pool)
@@ -247,11 +369,14 @@ def dispatch(
     out: TextIO = sys.stdout,
     mono: MonotonicClock = time.monotonic,
     utc_now: Callable[[], datetime] = _DEFAULT_CLOCK.now_utc,
+    shepherd: Shepherd | None = None,
+    pr_source: ShepherdPRSource | None = None,
 ) -> int:
     config = DispatchConfig(max_workers, poll_interval_s, pickup_window_s)
     factory = workspace if workspace is not None else StaticWorkspace(cwd)
     return _Dispatcher(source, runner, trust, factory, log_dir, config,
-                       out=out, mono=mono, utc_now=utc_now).run()
+                       out=out, mono=mono, utc_now=utc_now,
+                       shepherd=shepherd, pr_source=pr_source).run()
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -282,6 +407,13 @@ def main(argv: list[str] | None = None) -> int:
     agy_exec = make_subprocess_exec(env_factory) if env_factory is not None else subprocess_exec
     source = GitHubSource(args.repo, args.owner, gh_run, agent_logins=args.agent_logins)
     runner = FallbackRunner(AgyRunner(agy_exec), chains.heavy)
+    shepherd_runner = FallbackRunner(AgyRunner(make_subprocess_exec(OfflineEnv())), chains.heavy)
+    shepherd = Shepherd(
+        GitShepherdRepo(env_factory=env_factory),
+        GitHubShepherdClient(args.repo, gh_run),
+        shepherd_runner,
+        trust,
+    )
     workspace = GitCloneWorkspace(args.cwd, env_factory=env_factory)
     return dispatch(
         source, runner, trust, args.cwd, args.log_dir,
@@ -289,6 +421,8 @@ def main(argv: list[str] | None = None) -> int:
         workspace=workspace,
         poll_interval_s=args.poll_interval,
         pickup_window_s=args.pickup_window,
+        shepherd=shepherd,
+        pr_source=source,
     )
 
 
