@@ -1,9 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { makeSampleActiveModelPayload } from "../data/activeModelValidator.test";
 import { makeSampleCodeQualityPayload } from "../data/codeQualityValidator.test";
 import { makeSampleCodeReviewPayload } from "../data/codeReviewValidator.test";
 import type { SectionSnapshot } from "../data/types";
 import { makeManifest, makeManifestEntry, makeOverviewPayload, makeSectionSnapshot } from "../testing/fixtures";
+import { ActiveModelPage } from "./ActiveModelPage";
 import { CodeQualityPage } from "./CodeQualityPage";
 import { CodeReviewPage } from "./CodeReviewPage";
 import { DuplicatePageError, PageRegistry, createDefaultPageRegistry } from "./registry";
@@ -46,10 +48,11 @@ describe("PageRegistry and pages", () => {
   it("resolves overview and code_quality pages, unknown IDs to placeholder, and rejects duplicates", () => {
     const registry = createDefaultPageRegistry();
     expect(registry.resolve("overview")).toBe(OverviewPage);
+    expect(registry.resolve("active_model")).toBe(ActiveModelPage);
     expect(registry.resolve("code_quality")).toBe(CodeQualityPage);
     expect(registry.resolve("code_review")).toBe(CodeReviewPage);
     expect(registry.resolve("models")).toBe(SectionPlaceholderPage);
-    expect(registry.registeredIds()).toEqual(["overview", "code_quality", "code_review"]);
+    expect(registry.registeredIds()).toEqual(["overview", "active_model", "code_quality", "code_review"]);
 
     const custom = new PageRegistry([{ sectionId: "overview", Component: OverviewPage }]);
     expect(() => custom.register({ sectionId: "overview", Component: OverviewPage })).toThrow(DuplicatePageError);
@@ -325,5 +328,49 @@ describe("PageRegistry and pages", () => {
     expect(popHtml).toContain("Budget reached");
     expect(popHtml).toContain("core/ReplaceGtWithGtE");
     expect(popHtml).toContain("https://github.com/wlindley/forecast/blob/0123456789abcdef0123456789abcdef01234567/forecast_data/store.py#L90");
+  });
+
+  it("renders ActiveModelPage pending fallback and full active forecaster dashboard", () => {
+    const amEntry = makeManifestEntry({
+      id: "active_model", category: "forecasting", title: "Active Forecaster",
+      status: "pending", summary: "Awaiting initial active forecaster snapshot.",
+    });
+    const pendingHtml = renderToStaticMarkup(
+      <ActiveModelPage manifest={MANIFEST} entry={amEntry} snapshot={null} onNavigate={() => {}} />,
+    );
+    expect(pendingHtml).toContain("Active Forecaster");
+    expect(pendingHtml).toContain("Awaiting initial active forecaster snapshot.");
+
+    const awaitingSnap = makeSectionSnapshot({
+      sectionId: "active_model", category: "forecasting", title: "Active Forecaster",
+      status: "pending", payload: { awaitingFirstSnapshot: true }, history: [],
+    });
+    const awaitingHtml = renderToStaticMarkup(
+      <ActiveModelPage manifest={MANIFEST} entry={amEntry} snapshot={awaitingSnap} onNavigate={() => {}} />,
+    );
+    expect(awaitingHtml).toContain("Awaiting initial active forecaster snapshot.");
+
+    const liveSnap = makeSectionSnapshot({
+      sectionId: "active_model", category: "forecasting", title: "Active Forecaster",
+      status: "ok", payload: makeSampleActiveModelPayload(), history: [],
+    });
+    const liveHtml = renderToStaticMarkup(
+      <ActiveModelPage manifest={MANIFEST} entry={{ ...amEntry, status: "ok" }} snapshot={liveSnap} onNavigate={() => {}} />,
+    );
+    expect(liveHtml).toContain("quantile-v2@2");
+    expect(liveHtml).toContain("Switches: Sat/Sun (Pacific)");
+    expect(liveHtml).toContain("Pinball τ=0.999 · 999:1 shortfall:excess");
+    expect(liveHtml).toContain("Heatpump Fleet Total");
+    expect(liveHtml).toContain("NZ National Grid Total");
+    expect(liveHtml).toContain("Trailing 1 Hour");
+    expect(liveHtml).toContain("Trailing 24 Hours");
+    expect(liveHtml).toContain("Trailing 30 Days");
+    expect(liveHtml).toContain("99.92%");
+    expect(liveHtml).toContain("0.420 kW");
+    expect(liveHtml).toContain("Active Forecaster Timeline");
+    expect(liveHtml).toContain("Weekend promotion");
+    expect(liveHtml).toContain("Worst 30d Exceedances");
+    expect(liveHtml).toContain("12.4 kW");
+    expect(liveHtml).toContain('data-switch-marker="quantile-v2@2"');
   });
 });

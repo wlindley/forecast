@@ -93,6 +93,37 @@ def _seed_mutation_snapshot(history_dir: Path, env: dict[str, str]) -> None:
     _run_checked([sys.executable, "-c", script], cwd=_REPO_ROOT, env=env, label="seed mutation snapshot")
 
 
+def _seed_active_model_snapshot(tmp_dir: Path, history_dir: Path, env: dict[str, str]) -> None:
+    """Emit a real `forecasting` active_model snapshot and import via `status_page import-external`."""
+    raw_json = tmp_dir / "active_model_raw.json"
+    script = (
+        "import json; from datetime import datetime, timezone; from pathlib import Path; "
+        "from forecast_common.clock import SystemClock; "
+        "from forecast_data import INTERVAL_SECONDS, align_5m_floor, to_epoch_utc; "
+        "from forecasting import (ActiveForecasterService, CANONICAL_BENCHMARK_TARGETS, ForecasterResolver, "
+        "HistoryPoint, InMemoryContextLoader, InMemoryForecastLogStore, InMemoryForecasterScheduleStore, "
+        "InMemoryForecasterStore, InMemorySeriesData, build_active_model_snapshot, default_registry); "
+        "clock = SystemClock(); now_s = align_5m_floor(to_epoch_utc(clock.now_utc())); "
+        "start_s = now_s - 2 * 86400 - 7200; "
+        "ts_list = range(start_s, now_s + 1, INTERVAL_SECONDS); "
+        "recs = [InMemorySeriesData(t.series, 'UTC', tuple(HistoryPoint(ts, 500.0 + ((i % 24) * 5.0), 100) "
+        "for i, ts in enumerate(ts_list))) for t in CANONICAL_BENCHMARK_TARGETS]; "
+        "sched, log, loader, reg = InMemoryForecasterScheduleStore(), InMemoryForecastLogStore(), InMemoryContextLoader(recs), default_registry(); "
+        "svc = ActiveForecasterService(sched, log, loader, ForecasterResolver(reg, InMemoryForecasterStore(reg)), clock); "
+        "svc.backfill(days=2, bootstrap=True); "
+        "snap = build_active_model_snapshot(sched, log, loader, clock); "
+        "Path(r'" + str(raw_json) + "').write_text(json.dumps(snap), encoding='utf-8')"
+    )
+    _run_checked([sys.executable, "-c", script], cwd=_REPO_ROOT, env=env, label="seed active_model snapshot")
+    _run_checked(
+        [
+            sys.executable, "-m", "status_page", "import-external",
+            "--section", "active_model", "--file", str(raw_json), "--history-dir", str(history_dir),
+        ],
+        cwd=_REPO_ROOT, env=env, label="import-external active_model",
+    )
+
+
 class SiteBuildAndTestSuite(unittest.TestCase):
     _toolchain: NodeToolchain
 
@@ -108,9 +139,10 @@ class SiteBuildAndTestSuite(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bundle_dir = Path(tmp) / "bundle"
             history_dir = Path(tmp) / "history"
-            # Seed live Python-emitted `code_review` and `mutation` snapshots so contract.test.ts validates them end-to-end.
+            # Seed live Python-emitted snapshots so contract.test.ts validates them end-to-end.
             _seed_code_review_snapshot(history_dir, env)
             _seed_mutation_snapshot(history_dir, env)
+            _seed_active_model_snapshot(Path(tmp), history_dir, env)
             # Why set recursion guard: prevents status_page build -> run_tests -> site/tests loop.
             build_env = {**env, "STATUS_PAGE_SKIP_CODE_QUALITY_TESTS": "1"}
             _run_checked(
