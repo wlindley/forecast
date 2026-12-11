@@ -1,0 +1,78 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { makeSampleActiveModelPayload } from "../data/activeModelValidator.test";
+import { parseActiveModelPayload } from "../data/validators";
+import { ForecastVsActualChart } from "./ForecastVsActualChart";
+
+describe("ForecastVsActualChart", () => {
+  const payload = parseActiveModelPayload(makeSampleActiveModelPayload());
+  const series = payload.series[0];
+
+  it("renders 30d hourly envelope, switch marker, and 5m exceedance markers by default", () => {
+    const html = renderToStaticMarkup(
+      <ForecastVsActualChart
+        series={series}
+        timeline={payload.timeline}
+        horizonSeconds={payload.horizonSeconds}
+        asOfUtc={payload.asOfUtc}
+      />,
+    );
+    expect(html).toContain('role="img"');
+    expect(html).toContain("Hourly Peak Actual");
+    expect(html).toContain("Active Forecaster");
+    expect(html).toContain('data-switch-marker="quantile-v2@2"');
+    expect(html).toContain('data-exceedance-marker="1"');
+    expect(html).toContain("Pacific Time");
+    expect(html).not.toContain("Showing top");
+  });
+
+  it("renders 24h exact 5-minute view and 7d view cleanly", () => {
+    const html24 = renderToStaticMarkup(
+      <ForecastVsActualChart
+        series={series}
+        timeline={payload.timeline}
+        horizonSeconds={payload.horizonSeconds}
+        asOfUtc={payload.asOfUtc}
+        initialWindow="24h"
+      />,
+    );
+    expect(html24).toContain("Exact 5m Actual");
+    expect(html24).toContain('data-exceedance-marker="1"');
+
+    const html7d = renderToStaticMarkup(
+      <ForecastVsActualChart
+        series={series}
+        timeline={payload.timeline}
+        horizonSeconds={payload.horizonSeconds}
+        asOfUtc={payload.asOfUtc}
+        initialWindow="7d"
+      />,
+    );
+    expect(html7d).toContain("Hourly Peak Actual");
+    expect(html7d).toContain('data-exceedance-marker="1"');
+  });
+
+  it("renders truncation notice when exceedances30d is capped and handles empty series", () => {
+    const truncated = { ...series, totalExceedances30d: 4120, exceedancesTruncated: true };
+    const htmlTrunc = renderToStaticMarkup(
+      <ForecastVsActualChart
+        series={truncated}
+        timeline={payload.timeline}
+        horizonSeconds={payload.horizonSeconds}
+        asOfUtc={payload.asOfUtc}
+      />,
+    );
+    expect(htmlTrunc).toContain("Showing top 1 of 4,120");
+
+    const empty = { ...series, detail24h: [], hourly30d: [], exceedances30d: [], totalExceedances30d: 0, exceedancesTruncated: false };
+    const htmlEmpty = renderToStaticMarkup(
+      <ForecastVsActualChart
+        series={empty}
+        timeline={[]}
+        horizonSeconds={payload.horizonSeconds}
+        asOfUtc={payload.asOfUtc}
+      />,
+    );
+    expect(htmlEmpty).toContain("No forecast or actual points");
+  });
+});
