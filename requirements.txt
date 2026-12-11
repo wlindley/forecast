@@ -3,7 +3,15 @@ duckdb>=1.1,<2
 requests>=2.31,<3
 urllib3>=2.0,<3
 
+# Backtesting, statistical modeling, Monte Carlo simulation, and YAML experiment specs.
+numpy>=2.0,<3
+scipy>=1.14,<2
+statsmodels>=0.14,<1
+arch>=7.0,<10
+PyYAML>=6.0,<7
+
 # Static type checking & branch coverage (run across packages as part of test & status-page suites).
 mypy>=1.10,<3
 types-requests>=2.31,<3
+types-PyYAML>=6.0,<7
 coverage>=7.6,<8
