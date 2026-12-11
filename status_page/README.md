@@ -23,6 +23,12 @@ python3 -m status_page validate --out-dir /tmp/site-dist
 
 # Inspect registered status-page sections (plain text or --json)
 python3 -m status_page list-sections --json
+
+# Import a validated external snapshot from loopback HTTP or a local file
+python3 -m status_page import-external \
+  --section active_model \
+  --url http://127.0.0.1:8080/api/snapshots/active_model \
+  --history-dir /tmp/status-data
 ```
 
 Useful flags on `build`:
@@ -77,6 +83,9 @@ python3 tools/run_tests.py status_page/tests
 - `boundaries/git_history.py` → `forecast_common`: `GitHistoryReader` ABC and
   `SubprocessGitHistoryReader` for commit-hygiene, hotspot, and merge-diff data.
 - `boundaries/history.py` → `models.py`: `HistoryStore` ABC and `HistoryStoreError`.
+- `boundaries/http.py` → `forecast_common.validation`: loopback-only `HttpFetcher`
+  ABC, `HttpFetchError`, `validate_loopback_url`, and `UrllibHttpFetcher`
+  (disables env HTTP proxies and enforces a 2 MiB cap).
 - `boundaries/subprocess_runner.py` *(leaf)*: callable `SubprocessRunner` protocol for injected `run_cmd` fakes.
 - `boundaries/test_runner.py` → `forecast_common.subprocess_util`: `TestSuiteRunner`
   ABC and `SubprocessTestSuiteRunner` wrapping `tools/run_tests.py --coverage`.
@@ -86,6 +95,9 @@ python3 tools/run_tests.py status_page/tests
   pure rolling 7-day commit-size hygiene, SLOC, and Top-15 Tornhill hotspot calculators.
 - `history_store.py` → `boundaries/history.py`, `models.py`, `codecs.py`, `forecast_common`:
   atomic `FileSystemHistoryStore` and history-merge helpers.
+- `external_import.py` → `boundaries/{history,http}.py`, `models.py`, `codecs.py`, `forecast_common`:
+  validated `import_external_snapshot` persisting `latest.json` (history stripped)
+  and deduplicated `history.jsonl` entries.
 - `validator.py` → `models.py`, `codecs.py`: read-only `validate_bundle` + `ValidationError`.
 - `collectors/base.py` → `codecs.py`, `history_store.py`, `models.py`, `forecast_common`:
   `SectionDescriptor`, `CollectionContext`, `CollectionResult`, `SectionCollector` ABC.
@@ -102,7 +114,7 @@ python3 tools/run_tests.py status_page/tests
   `history_store.py`, `models.py`, `registry.py`, `validator.py`, `forecast_common`:
   `SiteBuilder`, `BuildConfig`, `BuildResult`, `BuildError`.
 - `cli.py` / `__main__.py` → top-level thin CLI wiring (`build`, `validate`,
-  `list-sections`, `merge-history`).
+  `list-sections`, `merge-history`, `import-external`).
 
 ### Design Invariants
 - **Zero external dependencies**: stdlib only so builds work in minimal CI and VM environments.
@@ -112,7 +124,7 @@ python3 tools/run_tests.py status_page/tests
   string keys only) and recursively frozen at construction time.
 - **Boundary fakes only**: unit tests use `forecast_common.testing.FakeClock` and
   hand-written fakes in `status_page/tests/fakes.py` (`FakeGitReader`,
-  `FakeGitHistoryReader`, `FakeTestSuiteRunner`, `FakeRunCmd`,
+  `FakeGitHistoryReader`, `FakeHttpFetcher`, `FakeTestSuiteRunner`, `FakeRunCmd`,
   `InMemoryHistoryStore`) — no mocking frameworks.
 - **Static typing**: `status_page/tests/test_typecheck.py` enforces `mypy` over all
   production and test modules in CI.

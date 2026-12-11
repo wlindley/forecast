@@ -1,0 +1,185 @@
+"""Boundary tests for `status_page.boundaries.http` and `status_page.external_import`."""
+from __future__ import annotations
+
+import json
+import tempfile
+import threading
+import unittest
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from forecast_common.testing import FakeClock
+from status_page.boundaries import (
+    HttpFetcher,
+    HttpFetchError,
+    UrllibHttpFetcher,
+    validate_loopback_url,
+)
+from status_page.external_import import ExternalImportError, import_external_snapshot
+from status_page.history_store import FileSystemHistoryStore
+from status_page.models import HistoryPoint, SectionCategory, SectionSnapshot, SectionStatus
+from status_page.tests.fakes import FakeHttpFetcher, InMemoryHistoryStore
+
+_T0 = datetime(2026, 12, 10, 10, 0, 0, tzinfo=timezone.utc)
+_T1 = datetime(2026, 12, 10, 10, 30, 0, tzinfo=timezone.utc)
+
+
+def _sample_snapshot_json(section_id: str = "active_model") -> str:
+    snap = SectionSnapshot(
+        section_id=section_id,
+        category=SectionCategory.FORECASTING,
+        title="Active Forecaster",
+        generated_at=_T0,
+        status=SectionStatus.OK,
+        summary="Active: persistence@1",
+        payload={"schemaVersion": 1, "active": "persistence@1"},
+        history=(HistoryPoint("2026-12-10-active_model", _T0, {"coverage30dPct": 99.9}),),
+        freshness_max_age_seconds=129600,
+    )
+    return json.dumps(snap.to_dict())
+
+
+class LoopbackHttpFetcherTest(unittest.TestCase):
+    def test_validate_loopback_url_allows_only_plain_loopback_http(self) -> None:
+        for ok in (
+            "http://127.0.0.1:8080/api/snapshots/active_model",
+            "http://localhost:8080/api/snapshots/active_model",
+            "http://[::1]:8080/api/snapshots/active_model",
+        ):
+            self.assertEqual(validate_loopback_url(ok), ok)
+        for bad in (
+            "",
+            "https://127.0.0.1:8080/api/snapshots/active_model",
+            "file:///etc/passwd",
+            "http://example.com/api/snapshots/active_model",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://user:pass@127.0.0.1:8080/api/snapshots/active_model",
+            "http://127.0.0.1:8080/bad url",
+        ):
+            with self.subTest(url=bad):
+                with self.assertRaises(ValueError):
+                    validate_loopback_url(bad)
+
+    def test_urllib_fetcher_reads_loopback_and_enforces_status_and_size(self) -> None:
+        responses: dict[str, tuple[int, bytes]] = {
+            "/ok": (200, b'{"ok": true}'),
+            "/missing": (404, b'{"error": "missing"}'),
+            "/big": (200, b"x" * 128),
+        }
+
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                code, body = responses.get(self.path, (404, b""))
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            fetcher = UrllibHttpFetcher(max_bytes=64)
+            self.assertIsInstance(fetcher, HttpFetcher)
+            self.assertEqual(fetcher.fetch_text(f"http://127.0.0.1:{port}/ok"), '{"ok": true}')
+            with self.assertRaises(HttpFetchError):
+                fetcher.fetch_text(f"http://127.0.0.1:{port}/missing")
+            with self.assertRaises(HttpFetchError):
+                fetcher.fetch_text(f"http://127.0.0.1:{port}/big")
+            with self.assertRaises(ValueError):
+                fetcher.fetch_text("http://example.com/ok")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5.0)
+
+
+class ExternalImportTest(unittest.TestCase):
+    def test_import_from_loopback_url_saves_latest_and_deduplicates_history(self) -> None:
+        url = "http://127.0.0.1:8080/api/snapshots/active_model"
+        fetcher = FakeHttpFetcher({url: _sample_snapshot_json()})
+        store = InMemoryHistoryStore()
+        clock = FakeClock(_T1)
+
+        first = import_external_snapshot(
+            section_id="active_model", store=store, clock=clock, url=url, fetcher=fetcher
+        )
+        self.assertEqual((first.section_id, first.status), ("active_model", SectionStatus.OK))
+        self.assertEqual((first.history_added, first.history_skipped), (1, 0))
+        self.assertEqual(fetcher.calls, [url])
+        latest = store.load_latest("active_model")
+        assert latest is not None
+        self.assertEqual(latest.history, ())
+        self.assertEqual(len(store.load_history("active_model")), 1)
+        self.assertEqual(store.meta_updated_at, _T1)
+
+        # Re-importing the same snapshot deduplicates history points cleanly.
+        second = import_external_snapshot(
+            section_id="active_model", store=store, clock=clock, url=url, fetcher=fetcher
+        )
+        self.assertEqual((second.history_added, second.history_skipped), (0, 1))
+        self.assertEqual(len(store.load_history("active_model")), 1)
+
+    def test_import_from_file_writes_filesystem_store_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snap_file = root / "latest.json"
+            snap_file.write_text(_sample_snapshot_json(), encoding="utf-8")
+            store = FileSystemHistoryStore(root / "history")
+            res = import_external_snapshot(
+                section_id="active_model", store=store, clock=FakeClock(_T1), file_path=snap_file
+            )
+            self.assertEqual(res.history_added, 1)
+            loaded = store.load_latest("active_model")
+            assert loaded is not None
+            self.assertEqual(loaded.history, ())
+            self.assertEqual(len(store.load_history("active_model")), 1)
+
+    def test_import_rejects_bad_url_mismatch_corrupt_json_and_bad_args(self) -> None:
+        store = InMemoryHistoryStore()
+        clock = FakeClock(_T1)
+        with self.assertRaises(ValueError):
+            import_external_snapshot(section_id="active_model", store=store, clock=clock)
+        with self.assertRaises(ValueError):
+            import_external_snapshot(
+                section_id="active_model",
+                store=store,
+                clock=clock,
+                url="http://127.0.0.1:8080/api/snapshots/active_model",
+                file_path=Path("/tmp/x.json"),
+            )
+        with self.assertRaises(ValueError):
+            import_external_snapshot(
+                section_id="active_model",
+                store=store,
+                clock=clock,
+                url="http://evil.example/api/snapshots/active_model",
+                fetcher=FakeHttpFetcher({}),
+            )
+        mismatch_url = "http://127.0.0.1:8080/api/snapshots/other"
+        with self.assertRaises(ExternalImportError):
+            import_external_snapshot(
+                section_id="active_model",
+                store=store,
+                clock=clock,
+                url=mismatch_url,
+                fetcher=FakeHttpFetcher({mismatch_url: _sample_snapshot_json("models")}),
+            )
+        bad_json_url = "http://127.0.0.1:8080/api/snapshots/bad"
+        with self.assertRaises(ExternalImportError):
+            import_external_snapshot(
+                section_id="active_model",
+                store=store,
+                clock=clock,
+                url=bad_json_url,
+                fetcher=FakeHttpFetcher({bad_json_url: "{corrupt"}),
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

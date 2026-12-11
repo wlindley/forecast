@@ -58,6 +58,7 @@ class SystemdUnitsTest(unittest.TestCase):
         expected = {
             "forecast-data-poll-nz.timer": "*:0/5",
             "forecast-data-poll-heatpump.timer": "*:0/15",
+            "forecast-data-forecast.timer": "*:0/5",
             "forecast-data-reconcile.timer": "*-*-* 02:30:00 UTC",
             "forecast-data-backup.timer": "*-*-* 03:30:00 UTC",
         }
@@ -95,6 +96,9 @@ class SystemdUnitsTest(unittest.TestCase):
         web = parse_unit(os.path.join(SYSTEMD_DIR, "forecast-data-web.service"))
         self.assertIn("--host 127.0.0.1", web["Service"]["ExecStart"])
         self.assertNotIn("0.0.0.0", web["Service"]["ExecStart"])
+        fc = parse_unit(os.path.join(SYSTEMD_DIR, "forecast-data-forecast.service"))
+        self.assertIn("-m forecasting.cli run", fc["Service"]["ExecStart"])
+        self.assertEqual(fc["Service"]["MemoryMax"], "512M")
 
 
 if __name__ == "__main__":

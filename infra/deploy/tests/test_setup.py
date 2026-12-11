@@ -55,6 +55,7 @@ class SetupScriptTest(unittest.TestCase):
         self.assertIn('runuser -u "${DEPLOY_USER}"', raw)
         self.assertIn("sha256sum -c", raw)
         self.assertIn("forecast_common", raw)
+        self.assertIn("forecasting", raw)
 
     def test_runner_arch_maps_linux_architectures_and_rejects_unknown(self) -> None:
         self.assertEqual(_source_and_run("runner_arch x86_64").stdout.strip(), "x64")
@@ -112,7 +113,9 @@ class RepoSystemdUnitsPolicyTest(unittest.TestCase):
         units = validate_release_units(REPO_SYSTEMD_DIR)
         names = {u.name for u in units}
         self.assertIn("forecast-data-web.service", names)
-        self.assertGreaterEqual(len(units), 9)
+        self.assertIn("forecast-data-forecast.service", names)
+        self.assertIn("forecast-data-forecast.timer", names)
+        self.assertGreaterEqual(len(units), 11)
 
 
 class DeployWorkflowSecurityTest(unittest.TestCase):

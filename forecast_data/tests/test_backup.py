@@ -1,6 +1,7 @@
 """Boundary tests for `forecast_data.backup` using `FakeObjectStore` and `FakeClock`."""
 from __future__ import annotations
 
+import contextlib
 import json
 import pathlib
 import sqlite3
@@ -33,6 +34,23 @@ def _seed_store(data_dir: pathlib.Path, *, load_kw: float = 42.5) -> None:
             Observation(ts_old, "nz_emi", "OTA2201", load_kw, False, Quality.RECONCILED),
             Observation(ts_live, "nz_emi", "OTA2201", load_kw + 1.0, False, Quality.LIVE),
         ])
+
+
+def _seed_forecasting_db(data_dir: pathlib.Path, marker: str = "persistence@1") -> None:
+    db_path = data_dir / "forecasting.sqlite"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.closing(sqlite3.connect(db_path)) as con:
+        con.execute("PRAGMA journal_mode = WAL")
+        con.execute("CREATE TABLE IF NOT EXISTS markers (id INTEGER PRIMARY KEY, label TEXT NOT NULL)")
+        con.execute("INSERT OR REPLACE INTO markers (id, label) VALUES (1, ?)", (marker,))
+        con.commit()
+
+
+def _read_forecasting_marker(data_dir: pathlib.Path) -> str:
+    with contextlib.closing(sqlite3.connect(data_dir / "forecasting.sqlite")) as con:
+        row = con.execute("SELECT label FROM markers WHERE id = 1").fetchone()
+    assert row is not None
+    return str(row[0])
 
 
 class BackupValidationTest(unittest.TestCase):
@@ -186,6 +204,69 @@ class BackupServiceTest(unittest.TestCase):
         self.assertEqual(res.parquet_files, 2)
         self.assertEqual(res.observation_rows, 2)
         self.assertEqual(res.entity_count, 1)
+
+    def test_backup_verify_and_restore_includes_optional_forecasting_sqlite(self) -> None:
+        _seed_store(self.src_dir, load_kw=55.0)
+        _seed_forecasting_db(self.src_dir, marker="model-v2")
+        bkp = self._service(self.src_dir).backup(_BUCKET)
+        self.assertEqual(bkp.file_count, 3)
+        manifest_key = f"{_BUCKET}/snapshots/{bkp.snapshot_id}/manifest.json"
+        manifest = BackupManifest.from_json_bytes(self.obj.objects[manifest_key])
+        self.assertTrue(manifest.has_forecasting_db)
+        self.assertIn(f"{_BUCKET}/snapshots/{bkp.snapshot_id}/forecasting.sqlite", self.obj.objects)
+
+        # Seed destination with stale data and stale WAL sidecar before restore.
+        _seed_store(self.dst_dir, load_kw=12.0)
+        _seed_forecasting_db(self.dst_dir, marker="stale-v1")
+        (self.dst_dir / "forecasting.sqlite-wal").write_bytes(b"stale-wal")
+
+        restored = self._service(self.dst_dir).restore(_BUCKET)
+        self.assertEqual(restored.files_restored, 3)
+        self.assertEqual(_read_forecasting_marker(self.dst_dir), "model-v2")
+        self.assertFalse((self.dst_dir / "forecasting.sqlite-wal").exists())
+
+    def test_forecasting_sqlite_tamper_and_corruption_rejected_and_legacy_restore_compatible(self) -> None:
+        _seed_store(self.src_dir)
+        _seed_forecasting_db(self.src_dir, marker="good-v1")
+        bkp = self._service(self.src_dir).backup(_BUCKET)
+
+        # Tampered forecasting.sqlite fails checksum verification without touching live dir.
+        _seed_store(self.dst_dir, load_kw=88.0)
+        _seed_forecasting_db(self.dst_dir, marker="live-safe")
+        fdb_key = f"{_BUCKET}/snapshots/{bkp.snapshot_id}/forecasting.sqlite"
+        saved = self.obj.objects[fdb_key]
+        self.obj.objects[fdb_key] = b"tampered-forecasting-db"
+        with self.assertRaises(BackupVerificationError):
+            self._service(self.dst_dir).restore(_BUCKET, snapshot_id=bkp.snapshot_id)
+        self.assertEqual(_read_forecasting_marker(self.dst_dir), "live-safe")
+        self.obj.objects[fdb_key] = saved
+
+        # Corrupt forecasting.sqlite fails verify() via PRAGMA integrity_check.
+        (self.src_dir / "forecasting.sqlite").write_bytes(b"not-a-sqlite-db")
+        with self.assertRaises(BackupVerificationError):
+            self._service(self.src_dir).verify()
+
+        # Legacy backup without forecasting.sqlite restores cleanly even over a dir that had one.
+        (self.src_dir / "forecasting.sqlite").unlink()
+        legacy_obj = FakeObjectStore()
+        BackupService(DuckDbParquetStore(self.src_dir), legacy_obj, self.clock).backup(_BUCKET)
+        res = BackupService(DuckDbParquetStore(self.dst_dir), legacy_obj, self.clock).restore(_BUCKET)
+        self.assertEqual(res.files_restored, 2)
+        self.assertFalse((self.dst_dir / "forecasting.sqlite").exists())
+
+    def test_swap_rollback_preserves_state_and_forecasting_db_on_failure(self) -> None:
+        from forecast_data.backup import _swap_into_live_dir
+
+        _seed_store(self.dst_dir, load_kw=33.0)
+        _seed_forecasting_db(self.dst_dir, marker="before-fail")
+        broken_stage = self.root / "broken_stage"
+        broken_stage.mkdir()
+        # Provide state.sqlite in stage but omit forecasting.sqlite while claiming has_forecasting_db=True.
+        (broken_stage / "state.sqlite").write_bytes((self.dst_dir / "state.sqlite").read_bytes())
+        with self.assertRaises(FileNotFoundError):
+            _swap_into_live_dir(broken_stage, self.dst_dir, has_parquet=False, has_forecasting_db=True)
+        self.assertTrue((self.dst_dir / "state.sqlite").is_file())
+        self.assertEqual(_read_forecasting_marker(self.dst_dir), "before-fail")
 
 
 if __name__ == "__main__":

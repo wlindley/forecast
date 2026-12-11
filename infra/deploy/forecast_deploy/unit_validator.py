@@ -27,7 +27,7 @@ _ALLOWED_PYTHONS = frozenset({"/opt/forecast-data/current/venv/bin/python", "/op
 _ALLOWED_ENV_FILES = frozenset({"/etc/forecast-data/config.env", "-/etc/forecast-data/env"})
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _FORECAST_ENV_RE = re.compile(r"^FORECAST_[A-Z0-9_]+=[A-Za-z0-9_./:@,+-]+$")
-_MODULE_RE = re.compile(r"^forecast_[a-z0-9_]+(?:\.[a-z0-9_]+)*$")
+_MODULE_RE = re.compile(r"^(?:forecast_[a-z0-9_]+|forecasting)(?:\.[a-z0-9_]+)*$")
 _BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$")
 _DATA_DIR_RE = re.compile(r"^/[A-Za-z0-9_./-]+$")
 _DURATION_RE = re.compile(r"^\d+(?:s|min|h)?$")
@@ -111,7 +111,7 @@ def _validate_exec_start(name: str, exec_start: str) -> None:
     except ValueError as exc:
         raise UnitValidationError(f"{name}: invalid ExecStart quoting: {exc}") from exc
     if len(tokens) < 3 or tokens[0] not in _ALLOWED_PYTHONS or tokens[1] != "-m":
-        raise UnitValidationError(f"{name}: ExecStart must invoke venv python -m <forecast_* module>")
+        raise UnitValidationError(f"{name}: ExecStart must invoke venv python -m <forecast_*|forecasting module>")
     if not _MODULE_RE.fullmatch(tokens[2]):
         raise UnitValidationError(f"{name}: disallowed ExecStart module {tokens[2]!r}")
     if "serve" in tokens[3:] or name == WEB_SERVICE_NAME:

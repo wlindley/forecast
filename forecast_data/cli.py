@@ -205,7 +205,13 @@ def _run_serve(
     # Bound per-connection DuckDB RAM and concurrency so concurrent UI requests stay safe on small VMs.
     store = DuckDbParquetStore(data_dir, memory_limit_mb=args.memory_limit_mb, threads=args.threads)
     analytics = AnalyticsService(store, clk, registry.specs, max_concurrent_queries=args.max_concurrent_queries)
-    server = create_server(analytics, host=args.host, port=args.port, quiet=serve_runner is not None)
+    server = create_server(
+        analytics,
+        host=args.host,
+        port=args.port,
+        snapshots_dir=data_dir / "snapshots",
+        quiet=serve_runner is not None,
+    )
     host, port = server.server_address[0], server.server_address[1]
     with server:
         if serve_runner is not None:

@@ -7,11 +7,15 @@ User docs:
         python3 -m status_page validate --out-dir site/dist
     List registered status-page sections:
         python3 -m status_page list-sections [--json]
+    Import an external snapshot (e.g. from localhost `forecast-data-web`):
+        python3 -m status_page import-external --section active_model \
+            --url http://127.0.0.1:8080/api/snapshots/active_model \
+            --history-dir /tmp/status-data
 
 Maintainer docs:
     Top-level entrypoint of the `status_page` DAG. Accepts optional `clock`,
-    `git_reader`, `registry`, `stream`, and `err_stream` injections so CLI
-    boundary tests run deterministically with hand-written fakes.
+    `git_reader`, `http_fetcher`, `registry`, `stream`, and `err_stream`
+    injections so CLI boundary tests run deterministically with fakes.
 """
 from __future__ import annotations
 
@@ -23,8 +27,9 @@ from pathlib import Path
 from typing import TextIO
 
 from forecast_common.clock import Clock, SystemClock, format_iso_utc
-from status_page.boundaries import GitReader, GitReadError, SubprocessGitReader
+from status_page.boundaries import GitReader, GitReadError, HttpFetcher, HttpFetchError, SubprocessGitReader
 from status_page.builder import BuildConfig, BuildError, SiteBuilder
+from status_page.external_import import ExternalImportError, import_external_snapshot
 from status_page.history_store import FileSystemHistoryStore, HistoryStoreError, sync_history_dir
 from status_page.registry import CollectorRegistry, create_default_registry
 from status_page.validator import ValidationError, validate_bundle
@@ -40,6 +45,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_validate_subparser(sub)
     _add_list_subparser(sub)
     _add_merge_history_subparser(sub)
+    _add_import_external_subparser(sub)
     return parser
 
 
@@ -68,6 +74,16 @@ def _add_merge_history_subparser(sub: argparse._SubParsersAction[argparse.Argume
     p = sub.add_parser("merge-history", help="Merge snapshot and JSONL history directories atomically.")
     p.add_argument("--src", type=Path, required=True, help="Source history directory.")
     p.add_argument("--dst", type=Path, required=True, help="Destination history directory.")
+
+
+def _add_import_external_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    p = sub.add_parser("import-external", help="Import a validated external snapshot into a history store.")
+    p.add_argument("--section", required=True, help="Target section ID (e.g. active_model).")
+    src = p.add_mutually_exclusive_group(required=True)
+    src.add_argument("--url", default=None, help="Loopback HTTP URL serving a SectionSnapshot JSON.")
+    src.add_argument("--file", dest="file_path", type=Path, default=None, help="Local SectionSnapshot JSON path.")
+    p.add_argument("--history-dir", type=Path, required=True, help="History store directory.")
+    p.add_argument("--timeout", type=float, default=10.0, help="HTTP request timeout in seconds.")
 
 
 def _run_build(
@@ -125,11 +141,36 @@ def _run_merge_history(args: argparse.Namespace, *, out: TextIO) -> int:
     return 0
 
 
+def _run_import_external(
+    args: argparse.Namespace,
+    *,
+    clock: Clock,
+    http_fetcher: HttpFetcher | None,
+    out: TextIO,
+) -> int:
+    store = FileSystemHistoryStore(args.history_dir)
+    res = import_external_snapshot(
+        section_id=args.section,
+        store=store,
+        clock=clock,
+        url=args.url,
+        file_path=args.file_path,
+        fetcher=http_fetcher,
+        timeout_seconds=args.timeout,
+    )
+    out.write(
+        f"Imported {res.section_id} (status={res.status.value}, "
+        f"history={res.history_added} added, {res.history_skipped} skipped) -> {args.history_dir}\n"
+    )
+    return 0
+
+
 def _dispatch(
     args: argparse.Namespace,
     *,
     clock: Clock | None,
     git_reader: GitReader | None,
+    http_fetcher: HttpFetcher | None,
     registry: CollectorRegistry,
     out: TextIO,
 ) -> int:
@@ -145,6 +186,8 @@ def _dispatch(
         return _run_validate(args, out=out)
     if args.command == "merge-history":
         return _run_merge_history(args, out=out)
+    if args.command == "import-external":
+        return _run_import_external(args, clock=clock or SystemClock(), http_fetcher=http_fetcher, out=out)
     return _run_list_sections(args, registry=registry, out=out)
 
 
@@ -153,6 +196,7 @@ def main(
     *,
     clock: Clock | None = None,
     git_reader: GitReader | None = None,
+    http_fetcher: HttpFetcher | None = None,
     registry: CollectorRegistry | None = None,
     stream: TextIO | None = None,
     err_stream: TextIO | None = None,
@@ -163,12 +207,19 @@ def main(
     err = err_stream or sys.stderr
     active_registry = registry if registry is not None else create_default_registry()
     try:
-        return _dispatch(args, clock=clock, git_reader=git_reader, registry=active_registry, out=out)
+        return _dispatch(
+            args,
+            clock=clock,
+            git_reader=git_reader,
+            http_fetcher=http_fetcher,
+            registry=active_registry,
+            out=out,
+        )
     except ValidationError as exc:
         for item in exc.errors:
             err.write(f"Validation error: {item}\n")
         return 1
-    except (BuildError, GitReadError, HistoryStoreError, ValueError) as exc:
+    except (BuildError, ExternalImportError, GitReadError, HistoryStoreError, HttpFetchError, ValueError) as exc:
         err.write(f"Error: {exc}\n")
         return 1
 

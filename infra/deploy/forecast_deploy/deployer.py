@@ -32,8 +32,7 @@ from forecast_deploy.models import (
 from forecast_deploy.unit_validator import validate_release_units
 
 DEFAULT_APPLY_CMD: tuple[str, ...] = ("sudo", "/usr/local/libexec/forecast-deploy-apply")
-_SMOKE_EXPR = "import forecast_data.cli, forecast_data.web.app"
-_SMOKE_EXPR_WITH_COMMON = "import forecast_common, forecast_data.cli, forecast_data.web.app"
+_OPTIONAL_PACKAGES: tuple[str, ...] = ("forecast_common", "forecasting")
 _COPY_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc")
 
 
@@ -184,8 +183,9 @@ class Deployer:
             raise DeployError(f"Release directory already exists: {rel_dir}")
         self._paths.releases_dir.mkdir(parents=True, exist_ok=True)
         shutil.copytree(source_dir / "forecast_data", rel_dir / "forecast_data", ignore=_COPY_IGNORE)
-        if (source_dir / "forecast_common").is_dir():
-            shutil.copytree(source_dir / "forecast_common", rel_dir / "forecast_common", ignore=_COPY_IGNORE)
+        for pkg in _OPTIONAL_PACKAGES:
+            if (source_dir / pkg).is_dir():
+                shutil.copytree(source_dir / pkg, rel_dir / pkg, ignore=_COPY_IGNORE)
         shutil.copy2(source_dir / "requirements.txt", rel_dir / "requirements.txt")
         sd = rel_dir / "infra" / "forecast-data" / "systemd"
         sd.mkdir(parents=True, exist_ok=True)
@@ -200,7 +200,12 @@ class Deployer:
 
     def _run_smoke_test(self, rel_dir: Path) -> str | None:
         env = {"PYTHONPATH": str(rel_dir), "PATH": os.environ.get("PATH", "")}
-        expr = _SMOKE_EXPR_WITH_COMMON if (rel_dir / "forecast_common").is_dir() else _SMOKE_EXPR
+        modules = ["forecast_data.cli", "forecast_data.web.app"]
+        if (rel_dir / "forecast_common").is_dir():
+            modules.insert(0, "forecast_common")
+        if (rel_dir / "forecasting").is_dir():
+            modules.append("forecasting.cli")
+        expr = f"import {', '.join(modules)}"
         res = self._runner.run([str(rel_dir / "venv" / "bin" / "python"), "-c", expr], env=env)
         return None if res.returncode == 0 else (res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}")
 

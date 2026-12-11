@@ -24,6 +24,7 @@ def _make_checkout(
     units: dict[str, str] = DEFAULT_UNITS,
     *,
     include_common: bool = True,
+    include_forecasting: bool = True,
 ) -> Path:
     src = root / "checkout"
     (src / "forecast_data" / "web").mkdir(parents=True, exist_ok=True)
@@ -34,6 +35,10 @@ def _make_checkout(
         (src / "forecast_common").mkdir(parents=True, exist_ok=True)
         (src / "forecast_common" / "__init__.py").write_text("", encoding="utf-8")
         (src / "forecast_common" / "clock.py").write_text("", encoding="utf-8")
+    if include_forecasting:
+        (src / "forecasting").mkdir(parents=True, exist_ok=True)
+        (src / "forecasting" / "__init__.py").write_text("", encoding="utf-8")
+        (src / "forecasting" / "cli.py").write_text("", encoding="utf-8")
     (src / "requirements.txt").write_text(requirements, encoding="utf-8")
     sd = src / "infra" / "forecast-data" / "systemd"
     sd.mkdir(parents=True, exist_ok=True)
@@ -93,9 +98,11 @@ class DeployerTest(unittest.TestCase):
             self.assertEqual(outcome.previous_release_id, "20261208T030000Z-333333333333")
             rel_dir = paths.releases_dir / outcome.release_id
             self.assertTrue((rel_dir / "forecast_common" / "clock.py").is_file())
+            self.assertTrue((rel_dir / "forecasting" / "cli.py").is_file())
             smoke_calls = [c for c in runner.calls if len(c) >= 3 and c[1] == "-c"]
             self.assertEqual(len(smoke_calls), 1)
             self.assertIn("forecast_common", smoke_calls[0][2])
+            self.assertIn("forecasting.cli", smoke_calls[0][2])
             meta = json.loads((rel_dir / "release.json").read_text(encoding="utf-8"))
             self.assertEqual(meta["sha"], SHA_A)
             req_hash = hashlib.sha256(b"duckdb==1.2.0\n").hexdigest()[:16]
@@ -206,19 +213,21 @@ class DeployerTest(unittest.TestCase):
             self.assertEqual(rb.release_id, "20261208T010000Z-111111111111")
             self.assertEqual(os.readlink(paths.current_link), "releases/20261208T010000Z-111111111111")
 
-    def test_stages_cleanly_when_forecast_common_is_absent(self) -> None:
+    def test_stages_cleanly_when_optional_packages_are_absent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             paths = DeployPaths(root / "opt")
-            src = _make_checkout(root, include_common=False)
+            src = _make_checkout(root, include_common=False, include_forecasting=False)
             runner = FakeCommandRunner(_venv_creating_handler(paths))
             deployer = Deployer(paths, runner, FakeHttpClient([HttpResponse(200, '{"status":"ok"}')]), FakeClock())
             outcome = deployer.deploy(src, SHA_A)
             self.assertTrue(outcome.ok)
             rel_dir = paths.releases_dir / outcome.release_id
             self.assertFalse((rel_dir / "forecast_common").exists())
+            self.assertFalse((rel_dir / "forecasting").exists())
             smoke_calls = [c for c in runner.calls if len(c) >= 3 and c[1] == "-c"]
             self.assertNotIn("forecast_common", smoke_calls[0][2])
+            self.assertNotIn("forecasting", smoke_calls[0][2])
 
 
 if __name__ == "__main__":

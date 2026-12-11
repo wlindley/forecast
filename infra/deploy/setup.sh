@@ -154,17 +154,19 @@ migrate_legacy_layout() {
   fi
   local req_file="${ROOT_DIR}/app/requirements.txt"
   [[ -f ${req_file} ]] || req_file="${REPO_ROOT}/requirements.txt"
-  local req_hash rel_dir venv_dir
+  local req_hash rel_dir venv_dir pkg
   req_hash=$(sha256sum "${req_file}" | cut -c1-16)
   rel_dir="${ROOT_DIR}/releases/bootstrap"
   venv_dir="${ROOT_DIR}/venvs/${req_hash}"
   mkdir -p "${rel_dir}/infra/forecast-data/systemd"
   rsync -a --delete --exclude='__pycache__' --exclude='*.pyc' \
     "${ROOT_DIR}/app/forecast_data" "${req_file}" "${rel_dir}/"
-  if [[ -d ${REPO_ROOT}/forecast_common ]]; then
-    rsync -a --delete --exclude='__pycache__' --exclude='*.pyc' \
-      "${REPO_ROOT}/forecast_common" "${rel_dir}/"
-  fi
+  for pkg in forecast_common forecasting; do
+    if [[ -d ${REPO_ROOT}/${pkg} ]]; then
+      rsync -a --delete --exclude='__pycache__' --exclude='*.pyc' \
+        "${REPO_ROOT}/${pkg}" "${rel_dir}/"
+    fi
+  done
   rsync -a --delete "${REPO_ROOT}/infra/forecast-data/systemd/" "${rel_dir}/infra/forecast-data/systemd/"
   _ensure_migrated_venv "${req_file}" "${venv_dir}"
   ln -sfn "../../venvs/${req_hash}" "${rel_dir}/venv"
