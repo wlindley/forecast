@@ -198,6 +198,9 @@ class CliTest(unittest.TestCase):
         self.assertTrue(json.loads(out)["caught_up"])
 
     def test_serve_subcommand_starts_real_server_and_rejects_bad_port(self) -> None:
+        snap_dir = self.data_dir / "snapshots" / "active_model"
+        snap_dir.mkdir(parents=True)
+        (snap_dir / "latest.json").write_text('{"sectionId": "active_model", "status": "ok"}', encoding="utf-8")
         observed: dict[str, object] = {}
 
         def _probe_and_stop(server: object) -> None:
@@ -208,6 +211,7 @@ class CliTest(unittest.TestCase):
             t.start()
             try:
                 observed["health"] = requests.get(f"http://127.0.0.1:{port}/api/health", timeout=5).json()
+                observed["snapshot"] = requests.get(f"http://127.0.0.1:{port}/api/snapshots/active_model", timeout=5).json()
                 observed["index_status"] = requests.get(f"http://127.0.0.1:{port}/", timeout=5).status_code
             finally:
                 server.shutdown()  # type: ignore[attr-defined]
@@ -222,6 +226,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(observed["limits"], (256, 2, 2))
         self.assertEqual(observed["index_status"], 200)
         self.assertEqual(observed["health"]["status"], "ok")  # type: ignore[index]
+        self.assertEqual(observed["snapshot"], {"sectionId": "active_model", "status": "ok"})
         self.assertEqual(json.loads(out.getvalue())["command"], "serve")
 
         override: dict[str, object] = {}

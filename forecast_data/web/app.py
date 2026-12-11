@@ -4,7 +4,8 @@ User docs:
     Call `create_server(analytics, host="127.0.0.1", port=8080)` (or run
     `python3 -m forecast_data.cli serve`) to serve the interactive Plotly.js
     explorer at `/` and JSON endpoints under
-    `/api/{sources,health,entities,series,stats,profile}`.
+    `/api/{sources,health,entities,series,stats,profile}` plus optional
+    read-only `/api/snapshots/<section_id>` snapshots from `snapshots_dir`.
 
 Maintainer docs:
     Depends only on `forecast_data.analytics`, `forecast_data.models`, and the
@@ -22,6 +23,7 @@ import logging
 import math
 import mimetypes
 import pathlib
+import re
 from dataclasses import asdict
 from datetime import datetime, timezone
 from http import HTTPStatus
@@ -33,6 +35,9 @@ from forecast_data.models import INTERVAL_SECONDS, align_5m_ceil, align_5m_floor
 
 DEFAULT_STATIC_DIR = pathlib.Path(__file__).resolve().parent / "static"
 RANGE_PRESETS: dict[str, int] = dict(EXTENDED_STATS_WINDOWS)
+SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024
+_SNAPSHOT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_SNAPSHOT_PREFIX = "/api/snapshots/"
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -131,7 +136,36 @@ def _stats_to_dict(resp: StatsResponse) -> dict[str, object]:
     return {"source": resp.source, "series_key": resp.series_key, "anchor_utc": resp.anchor_utc, "rows": rows}
 
 
-def _dispatch_api(path: str, params: dict[str, list[str]], analytics: AnalyticsService) -> dict[str, object] | None:
+def _load_snapshot_payload(snapshots_dir: pathlib.Path | None, raw_slug: str) -> dict[str, object] | None:
+    slug = unquote(raw_slug)
+    if not _SNAPSHOT_SLUG_RE.fullmatch(slug):
+        raise ValueError(f"Invalid snapshot section slug: {slug!r}")
+    if snapshots_dir is None:
+        return None
+    target = (snapshots_dir / slug / "latest.json").resolve()
+    if not target.is_relative_to(snapshots_dir) or not target.is_file():
+        return None
+    with target.open("rb") as fh:
+        raw = fh.read(SNAPSHOT_MAX_BYTES + 1)
+    if len(raw) > SNAPSHOT_MAX_BYTES:
+        raise RuntimeError(f"Snapshot {slug!r} exceeds size limit of {SNAPSHOT_MAX_BYTES} bytes")
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Corrupt snapshot JSON for {slug!r}: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise RuntimeError(f"Corrupt snapshot JSON for {slug!r}: expected object")
+    return parsed
+
+
+def _dispatch_api(
+    path: str,
+    params: dict[str, list[str]],
+    analytics: AnalyticsService,
+    snapshots_dir: pathlib.Path | None = None,
+) -> dict[str, object] | None:
+    if path.startswith(_SNAPSHOT_PREFIX):
+        return _load_snapshot_payload(snapshots_dir, path[len(_SNAPSHOT_PREFIX):])
     if path == "/api/sources":
         return {"sources": [asdict(s) for s in analytics.list_sources()]}
     if path == "/api/health":
@@ -162,11 +196,17 @@ class ForecastHttpServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
     def __init__(
-        self, server_address: tuple[str, int], analytics: AnalyticsService,
-        static_dir: pathlib.Path, *, quiet: bool = False,
+        self,
+        server_address: tuple[str, int],
+        analytics: AnalyticsService,
+        static_dir: pathlib.Path,
+        *,
+        snapshots_dir: pathlib.Path | None = None,
+        quiet: bool = False,
     ) -> None:
         self.analytics = analytics
         self.static_dir = static_dir.resolve()
+        self.snapshots_dir = snapshots_dir.resolve() if snapshots_dir is not None else None
         self.quiet = quiet
         super().__init__(server_address, ForecastRequestHandler)
 
@@ -219,7 +259,12 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
             return
         try:
-            payload = _dispatch_api(path, parse_qs(parsed.query, keep_blank_values=False), self.server.analytics)
+            payload = _dispatch_api(
+                path,
+                parse_qs(parsed.query, keep_blank_values=False),
+                self.server.analytics,
+                self.server.snapshots_dir,
+            )
             if payload is None:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                 return
@@ -238,6 +283,7 @@ def create_server(
     host: str = "127.0.0.1",
     port: int = 8080,
     static_dir: pathlib.Path | None = None,
+    snapshots_dir: pathlib.Path | None = None,
     quiet: bool = False,
 ) -> ForecastHttpServer:
     """Create a configured `ForecastHttpServer` bound to `host:port`."""
@@ -245,4 +291,10 @@ def create_server(
         raise ValueError("host must be a non-empty string")
     if port < 0 or port > 65535:
         raise ValueError(f"port must be in 0..65535, got {port!r}")
-    return ForecastHttpServer((host, port), analytics, static_dir or DEFAULT_STATIC_DIR, quiet=quiet)
+    return ForecastHttpServer(
+        (host, port),
+        analytics,
+        static_dir or DEFAULT_STATIC_DIR,
+        snapshots_dir=snapshots_dir,
+        quiet=quiet,
+    )
