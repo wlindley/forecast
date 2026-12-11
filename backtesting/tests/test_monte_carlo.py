@@ -3,21 +3,86 @@ from __future__ import annotations
 
 import unittest
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
 from backtesting.monte_carlo import (
     FittedSeriesDistribution,
+    MstlBlockBootstrapGenerator,
     SyntheticSeriesGenerator,
     apply_stress,
 )
 from backtesting.specs import PACIFIC_TZ_NAME, StressConfig
 from forecast_data import INTERVAL_SECONDS
-from forecasting import SeriesRef
+from forecasting import (
+    ForecastRequest,
+    HistoryPoint,
+    HistorySpec,
+    InMemoryContextLoader,
+    PersistenceForecaster,
+    SeriesHistory,
+    SeriesRef,
+)
 
 T0 = int(datetime(2025, 1, 6, 0, 0, tzinfo=timezone.utc).timestamp())  # Monday 00:00Z
 DAY = 86_400
 SERIES = SeriesRef("nz_emi", "network", "VECTOR")
+
+
+def _make_load_history(
+    days: int,
+    *,
+    tz_name: str = PACIFIC_TZ_NAME,
+    seed: int = 7,
+    none_indices: frozenset[int] = frozenset(),
+    omit_indices: frozenset[int] = frozenset(),
+    constant_kw: float | None = None,
+) -> SeriesHistory:
+    n = days * 288
+    zone = ZoneInfo(tz_name)
+    rng = np.random.default_rng(seed)
+    eps = rng.standard_t(df=4, size=n) * 1.5
+    ar = np.zeros(n, dtype=np.float64)
+    for i in range(1, n):
+        ar[i] = 0.85 * ar[i - 1] + eps[i]
+    points: list[HistoryPoint] = []
+    for i in range(n):
+        if i in omit_indices:
+            continue
+        ts = T0 + i * INTERVAL_SECONDS
+        if i in none_indices:
+            points.append(HistoryPoint(ts, None, 0))
+            continue
+        if constant_kw is not None:
+            val = constant_kw
+        else:
+            local = datetime.fromtimestamp(ts, tz=zone)
+            slot = local.hour * 12 + local.minute // 5
+            is_wknd = 1.0 if local.weekday() >= 5 else 0.0
+            diurnal = 25.0 * np.sin(2.0 * np.pi * (slot - 96) / 288.0) + 6.0 * np.cos(4.0 * np.pi * slot / 288.0)
+            weekly = -10.0 * is_wknd + 4.0 * np.cos(2.0 * np.pi * (local.weekday() * 288 + slot) / 2016.0)
+            val = float(100.0 + diurnal + weekly + ar[i])
+        points.append(HistoryPoint(ts, val, 1))
+    return SeriesHistory(SERIES, T0, T0 + (n - 1) * INTERVAL_SECONDS, tuple(points))
+
+
+def _diurnal_profile(points: tuple[HistoryPoint, ...], tz_name: str) -> np.ndarray:
+    zone = ZoneInfo(tz_name)
+    sums = np.zeros(288, dtype=np.float64)
+    counts = np.zeros(288, dtype=np.int64)
+    for pt in points:
+        if pt.load_kw is None:
+            continue
+        local = datetime.fromtimestamp(pt.timestamp_utc, tz=zone)
+        slot = local.hour * 12 + local.minute // 5
+        sums[slot] += pt.load_kw
+        counts[slot] += 1
+    return sums / np.maximum(counts, 1)
+
+
+def _lag1_autocorr(values: np.ndarray) -> float:
+    return float(np.corrcoef(values[:-1], values[1:])[0, 1])
 
 
 class FittedDistributionValidationTest(unittest.TestCase):
@@ -100,6 +165,94 @@ class ApplyStressTest(unittest.TestCase):
             with self.subTest(bad_args=bad_args):
                 with self.assertRaises(ValueError):
                     apply_stress(*bad_args)
+
+
+class MstlBlockBootstrapGeneratorTest(unittest.TestCase):
+    def test_reproducibility_fidelity_and_loader_integration(self) -> None:
+        history = _make_load_history(15)
+        gen = MstlBlockBootstrapGenerator()
+        self.assertEqual(gen.name, "mstl_block_bootstrap")
+        dist = gen.fit(history, PACIFIC_TZ_NAME)
+        self.assertEqual(dist.generator_name, "mstl_block_bootstrap")
+        self.assertEqual(dist.valid_point_count, 15 * 288)
+
+        sample_start = T0 + 20 * DAY
+        syn_a = gen.sample(dist, start_utc=sample_start, duration_seconds=15 * DAY, seed=42)
+        syn_b = gen.sample(dist, start_utc=sample_start, duration_seconds=15 * DAY, seed=42)
+        syn_c = gen.sample(dist, start_utc=sample_start, duration_seconds=15 * DAY, seed=43)
+        self.assertEqual(syn_a, syn_b)
+        self.assertNotEqual(syn_a, syn_c)
+        self.assertEqual(len(syn_a.points), 15 * 288)
+        self.assertTrue(all(pt.active_entities == 1 and pt.load_kw is not None for pt in syn_a.points))
+
+        real_vals = np.array([pt.load_kw for pt in history.points if pt.load_kw is not None], dtype=np.float64)
+        syn_vals = np.array([pt.load_kw for pt in syn_a.points if pt.load_kw is not None], dtype=np.float64)
+        diurnal_corr = float(np.corrcoef(_diurnal_profile(history.points, PACIFIC_TZ_NAME), _diurnal_profile(syn_a.points, PACIFIC_TZ_NAME))[0, 1])
+        self.assertGreater(diurnal_corr, 0.90)
+        self.assertGreater(_lag1_autocorr(syn_vals), 0.90)
+        self.assertAlmostEqual(float(np.quantile(syn_vals, 0.95)), float(np.quantile(real_vals, 0.95)), delta=8.0)
+        self.assertAlmostEqual(float(np.quantile(syn_vals, 0.99)), float(np.quantile(real_vals, 0.99)), delta=10.0)
+
+        loader = InMemoryContextLoader([syn_a])
+        origin = sample_start + DAY
+        ctx = loader.load_context(SERIES, origin, HistorySpec(lookback_seconds=3600))
+        self.assertEqual(ctx.target.as_of_utc, origin)
+        self.assertEqual(ctx.target.points[-1].timestamp_utc, origin)
+        forecast = PersistenceForecaster().predict(ctx, ForecastRequest(origin_utc=origin, horizon_seconds=3600))
+        self.assertEqual(forecast.predicted_kw, ctx.target.latest_valid.load_kw)  # type: ignore[union-attr]
+
+    def test_short_history_missing_gaps_constant_and_stress_modes(self) -> None:
+        gen = MstlBlockBootstrapGenerator()
+        gapped = _make_load_history(3, none_indices=frozenset(range(50, 75)), omit_indices=frozenset(range(300, 320)))
+        before_points = gapped.points
+        dist_3d = gen.fit(gapped, PACIFIC_TZ_NAME)
+        self.assertEqual(gapped.points, before_points)
+        self.assertEqual(dist_3d.valid_point_count, 3 * 288 - 45)
+        long_syn = gen.sample(dist_3d, start_utc=T0, duration_seconds=5 * DAY, seed=10)
+        self.assertEqual(len(long_syn.points), 5 * 288)
+        diurnal_corr = float(np.corrcoef(_diurnal_profile(gapped.points, PACIFIC_TZ_NAME), _diurnal_profile(long_syn.points, PACIFIC_TZ_NAME))[0, 1])
+        self.assertGreater(diurnal_corr, 0.85)
+
+        dist_1d = gen.fit(_make_load_history(1), PACIFIC_TZ_NAME)
+        self.assertEqual(len(gen.sample(dist_1d, start_utc=T0, duration_seconds=DAY, seed=2).points), 288)
+
+        dist_const = gen.fit(_make_load_history(3, constant_kw=50.0), PACIFIC_TZ_NAME)
+        syn_const = gen.sample(dist_const, start_utc=T0, duration_seconds=DAY, seed=3)
+        self.assertTrue(all(pt.load_kw is not None and abs(pt.load_kw - 50.0) < 1e-9 for pt in syn_const.points))
+
+        stressed = gen.sample(
+            dist_3d,
+            start_utc=T0,
+            duration_seconds=3 * DAY,
+            seed=5,
+            stress=StressConfig(level_shift_kw=15.0, missingness_rate=0.1, outage_block_steps=6),
+        )
+        missing_pts = [pt for pt in stressed.points if pt.load_kw is None]
+        self.assertGreater(len(missing_pts), 0)
+        self.assertTrue(all(pt.active_entities == 0 for pt in missing_pts))
+        loader = InMemoryContextLoader([stressed])
+        self.assertEqual(loader.load_context(SERIES, T0 + DAY, HistorySpec(lookback_seconds=3600)).as_of_utc, T0 + DAY)
+
+    def test_mstl_validation_and_error_guards(self) -> None:
+        gen = MstlBlockBootstrapGenerator()
+        with self.assertRaises(ValueError):
+            MstlBlockBootstrapGenerator(min_block_length=20, max_block_length=10)
+        short = SeriesHistory(SERIES, T0, T0 + 286 * INTERVAL_SECONDS, tuple(HistoryPoint(T0 + i * 300, 10.0, 1) for i in range(287)))
+        with self.assertRaises(ValueError):
+            gen.fit(short, PACIFIC_TZ_NAME)
+        dist = gen.fit(_make_load_history(3), PACIFIC_TZ_NAME)
+        wrong_dist = FittedSeriesDistribution(SERIES, PACIFIC_TZ_NAME, "empirical_copula", T0, T0 + DAY, 288, state=1)
+        for bad_kwargs in (
+            dict(dist=wrong_dist, start_utc=T0, duration_seconds=DAY, seed=0),
+            dict(dist=dist, start_utc=T0 + 1, duration_seconds=DAY, seed=0),
+            dict(dist=dist, start_utc=T0, duration_seconds=0, seed=0),
+            dict(dist=dist, start_utc=T0, duration_seconds=DAY, seed=-1),
+            dict(dist=dist, start_utc=T0, duration_seconds=DAY, seed=True),
+            dict(dist=dist, start_utc=T0, duration_seconds=DAY, seed=0, stress="bad"),
+        ):
+            with self.subTest(bad_kwargs=bad_kwargs):
+                with self.assertRaises(ValueError):
+                    gen.sample(**bad_kwargs)  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":
