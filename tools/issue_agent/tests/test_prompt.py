@@ -1,7 +1,8 @@
 import unittest
 from datetime import datetime, timezone
 
-from issue_agent.prompt import worker_prompt
+from issue_agent.prompt import shepherd_ci_fix_prompt, shepherd_conflict_prompt, worker_prompt
+from issue_agent.shepherd_policy import CheckStatus, PullRequestState
 from issue_agent.thread import MARKER, CodeLocation, Entry, EntryKind, Kind, Thread, Trust
 
 OWNER = "wlindley"
@@ -87,6 +88,40 @@ class WorkerPromptTest(unittest.TestCase):
         self.assertIn("refactoring", text.lower())
         self.assertIn("dead", text.lower())
         self.assertIn("deploy", text.lower())
+
+
+class ShepherdPromptTest(unittest.TestCase):
+    def _pr(self, title: str = "Merge {failure_log}", *entries: Entry) -> PullRequestState:
+        t = make_thread(*(entries or (entry(BOT, f"{MARKER}\nPR body", 0),)), kind=Kind.PULL_REQUEST, number=88, title=title)
+        return PullRequestState(t, "issue-88-fix", "a" * 40, "main", False, False, False, (), CheckStatus.FAILED)
+
+    def test_conflict_prompt_renders_paths_verdict_and_filters_untrusted(self) -> None:
+        pr = self._pr(
+            "Fix {verdict_path}",
+            entry(BOT, f"{MARKER}\nPR body", 0),
+            entry("mallory", "EVIL INJECTION", 1),
+            entry(OWNER, "looks good", 2),
+        )
+        text = shepherd_conflict_prompt(pr, TRUST, ["a.py", "src/{url}.py"], "/tmp/v/verdict.json")
+        self.assertIn("#88", text)
+        self.assertIn("Fix {verdict_path}", text)
+        self.assertIn("- `a.py`", text)
+        self.assertIn("- `src/{url}.py`", text)
+        self.assertIn("/tmp/v/verdict.json", text)
+        self.assertIn("no GitHub credentials", text)
+        self.assertNotIn("EVIL INJECTION", text)
+
+    def test_ci_fix_prompt_preserves_braces_in_failure_log(self) -> None:
+        pr = self._pr("Fix {transcript}")
+        text = shepherd_ci_fix_prompt(pr, TRUST, "AssertionError: {owner} != {number}", "/tmp/v/verdict.json")
+        self.assertIn("Fix {transcript}", text)
+        self.assertIn("AssertionError: {owner} != {number}", text)
+        self.assertIn("/tmp/v/verdict.json", text)
+        self.assertIn('"verdict": "significant"', text)
+
+    def test_rejects_template_without_separator(self) -> None:
+        with self.assertRaises(ValueError):
+            shepherd_conflict_prompt(self._pr(), TRUST, [], "/tmp/v.json", template="no split here")
 
 
 if __name__ == "__main__":
