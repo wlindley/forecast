@@ -24,6 +24,7 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 import hashlib
 import math
 import re
@@ -32,24 +33,28 @@ import sys
 import time
 from typing import Any
 
+from forecast_common.clock import Clock, SystemClock
 from forecast_common.validation import (
     require_finite_float, require_non_empty_str, require_non_neg_int,
     validate_path_id, validate_sha256_hex,
 )
-from forecast_data import INTERVAL_SECONDS, validate_5m_timestamp, validate_identifier
+from forecast_data import INTERVAL_SECONDS, ObjectStore, validate_5m_timestamp, validate_identifier
 from forecasting import (
-    ArtifactManifest, ContextLoader, EvaluatedSlot, Forecast,
+    ArtifactManifest, ArtifactProvenance, ContextLoader, EvaluatedSlot, Forecast,
     Forecaster, ForecasterRegistry, ForecasterStore, ForecastRequest, HistorySpec,
-    SeriesRef, evaluate_slots,
+    LocalForecasterStore, SeriesRef, default_registry, evaluate_slots,
     require_aligned_span, validate_artifact_id,
 )
 
 from backtesting.metrics import (
     BacktestEvaluationSummary, ComputeCost, MetricRegistry, ScoringMetric,
-    TrialDistributionSummary, default_metric_registry,
+    TrialDistributionSummary, default_metric_registry, summarize_backtest_slots,
 )
-from backtesting.specs import ExperimentSpec, ModelCandidateSpec, ModelKind
-from backtesting.staging import StagingConfig, iter_staged_chunks
+from backtesting.specs import (
+    ExperimentSpec, HistorySubset, ModelCandidateSpec, ModelKind, WalkForwardPolicy,
+)
+from backtesting.splitter import BacktestFold, build_folds
+from backtesting.staging import StagingConfig, compute_top_peak_days_pacific, iter_staged_chunks
 
 _SAVED_ARTIFACT_REQ = frozenset(
     {"model_alias", "series_id", "horizon_seconds", "target_quantile", "artifact_id", "trained_as_of_utc"}
@@ -598,3 +603,150 @@ def _evaluate_forecaster_on_origins(
     targets = tuple(o + env.horizon_seconds for o in origins)
     slots = evaluate_slots(targets, actuals, forecasts, horizon_seconds=env.horizon_seconds, quantile=env.target_quantile)
     return slots, predict_seconds
+
+
+def _resolve_peak_days(
+    loader: ContextLoader, series: SeriesRef, subset: HistorySubset,
+    staging_config: StagingConfig, peak_days: frozenset[date] | None,
+) -> frozenset[date] | None:
+    if subset.calendar_filter is None or subset.calendar_filter.top_peak_days is None or peak_days is not None:
+        return peak_days
+    return compute_top_peak_days_pacific(
+        loader, series, start_utc=subset.start_utc, end_utc=subset.end_utc,
+        top_k=subset.calendar_filter.top_peak_days, config=staging_config,
+    )
+
+
+def _evaluate_fold_baseline(
+    fold: BacktestFold, env: _EvalEnv, baseline_cache: dict[int, tuple[EvaluatedSlot, ...]] | None
+) -> tuple[EvaluatedSlot, ...]:
+    if baseline_cache is not None and fold.fold_index in baseline_cache:
+        return baseline_cache[fold.fold_index]
+    slots, _ = _evaluate_forecaster_on_origins(env.registry.create("persistence"), env, fold.origin_timestamps_utc)
+    if baseline_cache is not None:
+        baseline_cache[fold.fold_index] = slots
+    return slots
+
+
+def _execute_single_fold(
+    fold: BacktestFold, candidate: ModelCandidateSpec, static_fc: Forecaster | None,
+    env: _EvalEnv, baseline_cache: dict[int, tuple[EvaluatedSlot, ...]] | None,
+) -> tuple[FoldUnitRecord, tuple[EvaluatedSlot, ...], tuple[EvaluatedSlot, ...] | None]:
+    if static_fc is None:
+        forecaster, fit_s = _fit_trainable_for_window(candidate, env, fold.train_start_utc, fold.train_as_of_utc)
+    else:
+        forecaster, fit_s = static_fc, 0.0
+    slots, pred_s = _evaluate_forecaster_on_origins(forecaster, env, fold.origin_timestamps_utc)
+    base_slots = _evaluate_fold_baseline(fold, env, baseline_cache) if env.include_baseline else None
+    cost = ComputeCost(fit_seconds=fit_s, predict_seconds=pred_s, peak_rss_mb=_current_peak_rss_mb())
+    summary = summarize_backtest_slots(
+        slots, target_quantile=env.target_quantile, baseline_slots=base_slots,
+        custom_metrics=env.custom_metrics, compute=cost,
+    )
+    base_n, fb_n = _count_baseline_and_fallback_slots(slots, base_slots)
+    fold_res = FoldResult(fold.fold_index, fold.train_start_utc, fold.train_as_of_utc, fold.eval_start_utc, fold.eval_end_utc, summary)
+    return FoldUnitRecord(fold_res, forecaster.spec.version, base_n, fb_n), slots, base_slots
+
+
+def _run_folds(
+    folds: tuple[BacktestFold, ...], candidate: ModelCandidateSpec, static_fc: Forecaster | None,
+    manifest: ArtifactManifest | None, env: _EvalEnv, cached_folds: Mapping[int, FoldUnitRecord] | None,
+    on_fold_complete: FoldCompleteCallback | None, baseline_cache: dict[int, tuple[EvaluatedSlot, ...]] | None,
+) -> list[FoldUnitRecord]:
+    if manifest is not None:
+        for fold in folds:
+            _verify_artifact_no_lookahead(manifest, fold.first_eval_origin_utc, candidate.alias)
+    records: list[FoldUnitRecord] = []
+    for fold in folds:
+        if cached_folds is not None and fold.fold_index in cached_folds:
+            records.append(cached_folds[fold.fold_index])
+            continue
+        rec, slots, base_slots = _execute_single_fold(fold, candidate, static_fc, env, baseline_cache)
+        if on_fold_complete is not None:
+            on_fold_complete(rec, slots, base_slots)
+        records.append(rec)
+    return records
+
+
+def run_walk_forward_candidate(
+    candidate: ModelCandidateSpec, series: SeriesRef, subset: HistorySubset, policy: WalkForwardPolicy,
+    context_loader: ContextLoader, *, horizon_seconds: int, target_quantile: float,
+    forecaster_registry: ForecasterRegistry | None = None, forecaster_store: ForecasterStore | None = None,
+    metric_registry: MetricRegistry | None = None, include_persistence_baseline: bool = True,
+    staging_config: StagingConfig = StagingConfig(), peak_day_dates_pacific: frozenset[date] | None = None,
+    cached_folds: Mapping[int, FoldUnitRecord] | None = None, on_fold_complete: FoldCompleteCallback | None = None,
+    baseline_cache: dict[int, tuple[EvaluatedSlot, ...]] | None = None,
+) -> SeriesModelResult:
+    """Evaluate one candidate across leak-free walk-forward folds with optional baseline pairing."""
+    reg = forecaster_registry if forecaster_registry is not None else default_registry()
+    resolved = context_loader.resolve_series(series)
+    peak_days = _resolve_peak_days(context_loader, resolved, subset, staging_config, peak_day_dates_pacific)
+    folds = build_folds(subset, policy, horizon_seconds=horizon_seconds, peak_day_dates_pacific=peak_days)
+    static_fc, manifest, model_version = _prepare_static_candidate(candidate, reg, forecaster_store)
+    env = _EvalEnv(
+        context_loader, resolved, horizon_seconds, target_quantile, reg,
+        _extract_custom_metrics(metric_registry), include_persistence_baseline, staging_config,
+    )
+    recs = _run_folds(folds, candidate, static_fc, manifest, env, cached_folds, on_fold_complete, baseline_cache)
+    overall = merge_evaluation_summaries(
+        [r.fold_result.summary for r in recs],
+        baseline_counts=[r.baseline_valid_slots for r in recs], fallback_counts=[r.fallback_valid_slots for r in recs],
+    )
+    return SeriesModelResult(
+        candidate.alias, candidate.name, recs[-1].model_version if recs else model_version, candidate.kind,
+        resolved, horizon_seconds, target_quantile, overall, folds=tuple(r.fold_result for r in recs),
+    )
+
+
+def _sync_artifact_to_gcs(
+    forecaster_store: ForecasterStore, artifact_id: str,
+    object_store: ObjectStore | None, artifact_bucket_uri: str | None,
+) -> str | None:
+    if object_store is None and artifact_bucket_uri is None:
+        return None
+    if object_store is None or artifact_bucket_uri is None:
+        raise ValueError("object_store and artifact_bucket_uri must both be set or both be None")
+    if not isinstance(forecaster_store, LocalForecasterStore):
+        raise TypeError(f"GCS artifact sync requires LocalForecasterStore, got {type(forecaster_store).__name__}")
+    gcs_uri = f"{_validate_gcs_uri(artifact_bucket_uri, 'artifact_bucket_uri').rstrip('/')}/{artifact_id}"
+    object_store.rsync(forecaster_store.artifact_dir(artifact_id), gcs_uri)
+    return gcs_uri
+
+
+def _build_provenance_tags(
+    run_id: str, model_alias: str, summary: BacktestEvaluationSummary, subset: HistorySubset
+) -> tuple[tuple[str, str], ...]:
+    return (
+        ("run_id", run_id), ("model_alias", model_alias),
+        ("mean_pinball_kw", "" if summary.mean_pinball_kw is None else f"{summary.mean_pinball_kw:.6f}"),
+        ("coverage_pct", "" if summary.coverage_pct is None else f"{summary.coverage_pct:.4f}"),
+        ("subset_start_utc", str(subset.start_utc)), ("subset_end_utc", str(subset.end_utc)),
+    )
+
+
+def fit_and_save_final_model(
+    candidate: ModelCandidateSpec, series: SeriesRef, subset: HistorySubset,
+    context_loader: ContextLoader, forecaster_store: ForecasterStore, *,
+    run_id: str, horizon_seconds: int, target_quantile: float, overall_summary: BacktestEvaluationSummary,
+    forecaster_registry: ForecasterRegistry | None = None, save_artifact_prefix: str | None = None,
+    object_store: ObjectStore | None = None, artifact_bucket_uri: str | None = None,
+    clock: Clock | None = None,
+) -> SavedArtifactRecord:
+    """Fit a final `TRAINABLE` model up to `subset.end_utc - 300s`, persist it, and optionally sync to GCS."""
+    if candidate.kind is not ModelKind.TRAINABLE:
+        raise ValueError(f"fit_and_save_final_model requires TRAINABLE candidate, got {candidate.kind.value!r}")
+    reg = forecaster_registry if forecaster_registry is not None else default_registry()
+    resolved = context_loader.resolve_series(series)
+    final_as_of = subset.end_utc - INTERVAL_SECONDS
+    env = _EvalEnv(context_loader, resolved, horizon_seconds, target_quantile, reg, (), False, StagingConfig())
+    fitted, _ = _fit_trainable_for_window(candidate, env, subset.start_utc, final_as_of)
+    art_id = build_artifact_id(save_artifact_prefix or run_id, candidate.alias, resolved.canonical_id, horizon_seconds, target_quantile)
+    tags = _build_provenance_tags(run_id, candidate.alias, overall_summary, subset)
+    created_utc = int((clock or SystemClock()).now_utc().timestamp())
+    prov = ArtifactProvenance(art_id, resolved, final_as_of, horizon_seconds, target_quantile, created_utc, tags=tags)
+    manifest = forecaster_store.save(fitted, prov, overwrite=True)
+    gcs_uri = _sync_artifact_to_gcs(forecaster_store, manifest.artifact_id, object_store, artifact_bucket_uri)
+    return SavedArtifactRecord(
+        candidate.alias, resolved.canonical_id, horizon_seconds, target_quantile,
+        manifest.artifact_id, final_as_of, gcs_uri=gcs_uri,
+    )
