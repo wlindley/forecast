@@ -158,6 +158,14 @@ def _load_snapshot_payload(snapshots_dir: pathlib.Path | None, raw_slug: str) ->
     return parsed
 
 
+def _parse_bins(params: dict[str, list[str]]) -> int:
+    bins_raw = _first(params, "bins", "30") or "30"
+    try:
+        return int(bins_raw)
+    except ValueError as exc:
+        raise ValueError(f"Invalid bins integer: {bins_raw!r}") from exc
+
+
 def _dispatch_api(
     path: str,
     params: dict[str, list[str]],
@@ -178,16 +186,9 @@ def _dispatch_api(
         query = _parse_series_query(params, analytics)
         anchor_raw = _first(params, "anchor")
         anchor = _parse_utc_ts(anchor_raw, ceil_align=True) if anchor_raw is not None else None
-        windows_raw = _first(params, "windows")
-        return _stats_to_dict(analytics.get_stats(query, anchor_utc=anchor, windows=windows_raw))
+        return _stats_to_dict(analytics.get_stats(query, anchor_utc=anchor, windows=_first(params, "windows")))
     if path == "/api/profile":
-        query = _parse_series_query(params, analytics)
-        bins_raw = _first(params, "bins", "30") or "30"
-        try:
-            bins = int(bins_raw)
-        except ValueError as exc:
-            raise ValueError(f"Invalid bins integer: {bins_raw!r}") from exc
-        return asdict(analytics.get_profile(query, bins=bins))
+        return asdict(analytics.get_profile(_parse_series_query(params, analytics), bins=_parse_bins(params)))
     return None
 
 class ForecastHttpServer(ThreadingHTTPServer):

@@ -89,25 +89,17 @@ def import_external_snapshot(
     timeout_seconds: float = 10.0,
 ) -> ExternalImportResult:
     """Fetch/read, validate, and persist an external section snapshot into `store`."""
-    safe_section_id = validate_section_id(section_id)
-    raw_text = _load_snapshot_text(
-        url=url, file_path=file_path, fetcher=fetcher, timeout_seconds=timeout_seconds
-    )
-    snapshot = _parse_external_snapshot(raw_text, safe_section_id)
+    safe_id = validate_section_id(section_id)
+    raw = _load_snapshot_text(url=url, file_path=file_path, fetcher=fetcher, timeout_seconds=timeout_seconds)
+    snapshot = _parse_external_snapshot(raw, safe_id)
     # Persist `latest.json` without embedded history so `history.jsonl` stays single-sourced.
     store.save_latest(replace(snapshot, history=()))
-    added = 0
-    skipped = 0
-    for point in snapshot.history:
-        if store.append_history(safe_section_id, point):
-            added += 1
-        else:
-            skipped += 1
+    added = sum(1 for pt in snapshot.history if store.append_history(safe_id, pt))
     store.write_meta(clock.now_utc())
     return ExternalImportResult(
         section_id=snapshot.section_id,
         status=snapshot.status,
         generated_at=snapshot.generated_at,
         history_added=added,
-        history_skipped=skipped,
+        history_skipped=len(snapshot.history) - added,
     )
