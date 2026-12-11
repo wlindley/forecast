@@ -1,0 +1,202 @@
+"""Boundary state-machine tests for `issue_agent.shepherd`."""
+from __future__ import annotations
+
+import json
+import unittest
+from datetime import datetime, timezone
+
+from issue_agent.boundaries import MergeOutcomeKind, ResolvedTreeState, RunResult
+from issue_agent.conflict_check import MergeSnapshot, parse_diff3
+from issue_agent.shepherd import Shepherd, ShepherdAction
+from issue_agent.shepherd_policy import (
+    ESCALATION_MARKER_PREFIX,
+    CheckStatus,
+    PullRequestState,
+    ReviewDecision,
+    ReviewState,
+)
+from issue_agent.tests.fakes import FakeShepherdGit, FakeShepherdGitHub, VerdictFakeRunner
+from issue_agent.thread import MARKER, Entry, Kind, Thread, Trust
+
+OWNER = "wlindley"
+BOT = "forecast-agent[bot]"
+TRUST = Trust(OWNER, {BOT})
+OURS = "a" * 40
+THEIRS = "b" * 40
+MERGED = "d" * 40
+M15_L, M15_B, M15_E, M15_R = "<" * 15, "|" * 15, "=" * 15, ">" * 15
+
+
+def make_pr(
+    *,
+    check_status: CheckStatus = CheckStatus.PASSED,
+    auto_merge_enabled: bool = False,
+    failed_check_run_id: int | None = None,
+) -> PullRequestState:
+    t0 = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
+    t1 = datetime(2026, 1, 1, 0, 5, tzinfo=timezone.utc)
+    thread = Thread(Kind.PULL_REQUEST, 42, "Ship feature", "https://example.test/pr/42",
+                    (Entry(BOT, f"{MARKER}\nPR body", t0),))
+    return PullRequestState(
+        thread=thread, head_ref="issue-10-feature", head_oid=OURS, base_ref="main",
+        is_draft=False, is_cross_repo=False, auto_merge_enabled=auto_merge_enabled,
+        reviews=(ReviewDecision(OWNER, ReviewState.APPROVED, t1, 1),),
+        check_status=check_status, failed_check_run_id=failed_check_run_id,
+    )
+
+
+def make_conflict_snapshot() -> MergeSnapshot:
+    diff3 = parse_diff3(
+        f"top\n{M15_L} ours\nfrom m import a, b, c\n{M15_B} base\nfrom m import a, b\n"
+        f"{M15_E}\nfrom m import a, b, d\n{M15_R} theirs\n"
+    )
+    assert diff3 is not None
+    return MergeSnapshot(
+        ours_sha=OURS, theirs_sha=THEIRS, base_sha="c" * 40,
+        clean_blobs={"clean.py": ("100644", "1" * 40)},
+        conflicted_paths=frozenset({"app.py"}),
+        structural_conflicts=(),
+        diff3_files={"app.py": diff3},
+        conflicted_modes={"app.py": "100644"},
+    )
+
+
+def make_resolved_state(content: bytes, *, extra_blobs: dict[str, tuple[str, str]] | None = None) -> ResolvedTreeState:
+    blobs = {"clean.py": ("100644", "1" * 40), "app.py": ("100644", "2" * 40), **(extra_blobs or {})}
+    return ResolvedTreeState(MERGED, (OURS, THEIRS), blobs, {"app.py": content}, (), ())
+
+
+class ShepherdFastPathTest(unittest.TestCase):
+    def test_up_to_date_passed_merges_directly_without_llm(self) -> None:
+        git, gh, runner = FakeShepherdGit(), FakeShepherdGitHub(), VerdictFakeRunner()
+        res = Shepherd(git, gh, runner, TRUST).run(make_pr(check_status=CheckStatus.PASSED), "/w", THEIRS)
+        self.assertEqual((res.ok, res.action), (True, ShepherdAction.MERGED))
+        self.assertEqual(gh.merged, [(42, OURS)])
+        self.assertEqual(runner.calls, [])
+
+    def test_up_to_date_pending_arms_or_noops(self) -> None:
+        git, gh, runner = FakeShepherdGit(), FakeShepherdGitHub(), VerdictFakeRunner()
+        res1 = Shepherd(git, gh, runner, TRUST).run(make_pr(check_status=CheckStatus.PENDING), "/w", THEIRS)
+        self.assertEqual(res1.action, ShepherdAction.ARMED_AUTO_MERGE)
+        self.assertEqual(gh.auto_enabled, [(42, OURS)])
+
+        gh2 = FakeShepherdGitHub()
+        res2 = Shepherd(git, gh2, runner, TRUST).run(
+            make_pr(check_status=CheckStatus.PENDING, auto_merge_enabled=True), "/w", THEIRS
+        )
+        self.assertEqual(res2.action, ShepherdAction.NOOP)
+        self.assertEqual(gh2.auto_enabled, [])
+
+    def test_behind_clean_merge_pushes_and_arms_without_llm(self) -> None:
+        git = FakeShepherdGit(up_to_date=False, merge_outcome=MergeOutcomeKind.CLEAN)
+        gh, runner = FakeShepherdGitHub(), VerdictFakeRunner()
+        res = Shepherd(git, gh, runner, TRUST).run(make_pr(), "/w", THEIRS)
+        self.assertEqual((res.ok, res.action), (True, ShepherdAction.UPDATED_CLEAN))
+        self.assertEqual(git.pushed, ["issue-10-feature"])
+        self.assertEqual(gh.auto_enabled, [(42, MERGED)])
+        self.assertEqual(runner.calls, [])
+
+    def test_stale_head_skips_and_workflow_pr_escalates_immediately(self) -> None:
+        git_stale = FakeShepherdGit(head_oid="f" * 40)
+        gh, runner = FakeShepherdGitHub(), VerdictFakeRunner()
+        res = Shepherd(git_stale, gh, runner, TRUST).run(make_pr(), "/w", THEIRS)
+        self.assertEqual(res.action, ShepherdAction.STALE_HEAD)
+        self.assertEqual(gh.events, [])
+
+        git_wf = FakeShepherdGit(changed=(".github/workflows/ci.yml",))
+        res_wf = Shepherd(git_wf, gh, runner, TRUST).run(make_pr(), "/w", THEIRS)
+        self.assertEqual(res_wf.action, ShepherdAction.ESCALATED)
+        self.assertEqual(gh.auto_disabled, [42])
+        self.assertIn(ESCALATION_MARKER_PREFIX, gh.comments[0][1])
+        self.assertEqual(runner.calls, [])
+
+
+class ShepherdConflictAndCiTest(unittest.TestCase):
+    def test_trivial_conflict_both_agree_disarms_pushes_and_rearms(self) -> None:
+        git = FakeShepherdGit(
+            up_to_date=False, merge_outcome=MergeOutcomeKind.CONFLICT,
+            snapshot=make_conflict_snapshot(),
+            resolved_state=make_resolved_state(b"top\nfrom m import a, b, c, d\n"),
+        )
+        gh = FakeShepherdGitHub()
+        runner = VerdictFakeRunner(verdict_payload=json.dumps({"verdict": "trivial", "summary": "Merged imports."}))
+        res = Shepherd(git, gh, runner, TRUST).run(make_pr(), "/w", THEIRS)
+        self.assertEqual((res.ok, res.action), (True, ShepherdAction.RESOLVED_TRIVIAL))
+        self.assertEqual(gh.auto_disabled, [42])
+        self.assertEqual(git.pushed, ["issue-10-feature"])
+        self.assertEqual(gh.auto_enabled, [(42, MERGED)])
+        self.assertEqual(gh.comments, [])
+
+    def test_deterministic_trivial_but_agent_significant_fails_closed(self) -> None:
+        git = FakeShepherdGit(
+            up_to_date=False, merge_outcome=MergeOutcomeKind.CONFLICT,
+            snapshot=make_conflict_snapshot(),
+            resolved_state=make_resolved_state(b"top\nfrom m import a, b, c, d\n"),
+        )
+        gh = FakeShepherdGitHub()
+        runner = VerdictFakeRunner(verdict_payload=json.dumps({"verdict": "significant", "summary": "Subtle semantic issue."}))
+        res = Shepherd(git, gh, runner, TRUST).run(make_pr(), "/w", THEIRS)
+        self.assertEqual((res.ok, res.action), (True, ShepherdAction.ESCALATED))
+        self.assertEqual(gh.auto_disabled, [42, 42])  # disarmed before agy AND re-verified before push
+        self.assertEqual(git.pushed, ["issue-10-feature"])
+        self.assertEqual(gh.auto_enabled, [])
+        self.assertIn("Subtle semantic issue.", gh.comments[0][1])
+
+    def test_significant_conflict_or_disarm_failure_protects_auto_merge(self) -> None:
+        # Significant edit (modified non-conflicted file) -> double disarm, push, escalate
+        git = FakeShepherdGit(
+            up_to_date=False, merge_outcome=MergeOutcomeKind.CONFLICT,
+            snapshot=make_conflict_snapshot(),
+            resolved_state=make_resolved_state(b"top\nfrom m import a, b, c, d\n", extra_blobs={"clean.py": ("100644", "9" * 40)}),
+        )
+        gh = FakeShepherdGitHub()
+        runner = VerdictFakeRunner(verdict_payload=json.dumps({"verdict": "trivial", "summary": "Also updated clean.py"}))
+        res = Shepherd(git, gh, runner, TRUST).run(make_pr(), "/w", THEIRS)
+        self.assertEqual((res.ok, res.action), (True, ShepherdAction.ESCALATED))
+        self.assertEqual(gh.auto_enabled, [])
+        self.assertIn("modified non-conflicted files: clean.py", gh.comments[0][1])
+
+        # Disarm failure on 2nd check aborts WITHOUT pushing!
+        git2 = FakeShepherdGit(
+            up_to_date=False, merge_outcome=MergeOutcomeKind.CONFLICT,
+            snapshot=make_conflict_snapshot(),
+            resolved_state=make_resolved_state(b"top\nfrom m import a, b, c, d\n", extra_blobs={"clean.py": ("100644", "9" * 40)}),
+        )
+        gh2 = FakeShepherdGitHub(fail_disable_on=frozenset({2}))
+        res2 = Shepherd(git2, gh2, runner, TRUST).run(make_pr(), "/w", THEIRS)
+        self.assertEqual((res2.ok, res2.action), (False, ShepherdAction.FAILED))
+        self.assertEqual(git2.pushed, [])
+
+    def test_failed_agent_or_leftover_markers_aborts_without_pushing(self) -> None:
+        git = FakeShepherdGit(
+            up_to_date=False, merge_outcome=MergeOutcomeKind.CONFLICT,
+            snapshot=make_conflict_snapshot(),
+            resolved_state=make_resolved_state(b"<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n"),
+        )
+        gh = FakeShepherdGitHub()
+        runner = VerdictFakeRunner(verdict_payload=json.dumps({"verdict": "trivial", "summary": "done"}))
+        res = Shepherd(git, gh, runner, TRUST).run(make_pr(), "/w", THEIRS)
+        self.assertEqual((res.ok, res.action), (True, ShepherdAction.ESCALATED))
+        self.assertEqual(git.pushed, [])
+        self.assertEqual(git.aborted, 1)
+        self.assertIn("leftover conflict markers", gh.comments[0][1])
+
+    def test_ci_failure_disarms_fixes_pushes_and_always_escalates(self) -> None:
+        git = FakeShepherdGit(up_to_date=True, changed=("app.py",))
+        gh = FakeShepherdGitHub(job_log="AssertionError: expected 1 got 2")
+        runner = VerdictFakeRunner(
+            result=RunResult(True, model="opus"),
+            verdict_payload=json.dumps({"verdict": "significant", "summary": "Fixed off-by-one bug."}),
+        )
+        pr = make_pr(check_status=CheckStatus.FAILED, failed_check_run_id=777)
+        res = Shepherd(git, gh, runner, TRUST).run(pr, "/w", THEIRS)
+        self.assertEqual((res.ok, res.action), (True, ShepherdAction.ESCALATED))
+        self.assertEqual(gh.auto_disabled, [42, 42])
+        self.assertEqual(git.pushed, ["issue-10-feature"])
+        self.assertEqual(gh.auto_enabled, [])
+        self.assertIn("AssertionError: expected 1 got 2", runner.calls[0][0])
+        self.assertIn("Fixed off-by-one bug.", gh.comments[0][1])
+
+
+if __name__ == "__main__":
+    unittest.main()
