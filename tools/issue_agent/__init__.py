@@ -1,5 +1,9 @@
 """Issue-agent harness package for `wlindley/forecast`.
 
+User docs:
+    Run `PYTHONPATH=tools python3 -m issue_agent` on the self-hosted runner
+    to process trusted GitHub issue and PR events via Antigravity CLI.
+
 Maintainer docs:
     Ensures the repository root is importable when invoked via `PYTHONPATH=tools`
     so `issue_agent` modules can import leaf helpers from `forecast_common`.

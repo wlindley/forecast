@@ -17,7 +17,8 @@ def read(name: str) -> str:
 
 class EntrypointTest(unittest.TestCase):
     def test_main_compiles(self):
-        py_compile.compile(os.path.join(ROOT, "main.py"), doraise=True)
+        compiled = py_compile.compile(os.path.join(ROOT, "main.py"), doraise=True)
+        self.assertTrue(compiled and os.path.isfile(compiled))
 
     def test_main_exposes_entry_point_named_in_readme(self):
         self.assertIn("def webhook_dispatch(", read("main.py"))

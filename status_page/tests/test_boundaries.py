@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
+from forecast_common.subprocess_util import RunCommand
 from status_page.boundaries import GitReadError, SubprocessGitReader
 from status_page.boundaries.git_history import SubprocessGitHistoryReader, parse_numstat_log
 from status_page.boundaries.test_runner import SKIP_TESTS_ENV_VAR, SubprocessTestSuiteRunner
@@ -50,6 +51,20 @@ class SubprocessGitReaderTest(unittest.TestCase):
                 reader.read_head(Path("/tmp/repo"))
 
 
+def _make_shallow_runner(head_root: str | None, *, git_path: str | None = ".git/shallow") -> RunCommand:
+    def _run(cmd: Sequence[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if "--is-shallow-repository" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="true\n", stderr="")
+        if "--git-path" in cmd:
+            return subprocess.CompletedProcess(cmd, 0 if git_path else 1, stdout=f"{git_path or ''}\n", stderr="")
+        if "--max-parents=0" in cmd:
+            return subprocess.CompletedProcess(cmd, 0 if head_root else 1, stdout=f"{head_root or ''}\n", stderr="")
+        if "--numstat" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+    return _run
+
+
 class SubprocessGitHistoryReaderTest(unittest.TestCase):
     def test_parses_numstat_including_binary_and_reads_merge_diff(self) -> None:
         numstat = f"COMMIT:{FULL_SHA}\t2026-12-08T10:00:00+00:00\n12\t3\ta.py\n-\t-\timg.png\n"
@@ -77,6 +92,26 @@ class SubprocessGitHistoryReaderTest(unittest.TestCase):
         assert snap.latest_merge_diff is not None
         self.assertTrue(snap.latest_merge_diff.is_merge_commit)
         self.assertIn("+++ b/a.py", snap.latest_merge_diff.diff_text)
+
+    def test_head_shallow_check_ignores_unrelated_shallow_orphan_branch(self) -> None:
+        other_sha = "ffffffffffffffffffffffffffffffffffffffff"
+        t0 = datetime(2026, 9, 9, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            shallow_file = repo / ".git" / "shallow"
+            shallow_file.parent.mkdir(parents=True)
+            shallow_file.write_text(f"{other_sha}\n", encoding="utf-8")
+
+            self.assertFalse(SubprocessGitHistoryReader(run_cmd=_make_shallow_runner(FULL_SHA)).read_history(repo, t0).is_shallow)
+            self.assertTrue(SubprocessGitHistoryReader(run_cmd=_make_shallow_runner(other_sha)).read_history(repo, t0).is_shallow)
+            self.assertTrue(SubprocessGitHistoryReader(run_cmd=_make_shallow_runner(None)).read_history(repo, t0).is_shallow)
+            self.assertTrue(SubprocessGitHistoryReader(run_cmd=_make_shallow_runner(FULL_SHA, git_path=None)).read_history(repo, t0).is_shallow)
+
+            shallow_file.write_text("\n", encoding="utf-8")
+            self.assertFalse(SubprocessGitHistoryReader(run_cmd=_make_shallow_runner(FULL_SHA)).read_history(repo, t0).is_shallow)
+
+            shallow_file.unlink()
+            self.assertTrue(SubprocessGitHistoryReader(run_cmd=_make_shallow_runner(FULL_SHA)).read_history(repo, t0).is_shallow)
 
 
 class SubprocessTestSuiteRunnerTest(unittest.TestCase):

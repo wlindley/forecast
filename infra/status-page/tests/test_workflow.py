@@ -81,6 +81,20 @@ class StatusPageWorkflowContractTest(unittest.TestCase):
         self.assertLess(pos["bash infra/status-page/push_history.sh"], pos["actions/upload-pages-artifact@v3"])
         self.assertLess(pos["actions/upload-pages-artifact@v3"], pos["actions/deploy-pages@v4"])
 
+    def test_full_git_history_and_python_deps_installed_before_build(self) -> None:
+        # Regression guard for issue #73: shallow checkout distorts hotspots/commit hygiene
+        # and missing requirements.txt breaks mypy/duckdb/coverage during status_page build.
+        build_idx = self.text.find("python3 -m status_page build")
+        depth_idx = self.text.find("fetch-depth: 0")
+        setup_py_idx = self.text.find("actions/setup-python@")
+        pip_idx = self.text.find("pip install -r requirements.txt")
+        self.assertNotEqual(depth_idx, -1, "Missing fetch-depth: 0 on checkout")
+        self.assertNotEqual(setup_py_idx, -1, "Missing actions/setup-python step")
+        self.assertNotEqual(pip_idx, -1, "Missing pip install -r requirements.txt step")
+        self.assertLess(depth_idx, build_idx)
+        self.assertLess(setup_py_idx, pip_idx)
+        self.assertLess(pip_idx, build_idx)
+
 
 def _run_checked(case: unittest.TestCase, cmd: list[str], *, cwd: Path | None = None) -> None:
     res = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False)
