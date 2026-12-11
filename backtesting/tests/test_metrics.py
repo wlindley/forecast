@@ -7,13 +7,15 @@ import math
 import unittest
 
 from backtesting.metrics import (
+    BacktestEvaluationSummary,
     ComputeCost,
     MetricRegistry,
     ScoringMetric,
     default_metric_registry,
+    summarize_backtest_slots,
 )
 from forecast_data import INTERVAL_SECONDS
-from forecasting import EvaluatedSlot, evaluate_slots, pinball_loss
+from forecasting import EvaluatedSlot, evaluate_slots, pinball_loss, summarize_window
 
 _BASE_UTC = 1_796_889_600
 _HORIZON = 3600
@@ -182,6 +184,133 @@ class MetricRegistryTest(unittest.TestCase):
         bad_reg.register(_NonFiniteMetric())
         with self.assertRaises(ValueError):
             bad_reg.evaluate_all(slots)
+
+
+class BacktestEvaluationSummaryTest(unittest.TestCase):
+    def test_parity_with_forecasting_scoring_including_negative_loads(self) -> None:
+        actuals = (100.0, 100.0, -10.0, -10.0, 50.0, None)
+        preds = (110.0, 90.0, -5.0, -20.0, None, 80.0)
+        slots = _make_slots(actuals, preds)
+        end_utc = slots[-1].target_utc
+        window = summarize_window(
+            slots,
+            window_key="30m",
+            window_seconds=len(slots) * INTERVAL_SECONDS,
+            end_utc=end_utc,
+            reference_mean_actual_kw=46.0,
+        )
+        summary = summarize_backtest_slots(
+            slots,
+            reference_mean_actual_kw=46.0,
+            custom_metrics=(_ExceedanceCountMetric(),),
+            compute=ComputeCost(fit_seconds=1.25, predict_seconds=0.5, peak_rss_mb=64.0),
+        )
+        self.assertEqual(summary.total_slots, window.total_slots)
+        self.assertEqual(summary.scored_slots, window.scored_slots)
+        self.assertEqual(summary.evaluated_slots, window.evaluated_slots)
+        self.assertEqual(summary.abstained_slots, window.abstained_slots)
+        self.assertEqual(summary.missing_actual_slots, window.missing_actual_slots)
+        self.assertEqual(summary.covered_slots, window.covered_slots)
+        self.assertEqual(summary.exceedance_count, window.exceedance_count)
+        self.assertAlmostEqual(summary.coverage_pct or 0.0, window.coverage_pct or 0.0, places=12)
+        self.assertAlmostEqual(summary.abstention_rate_pct or 0.0, window.abstention_rate_pct or 0.0, places=12)
+        self.assertAlmostEqual(summary.exceedance_rate_pct or 0.0, (2 / 5) * 100.0, places=12)
+        self.assertAlmostEqual(summary.mean_pinball_kw or 0.0, window.mean_pinball_kw or 0.0, places=12)
+        self.assertAlmostEqual(summary.normalized_pinball_pct or 0.0, window.normalized_pinball_pct or 0.0, places=12)
+        self.assertAlmostEqual(summary.mean_excess_kw or 0.0, window.mean_excess_kw or 0.0, places=12)
+        self.assertAlmostEqual(summary.max_shortfall_kw or 0.0, window.max_shortfall_kw or 0.0, places=12)
+        self.assertAlmostEqual(summary.mean_shortfall_kw or 0.0, 5.0, places=12)
+        self.assertAlmostEqual(summary.conditional_shortfall_kw or 0.0, 10.0, places=12)
+        self.assertAlmostEqual(summary.mae_kw or 0.0, (10.0 + 10.0 + 5.0 + 10.0) / 4.0, places=12)
+        self.assertAlmostEqual(summary.rmse_kw or 0.0, math.sqrt((100.0 + 100.0 + 25.0 + 100.0) / 4.0), places=12)
+        self.assertAlmostEqual(summary.mean_bias_kw or 0.0, (10.0 - 10.0 + 5.0 - 10.0) / 4.0, places=12)
+        self.assertEqual(summary.custom_metrics, (("exceedance_count", 2.0),))
+        self.assertEqual(summary.custom_metrics_dict, {"exceedance_count": 2.0})
+
+        rt = BacktestEvaluationSummary.from_dict(json.loads(json.dumps(summary.to_dict())))
+        self.assertEqual(rt, summary)
+
+    def test_anti_gaming_fallback_and_skill_score_semantics(self) -> None:
+        actuals = (100.0, 100.0, 100.0, 500.0)
+        baseline = _make_slots(actuals, (120.0, 120.0, 120.0, 120.0))
+
+        # Gaming model abstains on the 500 kW spike while barely beating baseline elsewhere.
+        gaming = _make_slots(actuals, (105.0, 105.0, 105.0, None))
+        gaming_summary = summarize_backtest_slots(gaming, baseline_slots=baseline)
+        self.assertAlmostEqual(gaming_summary.coverage_pct or 0.0, 75.0, places=12)
+        self.assertAlmostEqual(gaming_summary.abstention_rate_pct or 0.0, 25.0, places=12)
+        expected_fallback = (3 * pinball_loss(105.0, 100.0) + pinball_loss(120.0, 500.0)) / 4.0
+        self.assertAlmostEqual(gaming_summary.fallback_pinball_kw or 0.0, expected_fallback, places=12)
+        self.assertGreater(gaming_summary.fallback_pinball_kw or 0.0, (gaming_summary.mean_pinball_kw or 0.0) * 100.0)
+
+        # Genuinely better model beats persistence -> positive skill score.
+        better = _make_slots(actuals, (105.0, 105.0, 105.0, 505.0))
+        better_summary = summarize_backtest_slots(better, baseline_slots=baseline)
+        self.assertGreater(better_summary.pinball_skill_score or 0.0, 0.0)
+        self.assertAlmostEqual(better_summary.fallback_pinball_kw or 0.0, better_summary.mean_pinball_kw or 0.0, places=12)
+
+        # Worse model gets negative skill score.
+        worse = _make_slots(actuals, (80.0, 80.0, 80.0, 80.0))
+        worse_summary = summarize_backtest_slots(worse, baseline_slots=baseline)
+        self.assertLess(worse_summary.pinball_skill_score or 0.0, 0.0)
+
+        # Zero baseline pinball -> skill score is None (no div-by-zero).
+        perfect_base = _make_slots(actuals, actuals)
+        zero_base_summary = summarize_backtest_slots(better, baseline_slots=perfect_base)
+        self.assertEqual(zero_base_summary.baseline_pinball_kw, 0.0)
+        self.assertIsNone(zero_base_summary.pinball_skill_score)
+
+    def test_empty_all_missing_all_abstained_and_non_positive_reference_edge_cases(self) -> None:
+        empty = summarize_backtest_slots(())
+        self.assertEqual((empty.total_slots, empty.scored_slots, empty.evaluated_slots), (0, 0, 0))
+        for val in (
+            empty.coverage_pct, empty.exceedance_rate_pct, empty.abstention_rate_pct,
+            empty.mean_pinball_kw, empty.reference_mean_actual_kw, empty.normalized_pinball_pct,
+            empty.mean_excess_kw, empty.mean_shortfall_kw, empty.conditional_shortfall_kw,
+            empty.max_shortfall_kw, empty.mae_kw, empty.rmse_kw, empty.mean_bias_kw,
+            empty.baseline_pinball_kw, empty.fallback_pinball_kw, empty.pinball_skill_score,
+        ):
+            self.assertIsNone(val)
+
+        all_missing = summarize_backtest_slots(_make_slots((None, None), (10.0, 20.0)))
+        self.assertEqual((all_missing.total_slots, all_missing.missing_actual_slots, all_missing.scored_slots), (2, 2, 0))
+        self.assertIsNone(all_missing.coverage_pct)
+
+        base = _make_slots((100.0, 200.0), (110.0, 190.0))
+        all_abstained = summarize_backtest_slots(_make_slots((100.0, 200.0), (None, None)), baseline_slots=base)
+        self.assertEqual((all_abstained.scored_slots, all_abstained.evaluated_slots, all_abstained.abstained_slots), (2, 0, 2))
+        self.assertEqual(all_abstained.coverage_pct, 0.0)
+        self.assertEqual(all_abstained.exceedance_rate_pct, 0.0)
+        self.assertEqual(all_abstained.abstention_rate_pct, 100.0)
+        self.assertIsNone(all_abstained.mean_pinball_kw)
+        self.assertIsNone(all_abstained.pinball_skill_score)
+        self.assertAlmostEqual(all_abstained.reference_mean_actual_kw or 0.0, 150.0, places=12)
+        self.assertAlmostEqual(all_abstained.fallback_pinball_kw or 0.0, all_abstained.baseline_pinball_kw or 0.0, places=12)
+
+        neg_ref = summarize_backtest_slots(_make_slots((-20.0, -10.0), (-15.0, -5.0)))
+        self.assertAlmostEqual(neg_ref.reference_mean_actual_kw or 0.0, -15.0)
+        self.assertIsNone(neg_ref.normalized_pinball_pct)
+
+    def test_validation_rejects_inconsistent_counts_duplicates_and_bad_payloads(self) -> None:
+        dup = EvaluatedSlot(_BASE_UTC, _BASE_UTC - _HORIZON, 10.0, 10.0)
+        with self.assertRaises(ValueError):
+            summarize_backtest_slots((dup, dup))
+        with self.assertRaises(ValueError):
+            summarize_backtest_slots((dup,), baseline_slots=(dup, dup))
+        mismatched_base = EvaluatedSlot(_BASE_UTC, _BASE_UTC - _HORIZON, 99.0, 10.0)
+        with self.assertRaises(ValueError):
+            summarize_backtest_slots((dup,), baseline_slots=(mismatched_base,))
+        with self.assertRaises(ValueError):
+            summarize_backtest_slots((dup,), custom_metrics=(_ExceedanceCountMetric(), _ExceedanceCountMetric()))
+        with self.assertRaises(ValueError):
+            BacktestEvaluationSummary(
+                total_slots=5, evaluated_slots=2, abstained_slots=1, covered_slots=2, missing_actual_slots=1,
+                target_quantile=0.999, mean_pinball_kw=0.0, reference_mean_actual_kw=10.0,
+                mean_excess_kw=0.0, mean_shortfall_kw=0.0, max_shortfall_kw=0.0,
+                mae_kw=0.0, rmse_kw=0.0, mean_bias_kw=0.0,
+            )
+        with self.assertRaises(ValueError):
+            BacktestEvaluationSummary.from_dict({"unknown": 1})
 
 
 if __name__ == "__main__":
