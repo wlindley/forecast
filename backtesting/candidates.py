@@ -17,18 +17,32 @@ Maintainer docs:
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 import math
+from typing import Any
 
-from forecast_common.validation import require_finite_float
+from forecast_common.clock import Clock
+from forecast_common.validation import (
+    require_finite_float,
+    require_non_empty_str,
+    require_non_neg_int,
+)
+from forecast_data import ObjectStore, to_epoch_utc
 from forecasting import (
     CANONICAL_BENCHMARK_TARGETS,
     CANONICAL_HORIZON_SECONDS,
     CANONICAL_TARGET_QUANTILE,
     CandidateRecord,
+    CandidateRegistry,
+    CandidateRegistryStore,
     CandidateSeriesScore,
     CanonicalSeriesTarget,
+    ForecasterStore,
+    GcsCandidateRegistryStore,
+    LocalForecasterStore,
     ParamValue as CandidateParamValue,
     require_aligned_span,
+    validate_artifact_id,
     validate_forecaster_id,
     validate_gcs_uri,
 )
@@ -37,6 +51,49 @@ from backtesting.engine import BacktestRunResult, SeriesModelResult
 from backtesting.specs import ModelCandidateSpec, ModelKind, RunMode
 
 _MAX_FORECASTER_ID_LEN = 128
+
+
+@dataclass(frozen=True)
+class CandidatePublishSummary:
+    """Immutable outcome of extracting and publishing canonical candidates."""
+
+    extracted_count: int
+    published_count: int
+    registry_size: int
+    synced_artifact_ids: tuple[str, ...] = ()
+    registry_uri: str | None = None
+    skipped: bool = False
+    skip_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        ext = require_non_neg_int(self.extracted_count, "extracted_count")
+        pub = require_non_neg_int(self.published_count, "published_count")
+        size = require_non_neg_int(self.registry_size, "registry_size")
+        if not isinstance(self.synced_artifact_ids, tuple):
+            raise ValueError("synced_artifact_ids must be a tuple of artifact IDs")
+        for aid in self.synced_artifact_ids:
+            validate_artifact_id(aid)
+        if not isinstance(self.skipped, bool):
+            raise ValueError(f"skipped must be bool, got {self.skipped!r}")
+        if self.skipped:
+            if pub != 0 or self.registry_uri is not None:
+                raise ValueError("Skipped publish summary cannot set published_count or registry_uri")
+            require_non_empty_str(self.skip_reason, "skip_reason", trimmed=True)
+            return
+        if pub != ext or pub == 0 or size < pub:
+            raise ValueError("Non-skipped publish summary must have 0 < published_count == extracted_count <= registry_size")
+        require_non_empty_str(self.registry_uri, "registry_uri", trimmed=True)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "extracted_count": self.extracted_count,
+            "published_count": self.published_count,
+            "registry_size": self.registry_size,
+            "synced_artifact_ids": list(self.synced_artifact_ids),
+            "registry_uri": self.registry_uri,
+            "skipped": self.skipped,
+            "skip_reason": self.skip_reason,
+        }
 
 
 def _validate_targets(targets: Sequence[CanonicalSeriesTarget]) -> tuple[str, ...]:
@@ -175,3 +232,57 @@ def extract_canonical_candidates(
             records.append(rec)
     return tuple(records)
 
+
+def _sync_missing_artifacts(
+    candidates: Sequence[CandidateRecord],
+    bucket_uri: str | None,
+    forecaster_store: ForecasterStore | None,
+    object_store: ObjectStore | None,
+) -> tuple[str, ...]:
+    if not isinstance(forecaster_store, LocalForecasterStore) or object_store is None:
+        return ()
+    synced: list[str] = []
+    seen: set[str] = set()
+    for cand in candidates:
+        aid = cand.artifact_id
+        if aid is None or aid in seen:
+            continue
+        seen.add(aid)
+        target_uri = cand.artifact_gcs_uri or (f"{bucket_uri}/{aid}" if bucket_uri is not None else None)
+        if target_uri is None:
+            continue
+        local_dir = forecaster_store.artifact_dir(aid)
+        if not (local_dir / "manifest.json").is_file():
+            continue
+        if not object_store.ls(f"{target_uri}/manifest.json"):
+            object_store.rsync(local_dir, target_uri)
+            synced.append(aid)
+    return tuple(synced)
+
+
+def _resolve_bucket_uri(artifact_bucket_uri: str | None, store: CandidateRegistryStore) -> str | None:
+    if artifact_bucket_uri is not None:
+        return validate_gcs_uri(artifact_bucket_uri, "artifact_bucket_uri")
+    return store.artifact_bucket_uri if isinstance(store, GcsCandidateRegistryStore) else None
+
+
+def publish_candidates(
+    run_result: BacktestRunResult, store: CandidateRegistryStore, clock: Clock, *,
+    artifact_bucket_uri: str | None = None, forecaster_store: ForecasterStore | None = None,
+    object_store: ObjectStore | None = None, targets: Sequence[CanonicalSeriesTarget] = CANONICAL_BENCHMARK_TARGETS,
+) -> CandidatePublishSummary:
+    """Extract canonical candidates, sync missing local artifacts, and upsert into `store`."""
+    if not isinstance(store, CandidateRegistryStore):
+        raise TypeError(f"store must implement CandidateRegistryStore, got {type(store).__name__}")
+    if not isinstance(clock, Clock):
+        raise TypeError(f"clock must implement Clock, got {type(clock).__name__}")
+    effective_bucket = _resolve_bucket_uri(artifact_bucket_uri, store)
+    candidates = extract_canonical_candidates(run_result, artifact_bucket_uri=effective_bucket, targets=targets)
+    if not candidates:
+        return CandidatePublishSummary(0, 0, 0, skipped=True, skip_reason="no_canonical_candidates")
+    # Sync missing local artifacts to GCS before advertising them in candidates.json.
+    synced = _sync_missing_artifacts(candidates, effective_bucket, forecaster_store, object_store)
+    base = store.load() or CandidateRegistry()
+    updated = base.upsert(candidates, updated_at_utc=to_epoch_utc(clock.now_utc()))
+    registry_uri = store.save(updated)
+    return CandidatePublishSummary(len(candidates), len(candidates), len(updated.candidates), synced, registry_uri)
