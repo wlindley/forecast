@@ -12,7 +12,8 @@ User docs:
     snapshot builder (`build_active_model_snapshot`), point-in-time
     context loaders (`DuckDbContextLoader`, `InMemoryContextLoader`), durable
     model artifact stores (`LocalForecasterStore`, `InMemoryForecasterStore`),
-    baseline forecasters (`PersistenceForecaster`), and `ForecasterRegistry`.
+    baseline forecasters (`PersistenceForecaster`,
+    `KnnTrajectoryAnalogForecaster`), and `ForecasterRegistry`.
 
 Maintainer docs:
     Top-level package with strict one-way dependency `forecasting -> forecast_data`.
@@ -34,6 +35,11 @@ from forecasting.base import (
     history_window_bounds,
     validate_fit_inputs,
     validate_predict_inputs,
+)
+from forecasting.baselines.knn_trajectory_analog import (
+    KnnTrajectoryAnalogCodec,
+    KnnTrajectoryAnalogConfig,
+    KnnTrajectoryAnalogForecaster,
 )
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
 from forecasting.boundaries import (
@@ -146,6 +152,9 @@ __all__ = [
     "InMemorySeriesData",
     "IssueRunSummary",
     "IssuedForecastRecord",
+    "KnnTrajectoryAnalogCodec",
+    "KnnTrajectoryAnalogConfig",
+    "KnnTrajectoryAnalogForecaster",
     "LoadedForecaster",
     "LocalForecasterStore",
     "ParamValue",

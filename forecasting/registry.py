@@ -2,14 +2,15 @@
 
 User docs:
     Call `default_registry()` to construct a registry pre-populated with
-    `"persistence"` and `PersistenceCodec`. Use `create(name, params)` for
+    `"persistence"` (`PersistenceCodec`) and `"knn_trajectory_analog"`
+    (`KnnTrajectoryAnalogCodec`). Use `create(name, params)` for
     prediction-ready `Forecaster`s, `create_trainable(name, params)` for
     unfitted `TrainableForecaster` blueprints, and pass the registry directly
     as `codecs` to `LocalForecasterStore` / `InMemoryForecasterStore`.
 
 Maintainer docs:
     Depends on `forecasting.models`, `forecasting.base`, and built-in model
-    modules (`forecasting.baselines.persistence`). Keep concrete model imports
+    modules (`forecasting.baselines.*`). Keep concrete model imports
     isolated here so runners and evaluators stay model-agnostic.
 """
 from __future__ import annotations
@@ -18,6 +19,11 @@ from collections.abc import Callable, Mapping
 from typing import TypeVar
 
 from forecasting.base import CodecLookup, Forecaster, ForecasterCodec, TrainableForecaster
+from forecasting.baselines.knn_trajectory_analog import (
+    KnnTrajectoryAnalogCodec,
+    KnnTrajectoryAnalogConfig,
+    KnnTrajectoryAnalogForecaster,
+)
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
 from forecasting.models import ForecasterSpec
 
@@ -121,9 +127,15 @@ def _build_persistence(params: Mapping[str, object]) -> Forecaster:
     return PersistenceForecaster()
 
 
+def _build_knn_trajectory_analog(params: Mapping[str, object]) -> Forecaster:
+    return KnnTrajectoryAnalogForecaster(KnnTrajectoryAnalogConfig.from_dict(params))
+
+
 def default_registry() -> ForecasterRegistry:
     """Build the default registry with all built-in forecasters and persistence codecs."""
     registry = ForecasterRegistry()
     registry.register(PersistenceForecaster().spec, _build_persistence)
     registry.register_codec(PersistenceCodec())
+    registry.register(KnnTrajectoryAnalogForecaster().spec, _build_knn_trajectory_analog)
+    registry.register_codec(KnnTrajectoryAnalogCodec())
     return registry
