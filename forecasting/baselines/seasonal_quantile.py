@@ -21,11 +21,25 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from functools import lru_cache
+import math
 from zoneinfo import ZoneInfo
 
-from forecast_common.validation import require_finite_float, require_non_neg_int
+from forecast_common.validation import (
+    require_finite_float,
+    require_non_neg_int,
+    require_pos_int,
+)
 from forecast_data import INTERVAL_SECONDS
-from forecasting.models import HistoryPoint
+from forecasting.base import Forecaster, validate_predict_inputs
+from forecasting.models import (
+    Forecast,
+    ForecastContext,
+    ForecasterSpec,
+    ForecastRequest,
+    HistoryPoint,
+    HistorySpec,
+    require_aligned_span,
+)
 
 SEASONAL_QUANTILE_MODEL_NAME = "seasonal_quantile"
 SEASONAL_QUANTILE_MODEL_VERSION = "1"
@@ -151,3 +165,180 @@ def _collect_matching_points(
                     if same_type:
                         stratified.append(pt)
     return stratified, all_days
+
+
+def _compute_weights(
+    pool: list[HistoryPoint],
+    origin_utc: int,
+    half_life_days: float | None,
+) -> tuple[list[float], float]:
+    """Compute recency weights and Kish effective sample size `n_eff`."""
+    if half_life_days is None:
+        n = len(pool)
+        return [1.0] * n, float(n)
+    ages_days = [(origin_utc - pt.timestamp_utc) / _SECONDS_PER_DAY for pt in pool]
+    # Shift by min age so the newest observation has weight 1.0 (invariant for normalized weights and n_eff,
+    # while preventing floating-point underflow for very small half_life_days).
+    min_age = min(ages_days)
+    weights = [math.pow(2.0, -(age - min_age) / half_life_days) for age in ages_days]
+    sum_w = math.fsum(weights)
+    sum_w2 = math.fsum(w * w for w in weights)
+    return weights, (sum_w * sum_w) / sum_w2
+
+
+def _weighted_quantile(values: list[float], weights: list[float], q: float) -> float:
+    """Compute conservative right-continuous weighted empirical quantile (inverted CDF)."""
+    ordered = sorted(zip(values, weights))
+    if q >= 1.0:
+        return ordered[-1][0]
+    threshold = q * math.fsum(weights)
+    cumulative = 0.0
+    for value, weight in ordered:
+        cumulative += weight
+        if cumulative >= threshold:
+            return value
+    return ordered[-1][0]
+
+
+def _predict_scaled_quantile(
+    pool: list[HistoryPoint],
+    weights: list[float],
+    q_adj: float,
+    context: ForecastContext,
+    normalize_by_active_entities: bool,
+) -> tuple[float, int | None]:
+    """Compute weighted quantile, optionally normalized and rescaled by latest `active_entities`."""
+    if not normalize_by_active_entities:
+        values = [pt.load_kw for pt in pool if pt.load_kw is not None]
+        return _weighted_quantile(values, weights, q_adj), None
+    latest = context.target.latest_valid
+    assert latest is not None
+    values = [pt.load_kw / pt.active_entities for pt in pool if pt.load_kw is not None]
+    return _weighted_quantile(values, weights, q_adj) * latest.active_entities, latest.active_entities
+
+
+def _build_metadata(
+    target_is_weekend: bool,
+    target_slot: int,
+    pool_size: int,
+    n_eff: float,
+    q_adj: float,
+    used_fallback: bool,
+    scale_entities: int | None,
+) -> tuple[tuple[str, str], ...]:
+    return (
+        ("day_type", "weekend" if target_is_weekend else "weekday"),
+        ("target_slot", str(target_slot)),
+        ("pool_size", str(pool_size)),
+        ("n_eff", f"{n_eff:.6f}"),
+        ("q_adjusted", f"{q_adj:.6f}"),
+        ("used_fallback", "true" if used_fallback else "false"),
+        ("scale_active_entities", str(scale_entities) if scale_entities is not None else "none"),
+    )
+
+
+class SeasonalQuantileForecaster(Forecaster):
+    """Zero-fit baseline predicting a weighted finite-sample quantile from matching local TOD slots."""
+
+    def __init__(
+        self,
+        lookback_seconds: int = DEFAULT_LOOKBACK_SECONDS,
+        slot_window: int = DEFAULT_SLOT_WINDOW,
+        half_life_days: float | None = DEFAULT_HALF_LIFE_DAYS,
+        min_samples: int = DEFAULT_MIN_SAMPLES,
+        normalize_by_active_entities: bool = DEFAULT_NORMALIZE_BY_ACTIVE_ENTITIES,
+    ) -> None:
+        self._lookback_seconds = require_aligned_span(lookback_seconds, "lookback_seconds", allow_zero=False)
+        self._slot_window = _validate_slot_window(slot_window)
+        self._half_life_days = _validate_half_life_days(half_life_days)
+        self._min_samples = require_pos_int(min_samples, "min_samples")
+        self._normalize_by_active_entities = _validate_bool(
+            normalize_by_active_entities, "normalize_by_active_entities"
+        )
+        # Include the origin slot itself so a point at exact age == lookback_seconds is always in-window.
+        self._spec = ForecasterSpec(
+            name=SEASONAL_QUANTILE_MODEL_NAME,
+            version=SEASONAL_QUANTILE_MODEL_VERSION,
+            history=HistorySpec(lookback_seconds=self._lookback_seconds + INTERVAL_SECONDS),
+            description=(
+                "Zero-fit baseline predicting a recency-weighted finite-sample quantile from "
+                "matching local time-of-day and day-type history."
+            ),
+        )
+
+    @property
+    def spec(self) -> ForecasterSpec:
+        return self._spec
+
+    @property
+    def lookback_seconds(self) -> int:
+        return self._lookback_seconds
+
+    @property
+    def slot_window(self) -> int:
+        return self._slot_window
+
+    @property
+    def half_life_days(self) -> float | None:
+        return self._half_life_days
+
+    @property
+    def min_samples(self) -> int:
+        return self._min_samples
+
+    @property
+    def normalize_by_active_entities(self) -> bool:
+        return self._normalize_by_active_entities
+
+    def _select_pool(
+        self,
+        context: ForecastContext,
+        request: ForecastRequest,
+        slots: tuple[int, ...],
+        tz: ZoneInfo,
+        target_is_weekend: bool,
+    ) -> tuple[list[HistoryPoint], bool] | None:
+        points = context.target.points
+        if not points:
+            return None
+        min_ts = max(0, request.origin_utc - self._lookback_seconds)
+        stratified, all_days = _collect_matching_points(
+            points, min_ts, context.as_of_utc, slots, context.timezone, tz, target_is_weekend
+        )
+        if len(stratified) >= self._min_samples:
+            return stratified, False
+        if len(all_days) >= self._min_samples:
+            return all_days, True
+        return None
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        validate_predict_inputs(context, request)
+        tz = ZoneInfo(context.timezone)
+        target_local = datetime.fromtimestamp(request.target_utc, tz=tz)
+        target_is_weekend = target_local.weekday() >= 5
+        target_slot = target_local.hour * 12 + target_local.minute // 5
+        slots = tuple(
+            sorted({(target_slot + d) % _SLOTS_PER_DAY for d in range(-self._slot_window, self._slot_window + 1)})
+        )
+        selected = self._select_pool(context, request, slots, tz, target_is_weekend)
+        if selected is None:
+            return None
+        pool, used_fallback = selected
+        weights, n_eff = _compute_weights(pool, request.origin_utc, self._half_life_days)
+        q_adj = min(1.0, request.target_quantile * (1.0 + 1.0 / n_eff))
+        predicted_kw, scale_entities = _predict_scaled_quantile(
+            pool, weights, q_adj, context, self._normalize_by_active_entities
+        )
+        return Forecast(
+            series=context.series,
+            origin_utc=request.origin_utc,
+            horizon_seconds=request.horizon_seconds,
+            target_quantile=request.target_quantile,
+            predicted_kw=predicted_kw,
+            model_name=self._spec.name,
+            model_version=self._spec.version,
+            metadata=_build_metadata(
+                target_is_weekend, target_slot, len(pool), n_eff, q_adj, used_fallback, scale_entities
+            ),
+        )
+
