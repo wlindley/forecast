@@ -99,6 +99,8 @@ class SystemdUnitsTest(unittest.TestCase):
         fc = parse_unit(os.path.join(SYSTEMD_DIR, "forecast-data-forecast.service"))
         self.assertIn("-m forecasting.cli run", fc["Service"]["ExecStart"])
         self.assertEqual(fc["Service"]["MemoryMax"], "512M")
+        rec = parse_unit(os.path.join(SYSTEMD_DIR, "forecast-data-reconcile.service"))
+        self.assertIn("--nz-days-back 14", rec["Service"]["ExecStart"])
 
 
 if __name__ == "__main__":

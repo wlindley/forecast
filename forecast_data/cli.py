@@ -155,7 +155,7 @@ def _dispatch(
             days_back=args.days_back, buffer_hours=args.buffer_hours,
             refresh_catalogs=not args.no_refresh_catalogs, source_ids=targets,
         )
-        return asdict(res), (0 if res.failed_days == 0 else 1)
+        return asdict(res), (0 if res.failed_days == 0 and res.failed_catalogs == 0 else 1)
     cutoff = None if args.older_than_hours <= 0 else align_5m_floor(clock.now_utc()) - args.older_than_hours * 3600
     comp = store.compact_from_sqlite(cutoff_utc=cutoff, only_reconciled=args.only_reconciled, prune_sqlite=True)
     return asdict(comp), 0

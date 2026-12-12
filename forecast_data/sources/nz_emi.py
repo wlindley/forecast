@@ -62,7 +62,7 @@ NZ_EMI_SPEC = SourceSpec(
     ),
     hierarchy_levels=(
         HierarchyLevel("total", "NZ Total", default_key="NZ"),
-        HierarchyLevel("island", "Island (NI / SI)"),
+        HierarchyLevel("island", "Island"),
         HierarchyLevel("region", "Region"),
         HierarchyLevel("network", "Network / Utility"),
     ),
