@@ -2,16 +2,16 @@
  * Pure SVG geometry projection for backtest Forecast vs. Actual traces.
  *
  * User docs:
- *   Call `buildTraceChartModel(trace, viewMode)` to project either `detailTail`
- *   (5-minute actual, forecast, optional persistence baseline, exceedances) or
- *   `hourly` (min–max actual band, hourly peak actual, paired forecast,
- *   exceedances) into Pacific-time SVG coordinates.
+ *   Call `buildTraceChartModel(trace, viewMode, timeZone)` to project either
+ *   `detailTail` (5-minute actual, forecast, optional persistence baseline,
+ *   exceedances) or `hourly` (min–max actual band, hourly peak actual, paired
+ *   forecast, exceedances) into local-time SVG coordinates.
  *
  * Maintainer docs:
- *   Depends only on `../data/pacificTime` and `../data/types`. Keeps SVG math
+ *   Depends only on `../data/timeFormat` and `../data/types`. Keeps SVG math
  *   pure and side-effect free so React views stay declarative and concise.
  */
-import { formatPacificAxisLabel, formatPacificDateTime, type AxisWindow } from "../data/pacificTime";
+import { formatLocalAxisLabel, formatLocalDateTime, type AxisWindow } from "../data/timeFormat";
 import type { ModelsTrace } from "../data/types";
 
 export const TRACE_W = 760;
@@ -97,23 +97,25 @@ function formatKwTick(v: number): string {
   return Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1);
 }
 
-function buildAxes(s: Scale, axisWindow: AxisWindow): { readonly yTicks: readonly TraceAxisTick[]; readonly xTicks: readonly TraceAxisTick[] } {
+function buildAxes(
+  s: Scale, axisWindow: AxisWindow, timeZone?: string,
+): { readonly yTicks: readonly TraceAxisTick[]; readonly xTicks: readonly TraceAxisTick[] } {
   const yTicks = [0, 1, 2, 3].map((i) => {
     const val = s.minY + ((s.maxY - s.minY) * i) / 3;
     return { pos: s.yOf(val), label: formatKwTick(val) };
   });
   const xTicks = [0, 1, 2, 3, 4].map((i) => {
     const ts = Math.round(s.startUtc + ((s.endUtc - s.startUtc) * i) / 4);
-    return { pos: s.xOf(ts), label: formatPacificAxisLabel(ts, axisWindow) };
+    return { pos: s.xOf(ts), label: formatLocalAxisLabel(ts, axisWindow, timeZone) };
   });
   return { yTicks, xTicks };
 }
 
-function excTooltip(ts: number, actual: number, forecast: number, shortfall: number): string {
-  return `${formatPacificDateTime(ts)} · Actual ${actual.toFixed(1)} kW > Forecast ${forecast.toFixed(1)} kW (shortfall ${shortfall.toFixed(1)} kW)`;
+function excTooltip(ts: number, actual: number, forecast: number, shortfall: number, timeZone?: string): string {
+  return `${formatLocalDateTime(ts, timeZone)} · Actual ${actual.toFixed(1)} kW > Forecast ${forecast.toFixed(1)} kW (shortfall ${shortfall.toFixed(1)} kW)`;
 }
 
-function buildDetailModel(trace: ModelsTrace): TraceChartModel {
+function buildDetailModel(trace: ModelsTrace, timeZone?: string): TraceChartModel {
   const pts = trace.detailTail;
   const vals = pts.flatMap((p) => [p.actualKw, p.forecastKw, p.baselineKw]).filter((v): v is number => v !== null);
   const startUtc = pts.length > 0 ? pts[0].tsUtc : 0;
@@ -123,7 +125,7 @@ function buildDetailModel(trace: ModelsTrace): TraceChartModel {
     .filter((p) => p.isExceedance && p.actualKw !== null && p.forecastKw !== null)
     .map((p) => ({
       key: `dexc-${p.tsUtc}`, x: s.xOf(p.tsUtc), y: s.yOf(p.actualKw!),
-      tooltip: excTooltip(p.tsUtc, p.actualKw!, p.forecastKw!, p.actualKw! - p.forecastKw!),
+      tooltip: excTooltip(p.tsUtc, p.actualKw!, p.forecastKw!, p.actualKw! - p.forecastKw!, timeZone),
     }));
   const axisWindow: AxisWindow = endUtc - startUtc > 86400 ? "7d" : "24h";
   return {
@@ -131,11 +133,11 @@ function buildDetailModel(trace: ModelsTrace): TraceChartModel {
     actualPath: linePath(pts.map((p) => [p.tsUtc, p.actualKw] as const), s),
     forecastPath: linePath(pts.map((p) => [p.tsUtc, p.forecastKw] as const), s),
     baselinePath: linePath(pts.map((p) => [p.tsUtc, p.baselineKw] as const), s),
-    exceedances, ...buildAxes(s, axisWindow),
+    exceedances, ...buildAxes(s, axisWindow, timeZone),
   };
 }
 
-function buildHourlyModel(trace: ModelsTrace): TraceChartModel {
+function buildHourlyModel(trace: ModelsTrace, timeZone?: string): TraceChartModel {
   const buckets = trace.hourly;
   const vals = [
     ...buckets.flatMap((b) => [b.actualMinKw, b.actualMaxKw, b.forecastAtMaxActualKw]),
@@ -149,7 +151,7 @@ function buildHourlyModel(trace: ModelsTrace): TraceChartModel {
     .filter((e) => e.tsUtc >= startUtc && e.tsUtc <= endUtc)
     .map((e) => ({
       key: `hexc-${e.tsUtc}`, x: s.xOf(e.tsUtc), y: s.yOf(e.actualKw),
-      tooltip: excTooltip(e.tsUtc, e.actualKw, e.forecastKw, e.shortfallKw),
+      tooltip: excTooltip(e.tsUtc, e.actualKw, e.forecastKw, e.shortfallKw, timeZone),
     }));
   const axisWindow: AxisWindow = endUtc - startUtc > 86400 ? "7d" : "24h";
   return {
@@ -157,10 +159,12 @@ function buildHourlyModel(trace: ModelsTrace): TraceChartModel {
     bandPaths: bandPaths(buckets.map((b) => [mid(b.bucketStartUtc), b.actualMinKw, b.actualMaxKw] as const), s),
     actualPath: linePath(buckets.map((b) => [mid(b.bucketStartUtc), b.actualMaxKw] as const), s),
     forecastPath: linePath(buckets.map((b) => [mid(b.bucketStartUtc), b.forecastAtMaxActualKw] as const), s),
-    baselinePath: "", exceedances, ...buildAxes(s, axisWindow),
+    baselinePath: "", exceedances, ...buildAxes(s, axisWindow, timeZone),
   };
 }
 
-export function buildTraceChartModel(trace: ModelsTrace, viewMode: TraceViewMode): TraceChartModel {
-  return viewMode === "detail" ? buildDetailModel(trace) : buildHourlyModel(trace);
+export function buildTraceChartModel(
+  trace: ModelsTrace, viewMode: TraceViewMode, timeZone?: string,
+): TraceChartModel {
+  return viewMode === "detail" ? buildDetailModel(trace, timeZone) : buildHourlyModel(trace, timeZone);
 }
