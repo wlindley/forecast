@@ -14,11 +14,23 @@ Maintainer docs:
 """
 from __future__ import annotations
 
+import pathlib
+import shutil
+import tempfile
 from dataclasses import dataclass
 from enum import Enum
 
+from forecast_common.files import swap_directory_atomic
 from forecast_common.validation import require_finite_float, require_non_neg_int, require_pos_int
-from forecasting.boundaries import ActiveForecasterEntry, CandidateRecord, CandidateRegistry
+from forecast_data import ObjectStore
+from forecasting.artifact_store import LocalForecasterStore
+from forecasting.base import ForecasterStore
+from forecasting.boundaries import (
+    ActiveForecasterEntry,
+    CandidateRecord,
+    CandidateRegistry,
+    validate_gcs_uri,
+)
 from forecasting.canonical import (
     CANONICAL_BENCHMARK_TARGETS,
     CANONICAL_HORIZON_SECONDS,
@@ -196,3 +208,68 @@ def evaluate_candidates(
     evaluated = [_evaluate_one(cand, forecaster_registry, ts, policy) for cand in registry.candidates]
     evaluated.sort(key=_eval_sort_key)
     return tuple(evaluated)
+
+
+def _verify_loaded_spec(artifact_id: str, model_name: str, model_version: str, actual_name: str, actual_ver: str) -> None:
+    if (actual_name, actual_ver) != (model_name, model_version):
+        raise ValueError(
+            f"Artifact {artifact_id!r} spec ({actual_name}@{actual_ver}) "
+            f"does not match candidate ({model_name}@{model_version})"
+        )
+
+
+def _resolve_artifact_gcs_uri(candidate: CandidateRecord, artifact_bucket_uri: str | None) -> str:
+    assert candidate.artifact_id is not None
+    if candidate.artifact_gcs_uri is not None:
+        return candidate.artifact_gcs_uri
+    if artifact_bucket_uri is None:
+        raise ValueError(f"artifact_bucket_uri is required to download artifact {candidate.artifact_id!r}")
+    return f"{validate_gcs_uri(artifact_bucket_uri, 'artifact_bucket_uri')}/{candidate.artifact_id}"
+
+
+def _stage_and_swap_artifact(
+    candidate: CandidateRecord,
+    artifact_store: LocalForecasterStore,
+    forecaster_registry: ForecasterRegistry,
+    object_store: ObjectStore,
+    gcs_uri: str,
+) -> None:
+    assert candidate.artifact_id is not None
+    aid = candidate.artifact_id
+    artifact_store.root_dir.mkdir(parents=True, exist_ok=True)
+    stage_root = pathlib.Path(tempfile.mkdtemp(prefix=".stage-sync-", dir=artifact_store.root_dir))
+    try:
+        stage_art = stage_root / aid
+        stage_art.mkdir()
+        object_store.rsync(gcs_uri, stage_art)
+        loaded = LocalForecasterStore(stage_root, forecaster_registry).load(aid)
+        _verify_loaded_spec(aid, candidate.model_name, candidate.model_version, loaded.manifest.model_name, loaded.manifest.model_version)
+        swap_directory_atomic(stage_art, artifact_store.artifact_dir(aid), backup_prefix=".backup-sync-")
+    finally:
+        shutil.rmtree(stage_root, ignore_errors=True)
+
+
+def sync_artifact_from_gcs(
+    candidate: CandidateRecord,
+    artifact_store: ForecasterStore,
+    forecaster_registry: ForecasterRegistry,
+    *,
+    object_store: ObjectStore | None = None,
+    artifact_bucket_uri: str | None = None,
+) -> bool:
+    """Ensure `candidate.artifact_id` is verified and installed locally; returns True if synced from GCS."""
+    if candidate.artifact_id is None:
+        raise ValueError("sync_artifact_from_gcs requires candidate.artifact_id to be set")
+    aid = candidate.artifact_id
+    try:
+        existing = artifact_store.load(aid)
+    except KeyError:
+        existing = None
+    if existing is not None:
+        _verify_loaded_spec(aid, candidate.model_name, candidate.model_version, existing.manifest.model_name, existing.manifest.model_version)
+        return False
+    if not isinstance(artifact_store, LocalForecasterStore) or object_store is None:
+        raise ValueError(f"LocalForecasterStore and ObjectStore are required to sync artifact {aid!r} from GCS")
+    _stage_and_swap_artifact(candidate, artifact_store, forecaster_registry, object_store, _resolve_artifact_gcs_uri(candidate, artifact_bucket_uri))
+    return True
+
