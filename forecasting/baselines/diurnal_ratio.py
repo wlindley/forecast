@@ -20,6 +20,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from datetime import datetime
+import math
+from operator import attrgetter
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -27,7 +29,7 @@ from numpy.typing import NDArray
 
 from forecast_common.validation import require_finite_float, require_pos_int
 from forecast_data import INTERVAL_SECONDS
-from forecasting.models import require_aligned_span
+from forecasting.models import ForecastContext, HistoryPoint, require_aligned_span
 
 DIURNAL_RATIO_MODEL_NAME = "diurnal_ratio"
 DIURNAL_RATIO_MODEL_VERSION = "1"
@@ -40,6 +42,9 @@ _MAD_TO_SIGMA = 1.4826
 _SIGMA_FLOOR = 1e-6
 _EPS_FLOOR = 1e-6
 _EPS_SCALE_FRAC = 0.05
+_GET_TS = attrgetter("timestamp_utc")
+_GET_LOAD = attrgetter("load_kw")
+_GET_ENTITIES = attrgetter("active_entities")
 _SLOT_ROWS = np.arange(_SLOTS_PER_DAY, dtype=np.int32)
 
 
@@ -167,3 +172,177 @@ def _build_day_grid(
     grid = np.where(counts > 0, sums / np.maximum(counts, 1), np.nan) if has_nan else sums / counts
     is_weekend = (((np.arange(day_origin, day_origin + n_days) + 3) % 7) >= 5)
     return day_origin, grid, is_weekend, has_nan
+
+
+def _write_profile_slice(
+    out: NDArray[np.float64],
+    w0_m: NDArray[np.float64], w0_c: NDArray[np.int32],
+    w1_m: NDArray[np.float64], w1_c: NDArray[np.int32],
+    grid_prefix: NDArray[np.float64], has_nan: bool,
+) -> bool:
+    """Populate `out` (`(2, 288)`) from weekday/weekend medians with lazy pooled fallback."""
+    if not ((w0_c < _MIN_DAYTYPE_SAMPLES).any() or (w1_c < _MIN_DAYTYPE_SAMPLES).any()):
+        out[0], out[1] = w0_m, w1_m
+        return True
+    pooled, _ = _row_median_and_count(grid_prefix, check_nan=has_nan)
+    if has_nan and np.isnan(pooled).any():
+        valid = grid_prefix[~np.isnan(grid_prefix)]
+        if valid.size == 0:
+            return False
+        pooled = np.where(np.isnan(pooled), float(np.median(valid)), pooled)
+    out[0] = np.where(w0_c >= _MIN_DAYTYPE_SAMPLES, w0_m, pooled)
+    out[1] = np.where(w1_c >= _MIN_DAYTYPE_SAMPLES, w1_m, pooled)
+    return True
+
+
+def _build_causal_profiles(
+    grid: NDArray[np.float64], is_weekend: NDArray[np.bool_], needed_days: set[int], has_nan: bool
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """Build `(n_days + 1, 2, 288)` strictly causal prior-day profiles (`k = n_days` is full)."""
+    n_days = grid.shape[1]
+    wkday_mat = np.ascontiguousarray(grid[:, ~is_weekend])
+    wkend_mat = np.ascontiguousarray(grid[:, is_weekend])
+    stack = np.full((n_days + 1, 2, _SLOTS_PER_DAY), np.nan, dtype=np.float64)
+    has_prof = np.zeros(n_days + 1, dtype=np.bool_)
+    w0_m, w0_c = np.full(_SLOTS_PER_DAY, np.nan), np.zeros(_SLOTS_PER_DAY, dtype=np.int32)
+    w1_m, w1_c = np.full(_SLOTS_PER_DAY, np.nan), np.zeros(_SLOTS_PER_DAY, dtype=np.int32)
+    nw0 = nw1 = computed_w0 = computed_w1 = 0
+    for k in range(1, n_days + 1):
+        if is_weekend[k - 1]:
+            nw1 += 1
+        else:
+            nw0 += 1
+        if k not in needed_days and k != n_days:
+            continue
+        if nw0 != computed_w0:
+            w0_m, w0_c = _row_median_and_count(wkday_mat[:, :nw0], check_nan=has_nan)
+            computed_w0 = nw0
+        if nw1 != computed_w1:
+            w1_m, w1_c = _row_median_and_count(wkend_mat[:, :nw1], check_nan=has_nan)
+            computed_w1 = nw1
+        has_prof[k] = _write_profile_slice(stack[k], w0_m, w0_c, w1_m, w1_c, grid[:, :k], has_nan)
+    return stack, has_prof
+
+
+def _compute_sigma_tod(
+    grid: NDArray[np.float64], is_weekend: NDArray[np.bool_], full_profile: NDArray[np.float64], has_nan: bool
+) -> NDArray[np.float64]:
+    """Estimate local time-of-day residual scale `sigma_tod(0..287)` via circular ±1-slot MAD."""
+    dev = grid - full_profile[is_weekend.astype(np.int8)].T
+    neigh = np.concatenate((np.roll(dev, 1, axis=0), dev, np.roll(dev, -1, axis=0)), axis=1)
+    neigh_med, neigh_cnt = _row_median_and_count(neigh, check_nan=has_nan)
+    mad, _ = _row_median_and_count(np.abs(neigh - neigh_med[:, None]), check_nan=has_nan)
+    sigma_raw = _MAD_TO_SIGMA * mad
+    good = (neigh_cnt >= _MIN_DAYTYPE_SAMPLES) & np.isfinite(sigma_raw)
+    if good.any():
+        sigma_global = float(np.median(sigma_raw[good]))
+    else:
+        valid = dev[~np.isnan(dev)]
+        sigma_global = _MAD_TO_SIGMA * float(np.median(np.abs(valid - float(np.median(valid))))) if valid.size else 0.0
+    floor = max(0.25 * sigma_global, _SIGMA_FLOOR)
+    return np.where(good, np.maximum(sigma_raw, floor), max(sigma_global, _SIGMA_FLOOR))
+
+
+def _build_history_arrays(
+    context: ForecastContext, latest: HistoryPoint, normalize: bool, tz: ZoneInfo
+) -> _HistoryArrays | None:
+    """Project valid history points into aligned dense arrays and a local-day diurnal matrix."""
+    valid = [p for p in context.target.points if p.load_kw is not None]
+    if not valid:
+        return None
+    n_valid = len(valid)
+    ts_arr = np.fromiter(map(_GET_TS, valid), dtype=np.int64, count=n_valid)
+    z_arr = np.fromiter(map(_GET_LOAD, valid), dtype=np.float64, count=n_valid)
+    if normalize:
+        z_arr = z_arr / np.fromiter(map(_GET_ENTITIES, valid), dtype=np.float64, count=n_valid)
+        scale = float(latest.active_entities)
+    else:
+        scale = 1.0
+    ts_start = int(ts_arr[0])
+    n_steps = (context.as_of_utc - ts_start) // INTERVAL_SECONDS + 1
+    dense_ts = ts_start + np.arange(n_steps, dtype=np.int64) * INTERVAL_SECONDS
+    dense_day, dense_dt, dense_slot = _project_local_time(dense_ts, tz)
+    dense_z = np.full(n_steps, np.nan, dtype=np.float64)
+    vidx = ((ts_arr - ts_start) // INTERVAL_SECONDS).astype(np.int32)
+    dense_z[vidx] = z_arr
+    last_valid = np.maximum.accumulate(np.where(~np.isnan(dense_z), np.arange(n_steps, dtype=np.int32), -1))
+    day_origin, day_grid, day_wkend, grid_has_nan = _build_day_grid(dense_day[vidx], dense_slot[vidx], z_arr)
+    eps = max(_EPS_FLOOR, _EPS_SCALE_FRAC * float(np.median(np.abs(z_arr[:: max(1, n_valid // 512)]))))
+    return _HistoryArrays(
+        ts_start, dense_z, dense_day, dense_dt, dense_slot, last_valid, day_origin, day_grid, day_wkend, grid_has_nan,
+        scale, eps,
+    )
+
+
+def _eval_batch_points(
+    hist: _HistoryArrays,
+    prof_stack: NDArray[np.float64],
+    day_indices: NDArray[np.int32],
+    win_ends: NDArray[np.int32],
+    target_dt: NDArray[np.int8],
+    target_slot: NDArray[np.int16],
+    cfg: DiurnalRatioConfig,
+    gamma: float,
+) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.float64]]:
+    """Evaluate damped multiplicative/additive regime point rule in one vectorized pass."""
+    win_steps = cfg.ratio_window_seconds // INTERVAL_SECONDS
+    win_idx = win_ends[:, None] - np.arange(win_steps - 1, -1, -1, dtype=np.int32)[None, :]
+    in_bounds = (win_idx >= 0) & (win_idx < hist.dense_z.size)
+    safe_idx = np.clip(win_idx, 0, hist.dense_z.size - 1)
+    z_win = np.where(in_bounds, hist.dense_z[safe_idx], np.nan)
+    s_win = np.where(
+        in_bounds & ~np.isnan(z_win),
+        prof_stack[day_indices[:, None], hist.dense_day_type[safe_idx], hist.dense_tod_slot[safe_idx]],
+        np.nan,
+    )
+    y_recent, _ = _row_median_and_count(z_win)
+    s_recent, _ = _row_median_and_count(s_win)
+    s_target = prof_stack[day_indices, target_dt, target_slot]
+    use_mult = (s_recent > hist.eps) & (s_target > hist.eps) & (y_recent > 0.0)
+    safe_s = np.where(use_mult, s_recent, 1.0)
+    safe_y = np.where(use_mult, y_recent, 1.0)
+    factor = np.power(np.clip(safe_y / safe_s, cfg.min_ratio, cfg.max_ratio), gamma)
+    shift = (y_recent - s_recent) * gamma
+    return np.where(use_mult, s_target * factor, s_target + shift), use_mult, np.where(use_mult, factor, shift)
+
+
+def _select_calibration_origins(
+    hist: _HistoryArrays, cfg: DiurnalRatioConfig, h_steps: int
+) -> tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32]]:
+    """Select causal strided trailing origins `s` (`s + h <= as_of_utc`) with valid actuals."""
+    stride_steps = cfg.calibration_stride_seconds // INTERVAL_SECONDS
+    max_origins = cfg.calibration_window_seconds // cfg.calibration_stride_seconds
+    s_max = (hist.dense_z.size - 1) - h_steps
+    if s_max < 0:
+        empty = np.empty(0, dtype=np.int32)
+        return empty, empty, empty
+    count = min(max_origins, s_max // stride_steps + 1)
+    s_idx = s_max - np.arange(count, dtype=np.int32) * stride_steps
+    lv = hist.last_valid_idx[s_idx]
+    day_k = (hist.dense_local_day[s_idx] - hist.day_origin).astype(np.int32)
+    keep = (
+        (~np.isnan(hist.dense_z[s_idx + h_steps]))
+        & (lv >= 0)
+        & ((s_idx - lv) * INTERVAL_SECONDS <= cfg.max_staleness_seconds)
+        & (day_k >= 1)
+    )
+    s_idx, lv, day_k = s_idx[keep], lv[keep], day_k[keep]
+    win_steps = cfg.ratio_window_seconds // INTERVAL_SECONDS
+    win_ends = np.where((s_idx - lv) < win_steps, s_idx, lv).astype(np.int32)
+    return s_idx, win_ends, day_k
+
+
+def _weighted_conformal_quantile(
+    u: NDArray[np.float64], age_seconds: NDArray[np.float64], target_quantile: float, weight_half_life_seconds: int
+) -> tuple[float, float]:
+    """Compute finite-sample-adjusted weighted upper quantile and Kish effective sample size."""
+    weights = np.exp(-math.log(2.0) * (age_seconds / float(weight_half_life_seconds)))
+    sum_w = float(np.sum(weights))
+    n_eff = (sum_w * sum_w) / float(np.sum(weights * weights))
+    q_adj = min(1.0, target_quantile * (1.0 + 1.0 / n_eff))
+    order = np.argsort(u, kind="mergesort")
+    u_sorted = u[order]
+    cdf = np.cumsum(weights[order]) / sum_w
+    cdf[-1] = 1.0
+    idx = min(int(np.searchsorted(cdf, q_adj, side="left")), u_sorted.size - 1)
+    return float(u_sorted[idx]), n_eff
