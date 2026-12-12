@@ -15,9 +15,15 @@ Maintainer docs:
 """
 from __future__ import annotations
 
+from forecast_data.analytics import AnalyticsService
 from forecast_data.boundaries.object_store import GcsCliObjectStore, ObjectStore
 from forecast_data.models import (
     INTERVAL_SECONDS,
+    BackupRecord,
+    IngestRun,
+    Observation,
+    Quality,
+    ReconciliationAudit,
     RollupAgg,
     SourceSpec,
     align_5m_floor,
@@ -26,7 +32,9 @@ from forecast_data.models import (
     validate_identifier,
     validate_source_id,
 )
-from forecast_data.sources.registry import default_source_specs
+from forecast_data.pipeline_health import build_pipeline_health_snapshot
+from forecast_data.sources.registry import default_source_specs, live_enabled_source_ids
+from forecast_data.state import StateDb
 from forecast_data.storage.duckdb_store import (
     DuckDbParquetStore,
     ResolvedHierarchySpan,
@@ -35,16 +43,25 @@ from forecast_data.storage.duckdb_store import (
 )
 
 __all__ = [
+    "AnalyticsService",
+    "BackupRecord",
     "DuckDbParquetStore",
     "GcsCliObjectStore",
     "INTERVAL_SECONDS",
+    "IngestRun",
     "ObjectStore",
+    "Observation",
+    "Quality",
+    "ReconciliationAudit",
     "ResolvedHierarchySpan",
     "RollupAgg",
     "SourceSpec",
+    "StateDb",
     "align_5m_floor",
+    "build_pipeline_health_snapshot",
     "default_source_specs",
     "hier_join_clauses",
+    "live_enabled_source_ids",
     "query_cohort_size",
     "to_epoch_utc",
     "validate_5m_timestamp",
