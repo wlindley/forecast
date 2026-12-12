@@ -20,15 +20,19 @@ import tempfile
 from dataclasses import dataclass
 from enum import Enum
 
+from forecast_common.clock import Clock
 from forecast_common.files import swap_directory_atomic
 from forecast_common.validation import require_finite_float, require_non_neg_int, require_pos_int
-from forecast_data import ObjectStore
+from forecast_data import INTERVAL_SECONDS, ObjectStore, align_5m_floor, to_epoch_utc, validate_5m_timestamp
 from forecasting.artifact_store import LocalForecasterStore
 from forecasting.base import ForecasterStore
 from forecasting.boundaries import (
     ActiveForecasterEntry,
     CandidateRecord,
     CandidateRegistry,
+    CandidateRegistryStore,
+    ForecasterScheduleStore,
+    ForecastLogStore,
     validate_gcs_uri,
 )
 from forecasting.canonical import (
@@ -36,10 +40,13 @@ from forecasting.canonical import (
     CANONICAL_HORIZON_SECONDS,
     CANONICAL_TARGET_QUANTILE,
     CanonicalSeriesTarget,
+    ScheduleRuleError,
     format_pacific_iso,
+    require_pacific_weekend,
 )
 from forecasting.models import require_aligned_span, require_quantile
 from forecasting.registry import ForecasterRegistry
+from forecasting.runner import ForecasterResolver, switch_active_forecaster
 
 
 class PromotionOutcome(str, Enum):
@@ -273,3 +280,123 @@ def sync_artifact_from_gcs(
     _stage_and_swap_artifact(candidate, artifact_store, forecaster_registry, object_store, _resolve_artifact_gcs_uri(candidate, artifact_bucket_uri))
     return True
 
+
+def _compute_relative_improvement(
+    winner: CandidateEvaluation,
+    eligible: tuple[CandidateEvaluation, ...],
+    active_before: ActiveForecasterEntry | None,
+) -> tuple[float | None, bool]:
+    if active_before is None:
+        return None, False
+    active_eval = next((e for e in eligible if e.candidate.identity_key == active_before.identity_key), None)
+    if active_eval is None or active_eval.mean_normalized_pinball_pct is None or winner.mean_normalized_pinball_pct is None:
+        return None, False
+    active_score = active_eval.mean_normalized_pinball_pct
+    if active_score == 0.0:
+        return 0.0, True
+    return (active_score - winner.mean_normalized_pinball_pct) / active_score, False
+
+
+def _resolve_effective_from_utc(
+    now_utc: int,
+    effective_from_utc: int | None,
+    active_before: ActiveForecasterEntry | None,
+    latest_origin: int | None,
+) -> int:
+    if effective_from_utc is not None:
+        return validate_5m_timestamp(effective_from_utc)
+    return max(
+        align_5m_floor(now_utc) + INTERVAL_SECONDS,
+        (active_before.effective_from_utc + INTERVAL_SECONDS) if active_before is not None else 0,
+        (latest_origin + INTERVAL_SECONDS) if latest_origin is not None else 0,
+    )
+
+
+def _validate_target_before_sync(
+    target_utc: int, active_before: ActiveForecasterEntry | None, latest_origin: int | None
+) -> None:
+    require_pacific_weekend(target_utc, "effective_from_utc")
+    if active_before is not None and target_utc <= active_before.effective_from_utc:
+        raise ScheduleRuleError(f"effective_from_utc ({target_utc}) must be strictly after latest ({active_before.effective_from_utc})")
+    if latest_origin is not None and target_utc <= latest_origin:
+        raise ScheduleRuleError(f"effective_from_utc ({target_utc}) cannot backdate across latest_origin_utc={latest_origin}")
+
+
+def _promotion_reason(winner: CandidateEvaluation, rel_imp: float | None) -> str:
+    score_s = f"{winner.mean_normalized_pinball_pct:.4f}%" if winner.mean_normalized_pinball_pct is not None else "n/a"
+    margin_s = f", +{rel_imp * 100.0:.2f}% vs active" if rel_imp is not None else ""
+    return f"Auto-promoted (mean norm pinball {score_s}{margin_s}; run {winner.candidate.run_id})"[:240]
+
+
+def _select_promotable_winner(
+    evaluations: tuple[CandidateEvaluation, ...],
+    active_before: ActiveForecasterEntry | None,
+    policy: PromotionPolicy,
+    now_utc: int,
+) -> tuple[CandidateEvaluation | None, float | None, PromotionDecision | None]:
+    eligible = tuple(e for e in evaluations if e.eligible)
+    if not eligible:
+        return None, None, PromotionDecision(PromotionOutcome.NO_ELIGIBLE_CANDIDATES, now_utc, active_before, None, None, None, None, evaluations)
+    winner = eligible[0]
+    if active_before is not None and winner.candidate.identity_key == active_before.identity_key:
+        return None, None, PromotionDecision(PromotionOutcome.ALREADY_ACTIVE, now_utc, active_before, winner, None, 0.0, None, evaluations)
+    rel_imp, active_is_zero = _compute_relative_improvement(winner, eligible, active_before)
+    if active_is_zero or (rel_imp is not None and rel_imp < policy.min_relative_improvement):
+        return None, None, PromotionDecision(PromotionOutcome.BELOW_IMPROVEMENT_MARGIN, now_utc, active_before, winner, None, rel_imp, None, evaluations)
+    return winner, rel_imp, None
+
+
+def _apply_promotion(
+    winner: CandidateEvaluation,
+    rel_imp: float | None,
+    target_utc: int,
+    now_utc: int,
+    schedule_store: ForecasterScheduleStore,
+    forecast_log: ForecastLogStore,
+    forecaster_registry: ForecasterRegistry,
+    artifact_store: ForecasterStore,
+    object_store: ObjectStore | None,
+    artifact_bucket_uri: str | None,
+) -> tuple[ActiveForecasterEntry, str | None]:
+    synced_id: str | None = None
+    if winner.candidate.artifact_id is not None:
+        if sync_artifact_from_gcs(winner.candidate, artifact_store, forecaster_registry, object_store=object_store, artifact_bucket_uri=artifact_bucket_uri):
+            synced_id = winner.candidate.artifact_id
+    entry = ActiveForecasterEntry(
+        effective_from_utc=target_utc, forecaster_id=winner.candidate.forecaster_id,
+        model_name=winner.candidate.model_name, model_version=winner.candidate.model_version,
+        params=winner.candidate.params, artifact_id=winner.candidate.artifact_id,
+        recorded_at_utc=now_utc, reason=_promotion_reason(winner, rel_imp),
+    )
+    appended = switch_active_forecaster(schedule_store, forecast_log, ForecasterResolver(forecaster_registry, artifact_store), entry)
+    return appended, synced_id
+
+
+def promote_best_forecaster(
+    candidate_store: CandidateRegistryStore, schedule_store: ForecasterScheduleStore,
+    forecast_log: ForecastLogStore, forecaster_registry: ForecasterRegistry,
+    artifact_store: ForecasterStore, clock: Clock, *,
+    policy: PromotionPolicy = PromotionPolicy(), object_store: ObjectStore | None = None,
+    artifact_bucket_uri: str | None = None, effective_from_utc: int | None = None, dry_run: bool = False,
+) -> PromotionDecision:
+    """Evaluate GCS candidates and safely promote the best eligible forecaster."""
+    now_utc, active_before = to_epoch_utc(clock.now_utc()), schedule_store.latest()
+    registry = candidate_store.load()
+    if registry is None:
+        return PromotionDecision(PromotionOutcome.NO_REGISTRY, now_utc, active_before, None, None, None, None, ())
+    evaluations = evaluate_candidates(registry, forecaster_registry, now_utc=now_utc, policy=policy)
+    winner, rel_imp, noop = _select_promotable_winner(evaluations, active_before, policy, now_utc)
+    if noop is not None or winner is None:
+        assert noop is not None
+        return noop
+    latest_origin = forecast_log.latest_origin_utc()
+    target_utc = _resolve_effective_from_utc(now_utc, effective_from_utc, active_before, latest_origin)
+    if dry_run:
+        return PromotionDecision(PromotionOutcome.DRY_RUN_WOULD_PROMOTE, now_utc, active_before, winner, None, rel_imp, target_utc, evaluations)
+    # Fail closed on Pacific-weekend and no-backdating rules before syncing any artifact to disk.
+    _validate_target_before_sync(target_utc, active_before, latest_origin)
+    appended, synced_id = _apply_promotion(
+        winner, rel_imp, target_utc, now_utc, schedule_store, forecast_log,
+        forecaster_registry, artifact_store, object_store, artifact_bucket_uri,
+    )
+    return PromotionDecision(PromotionOutcome.PROMOTED, now_utc, active_before, winner, appended, rel_imp, target_utc, evaluations, synced_id)
