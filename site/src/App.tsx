@@ -26,6 +26,7 @@ export interface AppProps {
 function renderBody(
   state: RefreshState,
   registry: PageRegistry,
+  timeZone: string,
   onNavigate: (sectionId: string) => void,
   onRefresh: () => void,
 ): ReactElement {
@@ -57,7 +58,15 @@ function renderBody(
 
   const Page = registry.resolve(entry.id);
   const snapshot = state.sections[entry.id] ?? null;
-  return <Page manifest={state.manifest} entry={entry} snapshot={snapshot} onNavigate={onNavigate} />;
+  return (
+    <Page
+      manifest={state.manifest}
+      entry={entry}
+      snapshot={snapshot}
+      onNavigate={onNavigate}
+      timeZone={timeZone}
+    />
+  );
 }
 
 export function App({ router, controller, registry, ports }: AppProps): ReactElement {
@@ -84,6 +93,7 @@ export function App({ router, controller, registry, ports }: AppProps): ReactEle
     };
   }, [controller, ports, router]);
 
+  const timeZone = ports.clock.timeZone();
   const handleNavigate = (sectionId: string): void => router.navigate(sectionId);
   const handleRefresh = (): void => { void controller.refreshNow(); };
 
@@ -94,10 +104,11 @@ export function App({ router, controller, registry, ports }: AppProps): ReactEle
       phase={refreshState.phase}
       offline={refreshState.offline}
       nowMs={nowMs}
+      timeZone={timeZone}
       onNavigate={handleNavigate}
       onRefresh={handleRefresh}
     >
-      {renderBody(refreshState, registry, handleNavigate, handleRefresh)}
+      {renderBody(refreshState, registry, timeZone, handleNavigate, handleRefresh)}
     </Layout>
   );
 }

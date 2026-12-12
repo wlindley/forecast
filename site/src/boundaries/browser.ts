@@ -7,8 +7,9 @@
  *
  * Maintainer docs:
  *   Leaf module (zero internal imports). Isolates every browser global
- *   (`fetch`, timers, `Date.now`, `document.visibilityState`, `sessionStorage`,
- *   scroll, `location.reload`, user-interaction listeners, and `location.hash`).
+ *   (`fetch`, timers, `Date.now`, `Intl` timezone, `document.visibilityState`,
+ *   `sessionStorage`, scroll, `location.reload`, user-interaction listeners,
+ *   and `location.hash`).
  */
 
 export interface FetchResponseLike {
@@ -33,6 +34,7 @@ export interface TimerPort {
 
 export interface ClockPort {
   nowMs(): number;
+  timeZone(): string;
 }
 
 export interface VisibilityPort {
@@ -120,7 +122,10 @@ export function createBrowserPorts(): BrowserPorts {
       setTimeout: (cb, ms) => window.setTimeout(cb, ms),
       clearTimeout: (id) => window.clearTimeout(id),
     },
-    clock: { nowMs: () => Date.now() },
+    clock: {
+      nowMs: () => Date.now(),
+      timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    },
     visibility: {
       isHidden: () => document.visibilityState === "hidden",
       subscribe: (listener) => {
