@@ -13,7 +13,8 @@ User docs:
     context loaders (`DuckDbContextLoader`, `InMemoryContextLoader`), durable
     model artifact stores (`LocalForecasterStore`, `InMemoryForecasterStore`),
     baseline forecasters (`PersistenceForecaster`,
-    `PersistenceResidualQuantileForecaster`), and `ForecasterRegistry`.
+    `PersistenceResidualQuantileForecaster`, `SeasonalQuantileForecaster`),
+    and `ForecasterRegistry`.
 
 Maintainer docs:
     Top-level package with strict one-way dependency `forecasting -> forecast_data`.
@@ -41,6 +42,7 @@ from forecasting.baselines.persistence_residual_quantile import (
     PersistenceResidualQuantileCodec,
     PersistenceResidualQuantileForecaster,
 )
+from forecasting.baselines.seasonal_quantile import SeasonalQuantileCodec, SeasonalQuantileForecaster
 from forecasting.boundaries import (
     ActiveForecasterEntry,
     ForecasterScheduleStore,
@@ -159,6 +161,8 @@ __all__ = [
     "PersistenceResidualQuantileCodec",
     "PersistenceResidualQuantileForecaster",
     "ScheduleRuleError",
+    "SeasonalQuantileCodec",
+    "SeasonalQuantileForecaster",
     "SeriesHistory",
     "SeriesRef",
     "SqliteForecasterScheduleStore",
