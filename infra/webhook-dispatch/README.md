@@ -1,9 +1,13 @@
-# infra/webhook-dispatch: instant PR-review wakeup
+# infra/webhook-dispatch: instant PR-review & shepherd wakeup
 
 A Cloud Run function (Cloud Functions gen2) that receives GitHub App webhooks
-for PR reviews and inline review comments, verifies `X-Hub-Signature-256` and
-`sender == wlindley`, and triggers `workflow_dispatch` on `issue-agent.yml` at
-`ref: main` (design: [`docs/design/issue-1.md`](../../docs/design/issue-1.md) §14).
+for PR reviews (including bare owner approvals), inline review comments, pushes
+to `main`, and failed `unit-tests` check runs on PR branches, verifies
+`X-Hub-Signature-256` and event-scoped trusted senders (`wlindley`, plus
+`AGENT_LOGINS` for `push`/`check_run`), and triggers `workflow_dispatch` on
+`issue-agent.yml` at `ref: main` (design:
+[`docs/design/issue-1.md`](../../docs/design/issue-1.md) §14,
+[`docs/design/issue-82.md`](../../docs/design/issue-82.md) §7.1).
 
 ## One-time setup & deploy (you, from your laptop, repo root)
 
@@ -43,7 +47,7 @@ gcloud functions deploy webhook-dispatch --gen2 --project=$PROJECT --region=$REG
   --runtime=python312 --source=infra/webhook-dispatch --entry-point=webhook_dispatch \
   --trigger-http --allow-unauthenticated --service-account=$SA \
   --max-instances=1 --memory=256Mi --timeout=30s \
-  --set-env-vars=REPO=wlindley/forecast,OWNER=wlindley,WORKFLOW=issue-agent.yml,REF=main,APP_ID=6053044,INSTALLATION_ID=188885366 \
+  --set-env-vars='REPO=wlindley/forecast,OWNER=wlindley,WORKFLOW=issue-agent.yml,REF=main,APP_ID=6053044,INSTALLATION_ID=188885366,AGENT_LOGINS=forecast-agent[bot]' \
   --set-secrets=WEBHOOK_SECRET=github-webhook-secret:latest,APP_PRIVATE_KEY=github-app-private-key:latest
 gcloud functions describe webhook-dispatch --gen2 --project=$PROJECT --region=$REGION \
   --format='value(serviceConfig.uri)'
@@ -53,7 +57,8 @@ gcloud functions describe webhook-dispatch --gen2 --project=$PROJECT --region=$R
 1. In App settings → **Webhook**, check **Active**, set **Webhook URL** to the
    URI printed above, and set **Secret** to `echo "$WEBHOOK_SECRET"`.
 2. Under **Permissions & events → Subscribe to events**, check **only**
-   **Pull request review** and **Pull request review comment**, then save.
+   **Pull request review**, **Pull request review comment**, **Push**, and
+   **Check run**, then save.
 3. Under **Advanced → Recent Deliveries**, confirm the `ping` delivery returned
    `200 pong`, then clear `WEBHOOK_SECRET` from your shell (`unset WEBHOOK_SECRET`).
 
@@ -62,7 +67,7 @@ gcloud functions describe webhook-dispatch --gen2 --project=$PROJECT --region=$R
 gcloud functions logs read webhook-dispatch --gen2 --project=agents-wlindley --region=us-west1 --limit=20
 ```
 - `200 pong`: webhook secret and endpoint are wired.
-- `200 ignored: ...`: valid signature, intentionally skipped (e.g. bare approval).
+- `200 ignored: ...`: valid signature, intentionally skipped (e.g. bare non-approval review, non-`main` push, passing check run).
 - `202 dispatched`: `workflow_dispatch` succeeded.
 - `502 dispatch failed`: check App **Actions: Read and write** permission and
   installation approval, or rotate `github-app-private-key`.
@@ -70,7 +75,7 @@ gcloud functions logs read webhook-dispatch --gen2 --project=agents-wlindley --r
 ## Maintainer notes
 - **DAG** `main.py → {handler.py → webhook.py, github_dispatch.py} → validation.py`:
   - `validation.py`: self-contained stdlib input validators shared across config classes.
-  - `webhook.py`: pure HMAC-SHA256 verification and review-event filter.
+  - `webhook.py`: pure HMAC-SHA256 verification and event-scoped review/push/check-run filter.
   - `github_dispatch.py`: App JWT (`cryptography` imported lazily) + REST calls.
   - `handler.py`: HTTP method/size guards, `Settings.from_env`, `Dispatcher` Protocol.
   - `main.py`: thin `functions_framework.http` entry point.

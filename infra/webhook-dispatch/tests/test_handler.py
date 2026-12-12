@@ -70,17 +70,40 @@ class HandlerTest(unittest.TestCase):
 
     def test_settings_from_env_valid_and_invalid(self):
         s = Settings.from_env(VALID_ENV)
-        self.assertEqual((s.webhook.repo, s.webhook.owner, s.app_id, s.installation_id,
+        self.assertEqual((s.webhook.repo, s.webhook.owner, s.webhook.agent_logins,
+                          s.webhook.default_branch, s.app_id, s.installation_id,
                           s.workflow, s.ref),
-                         ("wlindley/forecast", "wlindley", 6053044, 188885366,
-                          "issue-agent.yml", "main"))
+                         ("wlindley/forecast", "wlindley", frozenset(), "main",
+                          6053044, 188885366, "issue-agent.yml", "main"))
+        for raw, expected in (
+            ("", frozenset()),
+            ("   ", frozenset()),
+            ("forecast-agent[bot]", frozenset({"forecast-agent[bot]"})),
+            (" bot-a , bot-b ", frozenset({"bot-a", "bot-b"})),
+        ):
+            with self.subTest(agent_logins=raw):
+                parsed = Settings.from_env(VALID_ENV | {"AGENT_LOGINS": raw})
+                self.assertEqual(parsed.webhook.agent_logins, expected)
+        trunk = Settings.from_env(VALID_ENV | {"REF": "trunk"})
+        self.assertEqual(trunk.webhook.default_branch, "trunk")
         for key in VALID_ENV:
             with self.subTest(missing=key), self.assertRaises(ValueError):
                 Settings.from_env({k: v for k, v in VALID_ENV.items() if k != key})
         for override in ({"APP_ID": "abc"}, {"APP_ID": "0"}, {"INSTALLATION_ID": "-5"},
-                         {"WORKFLOW": "dir/file.yml"}, {"REF": "bad ref"}):
+                         {"WORKFLOW": "dir/file.yml"}, {"REF": "bad ref"},
+                         {"AGENT_LOGINS": ","}, {"AGENT_LOGINS": "bot-a,"}):
             with self.subTest(override=override), self.assertRaises(ValueError):
                 Settings.from_env(VALID_ENV | override)
+
+    def test_bare_owner_approval_dispatches_via_handle(self):
+        disp = FakeDispatcher()
+        body = json.dumps({
+            "action": "submitted", "repository": {"full_name": "wlindley/forecast"},
+            "sender": {"login": "wlindley"}, "review": {"state": "approved", "body": ""},
+        }).encode()
+        with self.assertLogs("webhook_dispatch", level=logging.INFO):
+            res = handle("POST", "pull_request_review", sign(body), body, CONFIG, disp)
+        self.assertEqual((res, disp.calls), ((202, "dispatched"), 1))
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ One-time setup for the agent's GitHub identity (design: [`docs/design/issue-1.md
 Go to **GitHub → Settings → Developer settings → GitHub Apps → New GitHub App**:
 - **GitHub App name:** `forecast-agent` (if taken globally, pick a unique slug like `wlindley-forecast-agent` — note the exact slug, because its bot login will be `<slug>[bot]`).
 - **Homepage URL:** `https://github.com/wlindley/forecast`
-- **Webhook:** enabled and pointed at the Cloud Run `webhook-dispatch` endpoint for PR review wakeups (see [`infra/webhook-dispatch/README.md`](../webhook-dispatch/README.md)).
+- **Webhook:** enabled and pointed at the Cloud Run `webhook-dispatch` endpoint for PR review and shepherd wakeups (see [`infra/webhook-dispatch/README.md`](../webhook-dispatch/README.md)).
 - **Repository permissions:**
   - **Actions:** Read and write (used by `webhook-dispatch` for `workflow_dispatch` on `issue-agent.yml`)
   - **Contents:** Read and write

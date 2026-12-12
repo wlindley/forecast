@@ -26,7 +26,10 @@ class EntrypointTest(unittest.TestCase):
 
     def test_readme_pins_deploy_safety_flags(self):
         readme = read("README.md")
-        for flag in ("--max-instances=1", "--memory=256Mi", "--timeout=30s", "--set-secrets="):
+        for flag in (
+            "--max-instances=1", "--memory=256Mi", "--timeout=30s",
+            "--set-secrets=", "AGENT_LOGINS=forecast-agent[bot]",
+        ):
             with self.subTest(flag=flag):
                 self.assertIn(flag, readme)
 

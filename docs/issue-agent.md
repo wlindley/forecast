@@ -1,21 +1,22 @@
 # Issue Agent Harness
 
 An agent that turns GitHub issues on `wlindley/forecast` into a conversation:
-it asks clarifying questions, posts plans for review, and implements approved
-features as PRs.
+it asks clarifying questions, posts plans for review, implements approved
+features as PRs, and shepherds owner-approved PRs to merge.
 
 ## How it runs
 
 ```mermaid
 flowchart LR
   E["GitHub event (issues / issue_comment / 30m schedule backup)"] --> WF["issue-agent.yml (if sender == wlindley)"]
-  PR["PR review / inline comment"] --> WH["Cloud Run webhook-dispatch (HMAC + owner check)"]
+  PR["PR review / approval / main push / failed check_run"] --> WH["Cloud Run webhook-dispatch (HMAC + sender check)"]
   WH -- "workflow_dispatch (main)" --> WF
   WF --> R["self-hosted runner on agents-vm (forecast-agent)"]
   R --> D["dispatch.py (worker pool + active re-poll) + app_token.py"]
-  D --> GS["github_source.py -> thread.py"]
+  D --> GS["github_source.py -> thread.py + shepherd_policy.py"]
   D --> WS["workspace.py (ephemeral local clones)"]
-  D --> P["prompt.py + worker_prompt.md"]
+  D --> P["prompt.py + worker_prompt.md + shepherd_prompt.md"]
+  D --> SH["shepherd.py + conflict_check.py + shepherd_git.py + shepherd_github.py"]
   D --> FB["FallbackRunner -> AgyRunner (agy headless)"]
   FB --> GH[("GitHub as forecast-agent[bot]")]
 ```
@@ -25,11 +26,14 @@ flowchart LR
   [`docs/design/issue-1.md`](design/issue-1.md)). Job-scoped `concurrency`
   (`group: issue-agent`) serializes runs without letting skipped bot or
   third-party events evict a queued owner run.
-- **PR review wakeup (`infra/webhook-dispatch/`):** `pull_request_review*`
+- **PR review & shepherd wakeup (`infra/webhook-dispatch/`):** `pull_request_review*`
   triggers are omitted from `issue-agent.yml` so fork PRs can never run on
-  `agents-vm`. Instead, the `forecast-agent` App sends review webhooks to a
-  Cloud Run function that verifies `X-Hub-Signature-256` and
-  `sender == wlindley`, then dispatches `issue-agent.yml` on `main`. The
+  `agents-vm`. Instead, the `forecast-agent` App sends review (including bare
+  owner approvals), inline review comment, `push` on `main`, and failed
+  `unit-tests` `check_run` webhooks to a Cloud Run function that verifies
+  `X-Hub-Signature-256` and event-scoped trusted senders (`wlindley`, plus
+  `AGENT_LOGINS` for `push`/`check_run`), then dispatches `issue-agent.yml` on
+  `main` (design: [`docs/design/issue-82.md`](design/issue-82.md)). The
   30-minute `schedule` trigger stays as a $0 backup.
 - **Identity:** mints a 1-hour installation token for the `forecast-agent`
   GitHub App (`tools/issue_agent/app.json` + private key at
@@ -57,15 +61,19 @@ flowchart LR
   `~forecast-agent/logs/agent-runs/*.json` and shipped privately to Cloud
   Logging by the Ops Agent.
 - **Modules (`tools/issue_agent/`, stdlib + `forecast_common`):**
-  - `boundaries.py` — `AgentRunner` ABC and `RunResult` dataclass.
+  - `boundaries.py` — `AgentRunner`, `ShepherdGit`, `ShepherdGitHub`, `ShepherdPRSource` protocols and value objects.
   - `thread.py` — pure pending rules (`Trust`, `pending`, `unanswered_requests`).
-  - `github_source.py` — `gh` I/O, paginated REST comments/reviews (with inline file/line locations), and 👀 (`eyes`) acknowledgements.
+  - `conflict_check.py` — pure diff3 parser, deterministic trivial-merge verifier, and fail-closed verdict parser.
+  - `shepherd_policy.py` — owner approval eligibility, unanswered-comment precedence, workflow guard, and escalation formatting.
+  - `github_source.py` — `gh` I/O, paginated REST comments/reviews (with inline file/line locations), PR review/check states, and 👀 (`eyes`) acknowledgements.
+  - `shepherd_git.py` & `shepherd_github.py` — git merge/snapshot adapter and `--match-head-commit` merge/auto-merge client.
+  - `shepherd.py` — approved-PR landing state machine (deterministic fast path, offline `agy` conflict/CI resolution, disarm-before-push guard).
   - `agy_runner.py` — `agy` subprocess boundary (`AgyRunner` implementing `AgentRunner`).
   - `model_policy.py` + `models.json` — model chains, quota classifier, `FallbackRunner`.
-  - `prompt.py` + `worker_prompt.md` — worker prompt with pre-filtered trusted transcript.
+  - `prompt.py` + `worker_prompt.md` + `shepherd_prompt.md` — worker and offline shepherd prompts with pre-filtered trusted transcripts.
   - `app_token.py` + `app.json` — RS256 App JWT (`openssl`) → installation token + thread-safe `TokenCache`.
   - `workspace.py` — ephemeral per-thread local git clones (`GitCloneWorkspace`) with guaranteed cleanup.
-  - `dispatch.py` — bounded worker pool (`--max-workers`), 👀 acknowledgements, active re-polling (`--poll-interval`, `--pickup-window`), and request deduplication.
+  - `dispatch.py` — bounded worker pool (`--max-workers`), shepherd + worker dispatch with unified `in_flight` locking, 👀 acknowledgements, active re-polling (`--poll-interval`, `--pickup-window`), and request deduplication.
   - `smoke.py` — run by `.github/workflows/agy-smoke.yml` (manual) to verify all models.
 - **Tests:** `python3 tools/run_tests.py tools/issue_agent/tests`
 - **CI:** `.github/workflows/tests.yml` runs every test suite on GitHub-hosted

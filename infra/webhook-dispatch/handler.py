@@ -5,11 +5,13 @@ User docs:
     status, body = handle(method, event, sig, raw_body, settings.webhook, dispatcher)
 
 Maintainer docs:
-    Design: docs/design/issue-1.md §14.2–§14.4. `Dispatcher` is the only
-    external boundary here; production wires `github_dispatch.GitHubDispatcher`
-    in `main.py`, while unit tests pass a hand-written fake. The logger sets
-    `INFO` explicitly because `functions-framework` configures the root logger
-    before `main.py` runs. Secrets, tokens, and comment bodies are never logged.
+    Design: docs/design/issue-1.md §14.2–§14.4 and docs/design/issue-82.md §7.1.
+    `Dispatcher` is the only external boundary here; production wires
+    `github_dispatch.GitHubDispatcher` in `main.py`, while unit tests pass a
+    hand-written fake. The logger sets `INFO` explicitly because
+    `functions-framework` configures the root logger before `main.py` runs.
+    Optional `AGENT_LOGINS` defaults to empty for backwards compatibility.
+    Secrets, tokens, and comment bodies are never logged.
 """
 from __future__ import annotations
 
@@ -34,6 +36,15 @@ log = logging.getLogger("webhook_dispatch")
 log.setLevel(logging.INFO)
 
 
+def _parse_agent_logins(raw: str | None) -> frozenset[str]:
+    if not raw or not raw.strip():
+        return frozenset()
+    parts = [part.strip() for part in raw.split(",")]
+    if any(not part for part in parts):
+        raise ValueError("AGENT_LOGINS must be comma-separated non-empty logins")
+    return frozenset(parts)
+
+
 @dataclass(frozen=True)
 class Settings:
     webhook: WebhookConfig
@@ -54,7 +65,13 @@ class Settings:
         if missing:
             raise ValueError(f"missing environment variables: {', '.join(missing)}")
         return cls(
-            webhook=WebhookConfig(env["REPO"], env["OWNER"], env["WEBHOOK_SECRET"]),
+            webhook=WebhookConfig(
+                env["REPO"],
+                env["OWNER"],
+                env["WEBHOOK_SECRET"],
+                agent_logins=_parse_agent_logins(env.get("AGENT_LOGINS")),
+                default_branch=env["REF"],
+            ),
             app_id=parse_positive_int(env["APP_ID"], "APP_ID"),
             installation_id=parse_positive_int(env["INSTALLATION_ID"], "INSTALLATION_ID"),
             workflow=env["WORKFLOW"],
