@@ -138,5 +138,155 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         self.assertEqual(int(fc_hi.metadata_dict["n_eff"]), 20)
         self.assertEqual(fc_hi.metadata_dict["pool_kind"], "tod")
 
+    def test_day_type_stratification_fallback_and_abstention(self) -> None:
+        # 2025-11-01 is Saturday. Build 14 days (4 weekend days + 10 weekdays) with distinct deltas.
+        start = _ts(2025, 11, 1, 0, 0)
+        origin_sat = _ts(2025, 11, 15, 10, 0)  # Saturday
+        origin_mon = _ts(2025, 11, 17, 10, 0)  # Monday
+        pts: list[HistoryPoint] = []
+        for d in range(16):
+            s = start + d * 86_400 + 10 * 3600
+            is_wknd = datetime.fromtimestamp(s, tz=UTC).weekday() >= 5
+            pts.append(HistoryPoint(s, 100.0, 1))
+            pts.append(HistoryPoint(s + 3600, 105.0 if is_wknd else 130.0, 1))
+        pts.append(HistoryPoint(origin_mon, 100.0, 1))
+        ordered = tuple(sorted({p.timestamp_utc: p for p in pts}.values(), key=lambda p: p.timestamp_utc))
+
+        # Exact ToD (tod_window=0) -> 4 weekend samples, 10 weekday samples.
+        # With min_samples=4: Saturday uses day_type_tod (+5), Monday uses day_type_tod (+30).
+        m4 = PersistenceResidualQuantileForecaster(tod_window_seconds=0, min_samples=4)
+        fc_sat = m4.predict(_ctx(HP_ENTITY, "UTC", tuple(p for p in ordered if p.timestamp_utc <= origin_sat), origin_sat), ForecastRequest(origin_sat, 3600, 0.999))
+        fc_mon = m4.predict(_ctx(HP_ENTITY, "UTC", ordered, origin_mon), ForecastRequest(origin_mon, 3600, 0.999))
+        assert fc_sat is not None and fc_mon is not None
+        self.assertEqual(fc_sat.metadata_dict["pool_kind"], "day_type_tod")
+        self.assertAlmostEqual(fc_sat.predicted_kw, 105.0, places=5)
+        self.assertEqual(fc_mon.metadata_dict["pool_kind"], "day_type_tod")
+        self.assertAlmostEqual(fc_mon.predicted_kw, 130.0, places=5)
+
+        # With min_samples=6: Saturday has only 4 weekend samples -> falls back to all ToD (+30).
+        m6 = PersistenceResidualQuantileForecaster(tod_window_seconds=0, min_samples=6)
+        fc_fb = m6.predict(_ctx(HP_ENTITY, "UTC", tuple(p for p in ordered if p.timestamp_utc <= origin_sat), origin_sat), ForecastRequest(origin_sat, 3600, 0.999))
+        assert fc_fb is not None
+        self.assertEqual(fc_fb.metadata_dict["pool_kind"], "tod_fallback")
+        self.assertAlmostEqual(fc_fb.predicted_kw, 130.0, places=5)
+
+        # With min_samples=20: even unstratified ToD (14 samples) is insufficient -> abstains (None).
+        m20 = PersistenceResidualQuantileForecaster(tod_window_seconds=0, min_samples=20)
+        self.assertIsNone(m20.predict(_ctx(HP_ENTITY, "UTC", tuple(p for p in ordered if p.timestamp_utc <= origin_sat), origin_sat), ForecastRequest(origin_sat, 3600, 0.999)))
+
+    def test_staleness_boundary_missing_gaps_and_sparse_points(self) -> None:
+        origin = _ts(2025, 11, 10, 12, 0)
+        pts: list[HistoryPoint] = []
+        for d in range(1, 8):
+            s = origin - d * 86_400
+            # Day 3 has a missing endpoint (None), day 5 omits endpoint completely (sparse), day 6 has missing origin.
+            pts.append(HistoryPoint(s, None if d == 6 else 50.0, 0 if d == 6 else 1))
+            if d == 3:
+                pts.append(HistoryPoint(s + 3600, None, 0))
+            elif d != 5:
+                pts.append(HistoryPoint(s + 3600, 60.0, 1))
+        # Latest valid at exact max_staleness_seconds=600, followed by missing ticks.
+        pts.extend([HistoryPoint(origin - 600, 80.0, 1), HistoryPoint(origin - 300, None, 0), HistoryPoint(origin, None, 0)])
+        ordered = tuple(sorted(pts, key=lambda p: p.timestamp_utc))
+
+        model = PersistenceResidualQuantileForecaster(max_staleness_seconds=600, tod_window_seconds=0, stratify_day_type=False, min_samples=4)
+        fc = model.predict(_ctx(HP_ENTITY, "UTC", ordered, origin), ForecastRequest(origin, 3600, 0.999))
+        assert fc is not None
+        self.assertAlmostEqual(fc.predicted_kw, 90.0, places=5)
+        self.assertEqual(fc.metadata_dict["staleness_seconds"], "600")
+        self.assertEqual(fc.metadata_dict["sample_count"], "4")
+
+        # Beyond staleness bound, empty, all-None, or history shorter than horizon -> abstains.
+        too_stale = tuple(p for p in ordered if p.timestamp_utc != origin - 600)
+        self.assertIsNone(model.predict(_ctx(HP_ENTITY, "UTC", too_stale, origin), ForecastRequest(origin, 3600)))
+        self.assertIsNone(model.predict(_ctx(HP_ENTITY, "UTC", (), origin), ForecastRequest(origin, 3600)))
+        self.assertIsNone(model.predict(_ctx(HP_ENTITY, "UTC", (HistoryPoint(origin, None, 0),), origin), ForecastRequest(origin, 3600)))
+        self.assertIsNone(model.predict(_ctx(HP_ENTITY, "UTC", (HistoryPoint(origin, 80.0, 1),), origin), ForecastRequest(origin, 3600)))
+
+    def test_dst_spring_forward_fall_back_southern_hemisphere_and_midnight_wrap(self) -> None:
+        # 1) America/Los_Angeles fall-back (2026-11-01: 01:00..01:55 happens twice).
+        # Target 00:45 local +-30m must catch BOTH 01:05 PDT (fold=0) and 01:05 PST (fold=1)!
+        origin_fb = _ts(2026, 11, 2, 0, 45, tz=LA)
+        # 01:05 PDT + 3600s == 01:05 PST (fold=1): fold=0 delta is +10, fold=1 delta is +40.
+        # Include a None tick, an unmatched tick, and an out-of-window 01:35 PDT tick inside the fall-back bracket.
+        t_fold0 = _ts(2026, 11, 1, 1, 5, tz=LA, fold=0)
+        t_fold1 = _ts(2026, 11, 1, 1, 5, tz=LA, fold=1)
+        pts_fb = (
+            HistoryPoint(_ts(2026, 11, 1, 0, 50, tz=LA), None, 0),
+            HistoryPoint(_ts(2026, 11, 1, 0, 55, tz=LA), 99.0, 1),
+            HistoryPoint(t_fold0, 100.0, 1),
+            HistoryPoint(_ts(2026, 11, 1, 1, 35, tz=LA, fold=0), 100.0, 1),
+            HistoryPoint(t_fold1, 110.0, 1),
+            HistoryPoint(_ts(2026, 11, 1, 1, 35, tz=LA, fold=1), 999.0, 1),
+            HistoryPoint(t_fold1 + 3600, 150.0, 1),
+            HistoryPoint(origin_fb, 100.0, 1),
+        )
+        m = PersistenceResidualQuantileForecaster(tod_window_seconds=1800, stratify_day_type=False, min_samples=1)
+        fc_fb = m.predict(_ctx(HP_ENTITY, "America/Los_Angeles", pts_fb, origin_fb), ForecastRequest(origin_fb, 3600, 0.999))
+        assert fc_fb is not None
+        self.assertEqual(int(fc_fb.metadata_dict["sample_count"]), 2)
+        self.assertAlmostEqual(fc_fb.predicted_kw, 140.0, places=5)
+
+        # 2) America/Los_Angeles spring-forward (2026-03-08: 02:00 PST -> 03:00 PDT).
+        # Local 08:00 PDT matches historical 08:00 PST despite 1h UTC shift!
+        origin_sf = _ts(2026, 3, 9, 8, 0, tz=LA)
+        pts_sf = (
+            HistoryPoint(_ts(2026, 3, 6, 8, 0, tz=LA), 50.0, 1),
+            HistoryPoint(_ts(2026, 3, 6, 8, 0, tz=LA) + 3600, 75.0, 1),
+            HistoryPoint(_ts(2026, 3, 7, 8, 0, tz=LA), 50.0, 1),
+            HistoryPoint(_ts(2026, 3, 7, 8, 0, tz=LA) + 3600, 70.0, 1),
+            HistoryPoint(origin_sf, 50.0, 1),
+        )
+        m_exact = PersistenceResidualQuantileForecaster(tod_window_seconds=0, stratify_day_type=False, min_samples=2)
+        fc_sf = m_exact.predict(_ctx(HP_ENTITY, "America/Los_Angeles", pts_sf, origin_sf), ForecastRequest(origin_sf, 3600, 0.999))
+        assert fc_sf is not None
+        self.assertAlmostEqual(fc_sf.predicted_kw, 75.0, places=5)
+
+        # 3) Pacific/Auckland spring-forward (2026-09-27) + midnight wrap-around (00:10 matches 23:50 prev day).
+        origin_akl = _ts(2026, 9, 28, 0, 10, tz=AKL)
+        pts_akl = (
+            HistoryPoint(_ts(2026, 9, 25, 23, 50, tz=AKL), 200.0, 1),
+            HistoryPoint(_ts(2026, 9, 25, 23, 50, tz=AKL) + 3600, 215.0, 1),
+            HistoryPoint(_ts(2026, 9, 26, 23, 50, tz=AKL), 200.0, 1),
+            HistoryPoint(_ts(2026, 9, 26, 23, 50, tz=AKL) + 3600, 220.0, 1),
+            HistoryPoint(origin_akl, 200.0, 1),
+        )
+        fc_akl = m.predict(_ctx(HP_ENTITY, "Pacific/Auckland", pts_akl, origin_akl), ForecastRequest(origin_akl, 3600, 0.999))
+        assert fc_akl is not None
+        self.assertEqual(int(fc_akl.metadata_dict["sample_count"]), 2)
+        self.assertAlmostEqual(fc_akl.predicted_kw, 220.0, places=5)
+
+    def test_active_entities_normalization_scales_fleet_and_skips_per_active_mean(self) -> None:
+        origin = _ts(2025, 11, 10, 12, 0)
+        pts_list: list[HistoryPoint] = []
+        for d in range(1, 6):
+            s = origin - d * 86_400
+            # Fleet had 10 entities ramping +10 kW (+1 kW/entity).
+            pts_list.append(HistoryPoint(s, 100.0, 10))
+            pts_list.append(HistoryPoint(s + 3600, 110.0, 10))
+        # Today fleet doubled to 20 entities at 200 kW -> normalized ramp is +20 kW -> 220 kW.
+        pts_list.append(HistoryPoint(origin, 200.0, 20))
+        pts = tuple(sorted(pts_list, key=lambda p: p.timestamp_utc))
+
+        norm_model = PersistenceResidualQuantileForecaster(tod_window_seconds=0, stratify_day_type=False, min_samples=5, normalize_by_active_entities=True)
+        raw_model = PersistenceResidualQuantileForecaster(tod_window_seconds=0, stratify_day_type=False, min_samples=5, normalize_by_active_entities=False)
+
+        fc_norm = norm_model.predict(_ctx(HP_FLEET, "UTC", pts, origin), ForecastRequest(origin, 3600, 0.999))
+        fc_raw = raw_model.predict(_ctx(HP_FLEET, "UTC", pts, origin), ForecastRequest(origin, 3600, 0.999))
+        assert fc_norm is not None and fc_raw is not None
+        self.assertAlmostEqual(fc_norm.predicted_kw, 220.0, places=5)
+        self.assertAlmostEqual(fc_raw.predicted_kw, 210.0, places=5)
+
+        # per_active_mean is ALREADY normalized -> must NOT rescale by active_entities doubling!
+        mean_pts: list[HistoryPoint] = []
+        for d in range(1, 6):
+            s = origin - d * 86_400
+            mean_pts.append(HistoryPoint(s, 10.0, 10))
+            mean_pts.append(HistoryPoint(s + 3600, 11.0, 10))
+        mean_pts.append(HistoryPoint(origin, 10.0, 20))
+        fc_mean = norm_model.predict(_ctx(HP_MEAN, "UTC", tuple(sorted(mean_pts, key=lambda p: p.timestamp_utc)), origin), ForecastRequest(origin, 3600, 0.999))
+        assert fc_mean is not None
+        self.assertAlmostEqual(fc_mean.predicted_kw, 11.0, places=5)
+
 if __name__ == "__main__":
     unittest.main()
