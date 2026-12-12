@@ -302,6 +302,19 @@ class StatsResponse:
 
 
 @dataclass(frozen=True)
+class DailyCompletenessRow:
+    """One UTC calendar day's 5-minute slot completeness for a source's default series."""
+    day_utc: int
+    expected_slots: int
+    valid_slots: int
+    active_entities: float
+
+    @property
+    def completeness_pct(self) -> float:
+        return 0.0 if self.expected_slots <= 0 else min(100.0, 100.0 * self.valid_slots / self.expected_slots)
+
+
+@dataclass(frozen=True)
 class DiurnalBin:
     hour: int
     count: int
@@ -492,6 +505,21 @@ def _build_stats_rows(raw: Sequence[tuple[Any, ...]]) -> tuple[StatsRow, ...]:
     )
 
 
+def _build_daily_completeness_rows(
+    raw: Sequence[tuple[Any, ...]], start_utc: int, end_utc: int
+) -> tuple[DailyCompletenessRow, ...]:
+    by_day = {int(r[0]): (int(r[1]), float(r[2] or 0.0)) for r in raw}
+    out: list[DailyCompletenessRow] = []
+    day = (start_utc // 86400) * 86400
+    while day < end_utc:
+        win_start, win_end = max(day, start_utc), min(day + 86400, end_utc)
+        expected = max(1, (win_end - win_start) // INTERVAL_SECONDS)
+        valid, active = by_day.get(day, (0, 0.0))
+        out.append(DailyCompletenessRow(day, expected, valid, active))
+        day += 86400
+    return tuple(out)
+
+
 def _query_cohort_size(con: _QueryCon, resolved: _ResolvedQuery) -> int | None:
     if resolved.level != "fixed_cohort":
         return None
@@ -529,6 +557,10 @@ class AnalyticsService:
     @property
     def store(self) -> DuckDbParquetStore:
         return self._store
+
+    @property
+    def clock(self) -> Clock:
+        return self._clock
 
     @property
     def source_specs(self) -> tuple[SourceSpec, ...]:
@@ -675,6 +707,28 @@ class AnalyticsService:
             sql, params = _build_stats_union_sql(win_ranges)
             raw = con.execute(sql, params).fetchall()
         return StatsResponse(query.source, series_key, anchor, _build_stats_rows(raw))
+
+    def get_daily_completeness(
+        self, source: str, start_utc: int, end_utc: int
+    ) -> tuple[DailyCompletenessRow, ...]:
+        """Compute per-UTC-day 5m completeness across `[start_utc, end_utc)` for `source`'s default level."""
+        query = SeriesQuery(source=source, start_utc=start_utc, end_utc=end_utc)
+        resolved = self._resolve_query(query)
+        key_override = resolved.single_key_override(resolved.single_series_key())
+        with self._query_slot(), self._store.open_query_connection(
+            source=query.source, start_utc=start_utc, end_utc=end_utc,
+            include_covariates=False, include_dimensions=False,
+        ) as con:
+            spans = _maybe_prepare_hier_map(con, self._store, resolved, key_override, start_utc, end_utc)
+            base_sql, base_params = _base_5m_cte(resolved, start_utc, end_utc, keys_override=key_override, hier_spans=spans)
+            raw = con.execute(
+                f"WITH base AS ({base_sql}) "
+                "SELECT (timestamp_utc // 86400) * 86400 AS day_utc, COUNT(load_kw), "
+                "COALESCE(AVG(active_entities) FILTER (WHERE load_kw IS NOT NULL), 0.0) "
+                "FROM base GROUP BY day_utc ORDER BY day_utc",
+                base_params,
+            ).fetchall()
+        return _build_daily_completeness_rows(raw, start_utc, end_utc)
 
     def get_profile(self, query: SeriesQuery, *, bins: int = 30) -> ProfileResponse:
         """Compute native 5-minute diurnal bands, load duration curve, and histogram."""
