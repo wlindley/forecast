@@ -214,6 +214,14 @@ th { color: var(--muted); font-size: 0.74rem; text-transform: uppercase; letter-
 .legend-line--actual { border-top-color: var(--text); }
 .legend-line--forecast { border-top: 2px dashed var(--accent); }
 .legend-line--switch { border-top: 2px dashed var(--warn); }
+.legend-line--baseline { border-top: 2px dotted var(--muted); }
 .legend-swatch { display: inline-block; width: 14px; height: 10px; background: var(--accent-bg); border: 1px solid var(--border); }
 .legend-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
 .legend-dot--err { background: var(--err); }
+
+.filter-bar { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+.sort-btn {
+  background: none; border: 0; padding: 0; color: inherit; font: inherit;
+  text-transform: inherit; letter-spacing: inherit; cursor: pointer; white-space: nowrap;
+}
+.sort-btn:hover, .sort-btn--active { color: var(--accent); }
