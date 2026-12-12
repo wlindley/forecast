@@ -9,7 +9,12 @@ import unittest
 from webhook import Action, WebhookConfig, decide, verify_signature
 
 SECRET = "test-webhook-secret"
+AGENT = "forecast-agent[bot]"
 CONFIG = WebhookConfig(repo="wlindley/forecast", owner="wlindley", webhook_secret=SECRET)
+AGENT_CONFIG = WebhookConfig(
+    repo="wlindley/forecast", owner="wlindley", webhook_secret=SECRET,
+    agent_logins=frozenset({AGENT}),
+)
 
 
 def sign(body: bytes, secret: str = SECRET) -> str:
@@ -17,10 +22,14 @@ def sign(body: bytes, secret: str = SECRET) -> str:
 
 
 def event_body(section: str, action: str, body: object, *,
-               repo: str = "wlindley/forecast", sender: str = "wlindley") -> bytes:
+               repo: str = "wlindley/forecast", sender: str = "wlindley",
+               state: object = None) -> bytes:
+    payload_section: dict[str, object] = {"body": body}
+    if state is not None:
+        payload_section["state"] = state
     return json.dumps({
         "action": action, "repository": {"full_name": repo},
-        "sender": {"login": sender}, section: {"body": body},
+        "sender": {"login": sender}, section: payload_section,
     }).encode()
 
 
@@ -32,6 +41,18 @@ class WebhookTest(unittest.TestCase):
         for args in bad:
             with self.subTest(args=args), self.assertRaises(ValueError):
                 WebhookConfig(*args)
+        bad_kw = (
+            {"agent_logins": frozenset({""})},
+            {"agent_logins": frozenset({" bot "})},
+            {"default_branch": ""},
+            {"default_branch": "bad branch"},
+            {"required_check": ""},
+            {"required_check": " unit-tests "},
+        )
+        for kwargs in bad_kw:
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                WebhookConfig("wlindley/forecast", "wlindley", SECRET, **kwargs)
+        self.assertEqual(AGENT_CONFIG.trusted_pushers, frozenset({"wlindley", AGENT}))
 
     def test_verify_signature(self):
         body = b'{"ok":true}'
@@ -59,39 +80,49 @@ class WebhookTest(unittest.TestCase):
         cases = (
             ("pull_request_review", event_body("review", "submitted", "hi", repo="wlindley/other")),
             ("pull_request_review", event_body("review", "submitted", "hi", sender="stranger")),
-            ("pull_request_review", event_body("review", "submitted", "hi", sender="forecast-agent[bot]")),
+            ("pull_request_review", event_body("review", "submitted", "hi", sender=AGENT)),
+            ("pull_request_review", event_body("review", "submitted", "", sender=AGENT, state="approved")),
+            ("pull_request_review", event_body("review", "submitted", "", sender="stranger", state="approved")),
+            ("pull_request_review_comment", event_body("comment", "created", "hi", sender=AGENT)),
             ("pull_request_review", event_body("review", "submitted", "hi", sender="")),
             ("push", event_body("review", "submitted", "hi")),
+            ("issues", event_body("issue", "opened", "hi")),
         )
         for event, body in cases:
-            with self.subTest(event=event):
-                d = decide(event, sign(body), body, CONFIG)
+            with self.subTest(event=event, body=body):
+                d = decide(event, sign(body), body, AGENT_CONFIG)
                 self.assertEqual((d.action, d.http_status), (Action.IGNORE, 200))
 
     def test_actionable_reviews_and_comments_dispatch(self):
-        cases = (("pull_request_review", "review", "submitted", "Fix the timeout."),
-                 ("pull_request_review", "review", "edited", "Updated note."),
-                 ("pull_request_review_comment", "comment", "created", "Extract helper."),
-                 ("pull_request_review_comment", "comment", "edited", "Nit: rename."))
-        for event, section, action, text in cases:
-            with self.subTest(event=event, action=action):
-                body = event_body(section, action, text)
+        cases = (("pull_request_review", "review", "submitted", "Fix the timeout.", "commented"),
+                 ("pull_request_review", "review", "edited", "Updated note.", "commented"),
+                 ("pull_request_review", "review", "submitted", "", "approved"),
+                 ("pull_request_review", "review", "submitted", None, "APPROVED"),
+                 ("pull_request_review", "review", "submitted", "   ", "approved"),
+                 ("pull_request_review", "review", "submitted", "LGTM!", "approved"),
+                 ("pull_request_review_comment", "comment", "created", "Extract helper.", None),
+                 ("pull_request_review_comment", "comment", "edited", "Nit: rename.", None))
+        for event, section, action, text, state in cases:
+            with self.subTest(event=event, action=action, state=state, text=text):
+                body = event_body(section, action, text, state=state)
                 d = decide(event, sign(body), body, CONFIG)
                 self.assertEqual((d.action, d.http_status), (Action.DISPATCH, 202))
-                self.assertNotIn(text, d.reason)
+                if text and text.strip():
+                    self.assertNotIn(text, d.reason)
 
     def test_empty_or_non_actionable_reviews_ignored(self):
-        cases = (("pull_request_review", "review", "submitted", ""),
-                 ("pull_request_review", "review", "submitted", "  \n\t "),
-                 ("pull_request_review", "review", "submitted", None),
-                 ("pull_request_review", "review", "dismissed", "Dismissing"),
-                 ("pull_request_review_comment", "comment", "created", ""),
-                 ("pull_request_review_comment", "comment", "created", "   "),
-                 ("pull_request_review_comment", "comment", "created", None),
-                 ("pull_request_review_comment", "comment", "deleted", "Old note"))
-        for event, section, action, text in cases:
-            with self.subTest(event=event, action=action, text=text):
-                body = event_body(section, action, text)
+        cases = (("pull_request_review", "review", "submitted", "", None),
+                 ("pull_request_review", "review", "submitted", "  \n\t ", "commented"),
+                 ("pull_request_review", "review", "submitted", None, "changes_requested"),
+                 ("pull_request_review", "review", "edited", "", "approved"),
+                 ("pull_request_review", "review", "dismissed", "Dismissing", "approved"),
+                 ("pull_request_review_comment", "comment", "created", "", None),
+                 ("pull_request_review_comment", "comment", "created", "   ", None),
+                 ("pull_request_review_comment", "comment", "created", None, None),
+                 ("pull_request_review_comment", "comment", "deleted", "Old note", None))
+        for event, section, action, text, state in cases:
+            with self.subTest(event=event, action=action, text=text, state=state):
+                body = event_body(section, action, text, state=state)
                 d = decide(event, sign(body), body, CONFIG)
                 self.assertEqual((d.action, d.http_status), (Action.IGNORE, 200))
 

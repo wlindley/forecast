@@ -1,15 +1,21 @@
-"""Pure GitHub webhook verification and PR-review event filtering.
+"""Pure GitHub webhook verification and PR/shepherd event filtering.
 
 User docs:
-    config = WebhookConfig(repo="wlindley/forecast", owner="wlindley", webhook_secret=...)
+    config = WebhookConfig(
+        repo="wlindley/forecast", owner="wlindley", webhook_secret=...,
+        agent_logins=frozenset({"forecast-agent[bot]"}),
+    )
     decision = decide(event, sig_header, body, config)
     # decision.action (IGNORE/PING/DISPATCH), decision.http_status, decision.reason
 
 Maintainer docs:
-    Design: docs/design/issue-1.md §14.2. Signature verification runs before
-    JSON parsing so unauthenticated traffic never reaches the parser or GitHub
-    API. Ignored valid events return HTTP 200 so GitHub doesn't flag failed
-    deliveries. Review/comment bodies are never echoed into Decision.reason.
+    Design: docs/design/issue-1.md §14.2 and docs/design/issue-82.md §7.1.
+    Signature verification runs before JSON parsing so unauthenticated traffic
+    never reaches the parser or GitHub API. Ignored valid events return HTTP 200
+    so GitHub doesn't flag failed deliveries. Review/comment bodies are never
+    echoed into Decision.reason. Sender trust is event-scoped: reviews/comments
+    require `owner` strictly, while `push` on `default_branch` and failed
+    `check_run` events on PR branches allow `owner` or `agent_logins`.
 """
 from __future__ import annotations
 
@@ -19,10 +25,10 @@ import json
 from dataclasses import dataclass
 from enum import Enum
 
-from validation import require_non_empty, require_repo_slug
+from validation import require_git_ref, require_non_empty, require_repo_slug
 
 _SIG_PREFIX = "sha256="
-# Actionable webhook events -> (allowed payload actions, object key holding "body").
+# Owner-only review events -> (allowed payload actions, object key holding "body").
 _EVENT_RULES: dict[str, tuple[frozenset[str], str]] = {
     "pull_request_review": (frozenset({"submitted", "edited"}), "review"),
     "pull_request_review_comment": (frozenset({"created", "edited"}), "comment"),
@@ -35,17 +41,32 @@ class Action(Enum):
     DISPATCH = "dispatch"
 
 
+def _require_trimmed(value: str, name: str) -> None:
+    if not value or value != value.strip():
+        raise ValueError(f"{name} must be non-empty without outer whitespace")
+
+
 @dataclass(frozen=True)
 class WebhookConfig:
     repo: str
     owner: str
     webhook_secret: str
+    agent_logins: frozenset[str] = frozenset()
+    default_branch: str = "main"
+    required_check: str = "unit-tests"
 
     def __post_init__(self) -> None:
         require_repo_slug(self.repo)
-        if not self.owner or self.owner != self.owner.strip():
-            raise ValueError("owner must be non-empty")
+        _require_trimmed(self.owner, "owner")
         require_non_empty(self.webhook_secret, "webhook_secret")
+        for login in self.agent_logins:
+            _require_trimmed(login, "agent_logins entry")
+        require_git_ref(self.default_branch, "default_branch")
+        _require_trimmed(self.required_check, "required_check")
+
+    @property
+    def trusted_pushers(self) -> frozenset[str]:
+        return self.agent_logins | {self.owner}
 
 
 @dataclass(frozen=True)
@@ -74,12 +95,10 @@ def decide(event: str, sig_header: str, body: bytes, config: WebhookConfig) -> D
     if repo != config.repo:
         return Decision(Action.IGNORE, 200, f"ignored: repo {repo!r} != {config.repo!r}")
     sender = _nested_str(payload, "sender", "login")
-    if sender != config.owner:
-        return Decision(Action.IGNORE, 200, f"ignored: sender {sender!r} != {config.owner!r}")
-    return _decide_event(event, payload)
+    return _decide_event(event, sender, payload, config)
 
 
-def _parse_json_object(body: bytes) -> dict | None:
+def _parse_json_object(body: bytes) -> dict[str, object] | None:
     try:
         raw = json.loads(body)
     except (ValueError, UnicodeDecodeError):
@@ -87,20 +106,38 @@ def _parse_json_object(body: bytes) -> dict | None:
     return raw if isinstance(raw, dict) else None
 
 
-def _nested_str(payload: dict, outer: str, inner: str) -> str:
-    section = payload.get(outer)
-    value = section.get(inner) if isinstance(section, dict) else None
-    return value if isinstance(value, str) else ""
+def _nested_str(payload: object, *keys: str) -> str:
+    cur: object = payload
+    for key in keys:
+        if not isinstance(cur, dict):
+            return ""
+        cur = cur.get(key)
+    return cur if isinstance(cur, str) else ""
 
 
-def _decide_event(event: str, payload: dict) -> Decision:
-    rule = _EVENT_RULES.get(event)
-    if rule is None:
-        return Decision(Action.IGNORE, 200, f"ignored: event {event!r}")
-    allowed, section = rule
+def _decide_event(
+    event: str, sender: str, payload: dict[str, object], config: WebhookConfig
+) -> Decision:
+    if event in _EVENT_RULES:
+        return _decide_review_event(event, sender, payload, config)
+    return Decision(Action.IGNORE, 200, f"ignored: event {event!r}")
+
+
+def _decide_review_event(
+    event: str, sender: str, payload: dict[str, object], config: WebhookConfig
+) -> Decision:
+    if sender != config.owner:
+        return Decision(Action.IGNORE, 200, f"ignored: sender {sender!r} != {config.owner!r}")
+    allowed, section = _EVENT_RULES[event]
     action = payload.get("action")
     if not isinstance(action, str) or action not in allowed:
         return Decision(Action.IGNORE, 200, f"ignored: {event} action {action!r}")
+    if (
+        event == "pull_request_review"
+        and action == "submitted"
+        and _nested_str(payload, "review", "state").lower() == "approved"
+    ):
+        return Decision(Action.DISPATCH, 202, "dispatched: pull_request_review.approved")
     if not _nested_str(payload, section, "body").strip():
         return Decision(Action.IGNORE, 200, f"ignored: {event}.{action} empty body")
     return Decision(Action.DISPATCH, 202, f"dispatched: {event}.{action}")
