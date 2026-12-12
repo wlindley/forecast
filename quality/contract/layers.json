@@ -37,7 +37,7 @@
       "importRoots": ["backtesting"],
       "allowedDependencies": ["forecast_common", "forecast_data", "forecasting"],
       "publicEntrypoints": ["backtesting"],
-      "entrypoints": []
+      "entrypoints": ["backtesting/cli.py", "backtesting/__main__.py"]
     },
     {
       "name": "quality",
