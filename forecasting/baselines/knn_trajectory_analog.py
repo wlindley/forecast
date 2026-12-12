@@ -9,7 +9,7 @@ User docs:
     Persist instances via `KnnTrajectoryAnalogCodec` and `ForecasterStore`.
 
 Maintainer docs:
-    Depends on stdlib, `numpy`, `scipy.stats`, `forecast_common.validation`,
+    Depends on stdlib, `numpy`, `scipy.special`, `forecast_common.validation`,
     `forecast_data`, `forecasting.models`, and `forecasting.base`. Candidate
     timestamps are resolved per calendar day in `zoneinfo.ZoneInfo` (fast path
     on standard days, fold-checked round-trips on DST transition days) and
@@ -28,7 +28,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import stats
+from scipy import special
 
 from forecast_common.validation import require_finite_float, require_non_neg_int, require_pos_int
 from forecast_data import INTERVAL_SECONDS
@@ -141,14 +141,23 @@ def _extract_raw_series(
     points: tuple[HistoryPoint, ...], min_utc: int, anchor_utc: int, normalize: bool,
 ) -> NDArray[np.float64]:
     n_steps = (anchor_utc - min_utc) // INTERVAL_SECONDS + 1
-    raw = np.full(n_steps, np.nan, dtype=np.float64)
+    # Fast path when points already form a contiguous 5-minute grid covering [min_utc, anchor_utc].
+    if points and (points[-1].timestamp_utc - points[0].timestamp_utc) == (len(points) - 1) * INTERVAL_SECONDS:
+        lo = (min_utc - points[0].timestamp_utc) // INTERVAL_SECONDS
+        hi = lo + n_steps
+        if 0 <= lo and hi <= len(points):
+            sub = points[lo:hi]
+            if normalize:
+                return np.asarray([math.nan if p.load_kw is None else p.load_kw / p.active_entities for p in sub], dtype=np.float64)
+            return np.asarray([math.nan if p.load_kw is None else p.load_kw for p in sub], dtype=np.float64)
+    buf = [math.nan] * n_steps
     for pt in points:
         if pt.load_kw is None or pt.timestamp_utc < min_utc:
             continue
         idx = (pt.timestamp_utc - min_utc) // INTERVAL_SECONDS
         if idx < n_steps:
-            raw[idx] = pt.load_kw / pt.active_entities if normalize else pt.load_kw
-    return raw
+            buf[idx] = pt.load_kw / pt.active_entities if normalize else pt.load_kw
+    return np.asarray(buf, dtype=np.float64)
 
 
 def _interpolate_short_gaps(values: NDArray[np.float64], max_gap: int) -> NDArray[np.float64]:
@@ -239,18 +248,20 @@ def _find_candidate_origins(
     tods = _matching_tods(target_tod, tod_window_seconds)
     day = datetime.fromtimestamp(min_s, tz=timezone.utc).astimezone(tz).date() - timedelta(days=1)
     last_day = datetime.fromtimestamp(max_s, tz=timezone.utc).astimezone(tz).date() + timedelta(days=1)
-    idxs: list[int] = []
-    same_dt: list[bool] = []
+    raw_ts: list[int] = []
+    raw_same: list[bool] = []
     while day <= last_day:
-        is_same = (day.weekday() >= 5) == target_is_weekend
-        for ts in _day_candidates(day, tods, tz):
-            if min_s <= ts <= max_s and ts % INTERVAL_SECONDS == 0:
-                idx = (ts - min_utc) // INTERVAL_SECONDS
-                if np.isfinite(raw[idx]) and np.isfinite(raw[idx + horizon_steps]):
-                    idxs.append(idx)
-                    same_dt.append(is_same)
+        day_ts = _day_candidates(day, tods, tz)
+        raw_ts.extend(day_ts)
+        raw_same.extend([(day.weekday() >= 5) == target_is_weekend] * len(day_ts))
         day += timedelta(days=1)
-    return np.asarray(idxs, dtype=np.int64), np.asarray(same_dt, dtype=np.bool_)
+    ts_arr = np.asarray(raw_ts, dtype=np.int64)
+    same_arr = np.asarray(raw_same, dtype=np.bool_)
+    in_range = (ts_arr >= min_s) & (ts_arr <= max_s) & ((ts_arr % INTERVAL_SECONDS) == 0)
+    idxs = (ts_arr[in_range] - min_utc) // INTERVAL_SECONDS
+    same_arr = same_arr[in_range]
+    valid = np.isfinite(raw[idxs]) & np.isfinite(raw[idxs + horizon_steps])
+    return idxs[valid], same_arr[valid]
 
 
 def _gather_usable_pool(
@@ -344,17 +355,17 @@ def _predict_delta_quantile(
     w_mean = float(np.sum(weights * deltas))
     s_std = math.sqrt(max(0.0, float(np.sum(weights * (deltas - w_mean) ** 2))) * (df - 2.0) / df)
     s_iqr = max(0.0, float(np.interp(0.75, cdf, sd)) - float(np.interp(0.25, cdf, sd))) / (
-        2.0 * float(stats.t.ppf(0.75, df))
+        2.0 * float(special.stdtrit(df, 0.75))
     )
-    t_q0 = float(stats.t.ppf(q0, df))
+    t_q0 = float(special.stdtrit(df, q0))
     # Anchor heavy-tailed Student-t at Q_emp(q0) so extreme quantiles stay monotonic and calibrated for small K.
     if q > q0:
         q_hi = float(np.interp(q0, cdf, sd))
         scale = max(max(0.0, q_hi - q_med) / t_q0, s_std, s_iqr)
-        return max(q_emp, q_hi + scale * (float(stats.t.ppf(q, df)) - t_q0)), True
+        return max(q_emp, q_hi + scale * (float(special.stdtrit(df, q)) - t_q0)), True
     q_lo = float(np.interp(1.0 - q0, cdf, sd))
     scale = max(max(0.0, q_med - q_lo) / t_q0, s_std, s_iqr)
-    return min(q_emp, q_lo - scale * (float(stats.t.ppf(1.0 - q, df)) - t_q0)), True
+    return min(q_emp, q_lo - scale * (float(special.stdtrit(df, 1.0 - q)) - t_q0)), True
 
 
 class KnnTrajectoryAnalogForecaster(Forecaster):

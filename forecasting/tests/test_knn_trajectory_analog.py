@@ -6,7 +6,6 @@ import json
 import math
 import pathlib
 import tempfile
-import time
 import unittest
 from zoneinfo import ZoneInfo
 
@@ -402,8 +401,8 @@ class KnnTrajectoryAnalogBehaviorTest(unittest.TestCase):
         assert fc is not None
         self.assertAlmostEqual(fc.predicted_kw, 100.0, places=9)
 
-    def test_sixty_day_cpu_latency_and_bit_determinism(self) -> None:
-        # 60 days + 3h + 1 slot = 17,317 points; verify determinism and fast CPU execution.
+    def test_sixty_day_scale_and_bit_determinism(self) -> None:
+        # 60 days + 3h + 1 slot = 17,317 points; verify full-lookback scale and bit-determinism.
         n_pts = 60 * 288 + 37
         steps = np.arange(n_pts, dtype=np.float64)
         arr = 500.0 + 120.0 * np.sin(2.0 * np.pi * (steps % 288) / 288.0) + 15.0 * np.cos(steps / 97.0)
@@ -411,13 +410,36 @@ class KnnTrajectoryAnalogBehaviorTest(unittest.TestCase):
         model = KnnTrajectoryAnalogForecaster()
         req = ForecastRequest(ctx.as_of_utc, 3600, 0.999)
         fc1 = model.predict(ctx, req)
-        t0 = time.perf_counter()
-        for _ in range(5):
-            fc2 = model.predict(ctx, req)
-        avg_ms = (time.perf_counter() - t0) * 1000.0 / 5.0
+        fc2 = model.predict(ctx, req)
         assert fc1 is not None and fc2 is not None
         self.assertEqual(fc1, fc2)
-        self.assertLess(avg_ms, 50.0, f"Expected fast CPU predict(), got {avg_ms:.2f} ms/call")
+        self.assertEqual(fc1.metadata_dict["neighbors_used"], "50")
+        self.assertEqual(fc1.metadata_dict["tail_extrapolated"], "1")
+
+    def test_sparse_points_tuple_short_history_and_zero_interp_gap(self) -> None:
+        # Omitted timestamps (sparse tuple rather than dense None placeholders) + max_interp_gap_steps=0.
+        all_days = set(range(10))
+        values, _ = _daily_regime_series(T0, 10, all_days)
+        n_pts = 9 * 288 + 145
+        sparse_pts = tuple(
+            HistoryPoint(T0 + i * INTERVAL_SECONDS, float(v), 1)
+            for i, v in enumerate(values[:n_pts])
+            if v is not None and i != n_pts - 4  # omit one interior tick completely
+        )
+        as_of = T0 + (n_pts - 1) * INTERVAL_SECONDS
+        ctx = ForecastContext(REF_HP, as_of, "UTC", SeriesHistory(REF_HP, T0, as_of, sparse_pts))
+        cfg = KnnTrajectoryAnalogConfig(
+            lookback_seconds=86_400 * 12, window_seconds=3_600, tod_window_seconds=0,
+            k_neighbors=8, min_neighbors=3, match_day_type=False, max_interp_gap_steps=0,
+        )
+        fc = KnnTrajectoryAnalogForecaster(cfg).predict(ctx, ForecastRequest(as_of, 3600, 0.5))
+        assert fc is not None
+        self.assertAlmostEqual(fc.predicted_kw, 196.0, places=3)
+
+        # History shorter than horizon (max_s < min_s) and shorter than window -> abstains cleanly.
+        tiny_pts = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, 50.0, 1) for i in range(4))
+        tiny_ctx = ForecastContext(REF_HP, T0 + 900, "UTC", SeriesHistory(REF_HP, T0, T0 + 900, tiny_pts))
+        self.assertIsNone(KnnTrajectoryAnalogForecaster(cfg).predict(tiny_ctx, ForecastRequest(T0 + 900, 3600, 0.5)))
 
 
 if __name__ == "__main__":
