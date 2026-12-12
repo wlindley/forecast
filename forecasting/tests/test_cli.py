@@ -10,19 +10,23 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from forecast_common.testing import FakeClock
-from forecast_data import INTERVAL_SECONDS
+from forecast_data import INTERVAL_SECONDS, ObjectStore
 from forecasting.artifact_store import InMemoryForecasterStore
 from forecasting.baselines.persistence import PersistenceForecaster
+from forecasting.boundaries import CandidateRecord, CandidateRegistry, CandidateSeriesScore
+from forecasting.candidate_store import GcsCandidateRegistryStore
 from forecasting.canonical import CANONICAL_HORIZON_SECONDS
 from forecasting.cli import main
 from forecasting.in_memory_loader import InMemoryContextLoader, InMemorySeriesData
 from forecasting.models import ArtifactProvenance, HistoryPoint, SeriesRef
 from forecasting.registry import default_registry
+from forecasting.tests.fakes import FakeObjectStore
 from status_page.models import SectionSnapshot, SectionStatus
 
 _PT = ZoneInfo("America/Los_Angeles")
 _SAT1 = int(datetime(2026, 11, 7, 0, 0, tzinfo=_PT).timestamp())
 _SAT2 = int(datetime(2026, 11, 14, 0, 0, tzinfo=_PT).timestamp())
+_SUN_1700 = int(datetime(2026, 11, 8, 17, 0, tzinfo=_PT).timestamp())
 _MON1 = int(datetime(2026, 11, 9, 12, 0, tzinfo=_PT).timestamp())
 _AS_OF = int(datetime(2026, 11, 8, 12, 0, tzinfo=_PT).timestamp())
 _HP = SeriesRef("heatpump", "fleet_total")
@@ -40,12 +44,13 @@ def _seeded_loader(end_utc: int, hours: int = 36) -> InMemoryContextLoader:
 class ForecastingCliTest(unittest.TestCase):
     def _invoke(
         self, argv: list[str], *, clock: FakeClock, loader: InMemoryContextLoader | None = None,
-        artifact_store: InMemoryForecasterStore | None = None, env: dict[str, str] | None = None,
+        artifact_store: InMemoryForecasterStore | None = None, object_store: ObjectStore | None = None,
+        env: dict[str, str] | None = None,
     ) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         code = main(
             argv, clock=clock, context_loader=loader, artifact_store=artifact_store,
-            env=env or {}, stdout=out, stderr=err,
+            object_store=object_store, env=env or {}, stdout=out, stderr=err,
         )
         return code, out.getvalue(), err.getvalue()
 
@@ -177,6 +182,68 @@ class ForecastingCliTest(unittest.TestCase):
             )
             self.assertEqual((code, err), (0, ""))
             self.assertEqual(json.loads(out)["entry"]["artifact_id"], "art-1")
+
+    def test_promote_cli_env_fallback_dry_run_flags_and_fail_closed(self) -> None:
+        obj = FakeObjectStore()
+        GcsCandidateRegistryStore(obj, "gs://my-backup-bucket/backtest-artifacts").save(
+            CandidateRegistry(
+                updated_at_utc=_SUN_1700 - 300,
+                candidates=(
+                    CandidateRecord(
+                        forecaster_id="seasonal_quantile@1", model_name="seasonal_quantile", model_version="1",
+                        params=(), artifact_id=None, artifact_gcs_uri=None, horizon_seconds=3600,
+                        target_quantile=0.999, run_id="wk-1", run_mode="verify", spec_sha256="d" * 64,
+                        subset_start_utc=_SAT1 - 86_400, subset_end_utc=_SAT1, evaluated_at_utc=_SUN_1700 - 300,
+                        series_scores=(
+                            CandidateSeriesScore("heatpump/fleet_total", 400, 400, 0.15, 0.5),
+                            CandidateSeriesScore("nz_emi/total/NZ", 400, 400, 0.10, 0.5),
+                        ),
+                    ),
+                ),
+            )
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"FORECAST_DATA_DIR": tmp, "FORECAST_BACKUP_BUCKET": "gs://my-backup-bucket"}
+            # Missing bucket fails cleanly.
+            code, _, err = self._invoke(
+                ["promote", "--data-dir", tmp], clock=FakeClock(datetime.fromtimestamp(_SUN_1700, tz=timezone.utc)), object_store=obj
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("bucket", err.lower())
+
+            # Weekday --dry-run succeeds; weekday non-dry-run fails closed.
+            mon_clock = FakeClock(datetime.fromtimestamp(_MON1, tz=timezone.utc))
+            code, out, err = self._invoke(["promote", "--dry-run", "--json"], clock=mon_clock, object_store=obj, env=env)
+            self.assertEqual((code, err), (0, ""))
+            self.assertEqual(json.loads(out)["outcome"], "dry_run_would_promote")
+            code, _, err = self._invoke(["promote"], clock=mon_clock, object_store=obj, env=env)
+            self.assertEqual(code, 1)
+            self.assertIn("Saturday or Sunday", err)
+
+            # Sunday 17:00 PT promotes via FORECAST_BACKUP_BUCKET -> /backtest-artifacts, then second call is already_active.
+            sun_clock = FakeClock(datetime.fromtimestamp(_SUN_1700 + 10, tz=timezone.utc))
+            code, out, err = self._invoke(
+                ["promote", "--min-improvement-pct", "1.0", "--max-abstention-pct", "5.0", "--max-age-days", "0"],
+                clock=sun_clock, object_store=obj, env=env,
+            )
+            self.assertEqual((code, err), (0, ""))
+            res = json.loads(out)
+            self.assertEqual(res["outcome"], "promoted")
+            self.assertEqual(res["promotedEntry"]["model_name"], "seasonal_quantile")
+            self.assertEqual(res["effectiveFromUtc"], _SUN_1700 + INTERVAL_SECONDS)
+
+            code, out, err = self._invoke(
+                ["promote", "--artifact-bucket", "gs://my-backup-bucket/backtest-artifacts"],
+                clock=sun_clock, object_store=obj, env={"FORECAST_DATA_DIR": tmp},
+            )
+            self.assertEqual((code, err), (0, ""))
+            self.assertEqual(json.loads(out)["outcome"], "already_active")
+
+            # Corrupt registry JSON fails closed with exit 1.
+            obj.objects["gs://my-backup-bucket/backtest-artifacts/candidates.json"] = b"{bad"
+            code, _, err = self._invoke(["promote", "--dry-run"], clock=sun_clock, object_store=obj, env=env)
+            self.assertEqual(code, 1)
+            self.assertTrue(err.startswith("error:"))
 
 
 if __name__ == "__main__":
