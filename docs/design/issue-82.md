@@ -1,6 +1,6 @@
 # Issue #82: Approved PR Shepherding, Conflict Resolution & Auto-Landing
 
-Status: **in progress** (PR 1 of 2 — core shepherd in `tools/issue_agent/`)
+Status: **implemented** (approved by owner `wlindley`)
 
 ## 1. Goals, Owner Decisions & Core Invariants
 

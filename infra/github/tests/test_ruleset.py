@@ -1,10 +1,11 @@
 """Boundary tests for the main-branch ruleset (infra/github/ruleset-main.json).
 
 The ruleset is applied by hand with `gh api` (see infra/github/README.md), so
-these tests guard the two things that would silently break merging: the
-approval count (1, owner's choice on #1: he bypasses until the agent posts
-as a GitHub App he can approve) and the required check name, which must
-match the CI job in tests.yml.
+these tests guard the settings that would silently break merging or PR
+shepherding: the approval count (1), keeping approvals across trivial
+conflict-resolution pushes (`dismiss_stale_reviews_on_push: false`), requiring
+up-to-date branches before merge (`strict_required_status_checks_policy: true`),
+and the required check name matching the CI job in tests.yml.
 """
 
 import json
@@ -31,6 +32,16 @@ def workflow_job_names():
 class RulesetTest(unittest.TestCase):
     def test_pull_request_needs_one_approval(self):
         self.assertEqual(load_rules()["pull_request"]["required_approving_review_count"], 1)
+
+    def test_keeps_approvals_on_conflict_resolution_push(self):
+        # Issue #82 Option A: shepherd conflict-resolution pushes must not strip owner approval.
+        self.assertIs(load_rules()["pull_request"]["dismiss_stale_reviews_on_push"], False)
+
+    def test_requires_up_to_date_branch_before_merge(self):
+        # Issue #82: unit-tests must verify the combined commit with latest main before landing.
+        self.assertIs(
+            load_rules()["required_status_checks"]["strict_required_status_checks_policy"], True
+        )
 
     def test_required_check_is_the_ci_job(self):
         checks = load_rules()["required_status_checks"]["required_status_checks"]
