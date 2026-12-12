@@ -2,14 +2,15 @@
 
 User docs:
     Call `default_registry()` to construct a registry pre-populated with
-    `"persistence"` and `PersistenceCodec`. Use `create(name, params)` for
+    built-in baselines (`"persistence"`, `"persistence_residual_quantile"`) and
+    their codecs. Use `create(name, params)` for
     prediction-ready `Forecaster`s, `create_trainable(name, params)` for
     unfitted `TrainableForecaster` blueprints, and pass the registry directly
     as `codecs` to `LocalForecasterStore` / `InMemoryForecasterStore`.
 
 Maintainer docs:
     Depends on `forecasting.models`, `forecasting.base`, and built-in model
-    modules (`forecasting.baselines.persistence`). Keep concrete model imports
+    modules (`forecasting.baselines.*`). Keep concrete model imports
     isolated here so runners and evaluators stay model-agnostic.
 """
 from __future__ import annotations
@@ -19,6 +20,11 @@ from typing import TypeVar
 
 from forecasting.base import CodecLookup, Forecaster, ForecasterCodec, TrainableForecaster
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
+from forecasting.baselines.persistence_residual_quantile import (
+    PARAM_KEYS as _PRQ_PARAM_KEYS,
+    PersistenceResidualQuantileCodec,
+    PersistenceResidualQuantileForecaster,
+)
 from forecasting.models import ForecasterSpec
 
 ForecasterFactory = Callable[[Mapping[str, object]], Forecaster]
@@ -121,9 +127,18 @@ def _build_persistence(params: Mapping[str, object]) -> Forecaster:
     return PersistenceForecaster()
 
 
+def _build_persistence_residual_quantile(params: Mapping[str, object]) -> Forecaster:
+    unknown = set(params) - _PRQ_PARAM_KEYS
+    if unknown:
+        raise ValueError(f"Unknown parameters for persistence_residual_quantile forecaster: {sorted(unknown)!r}")
+    return PersistenceResidualQuantileForecaster(**params)  # type: ignore[arg-type]
+
+
 def default_registry() -> ForecasterRegistry:
     """Build the default registry with all built-in forecasters and persistence codecs."""
     registry = ForecasterRegistry()
     registry.register(PersistenceForecaster().spec, _build_persistence)
     registry.register_codec(PersistenceCodec())
+    registry.register(PersistenceResidualQuantileForecaster().spec, _build_persistence_residual_quantile)
+    registry.register_codec(PersistenceResidualQuantileCodec())
     return registry

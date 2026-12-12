@@ -19,7 +19,7 @@ from forecasting import (
 ### Quick Start
 
 1. Load a point-in-time `ForecastContext` via `DuckDbContextLoader(store, default_source_specs())` (backed by `forecast_data`) or `InMemoryContextLoader(records)` (for unit tests and sliding backtests).
-2. Instantiate a model from `default_registry().create("persistence", {"max_staleness_seconds": 3600})` (or a trainable blueprint via `create_trainable(...)`).
+2. Instantiate a model from `default_registry().create("persistence", {"max_staleness_seconds": 3600})` or `default_registry().create("persistence_residual_quantile")` (or a trainable blueprint via `create_trainable(...)`).
 3. Call `forecaster.predict(context, ForecastRequest(origin_utc=..., horizon_seconds=3600, target_quantile=0.999))`.
 4. Score realized predictions against actuals with `pinball_loss`, `evaluate_slots`, `summarize_window`, and `compute_trailing_windows` (canonical `tau = 0.999` asymmetric pinball loss, 999:1 shortfall-to-excess ratio, across `CANONICAL_BENCHMARK_TARGETS`).
 5. Record Pacific-weekend active-forecaster transitions via `SqliteForecasterScheduleStore` / `InMemoryForecasterScheduleStore` and write-once issued forecasts via `SqliteForecastLogStore` / `InMemoryForecastLogStore`.
@@ -55,7 +55,7 @@ forecast_common.{clock,files,validation}  forecast_data (public facade)
     forecasting.base   forecasting.canonical  sqlite_schema
       /    |    \             |               /        \
      v     v     v            v              v          v
-in_memory artifact persistence boundaries.stores   (shared WAL DB)
+in_memory artifact baselines/* boundaries.stores   (shared WAL DB)
 _loader   _store       |       /      |      \
                        v      v       v       v
                   registry scoring schedule_store forecast_log

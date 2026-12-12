@@ -399,3 +399,37 @@ class PersistenceResidualQuantileForecaster(Forecaster):
         )
 
 
+class PersistenceResidualQuantileCodec(ForecasterCodec):
+    """Versioned UTF-8 JSON codec for `PersistenceResidualQuantileForecaster` (never pickle)."""
+
+    @property
+    def model_name(self) -> str:
+        return MODEL_NAME
+
+    @property
+    def model_version(self) -> str:
+        return MODEL_VERSION
+
+    @property
+    def format_version(self) -> str:
+        return FORMAT_VERSION
+
+    def serialize(self, forecaster: Forecaster) -> bytes:
+        if not isinstance(forecaster, PersistenceResidualQuantileForecaster):
+            raise TypeError(f"Expected PersistenceResidualQuantileForecaster, got {type(forecaster).__name__}")
+        payload = {
+            "lookback_seconds": forecaster.lookback_seconds,
+            "max_staleness_seconds": forecaster.max_staleness_seconds,
+            "tod_window_seconds": forecaster.tod_window_seconds,
+            "stratify_day_type": forecaster.stratify_day_type,
+            "min_samples": forecaster.min_samples,
+            "normalize_by_active_entities": forecaster.normalize_by_active_entities,
+        }
+        return json.dumps(payload, sort_keys=True).encode("utf-8")
+
+    def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> PersistenceResidualQuantileForecaster:
+        del manifest
+        data = json.loads(payload.decode("utf-8"))
+        if not isinstance(data, dict) or set(data.keys()) != PARAM_KEYS:
+            raise ValueError(f"Invalid PersistenceResidualQuantileForecaster payload: {data!r}")
+        return PersistenceResidualQuantileForecaster(**data)

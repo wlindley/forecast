@@ -1,8 +1,9 @@
-"""Baseline forecaster implementations (`PersistenceForecaster` and codecs).
+"""Baseline forecaster implementations (`PersistenceForecaster`, `PersistenceResidualQuantileForecaster`, and codecs).
 
 User docs:
-    Import `PersistenceForecaster` and `PersistenceCodec` from
-    `forecasting.baselines` (or via `forecasting`) for reference baseline models.
+    Import `PersistenceForecaster`, `PersistenceCodec`,
+    `PersistenceResidualQuantileForecaster`, and `PersistenceResidualQuantileCodec`
+    from `forecasting.baselines` (or via `forecasting`) for reference baseline models.
 
 Maintainer docs:
     Thin facade re-exporting concrete baseline implementations under
@@ -11,5 +12,14 @@ Maintainer docs:
 from __future__ import annotations
 
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
+from forecasting.baselines.persistence_residual_quantile import (
+    PersistenceResidualQuantileCodec,
+    PersistenceResidualQuantileForecaster,
+)
 
-__all__ = ["PersistenceCodec", "PersistenceForecaster"]
+__all__ = [
+    "PersistenceCodec",
+    "PersistenceForecaster",
+    "PersistenceResidualQuantileCodec",
+    "PersistenceResidualQuantileForecaster",
+]
