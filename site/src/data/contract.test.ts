@@ -9,6 +9,7 @@ import {
   parseModelsPayload,
   parseOpsHarnessPayload,
   parseOverviewPayload,
+  parsePipelineHealthPayload,
   parseSectionSnapshot,
 } from "./validators";
 
@@ -23,6 +24,7 @@ describe("Python-to-TypeScript status_page JSON contract", () => {
 
     let seenActiveModel = false;
     let seenModels = false;
+    let seenPipelineHealth = false;
     let seenOpsHarness = false;
     for (const entry of manifest.sections) {
       const rawSnap = JSON.parse(readFileSync(join(contractDir, entry.dataPath), "utf8"));
@@ -57,6 +59,14 @@ describe("Python-to-TypeScript status_page JSON contract", () => {
         expect(models.monteCarloDistributions.length).toBeGreaterThanOrEqual(1);
         expect(models.recentRuns.map((r) => r.runId)).toEqual(["ci-mc-1", "ci-verify-1"]);
       }
+      if (entry.id === "pipeline_health" && snap.status !== "pending") {
+        seenPipelineHealth = true;
+        const ph = parsePipelineHealthPayload(snap.payload);
+        expect(ph.schemaVersion).toBe(1);
+        expect(ph.sources.length).toBeGreaterThanOrEqual(2);
+        expect(ph.dailyCompleteness30d.length).toBeGreaterThanOrEqual(2);
+        expect(ph.backups.latest?.manifestSha256Prefix).toHaveLength(12);
+      }
       if (entry.id === "code_quality") {
         const cq = parseCodeQualityPayload(snap.payload);
         expect(cq.repository).toBe("wlindley/forecast");
@@ -83,6 +93,7 @@ describe("Python-to-TypeScript status_page JSON contract", () => {
     }
     expect(seenActiveModel).toBe(true);
     expect(seenModels).toBe(true);
+    expect(seenPipelineHealth).toBe(true);
     expect(seenOpsHarness).toBe(true);
   });
 });

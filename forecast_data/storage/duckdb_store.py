@@ -52,7 +52,8 @@ import duckdb
 
 from forecast_common.validation import require_pos_int
 from forecast_data.models import (
-    SCHEMA_VERSION, Covariate, Entity, HierarchyEntry, Observation, SchemaVersionError,
+    SCHEMA_VERSION, BackupRecord, Covariate, Entity, HierarchyEntry, IngestRun,
+    Observation, ReconciliationAudit, SchemaVersionError,
     validate_identifier, validate_source_id,
 )
 from forecast_data.storage.query_helpers import (
@@ -1173,6 +1174,68 @@ class DuckDbParquetStore:
         return tuple(
             HierarchyEntry(src, str(r[0]), str(r[1]), str(r[2]), date.fromisoformat(str(r[3])),
                            None if r[4] is None else date.fromisoformat(str(r[4])), bool(r[5]))
+            for r in rows
+        )
+
+    def _read_sqlite_rows(self, sql: str, params: Sequence[object] = ()) -> list[tuple[Any, ...]]:
+        if not self.state_db_path.is_file():
+            return []
+        sqlite_path = self._resolve_readable_sqlite_path()
+        _verify_sqlite_v2(sqlite_path)
+        with contextlib.closing(sqlite3.connect(sqlite_path, timeout=30.0)) as con:
+            return con.execute(sql, tuple(params)).fetchall()
+
+    def read_reconciliation_audits(
+        self, source: str | None = None, *, limit: int | None = None
+    ) -> tuple[ReconciliationAudit, ...]:
+        """Read reconciliation parity rows from `state.sqlite` in newest-first order."""
+        sql = (
+            "SELECT source, trading_date, reconciled_utc, matched_slots, missing_live_slots, "
+            "max_abs_diff_kw, mean_abs_diff_kw FROM reconciliation_audit"
+        )
+        params: list[object] = []
+        if source is not None:
+            sql += " WHERE source = ?"
+            params.append(validate_source_id(source))
+        sql += " ORDER BY trading_date DESC, source ASC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(require_pos_int(limit, "limit"))
+        rows = self._read_sqlite_rows(sql, params)
+        return tuple(
+            ReconciliationAudit(str(r[0]), date.fromisoformat(str(r[1])), int(r[2]), int(r[3]), int(r[4]), r[5], r[6])
+            for r in rows
+        )
+
+    def read_ingest_runs(self, *, limit: int | None = None) -> tuple[IngestRun, ...]:
+        """Read ingest/reconcile/poll run rows from `state.sqlite` in newest-first order."""
+        sql = (
+            "SELECT run_id, command, source, started_utc, finished_utc, status, rows_written, detail "
+            "FROM ingest_runs ORDER BY started_utc DESC, run_id DESC"
+        )
+        params: list[object] = []
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(require_pos_int(limit, "limit"))
+        rows = self._read_sqlite_rows(sql, params)
+        return tuple(
+            IngestRun(int(r[0]), str(r[1]), str(r[2]), int(r[3]), None if r[4] is None else int(r[4]), str(r[5]), int(r[6]), str(r[7]))
+            for r in rows
+        )
+
+    def read_backups(self, *, limit: int | None = None) -> tuple[BackupRecord, ...]:
+        """Read GCS backup history rows from `state.sqlite` in newest-first order."""
+        sql = (
+            "SELECT snapshot_id, created_utc, bucket_uri, file_count, total_bytes, manifest_sha256 "
+            "FROM backup_history ORDER BY created_utc DESC, snapshot_id DESC"
+        )
+        params: list[object] = []
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(require_pos_int(limit, "limit"))
+        rows = self._read_sqlite_rows(sql, params)
+        return tuple(
+            BackupRecord(str(r[0]), int(r[1]), str(r[2]), int(r[3]), int(r[4]), str(r[5]))
             for r in rows
         )
 

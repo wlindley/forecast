@@ -4,6 +4,7 @@ import { makeSampleActiveModelPayload } from "../data/activeModelValidator.test"
 import { makeSampleCodeQualityPayload } from "../data/codeQualityValidator.test";
 import { makeSampleCodeReviewPayload } from "../data/codeReviewValidator.test";
 import { makeSampleOpsHarnessPayload } from "../data/opsHarnessValidator.test";
+import { makeSamplePipelineHealthPayload } from "../data/pipelineHealthValidator.test";
 import type { SectionSnapshot } from "../data/types";
 import {
   makeManifest,
@@ -20,6 +21,7 @@ import { ModelsPage } from "./ModelsPage";
 import { OpsHarnessPage } from "./OpsHarnessPage";
 import { DuplicatePageError, PageRegistry, createDefaultPageRegistry } from "./registry";
 import { OverviewPage } from "./OverviewPage";
+import { PipelineHealthPage } from "./PipelineHealthPage";
 import { SectionPlaceholderPage } from "./SectionPlaceholderPage";
 
 const OVERVIEW_ENTRY = makeManifestEntry();
@@ -62,9 +64,18 @@ describe("PageRegistry and pages", () => {
     expect(registry.resolve("models")).toBe(ModelsPage);
     expect(registry.resolve("code_quality")).toBe(CodeQualityPage);
     expect(registry.resolve("code_review")).toBe(CodeReviewPage);
+    expect(registry.resolve("pipeline_health")).toBe(PipelineHealthPage);
     expect(registry.resolve("ops_harness")).toBe(OpsHarnessPage);
-    expect(registry.resolve("pipeline_health")).toBe(SectionPlaceholderPage);
-    expect(registry.registeredIds()).toEqual(["overview", "active_model", "models", "code_quality", "code_review", "ops_harness"]);
+    expect(registry.resolve("unknown_section")).toBe(SectionPlaceholderPage);
+    expect(registry.registeredIds()).toEqual([
+      "overview",
+      "active_model",
+      "models",
+      "pipeline_health",
+      "code_quality",
+      "code_review",
+      "ops_harness",
+    ]);
 
     const custom = new PageRegistry([{ sectionId: "overview", Component: OverviewPage }]);
     expect(() => custom.register({ sectionId: "overview", Component: OverviewPage })).toThrow(DuplicatePageError);
@@ -573,5 +584,67 @@ describe("PageRegistry and pages", () => {
     expect(html).toContain("Core Workflow Health");
     expect(html).toContain("Unit Tests");
     expect(html).toContain("#119");
+  });
+
+  it("renders PipelineHealthPage pending state and full 5-card populated dashboard", () => {
+    const pipelineEntry = makeManifestEntry({
+      id: "pipeline_health",
+      category: "pipeline",
+      title: "Data Pipeline Health",
+      status: "pending",
+      summary: "Awaiting first Data Pipeline Health snapshot.",
+    });
+    const pendingHtml = renderToStaticMarkup(
+      <PipelineHealthPage
+        manifest={MANIFEST}
+        entry={pipelineEntry}
+        snapshot={makeSectionSnapshot({
+          sectionId: "pipeline_health",
+          category: "pipeline",
+          title: "Data Pipeline Health",
+          status: "pending",
+          payload: { awaitingFirstSnapshot: true },
+        })}
+        onNavigate={() => {}}
+        timeZone="America/Los_Angeles"
+      />,
+    );
+    expect(pendingHtml).toContain("Data Pipeline Health");
+    expect(pendingHtml).toContain("Awaiting first Data Pipeline Health snapshot.");
+
+    const popSnap = makeSectionSnapshot({
+      sectionId: "pipeline_health",
+      category: "pipeline",
+      title: "Data Pipeline Health",
+      status: "ok",
+      summary: "2/2 sources healthy · Latest backup 17.5h ago",
+      payload: makeSamplePipelineHealthPayload(),
+      history: [
+        {
+          pointId: "2026-12-12-pipeline_health",
+          timestamp: "2026-12-12T21:00:00Z",
+          metrics: { status: "ok", backupAgeSeconds: 63000 },
+        },
+      ],
+    });
+    const html = renderToStaticMarkup(
+      <PipelineHealthPage
+        manifest={MANIFEST}
+        entry={{ ...pipelineEntry, status: "ok" }}
+        snapshot={popSnap}
+        onNavigate={() => {}}
+        timeZone="America/Los_Angeles"
+      />,
+    );
+    expect(html).toContain("Source Freshness");
+    expect(html).toContain("HeatpumpMonitor.org Fleet");
+    expect(html).toContain("Reconciled Only");
+    expect(html).toContain("5-Minute Completeness (24h / 7d / 30d)");
+    expect(html).toContain("30-Day Completeness");
+    expect(html).toContain("Reconciliation Parity");
+    expect(html).toContain("Recent Ingest");
+    expect(html).toContain("GCS Backup Status");
+    expect(html).toContain("abcdef012345");
+    expect(html).not.toContain("gs://");
   });
 });
