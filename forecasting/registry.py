@@ -2,14 +2,16 @@
 
 User docs:
     Call `default_registry()` to construct a registry pre-populated with
-    `"persistence"` and `PersistenceCodec`. Use `create(name, params)` for
-    prediction-ready `Forecaster`s, `create_trainable(name, params)` for
-    unfitted `TrainableForecaster` blueprints, and pass the registry directly
-    as `codecs` to `LocalForecasterStore` / `InMemoryForecasterStore`.
+    `"persistence"`, `"ramp_blended_seasonal"`, and their versioned codecs.
+    Use `create(name, params)` for prediction-ready `Forecaster`s,
+    `create_trainable(name, params)` for unfitted `TrainableForecaster`
+    blueprints, and pass the registry directly as `codecs` to
+    `LocalForecasterStore` / `InMemoryForecasterStore`.
 
 Maintainer docs:
     Depends on `forecasting.models`, `forecasting.base`, and built-in model
-    modules (`forecasting.baselines.persistence`). Keep concrete model imports
+    modules (`forecasting.baselines.persistence`,
+    `forecasting.baselines.ramp_blended_seasonal`). Keep concrete model imports
     isolated here so runners and evaluators stay model-agnostic.
 """
 from __future__ import annotations
@@ -19,6 +21,11 @@ from typing import TypeVar
 
 from forecasting.base import CodecLookup, Forecaster, ForecasterCodec, TrainableForecaster
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
+from forecasting.baselines.ramp_blended_seasonal import (
+    RAMP_BLENDED_SEASONAL_PARAM_KEYS,
+    RampBlendedSeasonalCodec,
+    RampBlendedSeasonalForecaster,
+)
 from forecasting.models import ForecasterSpec
 
 ForecasterFactory = Callable[[Mapping[str, object]], Forecaster]
@@ -121,9 +128,18 @@ def _build_persistence(params: Mapping[str, object]) -> Forecaster:
     return PersistenceForecaster()
 
 
+def _build_ramp_blended_seasonal(params: Mapping[str, object]) -> Forecaster:
+    unknown = set(params) - RAMP_BLENDED_SEASONAL_PARAM_KEYS
+    if unknown:
+        raise ValueError(f"Unknown parameters for ramp_blended_seasonal forecaster: {sorted(unknown)!r}")
+    return RampBlendedSeasonalForecaster(**params)  # type: ignore[arg-type]
+
+
 def default_registry() -> ForecasterRegistry:
-    """Build the default registry with all built-in forecasters and persistence codecs."""
+    """Build the default registry with all built-in forecasters and codecs."""
     registry = ForecasterRegistry()
     registry.register(PersistenceForecaster().spec, _build_persistence)
     registry.register_codec(PersistenceCodec())
+    registry.register(RampBlendedSeasonalForecaster().spec, _build_ramp_blended_seasonal)
+    registry.register_codec(RampBlendedSeasonalCodec())
     return registry
