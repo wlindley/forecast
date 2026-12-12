@@ -120,7 +120,13 @@ function QualitySummaryCard({ data, summary }: { readonly data: CodeQualityPaylo
   );
 }
 
-function ConformanceTrendsBody({ data, history }: { readonly data: CodeQualityPayload; readonly history: readonly HistoryPoint[] }): ReactElement {
+function ConformanceTrendsBody({
+  data, history, timeZone,
+}: {
+  readonly data: CodeQualityPayload;
+  readonly history: readonly HistoryPoint[];
+  readonly timeZone?: string;
+}): ReactElement {
   const c = data.conformance;
   const violationSum = (m: Readonly<Record<string, unknown>>): number | null => {
     const keys = ["cycleCount", "layerViolationCount", "deepImportCount", "thinEntrypointCount", "strayFakeCount", "fakeMissingBoundaryCount"];
@@ -130,9 +136,9 @@ function ConformanceTrendsBody({ data, history }: { readonly data: CodeQualityPa
   return (
     <>
       <div className="trend-grid">
-        <QualityTrendChart title="Allowlist Size" history={history} valueOf={(m) => numMetric(m, "allowlistSize")} />
-        <QualityTrendChart title={`>${c.maxSlocLimit} SLOC Functions`} history={history} valueOf={(m) => numMetric(m, "overLimitFunctionCount")} />
-        <QualityTrendChart title="Structural & Hygiene Violations" history={history} valueOf={violationSum} />
+        <QualityTrendChart title="Allowlist Size" history={history} valueOf={(m) => numMetric(m, "allowlistSize")} timeZone={timeZone} />
+        <QualityTrendChart title={`>${c.maxSlocLimit} SLOC Functions`} history={history} valueOf={(m) => numMetric(m, "overLimitFunctionCount")} timeZone={timeZone} />
+        <QualityTrendChart title="Structural & Hygiene Violations" history={history} valueOf={violationSum} timeZone={timeZone} />
       </div>
       <div className="pill-row" aria-label="Violation counts by kind">
         {Object.entries(c.violationCounts).map(([kind, count]) => {
@@ -199,7 +205,7 @@ function DepthAndHygieneBody({ data }: { readonly data: CodeQualityPayload }): R
   );
 }
 
-export function CodeQualityPage({ entry, snapshot }: PageProps): ReactElement {
+export function CodeQualityPage({ entry, snapshot, timeZone }: PageProps): ReactElement {
   const data = safePayload(snapshot?.payload);
   if (!snapshot || !data) {
     return (
@@ -214,10 +220,10 @@ export function CodeQualityPage({ entry, snapshot }: PageProps): ReactElement {
     <div className="stack">
       <QualitySummaryCard data={data} summary={summary} />
       <ExpandableSection id="hotspots" title="Top-15 Behavioral Hotspots" summary={summary.sections.hotspots}>
-        <HotspotsCard data={data} />
+        <HotspotsCard data={data} timeZone={timeZone} />
       </ExpandableSection>
       <ExpandableSection id="conformance" title="Conformance & Allowlist Trends" summary={summary.sections.conformance}>
-        <ConformanceTrendsBody data={data} history={snapshot.history} />
+        <ConformanceTrendsBody data={data} history={snapshot.history} timeZone={timeZone} />
       </ExpandableSection>
       <ExpandableSection id="depth" title="Function Size vs. Module Depth" summary={summary.sections.depth}>
         <DepthAndHygieneBody data={data} />
@@ -229,7 +235,7 @@ export function CodeQualityPage({ entry, snapshot }: PageProps): ReactElement {
         <CoverageSpeedHygieneSection data={data} />
       </ExpandableSection>
       <ExpandableSection id="mutation" title="Mutation Testing" summary={summary.sections.mutation}>
-        <MutationTestingCard data={data} />
+        <MutationTestingCard data={data} timeZone={timeZone} />
       </ExpandableSection>
     </div>
   );

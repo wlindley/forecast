@@ -83,32 +83,42 @@ describe("ModelsViews components", () => {
     expect(html).toContain("row--selected");
   });
 
-  it("renders ModelsTracePanel in detail and hourly modes with truncation notice", () => {
+  it("renders ModelsTracePanel in detail and hourly modes in local time with truncation notice", () => {
     const trace = payload.traces[0];
     const detailHtml = renderToStaticMarkup(
-      <ModelsTracePanel trace={trace} viewMode="detail" onViewModeChange={() => {}} />,
+      <ModelsTracePanel trace={trace} viewMode="detail" onViewModeChange={() => {}} timeZone="America/New_York" />,
     );
     expect(detailHtml).toContain("5m Actual");
     expect(detailHtml).toContain("Persistence Baseline");
+    expect(detailHtml).toContain("Axis in local time (America/New_York)");
+    expect(detailHtml).toContain("2026-12-11 14:30 EST");
+    expect(detailHtml).not.toContain("Pacific Time");
     expect(detailHtml).toContain('data-exceedance-marker="1"');
     expect(detailHtml).not.toContain("Showing top");
 
     const truncTrace = { ...trace, totalExceedances: 312, exceedancesTruncated: true };
     const hourlyHtml = renderToStaticMarkup(
-      <ModelsTracePanel trace={truncTrace} viewMode="hourly" onViewModeChange={() => {}} />,
+      <ModelsTracePanel trace={truncTrace} viewMode="hourly" onViewModeChange={() => {}} timeZone="America/Los_Angeles" />,
     );
     expect(hourlyHtml).toContain("Hourly Peak Actual");
     expect(hourlyHtml).toContain("Hourly Min–Max Band");
+    expect(hourlyHtml).toContain("Axis in local time (America/Los_Angeles)");
     expect(hourlyHtml).toContain("Showing top 1 of 312 exceedances by shortfall.");
   });
 
-  it("renders RecentRunsCard with Pacific timestamps and best-model metrics", () => {
-    const html = renderToStaticMarkup(<RecentRunsCard runs={payload.recentRuns} />);
+  it("renders RecentRunsCard with local timestamps, UTC tooltips, and best-model metrics", () => {
+    const html = renderToStaticMarkup(<RecentRunsCard runs={payload.recentRuns} timeZone="America/New_York" />);
     expect(html).toContain("Recent Runs History");
+    expect(html).toContain("<th>Completed</th>");
+    expect(html).not.toContain("(PT)");
     expect(html).toContain("run-train-20261211");
     expect(html).toContain("run-verify-20261210");
-    expect(html).toContain("2026-12-11 12:00 PST");
+    expect(html).toContain("2026-12-11 15:00 EST");
+    expect(html).toContain('title="2026-12-11T20:00:00Z"');
     expect(html).toContain("0.310 kW");
     expect(html).toContain("99.94%");
+
+    const pacificHtml = renderToStaticMarkup(<RecentRunsCard runs={payload.recentRuns} timeZone="America/Los_Angeles" />);
+    expect(pacificHtml).toContain("2026-12-11 12:00 PST");
   });
 });

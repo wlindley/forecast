@@ -22,7 +22,7 @@ describe("Layout and formatRelativeAge", () => {
     expect(formatRelativeAge("2026-12-06T04:15:00Z", NOW_MS)).toBe("2d ago");
   });
 
-  it("renders grouped nav, freshness status badges, and children", () => {
+  it("renders grouped nav, freshness status badges with local-time tooltip, and children", () => {
     const readyHtml = renderToStaticMarkup(
       <Layout
         manifest={MANIFEST}
@@ -30,6 +30,7 @@ describe("Layout and formatRelativeAge", () => {
         phase="ready"
         offline={false}
         nowMs={NOW_MS}
+        timeZone="America/New_York"
         onNavigate={() => {}}
         onRefresh={() => {}}
       >
@@ -37,9 +38,26 @@ describe("Layout and formatRelativeAge", () => {
       </Layout>,
     );
     expect(readyHtml).toContain("Updated 15m ago");
+    expect(readyHtml).toContain('title="2026-12-07 23:00 EST"');
     expect(readyHtml).toContain("System Overview");
     expect(readyHtml).toContain("Code Quality");
     expect(readyHtml).toContain("Main Body");
+
+    const pacificHtml = renderToStaticMarkup(
+      <Layout
+        manifest={MANIFEST}
+        activeSectionId="overview"
+        phase="ready"
+        offline={false}
+        nowMs={NOW_MS}
+        timeZone="America/Los_Angeles"
+        onNavigate={() => {}}
+        onRefresh={() => {}}
+      >
+        <p>Pacific Body</p>
+      </Layout>,
+    );
+    expect(pacificHtml).toContain('title="2026-12-07 20:00 PST"');
 
     const offlineHtml = renderToStaticMarkup(
       <Layout
