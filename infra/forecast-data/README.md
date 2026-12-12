@@ -62,7 +62,7 @@ preserves `/etc/forecast-data/env` (mode `600`, owned by
 `forecast-data:forecast-data`), stages `/opt/forecast-data/releases/bootstrap`
 and its content-addressed venv under `/opt/forecast-data/venvs/`, points
 `/opt/forecast-data/current` (plus `app` and `venv` compatibility symlinks) at
-the active release, and enables the four timers plus `forecast-data-web.service`
+the active release, and enables the six timers plus `forecast-data-web.service`
 on `127.0.0.1:8080`. Subsequent updates on merge to `main` are deployed
 automatically by [`infra/deploy/`](../deploy/README.md).
 
@@ -76,8 +76,10 @@ stay consistent:
 sudo -u forecast-data env $(sudo cat /etc/forecast-data/config.env) \
   /opt/forecast-data/venv/bin/python -m forecast_data.cli backfill --source all --start 2020-09-10 --workers 2
 
-# Trigger a manual backup or verify local integrity
+# Trigger a manual backup, inspect weekly promotion dry-run, or verify local integrity
 sudo systemctl start forecast-data-backup.service
+sudo -u forecast-data env $(sudo cat /etc/forecast-data/config.env) \
+  /opt/forecast-data/venv/bin/python -m forecasting.cli promote --dry-run
 sudo -u forecast-data env $(sudo cat /etc/forecast-data/config.env) \
   /opt/forecast-data/venv/bin/python -m forecast_data.cli verify
 
@@ -112,6 +114,8 @@ sudo journalctl -u 'forecast-data-*' -n 50 --no-pager
 - `systemd/*.{service,timer}`:
   - `forecast-data-poll-nz` (`*:0/5`, skipped via `ConditionFileNotEmpty` while `/etc/forecast-data/env` is empty)
   - `forecast-data-poll-heatpump` (`*:0/15`, 30m lookback, 2 workers)
+  - `forecast-data-forecast` (`*:0/5`, runs active forecaster and refreshes `active_model/latest.json`, `MemoryMax=512M`)
+  - `forecast-data-promote` (`Sun 17:00 America/Los_Angeles`, `Persistent=false` so missed weekend runs never fire on weekdays; promotes the best verified candidate from `<FORECAST_BACKUP_BUCKET>/backtest-artifacts/candidates.json` with `MemoryMax=512M`)
   - `forecast-data-reconcile` (`02:30 UTC` daily, 14-day NZ lookback with checkpointed short-circuiting so multi-day gaps self-heal automatically)
   - `forecast-data-backup` (`03:30 UTC` daily, 1h after reconcile)
   - `forecast-data-web` (`127.0.0.1:8080`, enabled once `web/app.py` exists)
