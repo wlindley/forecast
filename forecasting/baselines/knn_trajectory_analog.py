@@ -275,6 +275,88 @@ def _gather_usable_pool(
     return cand_idx, v_cand, lvl_mask, False
 
 
+def _masked_scaled_distance(
+    cand: NDArray[np.float64], query: NDArray[np.float64], mask: NDArray[np.bool_], metric: DistanceMetric,
+) -> NDArray[np.float64]:
+    counts = mask.sum(axis=1)
+    valid = counts > 0
+    if not bool(valid.any()):
+        return np.zeros(cand.shape[0], dtype=np.float64)
+    err = np.where(mask, cand - query[None, :], 0.0)
+    safe_counts = np.where(valid, counts, 1)
+    raw = np.sqrt((err * err).sum(axis=1) / safe_counts) if metric == "l2" else np.abs(err).sum(axis=1) / safe_counts
+    if not bool(valid.all()):
+        # Avoid giving candidates with zero overlapping diff pairs an artificial zero-distance bonus.
+        raw = np.where(valid, raw, float(np.median(raw[valid])))
+    finite_vals = cand[np.isfinite(cand)]
+    scale = float(np.std(finite_vals)) if finite_vals.size > 1 else 0.0
+    if scale <= 1e-12:
+        max_raw = float(np.max(raw))
+        scale = max_raw if max_raw > 1e-12 else 1.0
+    return raw / scale
+
+
+def _compute_trajectory_distances(
+    v_cand: NDArray[np.float64], lvl_mask: NDArray[np.bool_], v_t: NDArray[np.float64], config: KnnTrajectoryAnalogConfig,
+) -> NDArray[np.float64]:
+    d_lvl = _masked_scaled_distance(v_cand, v_t, lvl_mask, config.distance_metric)
+    if config.diff_weight == 0.0:
+        return d_lvl
+    dv_cand = np.diff(v_cand, axis=1)
+    dv_t = np.diff(v_t)
+    diff_mask = np.isfinite(dv_cand) & np.isfinite(dv_t)[None, :]
+    d_diff = _masked_scaled_distance(dv_cand, dv_t, diff_mask, config.distance_metric)
+    if config.distance_metric == "l2":
+        return np.sqrt(d_lvl * d_lvl + config.diff_weight * d_diff * d_diff)
+    return d_lvl + config.diff_weight * d_diff
+
+
+def _rbf_weights(distances: NDArray[np.float64]) -> NDArray[np.float64]:
+    tau = float(np.median(distances))
+    if tau <= 1e-12:
+        # Exact tau -> 0+ limit: uniform weight across exact trajectory matches.
+        exact = distances <= 1e-12
+        return exact.astype(np.float64) / float(exact.sum())
+    logits = -0.5 * (distances / tau) ** 2
+    logits -= float(np.max(logits))
+    raw_w = np.exp(logits)
+    return raw_w / float(raw_w.sum())
+
+
+def _weighted_quantile_curve(
+    deltas: NDArray[np.float64], weights: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    order = np.argsort(deltas, kind="mergesort")
+    sd, sw = deltas[order], weights[order]
+    return np.cumsum(sw) - 0.5 * sw, sd
+
+
+def _predict_delta_quantile(
+    deltas: NDArray[np.float64], weights: NDArray[np.float64], q: float, config: KnnTrajectoryAnalogConfig,
+) -> tuple[float, bool]:
+    cdf, sd = _weighted_quantile_curve(deltas, weights)
+    q_emp = float(np.interp(q, cdf, sd))
+    q0 = config.tail_threshold_quantile
+    if 1.0 - q0 <= q <= q0:
+        return q_emp, False
+    df = config.tail_df
+    q_med = float(np.interp(0.5, cdf, sd))
+    w_mean = float(np.sum(weights * deltas))
+    s_std = math.sqrt(max(0.0, float(np.sum(weights * (deltas - w_mean) ** 2))) * (df - 2.0) / df)
+    s_iqr = max(0.0, float(np.interp(0.75, cdf, sd)) - float(np.interp(0.25, cdf, sd))) / (
+        2.0 * float(stats.t.ppf(0.75, df))
+    )
+    t_q0 = float(stats.t.ppf(q0, df))
+    # Anchor heavy-tailed Student-t at Q_emp(q0) so extreme quantiles stay monotonic and calibrated for small K.
+    if q > q0:
+        q_hi = float(np.interp(q0, cdf, sd))
+        scale = max(max(0.0, q_hi - q_med) / t_q0, s_std, s_iqr)
+        return max(q_emp, q_hi + scale * (float(stats.t.ppf(q, df)) - t_q0)), True
+    q_lo = float(np.interp(1.0 - q0, cdf, sd))
+    scale = max(max(0.0, q_med - q_lo) / t_q0, s_std, s_iqr)
+    return min(q_emp, q_lo - scale * (float(stats.t.ppf(1.0 - q, df)) - t_q0)), True
+
+
 class KnnTrajectoryAnalogForecaster(Forecaster):
     """Training-free KNN trajectory-analog forecaster with heavy-tail quantiles."""
 
@@ -306,9 +388,55 @@ class KnnTrajectoryAnalogForecaster(Forecaster):
         latest = context.target.latest_valid
         if latest is None or latest.load_kw is None:
             return None
-        if request.origin_utc - latest.timestamp_utc > self._config.max_staleness_seconds:
+        staleness = request.origin_utc - latest.timestamp_utc
+        if staleness > self._config.max_staleness_seconds:
             return None
-        return None
+        anchor_utc = latest.timestamp_utc
+        horizon_steps = (request.horizon_seconds + staleness) // INTERVAL_SECONDS
+        min_utc = max(context.target.start_utc, anchor_utc - self._config.lookback_seconds - self._config.window_seconds)
+        raw = _extract_raw_series(context.target.points, min_utc, anchor_utc, self._config.normalize_by_active_entities)
+        interp = _interpolate_short_gaps(raw, self._config.max_interp_gap_steps)
+        v_t = _extract_query_window(interp, self._config.window_seconds // INTERVAL_SECONDS, self._config.min_valid_fraction)
+        if v_t is None:
+            return None
+        cand_idx, same_dt = _find_candidate_origins(
+            raw, min_utc, max(min_utc, anchor_utc - self._config.lookback_seconds),
+            anchor_utc - horizon_steps * INTERVAL_SECONDS, anchor_utc, horizon_steps,
+            self._config.tod_window_seconds, ZoneInfo(context.timezone),
+        )
+        pool = _gather_usable_pool(interp, cand_idx, same_dt, v_t, self._config)
+        if pool is None:
+            return None
+        return self._score_and_build_forecast(context, request, latest, raw, v_t, horizon_steps, pool)
+
+    def _score_and_build_forecast(
+        self, context: ForecastContext, request: ForecastRequest, latest: HistoryPoint,
+        raw: NDArray[np.float64], v_t: NDArray[np.float64], horizon_steps: int,
+        pool: tuple[NDArray[np.int64], NDArray[np.float64], NDArray[np.bool_], bool],
+    ) -> Forecast:
+        cand_idx, v_cand, lvl_mask, day_type_fallback = pool
+        distances = _compute_trajectory_distances(v_cand, lvl_mask, v_t, self._config)
+        k = min(self._config.k_neighbors, int(cand_idx.size))
+        order = np.lexsort((-cand_idx, distances))[:k]
+        top_idx = cand_idx[order]
+        weights = _rbf_weights(distances[order])
+        deltas = raw[top_idx + horizon_steps] - raw[top_idx]
+        delta_q, tail_extrap = _predict_delta_quantile(deltas, weights, request.target_quantile, self._config)
+        anchor_scale = float(latest.active_entities) if self._config.normalize_by_active_entities else 1.0
+        assert latest.load_kw is not None
+        predicted_kw = (latest.load_kw / anchor_scale + delta_q) * anchor_scale
+        eff_n = 1.0 / float(np.sum(weights * weights))
+        metadata = (
+            ("source_timestamp_utc", str(latest.timestamp_utc)), ("staleness_seconds", str(request.origin_utc - latest.timestamp_utc)),
+            ("neighbors_used", str(k)), ("effective_neighbors", f"{eff_n:.2f}"),
+            ("day_type_fallback", "1" if day_type_fallback else "0"), ("tail_extrapolated", "1" if tail_extrap else "0"),
+            ("anchor_active_entities", str(latest.active_entities)),
+        )
+        return Forecast(
+            series=context.series, origin_utc=request.origin_utc, horizon_seconds=request.horizon_seconds,
+            target_quantile=request.target_quantile, predicted_kw=predicted_kw,
+            model_name=self._spec.name, model_version=self._spec.version, metadata=metadata,
+        )
 
 
 class KnnTrajectoryAnalogCodec(ForecasterCodec):
