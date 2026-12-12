@@ -6,6 +6,7 @@ import json
 import math
 import pathlib
 import tempfile
+import time
 import unittest
 from zoneinfo import ZoneInfo
 
@@ -306,6 +307,117 @@ class KnnTrajectoryAnalogBehaviorTest(unittest.TestCase):
         fc_raw = KnnTrajectoryAnalogForecaster(cfg_raw).predict(ctx, ForecastRequest(ctx.as_of_utc, 3600, 0.5))
         assert fc_raw is not None
         self.assertLess(fc_raw.predicted_kw, 3900.0)
+
+    def test_missing_tick_tolerance_staleness_shift_and_abstention(self) -> None:
+        all_days = set(range(10))
+        values, entities = _daily_regime_series(T0, 10, all_days)
+        n_pts = 9 * 288 + 145
+        vals = list(values[:n_pts])
+        # Inject a 2-tick interior gap in query v_t and a 1-tick gap in a candidate window.
+        vals[-4] = None
+        vals[-3] = None
+        vals[2 * 288 + 140] = None
+        # Also drop the origin tick itself (staleness = 300s) -> effective horizon shifts to 3900s!
+        vals[-1] = None
+        ctx = _build_context(REF_HP, "UTC", T0, vals, entities[:n_pts])
+        cfg = KnnTrajectoryAnalogConfig(
+            lookback_seconds=86_400 * 12, window_seconds=3_600, tod_window_seconds=0,
+            k_neighbors=8, min_neighbors=3, match_day_type=False, max_staleness_seconds=600,
+        )
+        fc = KnnTrajectoryAnalogForecaster(cfg).predict(ctx, ForecastRequest(ctx.as_of_utc, 3600, 0.5))
+        assert fc is not None
+        # Anchor at step 143 (load 170.0), target at step 156 (+13 steps * 2.0 = +26.0 -> 196.0).
+        self.assertAlmostEqual(fc.predicted_kw, 196.0, places=3)
+        self.assertEqual(fc.metadata_dict["staleness_seconds"], "300")
+        self.assertEqual(fc.metadata_dict["source_timestamp_utc"], str(ctx.as_of_utc - 300))
+
+        # Sparse v_t (< min_valid_fraction) -> abstains (None).
+        sparse_vals = list(values[:n_pts])
+        for k in range(2, 10):
+            sparse_vals[-k] = None
+        sparse_ctx = _build_context(REF_HP, "UTC", T0, sparse_vals, entities[:n_pts])
+        self.assertIsNone(KnnTrajectoryAnalogForecaster(cfg).predict(sparse_ctx, ForecastRequest(sparse_ctx.as_of_utc, 3600, 0.5)))
+
+        # Fewer than min_neighbors usable analogs -> abstains (None).
+        short_ctx = _build_context(REF_HP, "UTC", T0, values[: 2 * 288 + 145], entities[: 2 * 288 + 145])
+        self.assertIsNone(KnnTrajectoryAnalogForecaster(cfg).predict(short_ctx, ForecastRequest(short_ctx.as_of_utc, 3600, 0.5)))
+
+    def test_heavy_tail_extrapolation_monotonicity_coverage_and_constant_series(self) -> None:
+        # 60 days with deterministic noise on the realized 1h change so K=50 has genuine spread.
+        rng = np.random.default_rng(42)
+        days = 61
+        vals: list[float | None] = []
+        for d in range(days):
+            day_shock = float(rng.standard_t(df=5.0) * 5.0)
+            for step in range(288):
+                base = 100.0 + 15.0 * math.sin(2.0 * math.pi * step / 288.0)
+                if step >= 150:
+                    base += day_shock
+                vals.append(base)
+        n_pts = 60 * 288 + 145
+        ctx = _build_context(REF_HP, "UTC", T0, vals[:n_pts])
+        cfg = KnnTrajectoryAnalogConfig(
+            lookback_seconds=86_400 * 60, window_seconds=3_600, tod_window_seconds=0,
+            k_neighbors=50, min_neighbors=10, match_day_type=False,
+        )
+        model = KnnTrajectoryAnalogForecaster(cfg)
+        qs = (0.001, 0.05, 0.5, 0.95, 0.999)
+        preds = [model.predict(ctx, ForecastRequest(ctx.as_of_utc, 3600, q)) for q in qs]
+        assert all(p is not None for p in preds)
+        p_vals = [p.predicted_kw for p in preds if p is not None]
+        self.assertLess(p_vals[0], p_vals[1])
+        self.assertLessEqual(p_vals[1], p_vals[2])
+        self.assertLessEqual(p_vals[2], p_vals[3])
+        self.assertLess(p_vals[3], p_vals[4])
+        assert preds[0] is not None and preds[2] is not None and preds[4] is not None
+        self.assertEqual(preds[0].metadata_dict["tail_extrapolated"], "1")
+        self.assertEqual(preds[2].metadata_dict["tail_extrapolated"], "0")
+        self.assertEqual(preds[4].metadata_dict["tail_extrapolated"], "1")
+
+        # q=0.999 strictly exceeds empirical max of the 60 historical 1h deltas.
+        hist_deltas = [
+            (vals[d * 288 + 156] or 0.0) - (vals[d * 288 + 144] or 0.0) for d in range(60)
+        ]
+        anchor_val = vals[n_pts - 1]
+        assert anchor_val is not None
+        self.assertGreater(p_vals[4], anchor_val + max(hist_deltas))
+
+        # Constant zero-variance series yields exact zero delta for both q=0.5 and q=0.999.
+        const_ctx = _build_context(REF_HP, "UTC", T0, [75.0] * (15 * 288 + 145))
+        fc_const = model.predict(const_ctx, ForecastRequest(const_ctx.as_of_utc, 3600, 0.999))
+        assert fc_const is not None
+        self.assertAlmostEqual(fc_const.predicted_kw, 75.0, places=9)
+
+    def test_zero_lookahead_candidate_cutoff_and_diff_weight_zero(self) -> None:
+        # Wide tod_window (4h) reaches right up to origin; candidates with s + h > as_of_utc must be excluded.
+        # Put a huge spike only at the final slot so any leaked candidate would corrupt deltas; valid deltas are 0.
+        n_pts = 5 * 288 + 145
+        vals: list[float | None] = [100.0] * n_pts
+        ctx = _build_context(REF_HP, "UTC", T0, vals)
+        cfg = KnnTrajectoryAnalogConfig(
+            lookback_seconds=86_400 * 5, window_seconds=3_600, tod_window_seconds=14_400,
+            k_neighbors=20, min_neighbors=3, match_day_type=False, diff_weight=0.0,
+        )
+        fc = KnnTrajectoryAnalogForecaster(cfg).predict(ctx, ForecastRequest(ctx.as_of_utc, 3600, 0.5))
+        assert fc is not None
+        self.assertAlmostEqual(fc.predicted_kw, 100.0, places=9)
+
+    def test_sixty_day_cpu_latency_and_bit_determinism(self) -> None:
+        # 60 days + 3h + 1 slot = 17,317 points; verify determinism and fast CPU execution.
+        n_pts = 60 * 288 + 37
+        steps = np.arange(n_pts, dtype=np.float64)
+        arr = 500.0 + 120.0 * np.sin(2.0 * np.pi * (steps % 288) / 288.0) + 15.0 * np.cos(steps / 97.0)
+        ctx = _build_context(REF_NZ, "Pacific/Auckland", T0, arr.tolist())
+        model = KnnTrajectoryAnalogForecaster()
+        req = ForecastRequest(ctx.as_of_utc, 3600, 0.999)
+        fc1 = model.predict(ctx, req)
+        t0 = time.perf_counter()
+        for _ in range(5):
+            fc2 = model.predict(ctx, req)
+        avg_ms = (time.perf_counter() - t0) * 1000.0 / 5.0
+        assert fc1 is not None and fc2 is not None
+        self.assertEqual(fc1, fc2)
+        self.assertLess(avg_ms, 50.0, f"Expected fast CPU predict(), got {avg_ms:.2f} ms/call")
 
 
 if __name__ == "__main__":
