@@ -18,9 +18,12 @@ User docs:
     `aggregate_trial_summaries`), execution (`BacktestRunner`,
     `BacktestRunResult`, `compute_spec_sha256`), canonical candidate extraction
     and publishing (`CandidatePublishSummary`, `extract_canonical_candidates`,
-    `publish_candidates`), and status-page snapshots
-    (`build_models_snapshot`, `write_models_snapshot`) directly from
-    `backtesting`.
+    `publish_candidates`), incremental selection (`IncrementalPlan`,
+    `SelectedModelReason`, `collect_changed_files`,
+    `format_incremental_skip_markdown`, `plan_incremental_run`,
+    `resolve_model_source_path`, `resolve_pinned_window`), and status-page
+    snapshots (`build_models_snapshot`, `format_run_markdown`,
+    `write_models_snapshot`) directly from `backtesting`.
 
 Maintainer docs:
     Public facade for `backtesting` following a strict one-way DAG:
@@ -67,6 +70,15 @@ from backtesting.engine import (
     run_walk_forward_candidate,
     run_walk_forward_joint_trainable,
 )
+from backtesting.incremental import (
+    IncrementalPlan,
+    SelectedModelReason,
+    collect_changed_files,
+    format_incremental_skip_markdown,
+    plan_incremental_run,
+    resolve_model_source_path,
+    resolve_pinned_window,
+)
 from backtesting.metrics import (
     BacktestEvaluationSummary,
     ComputeCost,
@@ -108,6 +120,7 @@ from backtesting.snapshot import (
     MODELS_SECTION_ID,
     MODELS_TITLE,
     build_models_snapshot,
+    format_run_markdown,
     write_models_snapshot,
 )
 from backtesting.specs import (
@@ -173,6 +186,7 @@ __all__ = [
     "FoldUnitRecord",
     "HistorySubset",
     "InMemoryCheckpointStore",
+    "IncrementalPlan",
     "MetricQuantiles",
     "MetricRegistry",
     "ModelCandidateSpec",
@@ -185,6 +199,7 @@ __all__ = [
     "RunMode",
     "SavedArtifactRecord",
     "ScoringMetric",
+    "SelectedModelReason",
     "SeriesModelResult",
     "SqliteCheckpointStore",
     "StagedWindow",
@@ -203,6 +218,7 @@ __all__ = [
     "build_artifact_id",
     "build_folds",
     "build_models_snapshot",
+    "collect_changed_files",
     "compute_spec_sha256",
     "compute_top_peak_days_pacific",
     "default_generator_registry",
@@ -210,11 +226,16 @@ __all__ = [
     "extract_canonical_candidates",
     "fit_and_save_final_model",
     "fit_calibration_distribution",
+    "format_incremental_skip_markdown",
+    "format_run_markdown",
     "iter_staged_chunks",
     "load_experiment_spec",
     "merge_evaluation_summaries",
     "open_bounded_duckdb_loader",
+    "plan_incremental_run",
     "publish_candidates",
+    "resolve_model_source_path",
+    "resolve_pinned_window",
     "run_monte_carlo_candidate",
     "run_walk_forward_candidate",
     "run_walk_forward_joint_trainable",
