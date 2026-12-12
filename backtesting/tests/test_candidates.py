@@ -251,5 +251,129 @@ class ExtractCanonicalCandidatesTest(unittest.TestCase):
         self.assertEqual(records[1].params, ())
 
 
+class PublishCandidatesTest(unittest.TestCase):
+    def test_publish_skips_without_touching_store_when_no_canonical_candidates(self) -> None:
+        cand = ModelCandidateSpec("persist", "persistence", ModelKind.DIRECT)
+        partial = _make_run((cand,), (_make_slice("persist", "persistence", ModelKind.DIRECT, SERIES_HP),), series=(SERIES_HP,))
+        obj_store = RecordingObjectStore()
+        gcs_store = GcsCandidateRegistryStore(obj_store, BUCKET)
+
+        summary = publish_candidates(partial, gcs_store, FakeClock(NOW), artifact_bucket_uri=BUCKET, object_store=obj_store)
+        self.assertEqual(
+            summary,
+            CandidatePublishSummary(
+                extracted_count=0,
+                published_count=0,
+                registry_size=0,
+                skipped=True,
+                skip_reason="no_canonical_candidates",
+            ),
+        )
+        self.assertEqual(obj_store.calls, [])
+        self.assertIsNone(gcs_store.load())
+
+    def test_publish_preserves_existing_candidates_and_syncs_missing_local_artifact(self) -> None:
+        prior = CandidateRecord(
+            forecaster_id="seasonal_quantile@1",
+            model_name="seasonal_quantile",
+            model_version="1",
+            params=(),
+            artifact_id=None,
+            artifact_gcs_uri=None,
+            horizon_seconds=3600,
+            target_quantile=0.999,
+            run_id="prior-run",
+            run_mode="verify",
+            spec_sha256="a" * 64,
+            subset_start_utc=T0,
+            subset_end_utc=T0 + 7 * 86400,
+            evaluated_at_utc=T0 + 8 * 86400,
+            series_scores=(
+                CandidateSeriesScore("heatpump/fleet_total", 300, 300, 1.5, 0.0),
+                CandidateSeriesScore("nz_emi/total/NZ", 300, 300, 1.2, 0.0),
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            art_store = LocalForecasterStore(pathlib.Path(tmp) / "artifacts", default_registry())
+            prov = ArtifactProvenance("art-local-1", (SERIES_HP, SERIES_NZ), T0, 3600, 0.999, T0)
+            art_store.save(PersistenceForecaster(), prov)
+
+            obj_store = RecordingObjectStore()
+            gcs_store = GcsCandidateRegistryStore(obj_store, BUCKET)
+            gcs_store.save(CandidateRegistry(updated_at_utc=T0 + 8 * 86400, candidates=(prior,)))
+            obj_store.calls.clear()
+
+            art_cand = ModelCandidateSpec("art_local", "persistence", ModelKind.ARTIFACT, artifact_id="art-local-1")
+            run = _make_run(
+                (art_cand,),
+                (
+                    _make_slice("art_local", "persistence", ModelKind.ARTIFACT, SERIES_HP),
+                    _make_slice("art_local", "persistence", ModelKind.ARTIFACT, SERIES_NZ),
+                ),
+            )
+            summary = publish_candidates(
+                run, gcs_store, FakeClock(NOW), forecaster_store=art_store, object_store=obj_store,
+            )
+            self.assertFalse(summary.skipped)
+            self.assertEqual(summary.extracted_count, 1)
+            self.assertEqual(summary.published_count, 1)
+            self.assertEqual(summary.registry_size, 2)
+            self.assertEqual(summary.synced_artifact_ids, ("art-local-1",))
+            self.assertEqual(summary.registry_uri, f"{BUCKET}/candidates.json")
+            self.assertIn(f"{BUCKET}/art-local-1/manifest.json", obj_store.objects)
+            self.assertIn(f"{BUCKET}/art-local-1/payload.bin", obj_store.objects)
+
+            loaded = gcs_store.load()
+            assert loaded is not None
+            self.assertEqual(len(loaded.candidates), 2)
+            self.assertEqual({c.forecaster_id for c in loaded.candidates}, {"seasonal_quantile@1", "art_local@1"})
+
+            # Second publish sees manifest.json already in GCS and skips redundant rsync.
+            obj_store.calls.clear()
+            summary2 = publish_candidates(
+                run, gcs_store, FakeClock(NOW), forecaster_store=art_store, object_store=obj_store,
+            )
+            self.assertEqual(summary2.synced_artifact_ids, ())
+            self.assertFalse(any(op == "rsync" for op, _, _ in obj_store.calls))
+
+    def test_publish_works_with_in_memory_store_and_validates_inputs(self) -> None:
+        cand = ModelCandidateSpec("persist", "persistence", ModelKind.DIRECT)
+        run = _make_run(
+            (cand,),
+            (
+                _make_slice("persist", "persistence", ModelKind.DIRECT, SERIES_HP),
+                _make_slice("persist", "persistence", ModelKind.DIRECT, SERIES_NZ),
+            ),
+        )
+        mem = InMemoryCandidateRegistryStore()
+        summary = publish_candidates(run, mem, FakeClock(NOW))
+        self.assertEqual(summary.published_count, 1)
+        self.assertEqual(summary.registry_size, 1)
+        self.assertEqual(summary.to_dict()["published_count"], 1)
+        loaded = mem.load()
+        assert loaded is not None
+        self.assertEqual(loaded.candidates[0].forecaster_id, "persist@1")
+        evals = evaluate_candidates(loaded, default_registry(), now_utc=int(NOW.timestamp()))
+        self.assertEqual(len(evals), 1)
+        self.assertTrue(evals[0].eligible, evals[0].reasons)
+
+        with self.assertRaises(TypeError):
+            extract_canonical_candidates("not-a-run")  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            publish_candidates(run, "not-a-store", FakeClock(NOW))  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            publish_candidates(run, mem, "not-a-clock")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            CandidatePublishSummary(1, 0, 0, skipped=False, registry_uri=BUCKET)
+        with self.assertRaises(ValueError):
+            CandidatePublishSummary(0, 1, 1, skipped=True, skip_reason="x")
+        with self.assertRaises(ValueError):
+            CandidatePublishSummary(0, 0, 0, skipped=True, skip_reason="")
+        with self.assertRaises(ValueError):
+            extract_canonical_candidates(run, targets=())
+        with self.assertRaises(ValueError):
+            extract_canonical_candidates(run, target_quantile=1.0)
+
+
 if __name__ == "__main__":
     unittest.main()
