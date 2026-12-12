@@ -239,6 +239,18 @@ class ForecastingCliTest(unittest.TestCase):
             self.assertEqual((code, err), (0, ""))
             self.assertEqual(json.loads(out)["outcome"], "already_active")
 
+            # FORECAST_ARTIFACT_BUCKET env precedence and invalid --max-age-days.
+            code, out, err = self._invoke(
+                ["promote", "--dry-run"],
+                clock=sun_clock, object_store=obj,
+                env={"FORECAST_DATA_DIR": tmp, "FORECAST_ARTIFACT_BUCKET": "gs://my-backup-bucket/backtest-artifacts"},
+            )
+            self.assertEqual((code, err), (0, ""))
+            self.assertEqual(json.loads(out)["outcome"], "already_active")
+            code, _, err = self._invoke(["promote", "--max-age-days", "-1"], clock=sun_clock, object_store=obj, env=env)
+            self.assertEqual(code, 1)
+            self.assertIn("--max-age-days", err)
+
             # Corrupt registry JSON fails closed with exit 1.
             obj.objects["gs://my-backup-bucket/backtest-artifacts/candidates.json"] = b"{bad"
             code, _, err = self._invoke(["promote", "--dry-run"], clock=sun_clock, object_store=obj, env=env)

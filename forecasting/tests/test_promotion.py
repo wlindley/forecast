@@ -257,6 +257,32 @@ class PromoteBestForecasterTest(unittest.TestCase):
             self.assertFalse(sync_artifact_from_gcs(c_art, dst_store, reg, object_store=obj, artifact_bucket_uri=bucket))
             self.assertEqual(len(obj.calls), rsync_before)
 
+            # Fallback to artifact_bucket_uri when candidate.artifact_gcs_uri is None.
+            c_no_uri = _cand(
+                model_name="persistence", forecaster_id="pers-art-1@1", artifact_id="pers-art-1",
+                artifact_gcs_uri=None, hp_pinball=0.10, nz_pinball=0.10,
+            )
+            fb_store = LocalForecasterStore(root / "fb_models", reg)
+            self.assertTrue(sync_artifact_from_gcs(c_no_uri, fb_store, reg, object_store=obj, artifact_bucket_uri=bucket))
+            # Missing bucket/store or non-artifact candidate rejected cleanly.
+            with self.assertRaises(ValueError):
+                sync_artifact_from_gcs(_cand(), fb_store, reg, object_store=obj, artifact_bucket_uri=bucket)
+            with self.assertRaises(ValueError):
+                sync_artifact_from_gcs(c_no_uri, InMemoryForecasterStore(reg), reg, object_store=obj, artifact_bucket_uri=bucket)
+            with self.assertRaises(ValueError):
+                sync_artifact_from_gcs(c_no_uri, LocalForecasterStore(root / "empty_models", reg), reg, object_store=obj, artifact_bucket_uri=None)
+
+            # Explicit backdated effective_from_utc fails closed before syncing artifact.
+            back_sched = InMemoryForecasterScheduleStore()
+            self._seed_active(back_sched, model="seasonal_quantile")
+            back_store = LocalForecasterStore(root / "back_models", reg)
+            with self.assertRaises(ScheduleRuleError):
+                promote_best_forecaster(
+                    c_store, back_sched, flog, reg, back_store, clock,
+                    object_store=obj, artifact_bucket_uri=bucket, effective_from_utc=_SAT_0000_PT,
+                )
+            self.assertFalse(back_store.artifact_dir("pers-art-1").exists())
+
             # Spec mismatch between candidate metadata and downloaded artifact fails closed.
             c_mismatch = _cand(
                 model_name="seasonal_quantile",
