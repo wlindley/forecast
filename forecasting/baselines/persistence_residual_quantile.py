@@ -174,3 +174,146 @@ def _collect_tod_deltas(
     return all_pairs, typed_pairs
 
 
+def _select_pool(
+    all_pairs: list[_DeltaPair],
+    typed_pairs: list[_DeltaPair],
+    *,
+    stratify_day_type: bool,
+    horizon_seconds: int,
+    min_samples: int,
+) -> tuple[list[float], int, str] | None:
+    """Choose day-type-matched pool or unstratified fallback based on overlap-aware `n_eff`."""
+    if stratify_day_type:
+        typed_n_eff = _count_non_overlapping(typed_pairs, horizon_seconds)
+        if typed_n_eff >= min_samples:
+            return [d for _, d in typed_pairs], typed_n_eff, "day_type_tod"
+        all_n_eff = _count_non_overlapping(all_pairs, horizon_seconds)
+        return ([d for _, d in all_pairs], all_n_eff, "tod_fallback") if all_n_eff >= min_samples else None
+    all_n_eff = _count_non_overlapping(all_pairs, horizon_seconds)
+    return ([d for _, d in all_pairs], all_n_eff, "tod") if all_n_eff >= min_samples else None
+
+
+def _build_query(
+    context: ForecastContext, request: ForecastRequest, tod_window_seconds: int, normalize_by_active_entities: bool
+) -> _DeltaQuery:
+    tz = ZoneInfo(context.timezone)
+    origin_local = datetime.fromtimestamp(request.origin_utc, tz=tz)
+    tod_sec = origin_local.hour * 3600 + origin_local.minute * 60 + origin_local.second
+    # Skip active-entity division on per_active_mean to avoid double-normalizing mean series.
+    use_norm = normalize_by_active_entities and context.series.level != "per_active_mean"
+    return _DeltaQuery(
+        tz, tod_sec, origin_local.weekday() >= 5, tod_window_seconds,
+        request.horizon_seconds, request.horizon_steps, use_norm,
+    )
+
+
+def _emit_forecast(
+    context: ForecastContext,
+    request: ForecastRequest,
+    spec: ForecasterSpec,
+    latest: HistoryPoint,
+    selected: tuple[list[float], int, str],
+    *,
+    normalize: bool,
+    staleness: int,
+) -> Forecast:
+    assert latest.load_kw is not None
+    deltas, n_eff, pool_kind = selected
+    q_adj = min(1.0, request.target_quantile * (1.0 + 1.0 / n_eff))
+    q_delta = float(np.quantile(deltas, q_adj)) * (latest.active_entities if normalize else 1)
+    meta = (
+        ("pool_kind", pool_kind), ("sample_count", str(len(deltas))), ("n_eff", str(n_eff)),
+        ("q_adjusted", f"{q_adj:.6f}"), ("q_delta_kw", f"{q_delta:.6f}"),
+        ("staleness_seconds", str(staleness)), ("source_timestamp_utc", str(latest.timestamp_utc)),
+    )
+    return Forecast(
+        context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
+        latest.load_kw + q_delta, spec.name, spec.version, meta,
+    )
+
+
+class PersistenceResidualQuantileForecaster(Forecaster):
+    """Training-free ToD residual quantile forecaster anchored at latest valid load."""
+
+    def __init__(
+        self,
+        *,
+        lookback_seconds: int = DEFAULT_LOOKBACK_SECONDS,
+        max_staleness_seconds: int = DEFAULT_MAX_STALENESS_SECONDS,
+        tod_window_seconds: int = DEFAULT_TOD_WINDOW_SECONDS,
+        stratify_day_type: bool = True,
+        min_samples: int = DEFAULT_MIN_SAMPLES,
+        normalize_by_active_entities: bool = True,
+    ) -> None:
+        self._lookback_seconds = require_aligned_span(lookback_seconds, "lookback_seconds", allow_zero=False)
+        self._max_staleness_seconds = require_aligned_span(
+            max_staleness_seconds, "max_staleness_seconds", allow_zero=True
+        )
+        self._tod_window_seconds = require_aligned_span(tod_window_seconds, "tod_window_seconds", allow_zero=True)
+        if self._tod_window_seconds > _HALF_DAY_SECONDS:
+            raise ValueError(f"tod_window_seconds must be <= {_HALF_DAY_SECONDS}, got {self._tod_window_seconds}")
+        self._stratify_day_type = _require_bool(stratify_day_type, "stratify_day_type")
+        self._min_samples = require_pos_int(min_samples, "min_samples")
+        self._normalize_by_active_entities = _require_bool(normalize_by_active_entities, "normalize_by_active_entities")
+        history_lb = max(self._lookback_seconds, self._max_staleness_seconds + INTERVAL_SECONDS)
+        self._spec = ForecasterSpec(
+            name=MODEL_NAME,
+            version=MODEL_VERSION,
+            history=HistorySpec(lookback_seconds=history_lb),
+            description="Anchors on latest valid load and adds finite-sample ToD-matched h-step residual quantile.",
+        )
+
+    @property
+    def spec(self) -> ForecasterSpec:
+        return self._spec
+
+    @property
+    def lookback_seconds(self) -> int:
+        return self._lookback_seconds
+
+    @property
+    def max_staleness_seconds(self) -> int:
+        return self._max_staleness_seconds
+
+    @property
+    def tod_window_seconds(self) -> int:
+        return self._tod_window_seconds
+
+    @property
+    def stratify_day_type(self) -> bool:
+        return self._stratify_day_type
+
+    @property
+    def min_samples(self) -> int:
+        return self._min_samples
+
+    @property
+    def normalize_by_active_entities(self) -> bool:
+        return self._normalize_by_active_entities
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        validate_predict_inputs(context, request)
+        latest = context.target.latest_valid
+        if latest is None or latest.load_kw is None:
+            return None
+        staleness = request.origin_utc - latest.timestamp_utc
+        if staleness > self._max_staleness_seconds:
+            return None
+        points = context.target.points
+        window_start = max(0, context.as_of_utc + INTERVAL_SECONDS - self._lookback_seconds)
+        query = _build_query(context, request, self._tod_window_seconds, self._normalize_by_active_entities)
+        all_pairs, typed_pairs = _collect_tod_deltas(
+            points, max(points[0].timestamp_utc, window_start),
+            min(points[-1].timestamp_utc, context.as_of_utc - request.horizon_seconds), query,
+        )
+        selected = _select_pool(
+            all_pairs, typed_pairs, stratify_day_type=self._stratify_day_type,
+            horizon_seconds=request.horizon_seconds, min_samples=self._min_samples,
+        )
+        if selected is None:
+            return None
+        return _emit_forecast(
+            context, request, self._spec, latest, selected, normalize=query.normalize, staleness=staleness
+        )
+
+
