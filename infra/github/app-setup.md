@@ -9,6 +9,7 @@ Go to **GitHub → Settings → Developer settings → GitHub Apps → New GitHu
 - **Webhook:** enabled and pointed at the Cloud Run `webhook-dispatch` endpoint for PR review and shepherd wakeups (see [`infra/webhook-dispatch/README.md`](../webhook-dispatch/README.md)).
 - **Repository permissions:**
   - **Actions:** Read and write (used by `webhook-dispatch` for `workflow_dispatch` on `issue-agent.yml`)
+  - **Checks:** Read-only (required to unlock the **Check run** webhook subscription under **Subscribe to events**)
   - **Contents:** Read and write
   - **Issues:** Read and write
   - **Pull requests:** Read and write

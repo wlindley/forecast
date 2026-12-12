@@ -12,9 +12,11 @@ to `main`, and failed `unit-tests` check runs on PR branches, verifies
 ## One-time setup & deploy (you, from your laptop, repo root)
 
 ### 1. GitHub App (`forecast-agent`)
-1. Open App settings → **Permissions & events** → set **Actions: Read and write**
-   (keep **Workflows**, **Administration**, and **Secrets** at **No access**),
-   then accept the updated permissions on the repo installation.
+1. Open App settings → **Permissions & events** → under **Repository permissions**,
+   set **Actions: Read and write** and **Checks: Read-only** (unlocks the
+   **Check run** event checkbox; keep **Workflows**, **Administration**, and
+   **Secrets** at **No access**), then accept the updated permissions on the
+   repo installation.
 2. Under **Credentials → Key pairs**, generate a **second private key** `.pem`
    for Cloud Run (leaves `agents-vm`'s key untouched; independently revocable).
 
