@@ -12,6 +12,7 @@
 import { ActiveModelPage } from "./ActiveModelPage";
 import { CodeQualityPage } from "./CodeQualityPage";
 import { CodeReviewPage } from "./CodeReviewPage";
+import { ModelsPage } from "./ModelsPage";
 import { OverviewPage } from "./OverviewPage";
 import type { PageComponent, PageDefinition } from "./pageProps";
 import { SectionPlaceholderPage } from "./SectionPlaceholderPage";
@@ -55,6 +56,7 @@ export function createDefaultPageRegistry(): PageRegistry {
   return new PageRegistry([
     { sectionId: "overview", Component: OverviewPage },
     { sectionId: "active_model", Component: ActiveModelPage },
+    { sectionId: "models", Component: ModelsPage },
     { sectionId: "code_quality", Component: CodeQualityPage },
     { sectionId: "code_review", Component: CodeReviewPage },
   ]);
