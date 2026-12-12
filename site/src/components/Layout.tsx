@@ -7,10 +7,11 @@
  *   `Updating app…`), and manual refresh button.
  *
  * Maintainer docs:
- *   Depends only on `../data/types` and `../state/refreshController` (type-only).
- *   Pure presentation component — zero browser globals or side-effects.
+ *   Depends only on `../data/{timeFormat,types}` and `../state/refreshController`
+ *   (type-only). Pure presentation component — zero browser globals or side-effects.
  */
 import type { ReactElement, ReactNode } from "react";
+import { formatLocalDateTime } from "../data/timeFormat";
 import {
   CATEGORY_LABELS,
   SECTION_CATEGORIES,
@@ -26,6 +27,7 @@ export interface LayoutProps {
   readonly phase: RefreshPhase;
   readonly offline: boolean;
   readonly nowMs: number;
+  readonly timeZone?: string;
   readonly onNavigate: (sectionId: string) => void;
   readonly onRefresh: () => void;
   readonly children: ReactNode;
@@ -88,9 +90,10 @@ function SidebarNav({
 }
 
 export function Layout({
-  manifest, activeSectionId, phase, offline, nowMs, onNavigate, onRefresh, children,
+  manifest, activeSectionId, phase, offline, nowMs, timeZone, onNavigate, onRefresh, children,
 }: LayoutProps): ReactElement {
   const indicator = freshnessIndicator(manifest, phase, offline, nowMs);
+  const freshnessTitle = manifest ? formatLocalDateTime(manifest.generatedAt, timeZone) : undefined;
   return (
     <div className="shell">
       <header className="topbar">
@@ -106,7 +109,7 @@ export function Layout({
               {manifest.gitShortSha}
             </span>
           )}
-          <span className={`pill ${indicator.tone}`} role="status">
+          <span className={`pill ${indicator.tone}`} role="status" title={freshnessTitle}>
             {indicator.label}
           </span>
           <button type="button" className="btn" onClick={onRefresh} disabled={phase === "refreshing"}>

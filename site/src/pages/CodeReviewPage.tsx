@@ -32,7 +32,7 @@ function safeCodeReviewPayload(raw: Readonly<Record<string, unknown>> | undefine
   }
 }
 
-export function CodeReviewPage({ entry, snapshot }: PageProps): ReactElement {
+export function CodeReviewPage({ entry, snapshot, timeZone }: PageProps): ReactElement {
   const data = safeCodeReviewPayload(snapshot?.payload);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
 
@@ -55,7 +55,7 @@ export function CodeReviewPage({ entry, snapshot }: PageProps): ReactElement {
 
   return (
     <div className="stack">
-      <DimensionDistributionsCard data={data} history={snapshot.history} />
+      <DimensionDistributionsCard data={data} history={snapshot.history} timeZone={timeZone} />
       <ModuleHeatmapCard
         data={data}
         selectedPath={activeModule?.path ?? null}

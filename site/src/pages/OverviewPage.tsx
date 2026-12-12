@@ -7,11 +7,12 @@
  *   and recent build history persisted on the `status-data` branch.
  *
  * Maintainer docs:
- *   Depends on `../components/StatusBadge`, `../data/types`, `../data/validators`,
+ *   Depends on `../components/StatusBadge`, `../data/{timeFormat,types,validators}`,
  *   and `./pageProps`.
  */
 import type { ReactElement } from "react";
 import { StatusBadge } from "../components/StatusBadge";
+import { formatLocalDateTime } from "../data/timeFormat";
 import { CATEGORY_LABELS, type HistoryPoint, type ManifestEntry, type OverviewPayload } from "../data/types";
 import { parseOverviewPayload } from "../data/validators";
 import type { PageProps } from "./pageProps";
@@ -25,7 +26,13 @@ function safeOverviewPayload(payload: Readonly<Record<string, unknown>> | undefi
   }
 }
 
-function BuildSummaryCards({ manifest, repo }: { readonly manifest: PageProps["manifest"]; readonly repo: string }): ReactElement {
+function BuildSummaryCards({
+  manifest, repo, timeZone,
+}: {
+  readonly manifest: PageProps["manifest"];
+  readonly repo: string;
+  readonly timeZone?: string;
+}): ReactElement {
   return (
     <section className="kpi-grid" aria-label="Current build metadata">
       <div className="card">
@@ -35,7 +42,9 @@ function BuildSummaryCards({ manifest, repo }: { readonly manifest: PageProps["m
       <div className="card">
         <div className="kpi-label">Commit</div>
         <div className="kpi-value mono" title={manifest.gitSha}>{manifest.gitShortSha}</div>
-        <div className="meta">{manifest.gitCommitTime}</div>
+        <div className="meta" title={manifest.gitCommitTime}>
+          {formatLocalDateTime(manifest.gitCommitTime, timeZone)}
+        </div>
       </div>
       <div className="card">
         <div className="kpi-label">Deploy Trigger</div>
@@ -43,19 +52,22 @@ function BuildSummaryCards({ manifest, repo }: { readonly manifest: PageProps["m
         <div className="meta">App {manifest.appVersion}</div>
       </div>
       <div className="card">
-        <div className="kpi-label">Last Generated (UTC)</div>
-        <div className="kpi-value mono">{manifest.generatedAt}</div>
+        <div className="kpi-label">Last Generated</div>
+        <div className="kpi-value mono" title={manifest.generatedAt}>
+          {formatLocalDateTime(manifest.generatedAt, timeZone)}
+        </div>
       </div>
     </section>
   );
 }
 
 function SectionHealthTable({
-  entries, modes, onNavigate,
+  entries, modes, onNavigate, timeZone,
 }: {
   readonly entries: readonly ManifestEntry[];
   readonly modes: ReadonlyMap<string, string>;
   readonly onNavigate: (sectionId: string) => void;
+  readonly timeZone?: string;
 }): ReactElement {
   return (
     <section className="card">
@@ -71,7 +83,7 @@ function SectionHealthTable({
               <th>Category</th>
               <th>Source</th>
               <th>Status</th>
-              <th>Updated (UTC)</th>
+              <th>Updated</th>
               <th>Summary</th>
             </tr>
           </thead>
@@ -86,7 +98,7 @@ function SectionHealthTable({
                 <td>{CATEGORY_LABELS[item.category]}</td>
                 <td className="mono">{modes.get(item.id) ?? "—"}</td>
                 <td><StatusBadge status={item.status} /></td>
-                <td className="mono">{item.updatedAt}</td>
+                <td className="mono" title={item.updatedAt}>{formatLocalDateTime(item.updatedAt, timeZone)}</td>
                 <td className="summary-cell">{item.summary}</td>
               </tr>
             ))}
@@ -97,7 +109,12 @@ function SectionHealthTable({
   );
 }
 
-function BuildHistoryCard({ history }: { readonly history: readonly HistoryPoint[] }): ReactElement {
+function BuildHistoryCard({
+  history, timeZone,
+}: {
+  readonly history: readonly HistoryPoint[];
+  readonly timeZone?: string;
+}): ReactElement {
   const recent = [...history].reverse().slice(0, 20);
   return (
     <section className="card">
@@ -112,7 +129,7 @@ function BuildHistoryCard({ history }: { readonly history: readonly HistoryPoint
           <table>
             <thead>
               <tr>
-                <th>Timestamp (UTC)</th>
+                <th>Timestamp</th>
                 <th>Commit</th>
                 <th>Trigger</th>
                 <th>App Version</th>
@@ -121,7 +138,7 @@ function BuildHistoryCard({ history }: { readonly history: readonly HistoryPoint
             <tbody>
               {recent.map((pt) => (
                 <tr key={pt.pointId}>
-                  <td className="mono">{pt.timestamp}</td>
+                  <td className="mono" title={pt.timestamp}>{formatLocalDateTime(pt.timestamp, timeZone)}</td>
                   <td className="mono">{String(pt.metrics.gitShortSha ?? "—")}</td>
                   <td>{String(pt.metrics.trigger ?? "—")}</td>
                   <td className="mono">{String(pt.metrics.appVersion ?? "—")}</td>
@@ -135,14 +152,14 @@ function BuildHistoryCard({ history }: { readonly history: readonly HistoryPoint
   );
 }
 
-export function OverviewPage({ manifest, snapshot, onNavigate }: PageProps): ReactElement {
+export function OverviewPage({ manifest, snapshot, onNavigate, timeZone }: PageProps): ReactElement {
   const overview = safeOverviewPayload(snapshot?.payload);
   const modes = new Map<string, string>((overview?.sections ?? []).map((s) => [s.id, s.mode]));
   return (
     <div className="stack">
-      <BuildSummaryCards manifest={manifest} repo={overview?.repository ?? "wlindley/forecast"} />
-      <SectionHealthTable entries={manifest.sections} modes={modes} onNavigate={onNavigate} />
-      <BuildHistoryCard history={snapshot?.history ?? []} />
+      <BuildSummaryCards manifest={manifest} repo={overview?.repository ?? "wlindley/forecast"} timeZone={timeZone} />
+      <SectionHealthTable entries={manifest.sections} modes={modes} onNavigate={onNavigate} timeZone={timeZone} />
+      <BuildHistoryCard history={snapshot?.history ?? []} timeZone={timeZone} />
     </div>
   );
 }

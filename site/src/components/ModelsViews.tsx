@@ -8,10 +8,10 @@
  *
  * Maintainer docs:
  *   Depends on `./StatusBadge`, `./ModelsLeaderboardTable`, `./ModelsTracePanel`,
- *   `./modelsLeaderboard`, `../data/pacificTime`, and `../data/types`.
+ *   `./modelsLeaderboard`, `../data/timeFormat`, and `../data/types`.
  */
 import type { ReactElement } from "react";
-import { formatPacificDateTime } from "../data/pacificTime";
+import { formatLocalDateTime, formatUtcIso, normalizeTimeZone } from "../data/timeFormat";
 import type {
   ModelsLatestRun, ModelsRecentRun, ModelsRunMode, SectionStatus,
 } from "../data/types";
@@ -51,19 +51,22 @@ function FilterRow<T extends string | number>({
 }
 
 export function LatestRunSummaryCard({
-  title, status, timezone, run, filter, onFilterChange,
+  title, status, timeZone, run, filter, onFilterChange,
 }: {
-  readonly title: string; readonly status: SectionStatus; readonly timezone: string;
+  readonly title: string; readonly status: SectionStatus; readonly timeZone?: string;
   readonly run: ModelsLatestRun; readonly filter: ModelsFilter;
   readonly onFilterChange: (next: ModelsFilter) => void;
 }): ReactElement {
   const mode = MODE_META[run.mode];
+  const tz = normalizeTimeZone(timeZone);
   return (
     <section className="card">
       <div className="card-head">
         <div>
           <h2>{title}</h2>
-          <p className="meta">Completed {formatPacificDateTime(run.completedUtc)} · Timezone: {timezone}</p>
+          <p className="meta">
+            Completed <span title={formatUtcIso(run.completedUtc)}>{formatLocalDateTime(run.completedUtc, tz)}</span> · Timezone: {tz}
+          </p>
         </div>
         <StatusBadge status={status} />
       </div>
@@ -83,12 +86,17 @@ export function LatestRunSummaryCard({
   );
 }
 
-export function RecentRunsCard({ runs }: { readonly runs: readonly ModelsRecentRun[] }): ReactElement {
+export function RecentRunsCard({
+  runs, timeZone,
+}: {
+  readonly runs: readonly ModelsRecentRun[];
+  readonly timeZone?: string;
+}): ReactElement {
   return (
     <section className="card">
       <div className="card-head">
         <h2>Recent Runs History</h2>
-        <span className="meta">Latest {runs.length} recorded run{runs.length === 1 ? "" : "s"} (Pacific time)</span>
+        <span className="meta">Latest {runs.length} recorded run{runs.length === 1 ? "" : "s"} (local time)</span>
       </div>
       {runs.length === 0 ? (
         <p className="meta">No historical backtest runs recorded yet.</p>
@@ -96,7 +104,7 @@ export function RecentRunsCard({ runs }: { readonly runs: readonly ModelsRecentR
         <div className="table-wrap">
           <table>
             <thead>
-              <tr><th>Run ID</th><th>Spec</th><th>Mode</th><th>Completed (PT)</th><th>Models</th><th>Best Model</th><th>Best Pinball</th><th>Best Coverage</th></tr>
+              <tr><th>Run ID</th><th>Spec</th><th>Mode</th><th>Completed</th><th>Models</th><th>Best Model</th><th>Best Pinball</th><th>Best Coverage</th></tr>
             </thead>
             <tbody>
               {runs.map((r) => {
@@ -106,7 +114,7 @@ export function RecentRunsCard({ runs }: { readonly runs: readonly ModelsRecentR
                     <td className="mono">{r.runId}</td>
                     <td>{r.specName}</td>
                     <td><span className={mode.cls}>{mode.label}</span></td>
-                    <td className="mono">{formatPacificDateTime(r.completedUtc)}</td>
+                    <td className="mono" title={formatUtcIso(r.completedUtc)}>{formatLocalDateTime(r.completedUtc, timeZone)}</td>
                     <td className="mono">{r.modelCount}</td>
                     <td className="mono">{r.bestModelAlias ?? "—"}</td>
                     <td className="mono">{fmt(r.bestMeanPinballKw, 3, " kW")}</td>

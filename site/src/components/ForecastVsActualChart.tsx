@@ -6,14 +6,14 @@
  *   Renders exact 5-minute actual vs. forecast series on `24h`, and an hourly
  *   min–max actual band + hourly peak actual vs. paired forecast + explicit
  *   5-minute exceedance markers on `7d`/`30d`, with vertical dashed markers
- *   where the active forecaster changed. All timestamps are in Pacific time.
+ *   where the active forecaster changed. All timestamps are in local time.
  *
  * Maintainer docs:
- *   Depends on `./forecastChartModel`, `../data/pacificTime`, and
+ *   Depends on `./forecastChartModel`, `../data/timeFormat`, and
  *   `../data/types`. Uses `:root` CSS custom properties exclusively.
  */
 import { useState, type ReactElement } from "react";
-import type { AxisWindow } from "../data/pacificTime";
+import { normalizeTimeZone, type AxisWindow } from "../data/timeFormat";
 import type { ActiveForecasterTimelineEntry, ActiveModelSeriesPayload } from "../data/types";
 import {
   CHART_H,
@@ -32,6 +32,7 @@ export interface ForecastVsActualChartProps {
   readonly horizonSeconds: number;
   readonly asOfUtc: number;
   readonly initialWindow?: AxisWindow;
+  readonly timeZone?: string;
 }
 
 const CHART_WINDOWS: readonly AxisWindow[] = ["24h", "7d", "30d"];
@@ -109,10 +110,11 @@ function ForecastSvg({ model, title }: { readonly model: ChartModel; readonly ti
 }
 
 export function ForecastVsActualChart({
-  series, timeline, horizonSeconds, asOfUtc, initialWindow = "30d",
+  series, timeline, horizonSeconds, asOfUtc, initialWindow = "30d", timeZone,
 }: ForecastVsActualChartProps): ReactElement {
   const [window, setWindow] = useState<AxisWindow>(initialWindow);
-  const model = buildChartModel(series, timeline, horizonSeconds, asOfUtc, window);
+  const tz = normalizeTimeZone(timeZone);
+  const model = buildChartModel(series, timeline, horizonSeconds, asOfUtc, window, tz);
   const showTruncation = window !== "24h" && series.exceedancesTruncated;
 
   return (
@@ -121,7 +123,7 @@ export function ForecastVsActualChart({
         <div>
           <h2>Forecast vs. Actual — {series.label}</h2>
           <p className="meta">
-            Stitched by forecast origin time · Axis in Pacific Time (America/Los_Angeles)
+            Stitched by forecast origin time · Axis in local time ({tz})
           </p>
         </div>
         <div className="segmented" role="group" aria-label="Chart time window">

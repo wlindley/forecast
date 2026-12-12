@@ -9,11 +9,11 @@
  *   exceedances for the selected canonical load series.
  *
  * Maintainer docs:
- *   Depends on `./StatusBadge`, `../data/pacificTime`, and `../data/types`.
+ *   Depends on `./StatusBadge`, `../data/timeFormat`, and `../data/types`.
  *   Uses `:root` CSS custom properties exclusively.
  */
 import type { ReactElement } from "react";
-import { formatPacificDateTime } from "../data/pacificTime";
+import { formatLocalDateTime, formatUtcIso, normalizeTimeZone } from "../data/timeFormat";
 import type {
   ActiveForecasterTimelineEntry,
   ActiveModelPayload,
@@ -42,13 +42,15 @@ function fmtNum(v: number | null, digits: number, suffix = ""): string {
 }
 
 export function ActiveForecasterHeaderCard({
-  title, status, data, active,
+  title, status, data, active, timeZone,
 }: {
   readonly title: string;
   readonly status: SectionStatus;
   readonly data: ActiveModelPayload;
   readonly active: ActiveForecasterTimelineEntry;
+  readonly timeZone?: string;
 }): ReactElement {
+  const tz = normalizeTimeZone(timeZone);
   const horizonLabel = data.horizonSeconds % 3600 === 0
     ? `${data.horizonSeconds / 3600}h`
     : `${Math.round(data.horizonSeconds / 60)}m`;
@@ -57,14 +59,18 @@ export function ActiveForecasterHeaderCard({
       <div className="card-head">
         <div>
           <h2>{title}</h2>
-          <p className="meta">As of {formatPacificDateTime(data.asOfUtc)} · Timezone: {data.timezone}</p>
+          <p className="meta">
+            As of <span title={formatUtcIso(data.asOfUtc)}>{formatLocalDateTime(data.asOfUtc, tz)}</span> · Timezone: {tz}
+          </p>
         </div>
         <StatusBadge status={status} />
       </div>
       <div className="pill-row">
         <span className="pill pill--accent mono">{active.forecasterId}</span>
         <span className="pill">Model: {active.modelName} v{active.modelVersion}</span>
-        <span className="pill">Active since {formatPacificDateTime(active.effectiveFromUtc)}</span>
+        <span className="pill" title={formatUtcIso(active.effectiveFromUtc)}>
+          Active since {formatLocalDateTime(active.effectiveFromUtc, tz)}
+        </span>
         <span className="pill">Horizon: {horizonLabel}</span>
         <span className="pill">Target: ≥ {(data.targetQuantile * 100).toFixed(1)}% coverage</span>
         <span className="pill">Switches: Sat/Sun (Pacific)</span>
@@ -126,10 +132,11 @@ export function TrailingWindowsCard({ series }: { readonly series: ActiveModelSe
 }
 
 export function TimelineAndExceedancesCards({
-  timeline, series,
+  timeline, series, timeZone,
 }: {
   readonly timeline: readonly ActiveForecasterTimelineEntry[];
   readonly series: ActiveModelSeriesPayload;
+  readonly timeZone?: string;
 }): ReactElement {
   const orderedTimeline = [...timeline].reverse();
   const worst = [...series.exceedances30d].sort((a, b) => b.shortfallKw - a.shortfallKw || b.tsUtc - a.tsUtc).slice(0, 10);
@@ -142,15 +149,15 @@ export function TimelineAndExceedancesCards({
         </div>
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Effective (PT)</th><th>Forecaster</th><th>Model</th><th>Reason</th><th>Recorded (PT)</th></tr></thead>
+            <thead><tr><th>Effective</th><th>Forecaster</th><th>Model</th><th>Reason</th><th>Recorded</th></tr></thead>
             <tbody>
               {orderedTimeline.map((e) => (
                 <tr key={`${e.effectiveFromUtc}-${e.forecasterId}`}>
-                  <td className="mono">{formatPacificDateTime(e.effectiveFromUtc)}</td>
+                  <td className="mono" title={formatUtcIso(e.effectiveFromUtc)}>{formatLocalDateTime(e.effectiveFromUtc, timeZone)}</td>
                   <td className="mono">{e.forecasterId}</td>
                   <td>{e.modelName} v{e.modelVersion}</td>
                   <td className="summary-cell">{e.reason || "—"}</td>
-                  <td className="mono">{formatPacificDateTime(e.recordedAtUtc)}</td>
+                  <td className="mono" title={formatUtcIso(e.recordedAtUtc)}>{formatLocalDateTime(e.recordedAtUtc, timeZone)}</td>
                 </tr>
               ))}
             </tbody>
@@ -167,11 +174,11 @@ export function TimelineAndExceedancesCards({
         ) : (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Time (PT)</th><th>Actual</th><th>Forecast</th><th>Shortfall</th><th>Active Forecaster</th></tr></thead>
+              <thead><tr><th>Time</th><th>Actual</th><th>Forecast</th><th>Shortfall</th><th>Active Forecaster</th></tr></thead>
               <tbody>
                 {worst.map((e) => (
                   <tr key={`${e.tsUtc}-${e.shortfallKw}`}>
-                    <td className="mono">{formatPacificDateTime(e.tsUtc)}</td>
+                    <td className="mono" title={formatUtcIso(e.tsUtc)}>{formatLocalDateTime(e.tsUtc, timeZone)}</td>
                     <td className="mono">{e.actualKw.toFixed(1)} kW</td>
                     <td className="mono">{e.forecastKw.toFixed(1)} kW</td>
                     <td className="mono">{e.shortfallKw.toFixed(1)} kW</td>

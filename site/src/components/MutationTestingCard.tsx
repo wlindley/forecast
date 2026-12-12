@@ -8,9 +8,10 @@
  *
  * Maintainer docs:
  *   Depends on `./HotspotsAndCoverageCards` (`githubBlobUrl`, `formatRelativeAge`)
- *   and `../data/types`. All colors rely exclusively on `:root` CSS variables.
+ *   and `../data/{timeFormat,types}`. All colors rely exclusively on `:root` CSS variables.
  */
 import type { ReactElement } from "react";
+import { formatLocalDateTime } from "../data/timeFormat";
 import type { CodeQualityPayload, MutationStatus } from "../data/types";
 import { formatRelativeAge, githubBlobUrl } from "./HotspotsAndCoverageCards";
 
@@ -28,7 +29,12 @@ function progressTone(pct: number | null): string {
   return "bar-fill--err";
 }
 
-export function MutationTestingCard({ data }: { readonly data: CodeQualityPayload }): ReactElement {
+export function MutationTestingCard({
+  data, timeZone,
+}: {
+  readonly data: CodeQualityPayload;
+  readonly timeZone?: string;
+}): ReactElement {
   const mut = data.mutation;
   const badge = statusBadge(mut?.status ?? "pending");
   const refIso = mut?.asOf ?? mut?.snapshotGeneratedAt ?? null;
@@ -85,7 +91,8 @@ export function MutationTestingCard({ data }: { readonly data: CodeQualityPayloa
                 </thead>
                 <tbody>
                   {mut.modules.map((mod) => {
-                    const age = formatRelativeAge(mod.evaluatedAt, refIso);
+                    const age = formatRelativeAge(mod.evaluatedAt, refIso, timeZone);
+                    const ageTitle = mod.evaluatedAt ? formatLocalDateTime(mod.evaluatedAt, timeZone) : undefined;
                     return (
                       <tr key={mod.path}>
                         <td className="mono">
@@ -94,7 +101,7 @@ export function MutationTestingCard({ data }: { readonly data: CodeQualityPayloa
                         <td className="mono">{mod.package}</td>
                         <td className="mono">{mod.mutationScorePct !== null ? `${mod.mutationScorePct.toFixed(1)}%` : "—"}</td>
                         <td className="mono">{mod.killed} / {mod.survived} / {mod.timeout}</td>
-                        <td className="mono">{age ? <span className="pill">{age}</span> : "—"}</td>
+                        <td className="mono">{age ? <span className="pill" title={ageTitle}>{age}</span> : "—"}</td>
                         <td className="summary-cell">
                           {mod.survivors.length === 0 ? (
                             <span className="meta">None</span>
