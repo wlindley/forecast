@@ -406,18 +406,34 @@ class TrialUnitRecord:
         )
 
 
+def _normalize_artifact_series_ids(series_ids: str | Sequence[str]) -> tuple[str, ...]:
+    raw = (series_ids,) if isinstance(series_ids, str) else tuple(series_ids)
+    if not raw:
+        raise ValueError("series_ids must be non-empty")
+    validated = tuple(require_non_empty_str(sid, "series_id", trimmed=True) for sid in raw)
+    if len(set(validated)) != len(validated):
+        raise ValueError(f"Duplicate series_id in series_ids: {validated!r}")
+    return validated
+
+
 def build_artifact_id(
-    prefix: str, model_alias: str, series_id: str, horizon_seconds: int, target_quantile: float
+    prefix: str, model_alias: str, series_ids: str | Sequence[str], horizon_seconds: int, target_quantile: float
 ) -> str:
     """Build a deterministic, collision-resistant, path-safe artifact ID (<= 128 chars)."""
     p = validate_path_id(prefix, "prefix", max_len=63)
     alias = validate_path_id(model_alias, "model_alias")
-    require_non_empty_str(series_id, "series_id", trimmed=True)
+    sids = _normalize_artifact_series_ids(series_ids)
     h = require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False)
     q = _require_quantile(target_quantile)
-    safe_series = _ARTIFACT_UNSAFE_RE.sub("_", series_id).replace("..", "_").strip("._-") or "series"
     q_slug = f"q{q:g}".replace(".", "p")
-    digest = hashlib.sha256(f"{p}|{alias}|{series_id}|{h}|{q:.12g}".encode("utf-8")).hexdigest()[:8]
+    if len(sids) == 1:
+        safe_series = _ARTIFACT_UNSAFE_RE.sub("_", sids[0]).replace("..", "_").strip("._-") or "series"
+        digest_key = f"{p}|{alias}|{sids[0]}|{h}|{q:.12g}"
+    else:
+        sorted_ids = tuple(sorted(sids))
+        safe_series = f"joint{len(sorted_ids)}"
+        digest_key = f"{p}|{alias}|joint:{len(sorted_ids)}:{'|'.join(sorted_ids)}|{h}|{q:.12g}"
+    digest = hashlib.sha256(digest_key.encode("utf-8")).hexdigest()[:8]
     head = f"{p}-{alias}-{safe_series}-h{h}s-{q_slug}"
     if len(head) > 119:
         head = head[:119].rstrip("._-")
@@ -574,14 +590,32 @@ class _EvalEnv:
     staging_config: StagingConfig
 
 
+def _resolve_unique_series(series: Sequence[SeriesRef], context_loader: ContextLoader) -> tuple[SeriesRef, ...]:
+    if isinstance(series, (str, bytes)) or not isinstance(series, Sequence) or not series:
+        raise ValueError("series must be a non-empty sequence of SeriesRef")
+    resolved: list[SeriesRef] = []
+    seen: set[str] = set()
+    for ref in series:
+        if not isinstance(ref, SeriesRef):
+            raise TypeError(f"series elements must be SeriesRef, got {type(ref).__name__}")
+        res = context_loader.resolve_series(ref)
+        if res.canonical_id in seen:
+            raise ValueError(f"Duplicate resolved series: {res.canonical_id!r}")
+        seen.add(res.canonical_id)
+        resolved.append(res)
+    return tuple(resolved)
+
+
 def _fit_trainable_for_window(
-    candidate: ModelCandidateSpec, env: _EvalEnv, train_start_utc: int, train_as_of_utc: int
+    candidate: ModelCandidateSpec, training_series: Sequence[SeriesRef], loader: ContextLoader,
+    registry: ForecasterRegistry, *, horizon_seconds: int, target_quantile: float,
+    train_start_utc: int, train_as_of_utc: int,
 ) -> tuple[Forecaster, float]:
-    trainable = env.registry.create_trainable(candidate.name, candidate.params_dict)
+    trainable = registry.create_trainable(candidate.name, candidate.params_dict)
     clamped = _clamp_train_history_spec(trainable.train_history, train_start_utc, train_as_of_utc)
-    train_ctx = env.loader.load_context(env.series, as_of_utc=train_as_of_utc, history_spec=clamped)
+    train_ctxs = tuple(loader.load_context(s, as_of_utc=train_as_of_utc, history_spec=clamped) for s in training_series)
     t0 = time.perf_counter()
-    fitted = trainable.fit(train_ctx, horizon_seconds=env.horizon_seconds, target_quantile=env.target_quantile)
+    fitted = trainable.fit(train_ctxs, horizon_seconds=horizon_seconds, target_quantile=target_quantile)
     return fitted, max(0.0, time.perf_counter() - t0)
 
 
@@ -634,14 +668,10 @@ def _evaluate_fold_baseline(
     return slots
 
 
-def _execute_single_fold(
-    fold: BacktestFold, candidate: ModelCandidateSpec, static_fc: Forecaster | None,
-    env: _EvalEnv, baseline_cache: dict[int, tuple[EvaluatedSlot, ...]] | None,
+def _evaluate_fold_with_forecaster(
+    fold: BacktestFold, forecaster: Forecaster, fit_s: float, env: _EvalEnv,
+    baseline_cache: dict[int, tuple[EvaluatedSlot, ...]] | None,
 ) -> tuple[FoldUnitRecord, tuple[EvaluatedSlot, ...], tuple[EvaluatedSlot, ...] | None]:
-    if static_fc is None:
-        forecaster, fit_s = _fit_trainable_for_window(candidate, env, fold.train_start_utc, fold.train_as_of_utc)
-    else:
-        forecaster, fit_s = static_fc, 0.0
     slots, pred_s = _evaluate_forecaster_on_origins(forecaster, env, fold.origin_timestamps_utc)
     base_slots = _evaluate_fold_baseline(fold, env, baseline_cache) if env.include_baseline else None
     cost = ComputeCost(fit_seconds=fit_s, predict_seconds=pred_s, peak_rss_mb=_current_peak_rss_mb())
@@ -652,6 +682,40 @@ def _execute_single_fold(
     base_n, fb_n = _count_baseline_and_fallback_slots(slots, base_slots)
     fold_res = FoldResult(fold.fold_index, fold.train_start_utc, fold.train_as_of_utc, fold.eval_start_utc, fold.eval_end_utc, summary)
     return FoldUnitRecord(fold_res, forecaster.spec.version, base_n, fb_n), slots, base_slots
+
+
+def _fit_single_series_window(
+    candidate: ModelCandidateSpec, env: _EvalEnv, train_start_utc: int, train_as_of_utc: int
+) -> tuple[Forecaster, float]:
+    return _fit_trainable_for_window(
+        candidate, (env.series,), env.loader, env.registry, horizon_seconds=env.horizon_seconds,
+        target_quantile=env.target_quantile, train_start_utc=train_start_utc, train_as_of_utc=train_as_of_utc,
+    )
+
+
+def _execute_single_fold(
+    fold: BacktestFold, candidate: ModelCandidateSpec, static_fc: Forecaster | None,
+    env: _EvalEnv, baseline_cache: dict[int, tuple[EvaluatedSlot, ...]] | None,
+) -> tuple[FoldUnitRecord, tuple[EvaluatedSlot, ...], tuple[EvaluatedSlot, ...] | None]:
+    forecaster, fit_s = (
+        _fit_single_series_window(candidate, env, fold.train_start_utc, fold.train_as_of_utc)
+        if static_fc is None else (static_fc, 0.0)
+    )
+    return _evaluate_fold_with_forecaster(fold, forecaster, fit_s, env, baseline_cache)
+
+
+def _assemble_series_result(
+    candidate: ModelCandidateSpec, model_version: str, resolved: SeriesRef,
+    horizon_seconds: int, target_quantile: float, recs: Sequence[FoldUnitRecord],
+) -> SeriesModelResult:
+    overall = merge_evaluation_summaries(
+        [r.fold_result.summary for r in recs],
+        baseline_counts=[r.baseline_valid_slots for r in recs], fallback_counts=[r.fallback_valid_slots for r in recs],
+    )
+    return SeriesModelResult(
+        candidate.alias, candidate.name, recs[-1].model_version if recs else model_version, candidate.kind,
+        resolved, horizon_seconds, target_quantile, overall, folds=tuple(r.fold_result for r in recs),
+    )
 
 
 def _run_folds(
@@ -694,14 +758,90 @@ def run_walk_forward_candidate(
         _extract_custom_metrics(metric_registry), include_persistence_baseline, staging_config,
     )
     recs = _run_folds(folds, candidate, static_fc, manifest, env, cached_folds, on_fold_complete, baseline_cache)
-    overall = merge_evaluation_summaries(
-        [r.fold_result.summary for r in recs],
-        baseline_counts=[r.baseline_valid_slots for r in recs], fallback_counts=[r.fallback_valid_slots for r in recs],
+    return _assemble_series_result(candidate, model_version, resolved, horizon_seconds, target_quantile, recs)
+
+
+def _group_folds_by_train_window(
+    folds_by_series: Mapping[SeriesRef, tuple[BacktestFold, ...]], resolved_series: tuple[SeriesRef, ...]
+) -> list[tuple[tuple[int, int], list[tuple[SeriesRef, BacktestFold]]]]:
+    by_window: dict[tuple[int, int], list[tuple[SeriesRef, BacktestFold]]] = {}
+    for ref in resolved_series:
+        for fold in folds_by_series[ref]:
+            by_window.setdefault((fold.train_start_utc, fold.train_as_of_utc), []).append((ref, fold))
+    return [(win, by_window[win]) for win in sorted(by_window, key=lambda w: (w[1], w[0]))]
+
+
+def _run_joint_window(
+    window: tuple[int, int], tasks: Sequence[tuple[SeriesRef, BacktestFold]], candidate: ModelCandidateSpec,
+    resolved_series: tuple[SeriesRef, ...], loader: ContextLoader, registry: ForecasterRegistry,
+    envs: Mapping[SeriesRef, _EvalEnv], records: dict[SeriesRef, dict[int, FoldUnitRecord]], *,
+    horizon_seconds: int, target_quantile: float,
+    on_fold_complete_by_series: Mapping[SeriesRef, FoldCompleteCallback] | None,
+    baseline_caches: Mapping[SeriesRef, dict[int, tuple[EvaluatedSlot, ...]]] | None,
+) -> None:
+    pending = [(ref, fold) for ref, fold in tasks if fold.fold_index not in records[ref]]
+    if not pending:
+        return
+    # Fit once per training window across all series, then drop the model after scoring to keep RAM O(1).
+    forecaster, fit_s = _fit_trainable_for_window(
+        candidate, resolved_series, loader, registry, horizon_seconds=horizon_seconds,
+        target_quantile=target_quantile, train_start_utc=window[0], train_as_of_utc=window[1],
     )
-    return SeriesModelResult(
-        candidate.alias, candidate.name, recs[-1].model_version if recs else model_version, candidate.kind,
-        resolved, horizon_seconds, target_quantile, overall, folds=tuple(r.fold_result for r in recs),
+    for ref, fold in pending:
+        bcache = baseline_caches.get(ref) if baseline_caches is not None else None
+        rec, slots, base_slots = _evaluate_fold_with_forecaster(fold, forecaster, fit_s, envs[ref], bcache)
+        records[ref][fold.fold_index] = rec
+        cb = on_fold_complete_by_series.get(ref) if on_fold_complete_by_series is not None else None
+        if cb is not None:
+            cb(rec, slots, base_slots)
+
+
+def _prepare_joint_series_state(
+    resolved: tuple[SeriesRef, ...], subset: HistorySubset, policy: WalkForwardPolicy,
+    context_loader: ContextLoader, reg: ForecasterRegistry, custom: tuple[ScoringMetric, ...], *,
+    horizon_seconds: int, target_quantile: float, include_persistence_baseline: bool,
+    staging_config: StagingConfig, peak_days_by_series: Mapping[SeriesRef, frozenset[date] | None] | None,
+    cached_folds_by_series: Mapping[SeriesRef, Mapping[int, FoldUnitRecord]] | None,
+) -> tuple[dict[SeriesRef, tuple[BacktestFold, ...]], dict[SeriesRef, _EvalEnv], dict[SeriesRef, dict[int, FoldUnitRecord]]]:
+    folds_by_series: dict[SeriesRef, tuple[BacktestFold, ...]] = {}
+    envs: dict[SeriesRef, _EvalEnv] = {}
+    records: dict[SeriesRef, dict[int, FoldUnitRecord]] = {}
+    for ref in resolved:
+        pk = peak_days_by_series.get(ref) if peak_days_by_series is not None else None
+        peak_days = _resolve_peak_days(context_loader, ref, subset, staging_config, pk)
+        folds_by_series[ref] = build_folds(subset, policy, horizon_seconds=horizon_seconds, peak_day_dates_pacific=peak_days)
+        envs[ref] = _EvalEnv(context_loader, ref, horizon_seconds, target_quantile, reg, custom, include_persistence_baseline, staging_config)
+        records[ref] = dict(cached_folds_by_series.get(ref, {})) if cached_folds_by_series is not None else {}
+    return folds_by_series, envs, records
+
+
+def run_walk_forward_joint_trainable(
+    candidate: ModelCandidateSpec, series_list: Sequence[SeriesRef], subset: HistorySubset, policy: WalkForwardPolicy,
+    context_loader: ContextLoader, *, horizon_seconds: int, target_quantile: float,
+    forecaster_registry: ForecasterRegistry | None = None, metric_registry: MetricRegistry | None = None,
+    include_persistence_baseline: bool = True, staging_config: StagingConfig = StagingConfig(),
+    peak_days_by_series: Mapping[SeriesRef, frozenset[date] | None] | None = None,
+    cached_folds_by_series: Mapping[SeriesRef, Mapping[int, FoldUnitRecord]] | None = None,
+    on_fold_complete_by_series: Mapping[SeriesRef, FoldCompleteCallback] | None = None,
+    baseline_caches: Mapping[SeriesRef, dict[int, tuple[EvaluatedSlot, ...]]] | None = None,
+) -> tuple[SeriesModelResult, ...]:
+    """Evaluate a `TRAINABLE` candidate by fitting one joint model per fold across all `series_list`."""
+    if candidate.kind is not ModelKind.TRAINABLE:
+        raise ValueError(f"run_walk_forward_joint_trainable requires TRAINABLE candidate, got {candidate.kind.value!r}")
+    reg = forecaster_registry if forecaster_registry is not None else default_registry()
+    resolved = _resolve_unique_series(series_list, context_loader)
+    model_version = reg.get_trainable_spec(candidate.name).version
+    folds_by_series, envs, records = _prepare_joint_series_state(
+        resolved, subset, policy, context_loader, reg, _extract_custom_metrics(metric_registry),
+        horizon_seconds=horizon_seconds, target_quantile=target_quantile, include_persistence_baseline=include_persistence_baseline,
+        staging_config=staging_config, peak_days_by_series=peak_days_by_series, cached_folds_by_series=cached_folds_by_series,
     )
+    for window, tasks in _group_folds_by_train_window(folds_by_series, resolved):
+        _run_joint_window(
+            window, tasks, candidate, resolved, context_loader, reg, envs, records, horizon_seconds=horizon_seconds,
+            target_quantile=target_quantile, on_fold_complete_by_series=on_fold_complete_by_series, baseline_caches=baseline_caches,
+        )
+    return tuple(_assemble_series_result(candidate, model_version, ref, horizon_seconds, target_quantile, [records[ref][f.fold_index] for f in folds_by_series[ref]]) for ref in resolved)
 
 
 def _sync_artifact_to_gcs(
@@ -720,42 +860,49 @@ def _sync_artifact_to_gcs(
 
 
 def _build_provenance_tags(
-    run_id: str, model_alias: str, summary: BacktestEvaluationSummary, subset: HistorySubset
+    run_id: str, model_alias: str, summaries: Sequence[BacktestEvaluationSummary], subset: HistorySubset
 ) -> tuple[tuple[str, str], ...]:
+    merged = summaries[0] if len(summaries) == 1 else merge_evaluation_summaries(summaries)
+    norm_vals = [s.normalized_pinball_pct for s in summaries if s.normalized_pinball_pct is not None]
+    mean_norm = (sum(norm_vals) / len(norm_vals)) if len(norm_vals) == len(summaries) else None
     return (
-        ("run_id", run_id), ("model_alias", model_alias),
-        ("mean_pinball_kw", "" if summary.mean_pinball_kw is None else f"{summary.mean_pinball_kw:.6f}"),
-        ("coverage_pct", "" if summary.coverage_pct is None else f"{summary.coverage_pct:.4f}"),
+        ("run_id", run_id), ("model_alias", model_alias), ("series_count", str(len(summaries))),
+        ("mean_pinball_kw", "" if merged.mean_pinball_kw is None else f"{merged.mean_pinball_kw:.6f}"),
+        ("mean_normalized_pinball_pct", "" if mean_norm is None else f"{mean_norm:.6f}"),
+        ("coverage_pct", "" if merged.coverage_pct is None else f"{merged.coverage_pct:.4f}"),
         ("subset_start_utc", str(subset.start_utc)), ("subset_end_utc", str(subset.end_utc)),
     )
 
 
 def fit_and_save_final_model(
-    candidate: ModelCandidateSpec, series: SeriesRef, subset: HistorySubset,
+    candidate: ModelCandidateSpec, series: Sequence[SeriesRef], subset: HistorySubset,
     context_loader: ContextLoader, forecaster_store: ForecasterStore, *,
-    run_id: str, horizon_seconds: int, target_quantile: float, overall_summary: BacktestEvaluationSummary,
+    run_id: str, horizon_seconds: int, target_quantile: float, overall_summaries: Sequence[BacktestEvaluationSummary],
     forecaster_registry: ForecasterRegistry | None = None, save_artifact_prefix: str | None = None,
-    object_store: ObjectStore | None = None, artifact_bucket_uri: str | None = None,
-    clock: Clock | None = None,
+    object_store: ObjectStore | None = None, artifact_bucket_uri: str | None = None, clock: Clock | None = None,
 ) -> SavedArtifactRecord:
-    """Fit a final `TRAINABLE` model up to `subset.end_utc - 300s`, persist it, and optionally sync to GCS."""
+    """Fit one final joint `TRAINABLE` model across `series` up to `subset.end_utc - 300s` and persist it."""
     if candidate.kind is not ModelKind.TRAINABLE:
         raise ValueError(f"fit_and_save_final_model requires TRAINABLE candidate, got {candidate.kind.value!r}")
     reg = forecaster_registry if forecaster_registry is not None else default_registry()
-    resolved = context_loader.resolve_series(series)
+    resolved = _resolve_unique_series(series, context_loader)
+    if len(overall_summaries) != len(resolved):
+        raise ValueError(f"overall_summaries length ({len(overall_summaries)}) must match series length ({len(resolved)})")
     final_as_of = subset.end_utc - INTERVAL_SECONDS
-    env = _EvalEnv(context_loader, resolved, horizon_seconds, target_quantile, reg, (), False, StagingConfig())
-    fitted, _ = _fit_trainable_for_window(candidate, env, subset.start_utc, final_as_of)
-    art_id = build_artifact_id(save_artifact_prefix or run_id, candidate.alias, resolved.canonical_id, horizon_seconds, target_quantile)
-    tags = _build_provenance_tags(run_id, candidate.alias, overall_summary, subset)
+    fitted, _ = _fit_trainable_for_window(
+        candidate, resolved, context_loader, reg, horizon_seconds=horizon_seconds,
+        target_quantile=target_quantile, train_start_utc=subset.start_utc, train_as_of_utc=final_as_of,
+    )
+    sids = tuple(s.canonical_id for s in resolved)
+    art_id = build_artifact_id(save_artifact_prefix or run_id, candidate.alias, sids, horizon_seconds, target_quantile)
     created_utc = int((clock or SystemClock()).now_utc().timestamp())
-    prov = ArtifactProvenance(art_id, resolved, final_as_of, horizon_seconds, target_quantile, created_utc, tags=tags)
+    prov = ArtifactProvenance(
+        art_id, resolved, final_as_of, horizon_seconds, target_quantile, created_utc,
+        tags=_build_provenance_tags(run_id, candidate.alias, overall_summaries, subset),
+    )
     manifest = forecaster_store.save(fitted, prov, overwrite=True)
     gcs_uri = _sync_artifact_to_gcs(forecaster_store, manifest.artifact_id, object_store, artifact_bucket_uri)
-    return SavedArtifactRecord(
-        candidate.alias, resolved.canonical_id, horizon_seconds, target_quantile,
-        manifest.artifact_id, final_as_of, gcs_uri=gcs_uri,
-    )
+    return SavedArtifactRecord(candidate.alias, ",".join(sids), horizon_seconds, target_quantile, manifest.artifact_id, final_as_of, gcs_uri=gcs_uri)
 
 
 def fit_calibration_distribution(
@@ -899,7 +1046,7 @@ def _execute_mc_trials(
     has_uncached = any(cached_trials is None or i not in cached_trials for i in range(mc.trials))
     cal_fit_s = 0.0
     if not mc.train_on_synthetic and static_fc is None and has_uncached:
-        static_fc, cal_fit_s = _fit_trainable_for_window(candidate, real_env, mc.calibration_start_utc, mc.calibration_end_utc - INTERVAL_SECONDS)
+        static_fc, cal_fit_s = _fit_single_series_window(candidate, real_env, mc.calibration_start_utc, mc.calibration_end_utc - INTERVAL_SECONDS)
     records: list[TrialUnitRecord] = []
     fit_attributed = False
     for idx in range(mc.trials):
