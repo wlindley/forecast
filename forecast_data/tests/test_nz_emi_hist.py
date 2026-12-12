@@ -141,6 +141,60 @@ class NzEmiHistoricalParserTest(unittest.TestCase):
         self.assertEqual(rows[3].region, "CNI")
         self.assertEqual(rows[4].region, "Unknown")
 
+    def test_parse_nsp_csv_maps_blank_island_to_unknown_and_skips_malformed_rows(self):
+        csv_text = "\n".join([
+            NSP_HEADER,
+            "1,ABY0111ALPEGN,,ABY0111,ALPE,,,GN,1,1,ALBURY,1424393,5097839,32,South Canterbury,LSI,SI,2012-01-01,1,,",
+            "1,TRU2201RHUIGG,,TRU2201,RHUI,,,GG,0,1,TE RAHUI SOLAR FARM,,,0,,,,2026-12-08,1,,",
+            "1,PMU0011PPNZEN,,PMU0011,PPNZ,PEN1101,VECT,EN,1,0,PENROSE EMBEDDED,,,0,,,,2027-03-01,1,,",
+            # Blank and whitespace-only lines (including overflow commas) are ignored without warning.
+            "",
+            "," * 22,
+            # Column-shifted row (blank Start date + extra trailing field) modeled on 20261211 line 1859.
+            "0,PMU0011PPNZEN,,PMU0011,PPNZ,PEN1101,VECT,EN,1,0,SHIFTED,DESC,,,0,,,,,01/03/2027,1,,",
+            # Invalid Reconciliation type and inverted date range.
+            "1,BAD0001TESTXX,,BAD0001,TEST,,,XX,1,1,BAD TYPE,,,0,,UNI,NI,2026-01-01,1,,",
+            "1,BAD0002TESTGN,,BAD0002,TEST,,,GN,1,1,BAD DATES,,,0,,UNI,NI,2026-05-01,1,2026-04-01,1",
+        ])
+        with self.assertLogs("forecast_data.sources.nz_emi_hist", level="WARNING") as logs:
+            rows = parse_nsp_csv(csv_text)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(len(logs.output), 3)
+        self.assertEqual((rows[1].poc, rows[1].island, rows[1].region, rows[1].include_in_parent_rollup), ("TRU2201", Island.UNKNOWN, "Unknown", True))
+        self.assertEqual((rows[2].poc, rows[2].island, rows[2].embedded_under_poc, rows[2].include_in_parent_rollup), ("PMU0011", Island.UNKNOWN, "PEN1101", False))
+
+    def test_parse_nsp_csv_rejects_missing_headers_empty_valid_or_excessive_errors(self):
+        # Empty input and missing required columns fail loudly.
+        with self.assertRaises(ValueError):
+            parse_nsp_csv("")
+        with self.assertRaises(ValueError):
+            parse_nsp_csv("POC code,Network participant,Start date\nOTA2201,VECT,2020-01-01\n")
+        # Header-only CSV with no data rows returns empty tuple.
+        self.assertEqual(parse_nsp_csv(NSP_HEADER + "\n"), ())
+
+        # Non-empty CSV producing zero valid rows fails loudly even below skip floor.
+        all_bad = "\n".join([
+            NSP_HEADER,
+            "1,BAD0001TESTXX,,BAD0001,TEST,,,XX,1,1,BAD,,,0,,UNI,NI,2026-01-01,1,,",
+        ])
+        with self.assertLogs("forecast_data.sources.nz_emi_hist", level="WARNING"), self.assertRaises(ValueError):
+            parse_nsp_csv(all_bad)
+
+        # Exceeding skip floor (>5 bad rows on small CSV) fails loudly.
+        valid_line = "1,ABY0111ALPEGN,,ABY0111,ALPE,,,GN,1,1,ALBURY,1,1,32,South Canterbury,LSI,SI,2012-01-01,1,,"
+        bad_line = "1,BAD0001TESTGN,,BAD0001,TEST,,,GN,1,1,BAD,,,0,,UNI,BADISL,2026-01-01,1,,"
+        too_many_small = "\n".join([NSP_HEADER, valid_line, *(bad_line for _ in range(6))])
+        with self.assertLogs("forecast_data.sources.nz_emi_hist", level="WARNING"), self.assertRaises(ValueError):
+            parse_nsp_csv(too_many_small)
+
+        # Exceeding 5% threshold on larger CSV (7 bad out of 120 rows > 6.0) fails loudly; 6 bad passes.
+        at_limit = "\n".join([NSP_HEADER, *(valid_line for _ in range(114)), *(bad_line for _ in range(6))])
+        with self.assertLogs("forecast_data.sources.nz_emi_hist", level="WARNING"):
+            self.assertEqual(len(parse_nsp_csv(at_limit)), 114)
+        over_limit = "\n".join([NSP_HEADER, *(valid_line for _ in range(113)), *(bad_line for _ in range(7))])
+        with self.assertLogs("forecast_data.sources.nz_emi_hist", level="WARNING"), self.assertRaises(ValueError):
+            parse_nsp_csv(over_limit)
+
     def test_find_latest_nsp_url_and_client_fetch(self):
         html = (
             '<a href="20261203_NetworkSupplyPointsTable.csv">old</a>'

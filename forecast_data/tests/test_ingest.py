@@ -251,6 +251,28 @@ class IngestServiceTest(unittest.TestCase):
         self.assertEqual(len(self.state.fetch_live_observations("grid_sim", 0, 2_000_000_000)), 1)
         self.assertFalse(self.store.partition_path("observations", "grid_sim", 2026, 12).is_file())
 
+    def test_reconcile_isolates_catalog_failures_across_sources_and_compacts(self) -> None:
+        old_ts = to_epoch_utc(datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc))
+        for label, err in (
+            ("value_error", ValueError("bad catalog row")),
+            ("key_error", KeyError("Island")),
+            ("http_error", make_http_error(503, "https://sim/nsp")),
+        ):
+            with self.subTest(error=label), tempfile.TemporaryDirectory() as tmp:
+                data_dir = pathlib.Path(tmp)
+                with StateDb(data_dir / "state.sqlite") as state:
+                    store = DuckDbParquetStore(data_dir)
+                    state.upsert_observations([Observation(old_ts, "src_a", "N1", 50.0, False, Quality.RECONCILED)])
+                    src_a = FakeDataSource(source_id="src_a", catalog_error=err)
+                    src_b = FakeDataSource(source_id="src_b")
+                    svc = IngestService(state, store, self.clock, {"src_a": src_a, "src_b": src_b})
+                    with self.assertLogs("forecast_data.ingest", level="WARNING") as logs:
+                        res = svc.reconcile(days_back=1, buffer_hours=48)
+                    self.assertEqual((res.failed_catalogs, res.reconciled_days, res.failed_days), (1, 2, 0))
+                    self.assertEqual(res.compacted_observations, 1)
+                    self.assertEqual(len(state.list_entities("src_b")), 1)
+                    self.assertTrue(any("src_a" in line for line in logs.output))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -80,7 +80,7 @@ def _filter_manifests(
         validate_5m_timestamp(trained_as_of_max_utc)
     matched = [
         m for m in manifests
-        if (series is None or m.series == series)
+        if (series is None or series in m.series)
         and (model_name is None or m.model_name == model_name)
         and (horizon_seconds is None or m.horizon_seconds == horizon_seconds)
         and (trained_as_of_max_utc is None or m.trained_as_of_utc <= trained_as_of_max_utc)

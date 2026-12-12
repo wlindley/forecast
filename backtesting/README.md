@@ -63,7 +63,7 @@ from backtesting import (
 
 - `out_dir/run_result.json` is written atomically and round-trips via `BacktestRunResult.from_dict(...)`.
 - `out_dir/predictions.csv` streams per-slot predictions fold-by-fold or trial-by-trial without buffering full runs in RAM.
-- `RunMode.TRAIN_AND_VERIFY` fits a final `Forecaster` up to `subset.end_utc - 300s`, saves it to `ForecasterStore` with provenance tags, and optionally syncs it to `gs://<bucket>/backtest-artifacts/<artifact_id>` via `ObjectStore.rsync(...)` without touching `active_model`.
+- `RunMode.TRAIN_AND_VERIFY` evaluates each `TRAINABLE` candidate by fitting **one joint `Forecaster` per walk-forward fold across all `spec.series`** (O(1) fitted-model RAM), then fits **one final joint `Forecaster`** across all `spec.series` up to `subset.end_utc - 300s`, persists a single shared artifact to `ForecasterStore` with multi-series `ArtifactProvenance` and provenance tags, attaches that shared `SavedArtifactRecord` to every series slice, and optionally syncs it once to `gs://<bucket>/backtest-artifacts/<artifact_id>` via `ObjectStore.rsync(...)` without touching `active_model`.
 
 Run the package test suite (including `mypy` static type checks):
 

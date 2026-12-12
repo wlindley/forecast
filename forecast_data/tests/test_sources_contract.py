@@ -161,12 +161,17 @@ class DataSourceContractTest(unittest.TestCase):
         cat = nsp_rows_to_catalog([
             NzHierarchyRow("OTA2201", "VECT", Island.NI, "Auckland", ReconciliationType.GN, date(2020, 1, 1)),
             NzHierarchyRow("EMB0111", "ENET", Island.NI, "Auckland", ReconciliationType.EN, date(2020, 1, 1), embedded_under_poc="OTA2201"),
+            NzHierarchyRow("TRU2201", "RHUI", Island.UNKNOWN, "Unknown", ReconciliationType.GG, date(2026, 12, 8)),
         ])
         by_key = {(h.entity_id, h.level): h for h in cat.hierarchy}
+        ent_by_id = {e.entity_id: e for e in cat.entities}
         self.assertTrue(by_key[("OTA2201", "total")].include_in_parent_rollup)
         self.assertEqual(by_key[("OTA2201", "total")].group_key, "NZ")
         self.assertFalse(by_key[("EMB0111", "total")].include_in_parent_rollup)
         self.assertFalse(by_key[("EMB0111", "region")].include_in_parent_rollup)
+        self.assertEqual(by_key[("TRU2201", "island")].group_key, "Unknown")
+        self.assertTrue(by_key[("TRU2201", "total")].include_in_parent_rollup)
+        self.assertEqual(ent_by_id["TRU2201"].metadata_dict["island"], "Unknown")
 
         nz_no_live = _build_nz_source(with_live=False)
         with self.assertRaises(SourceAuthError):

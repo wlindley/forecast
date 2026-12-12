@@ -17,6 +17,7 @@ export interface PageProps {
   readonly entry: ManifestEntry;
   readonly snapshot: SectionSnapshot | null;
   readonly onNavigate: (sectionId: string) => void;
+  readonly timeZone?: string;
 }
 
 export type PageComponent = (props: PageProps) => ReactElement;

@@ -19,6 +19,7 @@ Maintainer docs:
 """
 from __future__ import annotations
 
+import logging
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -35,6 +36,7 @@ from forecast_data.state import ReconciliationAudit, StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore, ParquetBackfillWriter
 
 DEFAULT_COMPACT_EVERY_ROWS = 10_000_000
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,7 @@ class ReconcileSummary:
     failed_days: int
     compacted_observations: int
     compacted_covariates: int
+    failed_catalogs: int = 0
 
 
 def _compute_parity_audit(
@@ -384,6 +387,16 @@ class IngestService:
             self._state.set_checkpoint(sid, unit.backfill_scope, unit.backfill_cursor_key, "done", now)
         return "reconciled"
 
+    def _try_refresh_catalog(self, source_id: str) -> bool:
+        try:
+            self.refresh_catalog(source_id)
+            return True
+        except (requests.RequestException, ValueError, KeyError) as exc:
+            # Keep reconciling with the last-known-good catalog in state.sqlite rather than
+            # stalling daily CSV ingestion and Parquet compaction across all sources.
+            _LOGGER.warning("Catalog refresh failed for %s during reconcile: %s", source_id, exc)
+            return False
+
     def reconcile(
         self,
         *,
@@ -398,12 +411,12 @@ class IngestService:
         targets = tuple(self._sources) if source_ids is None else tuple(source_ids)
         for sid in targets:
             self.get_source(sid)
-        reconciled = skipped = failed = 0
+        reconciled = skipped = failed = failed_catalogs = 0
         now_dt = self._clock.now_utc()
         for sid in targets:
             src = self._sources[sid]
-            if refresh_catalogs:
-                self.refresh_catalog(sid)
+            if refresh_catalogs and not self._try_refresh_catalog(sid):
+                failed_catalogs += 1
             if src.spec.supports_reconcile and days_back > 0:
                 for unit in src.plan_reconcile(now_dt, days_back):
                     outcome = self._reconcile_unit(src, unit)
@@ -412,4 +425,6 @@ class IngestService:
                     failed += int(outcome == "failed")
         cutoff = align_5m_floor(self._now_epoch()) - buffer_hours * 3600
         comp = self._store.compact_from_sqlite(cutoff_utc=cutoff, prune_sqlite=True)
-        return ReconcileSummary(reconciled, skipped, failed, comp.observations_compacted, comp.covariates_compacted)
+        return ReconcileSummary(
+            reconciled, skipped, failed, comp.observations_compacted, comp.covariates_compacted, failed_catalogs,
+        )

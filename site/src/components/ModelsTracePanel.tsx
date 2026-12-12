@@ -1,5 +1,5 @@
 /**
- * Pacific-time SVG Forecast vs. Actual trace panel for `ModelsPage` (`#/models`).
+ * Local-time SVG Forecast vs. Actual trace panel for `ModelsPage` (`#/models`).
  *
  * User docs:
  *   Renders either the 5-minute `detailTail` (with optional persistence baseline
@@ -8,10 +8,11 @@
  *   whenever `exceedancesTruncated` is true.
  *
  * Maintainer docs:
- *   Depends on `./modelsLeaderboard`, `./modelsTraceModel`, and `../data/types`.
- *   Uses `:root` CSS custom properties exclusively.
+ *   Depends on `./modelsLeaderboard`, `./modelsTraceModel`, and
+ *   `../data/{timeFormat,types}`. Uses `:root` CSS custom properties exclusively.
  */
 import type { ReactElement } from "react";
+import { normalizeTimeZone } from "../data/timeFormat";
 import type { ModelsTrace } from "../data/types";
 import { formatHorizonLabel } from "./modelsLeaderboard";
 import {
@@ -45,14 +46,16 @@ function TraceSvg({ model, title }: { readonly model: TraceChartModel; readonly 
 }
 
 export function ModelsTracePanel({
-  trace, viewMode, onViewModeChange,
+  trace, viewMode, onViewModeChange, timeZone,
 }: {
   readonly trace: ModelsTrace | null;
   readonly viewMode: TraceViewMode;
   readonly onViewModeChange: (mode: TraceViewMode) => void;
+  readonly timeZone?: string;
 }): ReactElement | null {
   if (!trace) return null;
-  const model = buildTraceChartModel(trace, viewMode);
+  const tz = normalizeTimeZone(timeZone);
+  const model = buildTraceChartModel(trace, viewMode, tz);
   const title = `Forecast vs. Actual — ${trace.modelAlias} (${trace.seriesId})`;
   return (
     <section className="card">
@@ -60,7 +63,7 @@ export function ModelsTracePanel({
         <div>
           <h2>{title}</h2>
           <p className="meta">
-            {formatHorizonLabel(trace.horizonSeconds)} · τ={trace.targetQuantile} · Axis in Pacific Time (America/Los_Angeles)
+            {formatHorizonLabel(trace.horizonSeconds)} · τ={trace.targetQuantile} · Axis in local time ({tz})
           </p>
         </div>
         <div className="segmented" role="group" aria-label="Trace resolution">

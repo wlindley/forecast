@@ -63,15 +63,15 @@ class ForecasterRegistryTest(unittest.TestCase):
         # Registry directly satisfies CodecLookup for ForecasterStore!
         store = InMemoryForecasterStore(reg)
         ref = SeriesRef("nz_emi", "network", "VECTOR")
-        store.save(model, ArtifactProvenance("reg-1", ref, T0, 3600, 0.999, T0))
+        store.save(model, ArtifactProvenance("reg-1", (ref,), T0, 3600, 0.999, T0))
         reloaded = store.load("reg-1").forecaster
         assert isinstance(reloaded, PersistenceForecaster)
         self.assertEqual(reloaded.max_staleness_seconds, 600)
-        store.save(prq, ArtifactProvenance("reg-2", ref, T0, 3600, 0.999, T0))
+        store.save(prq, ArtifactProvenance("reg-2", (ref,), T0, 3600, 0.999, T0))
         reloaded_prq = store.load("reg-2").forecaster
         assert isinstance(reloaded_prq, PersistenceResidualQuantileForecaster)
         self.assertEqual(reloaded_prq.tod_window_seconds, 900)
-        store.save(sq, ArtifactProvenance("reg-sq-1", ref, T0, 3600, 0.999, T0))
+        store.save(sq, ArtifactProvenance("reg-sq-1", (ref,), T0, 3600, 0.999, T0))
         reloaded_sq = store.load("reg-sq-1").forecaster
         assert isinstance(reloaded_sq, SeasonalQuantileForecaster)
         self.assertEqual(reloaded_sq.slot_window, 2)
@@ -126,7 +126,7 @@ class ForecasterRegistryTest(unittest.TestCase):
         assert fc1 is not None and fc1.predicted_kw == 123.0
         with tempfile.TemporaryDirectory() as tmp:
             store = LocalForecasterStore(pathlib.Path(tmp), reg)
-            store.save(model, ArtifactProvenance("e2e-1", ref, T0 + 300, 3600, 0.999, T0 + 301))
+            store.save(model, ArtifactProvenance("e2e-1", (ref,), T0 + 300, 3600, 0.999, T0 + 301))
             fc2 = store.load("e2e-1").forecaster.predict(ctx, req)
         self.assertEqual(fc2, fc1)
 

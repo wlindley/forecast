@@ -39,11 +39,14 @@ from backtesting.specs import (
 from backtesting.staging import StagingConfig
 from backtesting.tests.fixtures import (
     SERIES,
+    SERIES_HP,
+    SERIES_NZ,
     T0,
     QuantileMarginForecaster,
     RecordingObjectStore,
     build_test_registry,
     make_diurnal_loader,
+    make_multi_series_loader,
 )
 
 
@@ -52,7 +55,7 @@ class VerifyAndTrainRunnerTest(unittest.TestCase):
         loader = make_diurnal_loader(T0, steps=120)
         reg = build_test_registry()
         store = InMemoryForecasterStore(reg)
-        store.save(QuantileMarginForecaster(12.0), ArtifactProvenance("art-v1", SERIES, T0 + 3600, 3600, 0.999, T0))
+        store.save(QuantileMarginForecaster(12.0), ArtifactProvenance("art-v1", (SERIES,), T0 + 3600, 3600, 0.999, T0))
         spec = ExperimentSpec(
             "verify-exp", RunMode.VERIFY,
             (
@@ -76,7 +79,7 @@ class VerifyAndTrainRunnerTest(unittest.TestCase):
         self.assertGreater(res.results[1].overall.pinball_skill_score or -1.0, 0.0)
 
         # Future-trained artifact fails fast
-        store.save(QuantileMarginForecaster(12.0), ArtifactProvenance("art-fut", SERIES, T0 + 6 * 3600, 3600, 0.999, T0))
+        store.save(QuantileMarginForecaster(12.0), ArtifactProvenance("art-fut", (SERIES,), T0 + 6 * 3600, 3600, 0.999, T0))
         bad_spec = ExperimentSpec(
             "verify-fut", RunMode.VERIFY,
             (ModelCandidateSpec("fut", "quantile_margin", ModelKind.ARTIFACT, artifact_id="art-fut"),),
@@ -140,7 +143,7 @@ class VerifyAndTrainRunnerTest(unittest.TestCase):
             self.assertEqual(loaded.manifest.tags_dict["model_alias"], "qm")
             trainable_ref = reg.create_trainable("quantile_margin", {"lookback_seconds": 8 * 3600, "scale": 0.4, "abstain_mod": 5})
             ref_fc = trainable_ref.fit(
-                loader.load_context(SERIES, spec.subset.end_utc - INTERVAL_SECONDS, trainable_ref.train_history),
+                (loader.load_context(SERIES, spec.subset.end_utc - INTERVAL_SECONDS, trainable_ref.train_history),),
                 horizon_seconds=3600, target_quantile=0.999,
             )
             ctx = loader.load_context(SERIES, spec.subset.end_utc - INTERVAL_SECONDS, loaded.forecaster.spec.history)
@@ -156,10 +159,85 @@ class VerifyAndTrainRunnerTest(unittest.TestCase):
             loaded_res = BacktestRunResult.from_dict(json.loads(result_json.read_text(encoding="utf-8")))
             self.assertEqual(loaded_res.to_dict(), res.to_dict())
             self.assertEqual(loaded_res.results, res.results)
-            with preds_csv.open("r", encoding="utf-8", newline="") as fh:
+            with (out_dir / "predictions.csv").open("r", encoding="utf-8", newline="") as fh:
                 rows = list(csv.reader(fh))
             self.assertEqual(tuple(rows[0]), PREDICTION_CSV_COLUMNS)
             self.assertEqual(len(rows) - 1, item.overall.total_slots)
+
+    def test_train_and_verify_multi_series_produces_one_shared_artifact_and_resumes_cleanly(self) -> None:
+        loader = make_multi_series_loader(T0, steps=120)
+        fit_log: list[tuple[int, int, int, int]] = []
+        fit_series: list[tuple[str, ...]] = []
+        reg = build_test_registry(fit_log=fit_log, fit_series_log=fit_series)
+        spec = ExperimentSpec(
+            "joint-tv", RunMode.TRAIN_AND_VERIFY,
+            (
+                ModelCandidateSpec("persist", "persistence", ModelKind.DIRECT),
+                ModelCandidateSpec("qm", "quantile_margin", ModelKind.TRAINABLE, params=(("scale", 0.35),)),
+            ),
+            (SERIES_HP, SERIES_NZ), HistorySubset(T0, T0 + 10 * 3600),
+            WalkForwardPolicy("expanding", initial_train_seconds=3 * 3600, refit_cadence_seconds=2 * 3600, origin_stride_seconds=1800),
+            save_artifact_prefix="weekly",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            art_store = LocalForecasterStore(root / "artifacts", reg)
+            gcs = RecordingObjectStore()
+            runner = BacktestRunner(
+                loader, forecaster_registry=reg, forecaster_store=art_store,
+                checkpoint_store=InMemoryCheckpointStore(), object_store=gcs,
+                artifact_bucket_uri="gs://forecast-backtest/backtest-artifacts",
+            )
+            res = runner.run(spec, run_id="joint-run-1", out_dir=root / "clean")
+            self.assertEqual(
+                [(r.model_alias, r.series) for r in res.results],
+                [("persist", SERIES_HP), ("persist", SERIES_NZ), ("qm", SERIES_HP), ("qm", SERIES_NZ)],
+            )
+            qm_hp, qm_nz = res.results[2], res.results[3]
+            # 3 walk-forward folds + 1 final fit = 4 joint fits total (NOT 8).
+            self.assertEqual(len(fit_log), len(qm_hp.folds) + 1)
+            self.assertTrue(all(s == (SERIES_HP.canonical_id, SERIES_NZ.canonical_id) for s in fit_series))
+            self.assertIsNotNone(qm_hp.saved_artifact)
+            self.assertEqual(qm_hp.saved_artifact, qm_nz.saved_artifact)
+            assert qm_hp.saved_artifact is not None
+            self.assertEqual(len(gcs.calls), 1)
+            self.assertEqual(len(art_store.list_manifests()), 1)
+            self.assertEqual([m.artifact_id for m in art_store.list_manifests(series=SERIES_HP)], [qm_hp.saved_artifact.artifact_id])
+            self.assertEqual([m.artifact_id for m in art_store.list_manifests(series=SERIES_NZ)], [qm_hp.saved_artifact.artifact_id])
+
+            # Single saved artifact verifies on both series without refitting.
+            verify_loader = make_multi_series_loader(T0, steps=168)
+            verify_spec = ExperimentSpec(
+                "verify-joint", RunMode.VERIFY,
+                (ModelCandidateSpec("saved_qm", "quantile_margin", ModelKind.ARTIFACT, artifact_id=qm_hp.saved_artifact.artifact_id),),
+                (SERIES_HP, SERIES_NZ), HistorySubset(T0 + 10 * 3600, T0 + 14 * 3600),
+                WalkForwardPolicy("expanding", initial_train_seconds=3600, origin_stride_seconds=1800),
+            )
+            verify_res = BacktestRunner(verify_loader, forecaster_registry=reg, forecaster_store=art_store).run(verify_spec, run_id="verify-joint-1")
+            self.assertEqual(len(verify_res.results), 2)
+            self.assertTrue(all(r.overall.evaluated_slots > 0 for r in verify_res.results))
+
+            # Crash on fold 1 -> SQLite resume skips fold 0 for both series with exact parity.
+            db_path, resume_out = root / "ckpt.sqlite3", root / "resumed"
+            crash_log: list[tuple[int, int, int, int]] = []
+            with SqliteCheckpointStore(db_path) as ckpt:
+                with self.assertRaisesRegex(RuntimeError, "Simulated crash"):
+                    BacktestRunner(
+                        loader, forecaster_registry=build_test_registry(fit_log=crash_log, fail_on_call=2),
+                        forecaster_store=art_store, checkpoint_store=ckpt,
+                    ).run(spec, run_id="joint-crash", out_dir=resume_out)
+                resume_log: list[tuple[int, int, int, int]] = []
+                resumed = BacktestRunner(
+                    loader, forecaster_registry=build_test_registry(fit_log=resume_log),
+                    forecaster_store=art_store, checkpoint_store=ckpt,
+                ).run(spec, run_id="joint-crash", out_dir=resume_out, resume=True)
+            # Fold 0 cached for both series -> only folds 1, 2 + final fit run (3 fits total).
+            self.assertEqual(len(resume_log), 3)
+            self.assertAlmostEqual(resumed.results[2].overall.mean_pinball_kw or 0.0, qm_hp.overall.mean_pinball_kw or 0.0, places=12)
+            self.assertAlmostEqual(resumed.results[3].overall.mean_pinball_kw or 0.0, qm_nz.overall.mean_pinball_kw or 0.0, places=12)
+            with (resume_out / "predictions.csv").open("r", encoding="utf-8", newline="") as fh:
+                resumed_rows = list(csv.reader(fh))
+            self.assertEqual(len(resumed_rows) - 1, sum(r.overall.total_slots for r in res.results))
 
     def test_run_lock_contention_and_runner_validation_guards(self) -> None:
         loader = make_diurnal_loader(T0, steps=60)

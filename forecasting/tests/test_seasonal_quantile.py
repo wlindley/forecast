@@ -325,7 +325,7 @@ class SeasonalQuantileForecasterTest(unittest.TestCase):
         reg = ForecasterRegistry()
         reg.register_codec(codec)
         store = InMemoryForecasterStore(reg)
-        store.save(model, ArtifactProvenance("sq-1", HP_REF, MON_UTC, 3600, 0.999, MON_UTC))
+        store.save(model, ArtifactProvenance("sq-1", (HP_REF,), MON_UTC, 3600, 0.999, MON_UTC))
         loaded = store.load("sq-1").forecaster
         assert isinstance(loaded, SeasonalQuantileForecaster)
         self.assertEqual(loaded.lookback_seconds, DEFAULT_LOOKBACK_SECONDS)
@@ -338,7 +338,7 @@ class SeasonalQuantileForecasterTest(unittest.TestCase):
             codec.serialize(object())  # type: ignore[arg-type]
         dummy_manifest = ArtifactManifest(
             "sq-1", SEASONAL_QUANTILE_MODEL_NAME, SEASONAL_QUANTILE_MODEL_VERSION,
-            SEASONAL_QUANTILE_FORMAT_VERSION, HP_REF, MON_UTC, 3600, 0.999,
+            SEASONAL_QUANTILE_FORMAT_VERSION, (HP_REF,), MON_UTC, 3600, 0.999,
             HistorySpec(300), MON_UTC, "0" * 64, 2,
         )
         for bad_payload in (b"{}", b"[]", b"not-json", b'{"lookback_seconds": 3600}'):

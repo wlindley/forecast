@@ -114,7 +114,7 @@ class ForecasterResolverTest(unittest.TestCase):
     def test_resolves_artifact_backed_entry_and_verifies_spec(self) -> None:
         reg = default_registry()
         art_store = InMemoryForecasterStore(reg)
-        prov = ArtifactProvenance("art-p1", _HP, _SAT1, CANONICAL_HORIZON_SECONDS, 0.999, _SAT1)
+        prov = ArtifactProvenance("art-p1", (_HP,), _SAT1, CANONICAL_HORIZON_SECONDS, 0.999, _SAT1)
         art_store.save(PersistenceForecaster(max_staleness_seconds=900), prov)
         resolver = ForecasterResolver(reg, art_store)
 

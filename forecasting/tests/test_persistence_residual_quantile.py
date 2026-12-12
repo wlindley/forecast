@@ -342,7 +342,7 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         reg.register_codec(codec)
         store = InMemoryForecasterStore(reg)
         origin = _ts(2025, 11, 10, 12, 0)
-        store.save(model, ArtifactProvenance("prq-1", HP_FLEET, origin, 3600, 0.999, origin))
+        store.save(model, ArtifactProvenance("prq-1", (HP_FLEET,), origin, 3600, 0.999, origin))
         loaded = store.load("prq-1").forecaster
         assert isinstance(loaded, PersistenceResidualQuantileForecaster)
         self.assertEqual(loaded.lookback_seconds, 14 * 86_400)
@@ -356,7 +356,7 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
             codec.serialize(PersistenceForecaster())
         dummy_manifest = ArtifactManifest(
             "prq-1", codec.model_name, codec.model_version, codec.format_version,
-            HP_FLEET, origin, 3600, 0.999, HistorySpec(300), origin, "0" * 64, 2,
+            (HP_FLEET,), origin, 3600, 0.999, HistorySpec(300), origin, "0" * 64, 2,
         )
         for bad_payload in (b"not-json", b"[]", b"{}", b'{"lookback_seconds": 3600}', b'{"extra": 1}'):
             with self.subTest(bad_payload=bad_payload), self.assertRaises(ValueError):

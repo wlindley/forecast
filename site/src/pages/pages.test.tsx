@@ -67,23 +67,53 @@ describe("PageRegistry and pages", () => {
     expect(() => custom.register({ sectionId: "overview", Component: OverviewPage })).toThrow(DuplicatePageError);
   });
 
-  it("renders OverviewPage with build metadata, section health table, and build history", () => {
+  it("renders OverviewPage with build metadata, section health table, and build history in local time", () => {
     const html = renderToStaticMarkup(
-      <OverviewPage manifest={MANIFEST} entry={OVERVIEW_ENTRY} snapshot={OVERVIEW_SNAPSHOT} onNavigate={() => {}} />,
+      <OverviewPage
+        manifest={MANIFEST}
+        entry={OVERVIEW_ENTRY}
+        snapshot={OVERVIEW_SNAPSHOT}
+        onNavigate={() => {}}
+        timeZone="America/New_York"
+      />,
     );
     expect(html).toContain("wlindley/forecast");
     expect(html).toContain("0123456");
+    expect(html).toContain("2026-12-07 22:59 EST");
+    expect(html).toContain('title="2026-12-08T03:59:00Z"');
+    expect(html).toContain("2026-12-07 23:00 EST");
+    expect(html).toContain('title="2026-12-08T04:00:00Z"');
+    expect(html).not.toContain("(UTC)");
     expect(html).toContain("Model Performance");
     expect(html).toContain("Pending");
     expect(html).toContain("Recent Build History");
+
+    const pacificHtml = renderToStaticMarkup(
+      <OverviewPage
+        manifest={MANIFEST}
+        entry={OVERVIEW_ENTRY}
+        snapshot={OVERVIEW_SNAPSHOT}
+        onNavigate={() => {}}
+        timeZone="America/Los_Angeles"
+      />,
+    );
+    expect(pacificHtml).toContain("2026-12-07 20:00 PST");
   });
 
-  it("renders SectionPlaceholderPage for pending and live external snapshots", () => {
+  it("renders SectionPlaceholderPage for pending and live external snapshots in local time", () => {
     const pendingHtml = renderToStaticMarkup(
-      <SectionPlaceholderPage manifest={MANIFEST} entry={MODELS_ENTRY} snapshot={null} onNavigate={() => {}} />,
+      <SectionPlaceholderPage
+        manifest={MANIFEST}
+        entry={MODELS_ENTRY}
+        snapshot={null}
+        onNavigate={() => {}}
+        timeZone="America/New_York"
+      />,
     );
     expect(pendingHtml).toContain("Model Performance");
     expect(pendingHtml).toContain("Awaiting first Model Performance snapshot.");
+    expect(pendingHtml).toContain("2026-12-07 23:00 EST");
+    expect(pendingHtml).toContain('title="2026-12-08T04:00:00Z"');
 
     const liveSnap: SectionSnapshot = {
       ...OVERVIEW_SNAPSHOT,
@@ -137,9 +167,18 @@ describe("PageRegistry and pages", () => {
       ],
     });
     const html = renderToStaticMarkup(
-      <CodeQualityPage manifest={MANIFEST} entry={cqEntry} snapshot={cqSnap} onNavigate={() => {}} />,
+      <CodeQualityPage
+        manifest={MANIFEST}
+        entry={cqEntry}
+        snapshot={cqSnap}
+        onNavigate={() => {}}
+        timeZone="America/Los_Angeles"
+      />,
     );
     expect(html).toContain("Code Quality Summary");
+    expect(html).toContain("2026-12-07");
+    expect(html).toContain("2026-12-08");
+    expect(html).not.toContain(">2026-12-09<");
     expect(html).toContain("Critical");
     expect(html).toContain("Warning");
     expect(html).toContain('data-section="hotspots"');
@@ -264,9 +303,17 @@ describe("PageRegistry and pages", () => {
       ],
     });
     const html = renderToStaticMarkup(
-      <CodeReviewPage manifest={MANIFEST} entry={crEntry} snapshot={crSnap} onNavigate={() => {}} />,
+      <CodeReviewPage
+        manifest={MANIFEST}
+        entry={crEntry}
+        snapshot={crSnap}
+        onNavigate={() => {}}
+        timeZone="America/Los_Angeles"
+      />,
     );
     expect(html).toContain("Dimension Distributions &amp; Ordinal Median Trends");
+    expect(html).toContain("2026-11-09");
+    expect(html).toContain("2026-12-09");
     expect(html).toContain("No Composite Score");
     expect(html).toContain('data-version-marker="r1.0.0@claude-opus-5-5-medium"');
     expect(html).toContain("Module × Dimension Heatmap");
@@ -328,12 +375,19 @@ describe("PageRegistry and pages", () => {
       history: [],
     });
     const popHtml = renderToStaticMarkup(
-      <CodeQualityPage manifest={MANIFEST} entry={cqEntry} snapshot={popSnap} onNavigate={() => {}} />,
+      <CodeQualityPage
+        manifest={MANIFEST}
+        entry={cqEntry}
+        snapshot={popSnap}
+        onNavigate={() => {}}
+        timeZone="America/New_York"
+      />,
     );
     expect(popHtml).toContain("cosmic-ray 8.3.9");
     expect(popHtml).toContain("87.8%");
     expect(popHtml).toContain("62.5%");
     expect(popHtml).toContain("2d ago");
+    expect(popHtml).toContain('title="2026-12-07 05:00 EST"');
     expect(popHtml).toContain("Budget reached");
     expect(popHtml).toContain("core/ReplaceGtWithGtE");
     expect(popHtml).toContain("https://github.com/wlindley/forecast/blob/0123456789abcdef0123456789abcdef01234567/forecast_data/store.py#L90");
@@ -364,9 +418,19 @@ describe("PageRegistry and pages", () => {
       status: "ok", payload: makeSampleActiveModelPayload(), history: [],
     });
     const liveHtml = renderToStaticMarkup(
-      <ActiveModelPage manifest={MANIFEST} entry={{ ...amEntry, status: "ok" }} snapshot={liveSnap} onNavigate={() => {}} />,
+      <ActiveModelPage
+        manifest={MANIFEST}
+        entry={{ ...amEntry, status: "ok" }}
+        snapshot={liveSnap}
+        onNavigate={() => {}}
+        timeZone="America/New_York"
+      />,
     );
     expect(liveHtml).toContain("quantile-v2@2");
+    expect(liveHtml).toContain("Timezone: America/New_York");
+    expect(liveHtml).toContain("Axis in local time (America/New_York)");
+    expect(liveHtml).toContain("EST");
+    expect(liveHtml).not.toContain("(PT)");
     expect(liveHtml).toContain("Switches: Sat/Sun (Pacific)");
     expect(liveHtml).toContain("Pinball τ=0.999 · 999:1 shortfall:excess");
     expect(liveHtml).toContain("Heatpump Fleet Total");
@@ -407,12 +471,21 @@ describe("PageRegistry and pages", () => {
       history: [],
     });
     const trainHtml = renderToStaticMarkup(
-      <ModelsPage manifest={MANIFEST} entry={{ ...MODELS_ENTRY, status: "ok" }} snapshot={trainSnap} onNavigate={() => {}} />,
+      <ModelsPage
+        manifest={MANIFEST}
+        entry={{ ...MODELS_ENTRY, status: "ok" }}
+        snapshot={trainSnap}
+        onNavigate={() => {}}
+        timeZone="America/New_York"
+      />,
     );
     expect(trainHtml).toContain('data-run-mode="train_and_verify"');
     expect(trainHtml).toContain("run-train-20261211");
     expect(trainHtml).toContain("nightly_train_verify");
-    expect(trainHtml).toContain("2026-12-11 12:00 PST");
+    expect(trainHtml).toContain("2026-12-11 15:00 EST");
+    expect(trainHtml).toContain("Timezone: America/New_York");
+    expect(trainHtml).toContain('title="2026-12-11T20:00:00Z"');
+    expect(trainHtml).not.toContain("(PT)");
     expect(trainHtml).toContain('data-artifact-badge="nightly-margin_v2-20261211"');
     expect(trainHtml).toContain('data-gcs-badge="1"');
     expect(trainHtml).toContain("Forecast vs. Actual — margin_v2 (heatpump:fleet_total)");
@@ -428,9 +501,17 @@ describe("PageRegistry and pages", () => {
       history: [],
     });
     const mcHtml = renderToStaticMarkup(
-      <ModelsPage manifest={MANIFEST} entry={{ ...MODELS_ENTRY, status: "ok" }} snapshot={mcSnap} onNavigate={() => {}} />,
+      <ModelsPage
+        manifest={MANIFEST}
+        entry={{ ...MODELS_ENTRY, status: "ok" }}
+        snapshot={mcSnap}
+        onNavigate={() => {}}
+        timeZone="America/Los_Angeles"
+      />,
     );
     expect(mcHtml).toContain('data-run-mode="monte_carlo"');
+    expect(mcHtml).toContain("2026-12-11 12:00 PST");
+    expect(mcHtml).toContain("Timezone: America/Los_Angeles");
     expect(mcHtml).toContain("Monte Carlo Trial Distributions");
     expect(mcHtml).toContain('data-mc-metric="pinball"');
     expect(mcHtml).toContain('data-mc-metric="coverage"');

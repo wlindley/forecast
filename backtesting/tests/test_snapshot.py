@@ -37,7 +37,15 @@ from backtesting.specs import (
     RunMode,
     WalkForwardPolicy,
 )
-from backtesting.tests.fixtures import SERIES, T0, build_test_registry, make_diurnal_loader
+from backtesting.tests.fixtures import (
+    SERIES,
+    SERIES_HP,
+    SERIES_NZ,
+    T0,
+    build_test_registry,
+    make_diurnal_loader,
+    make_multi_series_loader,
+)
 
 _NOW = datetime(2026, 12, 11, 20, 0, tzinfo=timezone.utc)
 _SERIES_B = SeriesRef("heatpump", "fleet_total")
@@ -136,7 +144,7 @@ class ModelsSnapshotCoreTest(unittest.TestCase):
         self.assertEqual(payload["recentRuns"][0]["runId"], "run-verify-1")
 
     def test_train_and_verify_includes_saved_artifact(self) -> None:
-        loader = make_diurnal_loader(T0, steps=96)
+        loader = make_multi_series_loader(T0, steps=96)
         spec = ExperimentSpec(
             name="train_margin",
             mode=RunMode.TRAIN_AND_VERIFY,
@@ -144,7 +152,7 @@ class ModelsSnapshotCoreTest(unittest.TestCase):
                 ModelCandidateSpec("persistence", "persistence", ModelKind.DIRECT),
                 ModelCandidateSpec("margin_a", "quantile_margin", ModelKind.TRAINABLE, params=(("scale", 0.3),)),
             ),
-            series=(SERIES,),
+            series=(SERIES_HP, SERIES_NZ),
             subset=_base_subset(96),
             walk_forward=_base_wf(),
             save_artifact_prefix="nightly",
@@ -158,14 +166,17 @@ class ModelsSnapshotCoreTest(unittest.TestCase):
         snap = build_models_snapshot(run_result, clock)
         parsed = SectionSnapshot.from_dict(json.loads(json.dumps(snap, allow_nan=False)))
         self.assertEqual(parsed.status, SectionStatus.OK)
-        by_alias = {row["modelAlias"]: row for row in snap["payload"]["leaderboard"]}
-        self.assertIsNone(by_alias["persistence"]["savedArtifact"])
-        art = by_alias["margin_a"]["savedArtifact"]
-        self.assertIsNotNone(art)
-        self.assertEqual(art["modelAlias"], "margin_a")
-        self.assertEqual(art["seriesId"], SERIES.canonical_id)
-        self.assertTrue(art["artifactId"].startswith("nightly-margin_a-"))
-        self.assertIsNone(art["gcsUri"])
+        rows = snap["payload"]["leaderboard"]
+        margin_rows = [r for r in rows if r["modelAlias"] == "margin_a"]
+        self.assertEqual(len(margin_rows), 2)
+        self.assertTrue(all(r["savedArtifact"] is None for r in rows if r["modelAlias"] == "persistence"))
+        art_hp, art_nz = margin_rows[0]["savedArtifact"], margin_rows[1]["savedArtifact"]
+        self.assertIsNotNone(art_hp)
+        self.assertEqual(art_hp, art_nz)
+        self.assertEqual(art_hp["modelAlias"], "margin_a")
+        self.assertEqual(art_hp["seriesId"], f"{SERIES_HP.canonical_id},{SERIES_NZ.canonical_id}")
+        self.assertTrue(art_hp["artifactId"].startswith("nightly-margin_a-joint2-"))
+        self.assertIsNone(art_hp["gcsUri"])
 
     def test_monte_carlo_emits_structured_distributions(self) -> None:
         loader = make_diurnal_loader(T0, steps=288 * 2)

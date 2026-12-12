@@ -112,7 +112,7 @@ sudo journalctl -u 'forecast-data-*' -n 50 --no-pager
 - `systemd/*.{service,timer}`:
   - `forecast-data-poll-nz` (`*:0/5`, skipped via `ConditionFileNotEmpty` while `/etc/forecast-data/env` is empty)
   - `forecast-data-poll-heatpump` (`*:0/15`, 30m lookback, 2 workers)
-  - `forecast-data-reconcile` (`02:30 UTC` daily)
+  - `forecast-data-reconcile` (`02:30 UTC` daily, 14-day NZ lookback with checkpointed short-circuiting so multi-day gaps self-heal automatically)
   - `forecast-data-backup` (`03:30 UTC` daily, 1h after reconcile)
   - `forecast-data-web` (`127.0.0.1:8080`, enabled once `web/app.py` exists)
 - Isolation: `forecast-data` is a non-sudo system user; `/etc/forecast-data/env`
