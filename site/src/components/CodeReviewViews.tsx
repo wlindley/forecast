@@ -41,8 +41,12 @@ function numMetric(m: Readonly<Record<string, unknown>>, k: string): number | nu
 }
 
 function DimensionStripCard({
-  dim, history,
-}: { readonly dim: CodeReviewDimensionSummary; readonly history: readonly HistoryPoint[] }): ReactElement {
+  dim, history, timeZone,
+}: {
+  readonly dim: CodeReviewDimensionSummary;
+  readonly history: readonly HistoryPoint[];
+  readonly timeZone?: string;
+}): ReactElement {
   const total = LEVEL_KEYS.reduce((acc, k) => acc + (dim.distribution[k] ?? 0), 0);
   const medKey = DIM_MEDIAN_KEYS[dim.id];
   return (
@@ -77,13 +81,20 @@ function DimensionStripCard({
           title={`${dim.shortLabel} Median`} history={history} valueOf={(m) => numMetric(m, medKey)}
           versionKey="versionTag" yMin={1} yMax={5}
           formatLatest={(v) => `${v} · ${dim.anchorLabels[String(v)] ?? String(v)}`}
+          timeZone={timeZone}
         />
       </div>
     </div>
   );
 }
 
-export function DimensionDistributionsCard({ data, history }: { readonly data: CodeReviewPayload; readonly history: readonly HistoryPoint[] }): ReactElement {
+export function DimensionDistributionsCard({
+  data, history, timeZone,
+}: {
+  readonly data: CodeReviewPayload;
+  readonly history: readonly HistoryPoint[];
+  readonly timeZone?: string;
+}): ReactElement {
   return (
     <section className="card">
       <div className="card-head">
@@ -94,7 +105,7 @@ export function DimensionDistributionsCard({ data, history }: { readonly data: C
         </div>
       </div>
       <div className="split-grid">
-        {data.dimensions.map((dim) => <DimensionStripCard key={dim.id} dim={dim} history={history} />)}
+        {data.dimensions.map((dim) => <DimensionStripCard key={dim.id} dim={dim} history={history} timeZone={timeZone} />)}
       </div>
     </section>
   );

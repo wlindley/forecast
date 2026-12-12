@@ -7,11 +7,12 @@
  *   status, freshness, summary, and raw JSON preview once snapshots arrive.
  *
  * Maintainer docs:
- *   Depends only on `../components/StatusBadge`, `../data/types`, and
- *   `./pageProps`.
+ *   Depends only on `../components/StatusBadge`, `../data/{timeFormat,types}`,
+ *   and `./pageProps`.
  */
 import type { ReactElement } from "react";
 import { StatusBadge } from "../components/StatusBadge";
+import { formatLocalDateTime } from "../data/timeFormat";
 import { CATEGORY_LABELS } from "../data/types";
 import type { PageProps } from "./pageProps";
 
@@ -21,7 +22,7 @@ function formatFreshness(seconds: number | null | undefined): string {
   return `Freshness SLA: ${hours}h`;
 }
 
-export function SectionPlaceholderPage({ entry, snapshot, onNavigate }: PageProps): ReactElement {
+export function SectionPlaceholderPage({ entry, snapshot, onNavigate, timeZone }: PageProps): ReactElement {
   const description = typeof snapshot?.payload.description === "string" ? snapshot.payload.description : null;
   const hasLivePayload = snapshot !== null && entry.status !== "pending";
 
@@ -37,7 +38,10 @@ export function SectionPlaceholderPage({ entry, snapshot, onNavigate }: PageProp
         </div>
         <p>{entry.summary}</p>
         {description && <p className="meta">{description}</p>}
-        <p className="meta">Last updated: <span className="mono">{entry.updatedAt}</span></p>
+        <p className="meta">
+          Last updated:{" "}
+          <span className="mono" title={entry.updatedAt}>{formatLocalDateTime(entry.updatedAt, timeZone)}</span>
+        </p>
       </section>
 
       {hasLivePayload && (

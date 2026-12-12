@@ -8,10 +8,11 @@
  *   runtimes, and rolling 7-day commit-size hygiene.
  *
  * Maintainer docs:
- *   Depends on `./MetricBars` and `../data/types`. All colors use `:root`
- *   CSS custom properties.
+ *   Depends on `./MetricBars` and `../data/{timeFormat,types}`. All colors use
+ *   `:root` CSS custom properties.
  */
 import type { ReactElement } from "react";
+import { formatLocalDateTime, formatLocalIsoDate } from "../data/timeFormat";
 import type { CodeQualityPayload } from "../data/types";
 import { CoverageBars, SuiteSpeedBars } from "./MetricBars";
 
@@ -19,18 +20,27 @@ export function githubBlobUrl(repo: string, sha: string, path: string, line?: nu
   return `https://github.com/${repo}/blob/${sha}/${path}${line ? `#L${line}` : ""}`;
 }
 
-export function formatRelativeAge(isoTarget: string | null | undefined, isoRef: string | null | undefined): string | null {
+export function formatRelativeAge(
+  isoTarget: string | null | undefined,
+  isoRef: string | null | undefined,
+  timeZone?: string,
+): string | null {
   if (!isoTarget) return null;
   const targetMs = Date.parse(isoTarget);
   const refMs = isoRef ? Date.parse(isoRef) : Number.NaN;
-  if (!Number.isFinite(targetMs) || !Number.isFinite(refMs)) return isoTarget.slice(0, 10);
+  if (!Number.isFinite(targetMs) || !Number.isFinite(refMs)) return formatLocalIsoDate(isoTarget, timeZone);
   const diffSec = Math.max(0, (refMs - targetMs) / 1000);
   if (diffSec < 3600) return "<1h ago";
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
   return `${Math.floor(diffSec / 86400)}d ago`;
 }
 
-export function HotspotsCard({ data }: { readonly data: CodeQualityPayload }): ReactElement {
+export function HotspotsCard({
+  data, timeZone,
+}: {
+  readonly data: CodeQualityPayload;
+  readonly timeZone?: string;
+}): ReactElement {
   const hs = data.hotspots;
   const refIso = data.mutation?.asOf ?? data.mutation?.snapshotGeneratedAt ?? null;
   return (
@@ -52,7 +62,10 @@ export function HotspotsCard({ data }: { readonly data: CodeQualityPayload }): R
             </thead>
             <tbody>
               {hs.entries.map((row) => {
-                const age = formatRelativeAge(row.mutationEvaluatedAt, refIso);
+                const age = formatRelativeAge(row.mutationEvaluatedAt, refIso, timeZone);
+                const ageTitle = row.mutationEvaluatedAt
+                  ? formatLocalDateTime(row.mutationEvaluatedAt, timeZone)
+                  : undefined;
                 return (
                   <tr key={row.path} className={row.weaklyTested ? "row--hot-weak" : undefined}>
                     <td className="mono">
@@ -69,7 +82,7 @@ export function HotspotsCard({ data }: { readonly data: CodeQualityPayload }): R
                       {row.mutationScorePct !== null && row.mutationScorePct !== undefined ? (
                         <>
                           {row.mutationScorePct.toFixed(1)}%
-                          {age && <span className="pill" style={{ marginLeft: "0.35rem" }}>{age}</span>}
+                          {age && <span className="pill" title={ageTitle} style={{ marginLeft: "0.35rem" }}>{age}</span>}
                         </>
                       ) : "—"}
                     </td>
