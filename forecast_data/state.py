@@ -25,11 +25,14 @@ from typing import Any
 
 from forecast_data.models import (
     SCHEMA_VERSION,
+    BackupRecord,
     Covariate,
     Entity,
     HierarchyEntry,
+    IngestRun,
     Observation,
     Quality,
+    ReconciliationAudit,
     SchemaVersionError,
     validate_source_id,
 )
@@ -133,42 +136,6 @@ class Checkpoint:
     status: str
     updated_utc: int
     detail: str = ""
-
-
-@dataclass(frozen=True)
-class ReconciliationAudit:
-    source: str
-    trading_date: date
-    reconciled_utc: int
-    matched_slots: int
-    missing_live_slots: int
-    max_abs_diff_kw: float | None
-    mean_abs_diff_kw: float | None
-
-    def __post_init__(self) -> None:
-        validate_source_id(self.source)
-
-
-@dataclass(frozen=True)
-class IngestRun:
-    run_id: int
-    command: str
-    source: str
-    started_utc: int
-    finished_utc: int | None
-    status: str
-    rows_written: int
-    detail: str
-
-
-@dataclass(frozen=True)
-class BackupRecord:
-    snapshot_id: str
-    created_utc: int
-    bucket_uri: str
-    file_count: int
-    total_bytes: int
-    manifest_sha256: str
 
 
 def _row_to_entity(row: tuple[Any, ...]) -> Entity:
