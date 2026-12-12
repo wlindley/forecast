@@ -188,6 +188,68 @@ class ExtractCanonicalCandidatesTest(unittest.TestCase):
         self.assertAlmostEqual(rec.scores_by_series["heatpump/fleet_total"].normalized_pinball_pct or 0.0, 1.0)
         self.assertAlmostEqual(rec.scores_by_series["nz_emi/total/NZ"].normalized_pinball_pct or 0.0, 1.0)
 
+    def test_direct_model_scalar_params_and_skips_unrepresentable_params(self) -> None:
+        good = ModelCandidateSpec(
+            "sq_fast", "seasonal_quantile", ModelKind.DIRECT,
+            params=(("half_life_days", 14.0), ("slot_window", 2), ("normalize_by_active_entities", True)),
+        )
+        bad_none = ModelCandidateSpec("sq_none", "seasonal_quantile", ModelKind.DIRECT, params=(("x", None),))
+        bad_tuple = ModelCandidateSpec("sq_tup", "seasonal_quantile", ModelKind.DIRECT, params=(("bins", (1, 2)),))
+        run = _make_run(
+            (good, bad_none, bad_tuple),
+            (
+                _make_slice("sq_fast", "seasonal_quantile", ModelKind.DIRECT, SERIES_HP),
+                _make_slice("sq_fast", "seasonal_quantile", ModelKind.DIRECT, SERIES_NZ),
+                _make_slice("sq_none", "seasonal_quantile", ModelKind.DIRECT, SERIES_HP),
+                _make_slice("sq_none", "seasonal_quantile", ModelKind.DIRECT, SERIES_NZ),
+                _make_slice("sq_tup", "seasonal_quantile", ModelKind.DIRECT, SERIES_HP),
+                _make_slice("sq_tup", "seasonal_quantile", ModelKind.DIRECT, SERIES_NZ),
+            ),
+        )
+        records = extract_canonical_candidates(run)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].forecaster_id, "sq_fast@1")
+        self.assertEqual(
+            records[0].params_dict,
+            {"half_life_days": 14.0, "normalize_by_active_entities": True, "slot_window": 2},
+        )
+
+    def test_artifact_and_trainable_shared_vs_split_artifacts(self) -> None:
+        art_cand = ModelCandidateSpec("art_alias", "persistence", ModelKind.ARTIFACT, artifact_id="art-saved-1")
+        tr_shared = ModelCandidateSpec("tr_shared", "quantile_margin", ModelKind.TRAINABLE)
+        tr_split = ModelCandidateSpec("tr_split", "quantile_margin", ModelKind.TRAINABLE)
+        tr_unsaved = ModelCandidateSpec("tr_unsaved", "quantile_margin", ModelKind.TRAINABLE)
+
+        shared_rec = SavedArtifactRecord(
+            "tr_shared", "heatpump/fleet_total,nz_emi/total/NZ", 3600, 0.999,
+            "joint-art-1", T0 + 7 * 86400 - 300, gcs_uri=f"{BUCKET}/joint-art-1",
+        )
+        split_hp = SavedArtifactRecord("tr_split", "heatpump/fleet_total", 3600, 0.999, "art-hp-only", T0 + 3600)
+        split_nz = SavedArtifactRecord("tr_split", "nz_emi/total/NZ", 3600, 0.999, "art-nz-only", T0 + 3600)
+
+        run = _make_run(
+            (art_cand, tr_shared, tr_split, tr_unsaved),
+            (
+                _make_slice("art_alias", "persistence", ModelKind.ARTIFACT, SERIES_HP),
+                _make_slice("art_alias", "persistence", ModelKind.ARTIFACT, SERIES_NZ),
+                _make_slice("tr_shared", "quantile_margin", ModelKind.TRAINABLE, SERIES_HP, saved_artifact=shared_rec),
+                _make_slice("tr_shared", "quantile_margin", ModelKind.TRAINABLE, SERIES_NZ, saved_artifact=shared_rec),
+                _make_slice("tr_split", "quantile_margin", ModelKind.TRAINABLE, SERIES_HP, saved_artifact=split_hp),
+                _make_slice("tr_split", "quantile_margin", ModelKind.TRAINABLE, SERIES_NZ, saved_artifact=split_nz),
+                _make_slice("tr_unsaved", "quantile_margin", ModelKind.TRAINABLE, SERIES_HP, saved_artifact=None),
+                _make_slice("tr_unsaved", "quantile_margin", ModelKind.TRAINABLE, SERIES_NZ, saved_artifact=None),
+            ),
+            mode=RunMode.TRAIN_AND_VERIFY,
+        )
+        records = extract_canonical_candidates(run, artifact_bucket_uri=BUCKET)
+        self.assertEqual([r.forecaster_id for r in records], ["art_alias@1", "tr_shared@1"])
+        self.assertEqual(records[0].artifact_id, "art-saved-1")
+        self.assertEqual(records[0].artifact_gcs_uri, f"{BUCKET}/art-saved-1")
+        self.assertEqual(records[0].params, ())
+        self.assertEqual(records[1].artifact_id, "joint-art-1")
+        self.assertEqual(records[1].artifact_gcs_uri, f"{BUCKET}/joint-art-1")
+        self.assertEqual(records[1].params, ())
+
 
 if __name__ == "__main__":
     unittest.main()
