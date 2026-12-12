@@ -2,20 +2,29 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 import math
+import time
 import unittest
 from zoneinfo import ZoneInfo
 
+import numpy as np
+
 from forecast_data import INTERVAL_SECONDS
-from forecasting.base import Forecaster
-from forecasting.baselines.ramp_blended_seasonal import RampBlendedSeasonalForecaster
+from forecasting.artifact_store import InMemoryForecasterStore
+from forecasting.base import Forecaster, ForecasterCodec
+from forecasting.baselines.persistence import PersistenceForecaster
+from forecasting.baselines.ramp_blended_seasonal import RampBlendedSeasonalCodec, RampBlendedSeasonalForecaster
 from forecasting.models import (
+    ArtifactProvenance,
     ForecastContext,
     ForecastRequest,
     HistoryPoint,
     SeriesHistory,
     SeriesRef,
 )
+from forecasting.registry import ForecasterRegistry
+from forecasting.scoring import pinball_loss
 
 T0 = 1_764_547_200  # 2025-12-01T00:00:00Z (Monday)
 SERIES = SeriesRef("heatpump", "fleet_total")
@@ -182,12 +191,132 @@ class RampBlendedSeasonalCoreTest(unittest.TestCase):
             {"phi": float("nan")},
             {"tau_ramp_seconds": 0.0},
             {"tau_level_seconds": -10.0},
+            {"residual_stride_seconds": 0},
+            {"residual_half_life_days": 0.0},
             {"normalize_by_active_entities": 1},
         )
         for kwargs in bad_kwargs:
             with self.subTest(kwargs=kwargs):
                 with self.assertRaises(ValueError):
                     RampBlendedSeasonalForecaster(**kwargs)  # type: ignore[arg-type]
+
+
+class RampBlendedSeasonalCalibrationAndCodecTest(unittest.TestCase):
+    def test_quantile_monotonicity_and_high_coverage_on_heteroscedastic_noise(self) -> None:
+        rng = np.random.default_rng(42)
+        tz = ZoneInfo("UTC")
+        total_steps = 28 * 288
+        all_pts: list[HistoryPoint] = []
+        for i in range(total_steps):
+            ts = T0 + i * INTERVAL_SECONDS
+            tod = i % 288
+            # Higher volatility during daytime/evening hours (07:00..21:00) than overnight.
+            sigma = 5.0 if 84 <= tod < 252 else 1.5
+            load = _local_diurnal(ts, tz) + float(rng.normal(0.0, sigma))
+            all_pts.append(HistoryPoint(ts, load, 1))
+
+        model = RampBlendedSeasonalForecaster(lookback_seconds=21 * 86_400)
+        pers = PersistenceForecaster()
+        origin_idx = 21 * 288
+        origin = T0 + origin_idx * INTERVAL_SECONDS
+        ctx0 = _make_context(tuple(all_pts[: origin_idx + 1]), start_utc=T0, as_of_utc=origin)
+        fc_50 = model.predict(ctx0, ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.5))
+        fc_90 = model.predict(ctx0, ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.9))
+        fc_999 = model.predict(ctx0, ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.999))
+        assert fc_50 is not None and fc_90 is not None and fc_999 is not None
+        self.assertLess(fc_50.predicted_kw, fc_90.predicted_kw)
+        self.assertLess(fc_90.predicted_kw, fc_999.predicted_kw)
+        self.assertGreater(int(fc_999.metadata_dict["calibration_residuals"]), 100)
+        self.assertGreater(float(fc_999.metadata_dict["effective_samples"]), 50.0)
+
+        covered, model_losses, pers_losses = 0, [], []
+        eval_origins = range(21 * 288, total_steps - 12, 12)
+        for idx in eval_origins:
+            orig_ts = T0 + idx * INTERVAL_SECONDS
+            start_idx = max(0, idx - 21 * 288 + 1)
+            ctx = _make_context(tuple(all_pts[start_idx : idx + 1]), start_utc=T0 + start_idx * INTERVAL_SECONDS, as_of_utc=orig_ts)
+            req = ForecastRequest(origin_utc=orig_ts, horizon_seconds=3600, target_quantile=0.999)
+            fc_m, fc_p = model.predict(ctx, req), pers.predict(ctx, req)
+            actual = all_pts[idx + 12].load_kw
+            assert fc_m is not None and fc_p is not None and actual is not None
+            if fc_m.predicted_kw >= actual:
+                covered += 1
+            model_losses.append(pinball_loss(fc_m.predicted_kw, actual, quantile=0.999))
+            pers_losses.append(pinball_loss(fc_p.predicted_kw, actual, quantile=0.999))
+        self.assertGreaterEqual(covered / len(model_losses), 0.99)
+        self.assertLess(sum(model_losses), sum(pers_losses))
+
+    def test_cold_start_short_history_and_constant_series_calibration(self) -> None:
+        rng = np.random.default_rng(7)
+        tz = ZoneInfo("UTC")
+        day_steps = 288
+        origin = T0 + (day_steps - 1) * INTERVAL_SECONDS
+        pts = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, _local_diurnal(T0 + i * INTERVAL_SECONDS, tz) + float(rng.normal(0.0, 3.0)), 1) for i in range(day_steps))
+        model = RampBlendedSeasonalForecaster(lookback_seconds=7 * 86_400)
+        ctx_1d = _make_context(pts, start_utc=T0, as_of_utc=origin)
+        fc_50 = model.predict(ctx_1d, ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.5))
+        fc_999 = model.predict(ctx_1d, ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.999))
+        assert fc_50 is not None and fc_999 is not None
+        self.assertGreater(int(fc_999.metadata_dict["calibration_residuals"]), 0)
+        self.assertGreater(fc_999.predicted_kw, fc_50.predicted_kw)
+
+        # History shorter than horizon -> uncalibrated finite forecast (0 residuals, no abstention).
+        short_pts = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, 50.0 + i, 1) for i in range(6))
+        short_ctx = _make_context(short_pts, start_utc=T0, as_of_utc=T0 + 5 * INTERVAL_SECONDS)
+        fc_short = model.predict(short_ctx, ForecastRequest(origin_utc=T0 + 5 * INTERVAL_SECONDS, horizon_seconds=3600))
+        assert fc_short is not None
+        self.assertEqual(fc_short.metadata_dict["calibration_residuals"], "0")
+        self.assertTrue(math.isfinite(fc_short.predicted_kw))
+
+        # Constant flat series -> zero MAD handled cleanly without NaN/Inf.
+        flat_pts = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, 42.0, 1) for i in range(60))
+        flat_ctx = _make_context(flat_pts, start_utc=T0, as_of_utc=T0 + 59 * INTERVAL_SECONDS)
+        fc_flat = model.predict(flat_ctx, ForecastRequest(origin_utc=T0 + 59 * INTERVAL_SECONDS, horizon_seconds=3600))
+        assert fc_flat is not None
+        self.assertAlmostEqual(fc_flat.predicted_kw, 42.0, places=6)
+
+    def test_codec_json_roundtrip_strict_validation_and_latency(self) -> None:
+        model = RampBlendedSeasonalForecaster(
+            max_staleness_seconds=900, lookback_seconds=28 * 86_400, slope_window_seconds=1200,
+            phi=0.8, tau_ramp_seconds=1800.0, tau_level_seconds=7200.0,
+            residual_stride_seconds=900, residual_half_life_days=7.0, normalize_by_active_entities=False,
+        )
+        codec = RampBlendedSeasonalCodec()
+        self.assertIsInstance(codec, ForecasterCodec)
+        raw = codec.serialize(model)
+        parsed = json.loads(raw.decode("utf-8"))
+        self.assertEqual(parsed, model.params_dict())
+
+        reg = ForecasterRegistry()
+        reg.register_codec(codec)
+        store = InMemoryForecasterStore(reg)
+        manifest = store.save(model, ArtifactProvenance("rbs-1", SERIES, T0, 3600, 0.999, T0))
+        loaded = store.load("rbs-1").forecaster
+        assert isinstance(loaded, RampBlendedSeasonalForecaster)
+        self.assertEqual(loaded.params_dict(), model.params_dict())
+
+        with self.assertRaises(TypeError):
+            codec.serialize(PersistenceForecaster())
+        for bad_payload in (b"[]", b"{}", json.dumps({**parsed, "extra": 1}).encode("utf-8")):
+            with self.assertRaises(ValueError):
+                codec.deserialize(bad_payload, manifest)
+
+        # Latency smoke test on full 35-day (10,080-point) Pacific/Auckland context across DST.
+        n_steps = 35 * 288
+        dst_origin = int(datetime(2026, 4, 10, 12, 0, tzinfo=ZoneInfo("Pacific/Auckland")).astimezone(timezone.utc).timestamp())
+        dst_start = dst_origin - (n_steps - 1) * INTERVAL_SECONDS
+        pts = tuple(HistoryPoint(dst_start + i * INTERVAL_SECONDS, 100.0 + 15.0 * math.sin(i / 45.0), 5) for i in range(n_steps))
+        ctx = _make_context(pts, start_utc=dst_start, as_of_utc=dst_origin, tz="Pacific/Auckland")
+        req = ForecastRequest(origin_utc=dst_origin, horizon_seconds=3600, target_quantile=0.999)
+        fast_model = RampBlendedSeasonalForecaster()
+        self.assertIsNotNone(fast_model.predict(ctx, req))  # warmup
+        samples_ms: list[float] = []
+        for _ in range(15):
+            t_start = time.perf_counter()
+            fc = fast_model.predict(ctx, req)
+            samples_ms.append((time.perf_counter() - t_start) * 1000.0)
+            self.assertIsNotNone(fc)
+        self.assertLess(sorted(samples_ms)[len(samples_ms) // 2], 50.0)
 
 
 if __name__ == "__main__":
