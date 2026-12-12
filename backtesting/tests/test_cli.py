@@ -81,6 +81,7 @@ class CliInspectCommandsTest(unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         self.assertIn("Direct forecasters:", stdout)
         self.assertIn("persistence (v1)", stdout)
+        self.assertIn("seasonal_quantile (v1)", stdout)
         self.assertIn("mstl_block_bootstrap", stdout)
         self.assertIn("empirical_copula", stdout)
         self.assertIn("pinball_kw (lower_is_better)", stdout)
@@ -90,7 +91,7 @@ class CliInspectCommandsTest(unittest.TestCase):
         jcode, jout, jerr = _invoke(["list", "--json"], forecaster_registry=reg)
         self.assertEqual(jcode, 0, jerr)
         payload = json.loads(jout)
-        self.assertEqual([m["name"] for m in payload["direct_forecasters"]], ["persistence"])
+        self.assertEqual([m["name"] for m in payload["direct_forecasters"]], ["persistence", "seasonal_quantile"])
         self.assertEqual([m["name"] for m in payload["trainable_forecasters"]], ["quantile_margin"])
         self.assertIn("mstl_block_bootstrap", payload["generators"])
         self.assertIn("pinball_kw", [m["name"] for m in payload["metrics"]])
@@ -273,6 +274,26 @@ class CliRunEndToEndTest(unittest.TestCase):
             )
             self.assertEqual(vcode, 0, verr)
             self.assertEqual(json.loads(vout)["results"][0]["model_alias"], art_id[:63])
+
+    def test_run_adhoc_verify_persistence_and_seasonal_quantile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            code, stdout, stderr = _invoke([
+                "run", "--mode", "verify", "--models", "persistence,seasonal_quantile",
+                "--series", "heatpump/fleet_total,nz_emi/total/NZ",
+                "--start-date", "2025-12-01", "--end-date", "2025-12-07",
+                "--initial-train-days", "4", "--stride-seconds", "3600",
+                "--horizon-seconds", "3600", "--target-quantile", "0.999",
+                "--data-dir", str(self.data_dir), "--out-dir", str(pathlib.Path(tmp) / "sq_out"), "--json",
+            ])
+            self.assertEqual(code, 0, stderr)
+            results = json.loads(stdout)["results"]
+            self.assertEqual(len(results), 4)
+            sq_results = [r for r in results if r["model_alias"] == "seasonal_quantile"]
+            self.assertEqual(len(sq_results), 2)
+            for row in sq_results:
+                self.assertEqual(row["abstention_rate_pct"], 0.0)
+                self.assertIsNotNone(row["mean_pinball_kw"])
+                self.assertIsNotNone(row["coverage_pct"])
 
     def test_run_adhoc_monte_carlo_and_validation_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
