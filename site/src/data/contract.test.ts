@@ -6,6 +6,7 @@ import {
   parseCodeQualityPayload,
   parseCodeReviewPayload,
   parseManifest,
+  parseModelsPayload,
   parseOverviewPayload,
   parseSectionSnapshot,
 } from "./validators";
@@ -20,6 +21,7 @@ describe("Python-to-TypeScript status_page JSON contract", () => {
     expect(manifest.sections.length).toBeGreaterThanOrEqual(1);
 
     let seenActiveModel = false;
+    let seenModels = false;
     for (const entry of manifest.sections) {
       const rawSnap = JSON.parse(readFileSync(join(contractDir, entry.dataPath), "utf8"));
       const snap = parseSectionSnapshot(rawSnap);
@@ -39,6 +41,20 @@ describe("Python-to-TypeScript status_page JSON contract", () => {
         expect(am.series[0].hourly30d.length).toBeGreaterThan(0);
         expect(am.series[0].windows["30d"].scoredSlots).toBeGreaterThan(0);
       }
+      if (entry.id === "models" && snap.status !== "pending") {
+        seenModels = true;
+        const models = parseModelsPayload(snap.payload);
+        expect(models.schemaVersion).toBe(1);
+        expect(models.timezone).toBe("America/Los_Angeles");
+        expect(models.latestRun.runId).toBe("ci-mc-1");
+        expect(models.latestRun.mode).toBe("monte_carlo");
+        expect(models.leaderboard.length).toBeGreaterThanOrEqual(1);
+        expect(models.traces.length).toBeGreaterThanOrEqual(1);
+        expect(models.traces[0].detailTail.length).toBeGreaterThan(0);
+        expect(models.traces[0].hourly.length).toBeGreaterThan(0);
+        expect(models.monteCarloDistributions.length).toBeGreaterThanOrEqual(1);
+        expect(models.recentRuns.map((r) => r.runId)).toEqual(["ci-mc-1", "ci-verify-1"]);
+      }
       if (entry.id === "code_quality") {
         const cq = parseCodeQualityPayload(snap.payload);
         expect(cq.repository).toBe("wlindley/forecast");
@@ -55,5 +71,6 @@ describe("Python-to-TypeScript status_page JSON contract", () => {
       }
     }
     expect(seenActiveModel).toBe(true);
+    expect(seenModels).toBe(true);
   });
 });

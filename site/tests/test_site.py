@@ -124,6 +124,48 @@ def _seed_active_model_snapshot(tmp_dir: Path, history_dir: Path, env: dict[str,
     )
 
 
+_MODELS_SEED_SCRIPT = (
+    "import math, sys; from pathlib import Path; "
+    "from forecast_common.clock import SystemClock; "
+    "from forecast_data import INTERVAL_SECONDS, align_5m_floor, to_epoch_utc; "
+    "from forecasting import HistoryPoint, InMemoryContextLoader, InMemorySeriesData, SeriesRef, default_registry; "
+    "from backtesting.runner import BacktestRunner; "
+    "from backtesting.snapshot import build_models_snapshot, write_models_snapshot; "
+    "from backtesting.specs import ExperimentSpec, HistorySubset, ModelCandidateSpec, ModelKind, MonteCarloSpec, RunMode, WalkForwardPolicy; "
+    "out_dir, raw_json = Path(sys.argv[1]), Path(sys.argv[2]); "
+    "clock = SystemClock(); end_s = align_5m_floor(to_epoch_utc(clock.now_utc())); "
+    "steps = 288 * 2; start_s = end_s - steps * INTERVAL_SECONDS; series = SeriesRef('heatpump', 'fleet_total'); "
+    "pts = tuple(HistoryPoint(start_s + i * INTERVAL_SECONDS, 500.0 + 40.0 * math.sin(2.0 * math.pi * (i % 288) / 288.0), 100) for i in range(steps + 1)); "
+    "loader = InMemoryContextLoader([InMemorySeriesData(series, 'UTC', pts)]); "
+    "wf = WalkForwardPolicy('expanding', 4 * 3600, 2 * 3600, INTERVAL_SECONDS); "
+    "subset = HistorySubset(start_s, start_s + 96 * INTERVAL_SECONDS); "
+    "cand = (ModelCandidateSpec('persistence', 'persistence', ModelKind.DIRECT),); "
+    "runner = BacktestRunner(loader, forecaster_registry=default_registry(), clock=clock); "
+    "v_res = runner.run(ExperimentSpec('ci_verify', RunMode.VERIFY, cand, (series,), subset, wf), run_id='ci-verify-1'); "
+    "prev_snap = build_models_snapshot(v_res, clock); "
+    "mc = MonteCarloSpec(start_s, end_s, 4 * 3600, 'mstl_block_bootstrap', trials=2, seed_base=7); "
+    "mc_res = runner.run(ExperimentSpec('ci_mc', RunMode.MONTE_CARLO, cand, (series,), subset, wf, monte_carlo=mc), run_id='ci-mc-1', out_dir=out_dir); "
+    "write_models_snapshot(build_models_snapshot(mc_res, clock, previous_snapshot=prev_snap), raw_json)"
+)
+
+
+def _seed_models_snapshot(tmp_dir: Path, history_dir: Path, env: dict[str, str]) -> None:
+    """Emit a real `backtesting.snapshot` models payload and import via `status_page import-external`."""
+    raw_json = tmp_dir / "models_raw.json"
+    out_dir = tmp_dir / "bt_run"
+    _run_checked(
+        [sys.executable, "-c", _MODELS_SEED_SCRIPT, str(out_dir), str(raw_json)],
+        cwd=_REPO_ROOT, env=env, label="seed models snapshot",
+    )
+    _run_checked(
+        [
+            sys.executable, "-m", "status_page", "import-external",
+            "--section", "models", "--file", str(raw_json), "--history-dir", str(history_dir),
+        ],
+        cwd=_REPO_ROOT, env=env, label="import-external models",
+    )
+
+
 class SiteBuildAndTestSuite(unittest.TestCase):
     _toolchain: NodeToolchain
 
@@ -143,6 +185,7 @@ class SiteBuildAndTestSuite(unittest.TestCase):
             _seed_code_review_snapshot(history_dir, env)
             _seed_mutation_snapshot(history_dir, env)
             _seed_active_model_snapshot(Path(tmp), history_dir, env)
+            _seed_models_snapshot(Path(tmp), history_dir, env)
             # Why set recursion guard: prevents status_page build -> run_tests -> site/tests loop.
             build_env = {**env, "STATUS_PAGE_SKIP_CODE_QUALITY_TESTS": "1"}
             _run_checked(
