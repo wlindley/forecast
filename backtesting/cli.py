@@ -28,7 +28,7 @@ import json
 import os
 from pathlib import Path
 import sys
-from typing import TextIO
+from typing import Any, TextIO
 
 from forecast_common.clock import Clock, SystemClock
 from forecast_common.validation import require_pos_int
@@ -43,9 +43,11 @@ from forecasting import (
 )
 
 from backtesting.checkpoint import BacktestLockError, CheckpointMismatchError, SqliteCheckpointStore
+from backtesting.engine import BacktestRunResult, SeriesModelResult
 from backtesting.metrics import MetricRegistry, default_metric_registry
 from backtesting.monte_carlo import SyntheticGeneratorRegistry, default_generator_registry
 from backtesting.runner import BacktestRunner, compute_spec_sha256
+from backtesting.snapshot import build_models_snapshot, write_models_snapshot
 from backtesting.specs import (
     ExperimentSpec,
     HistorySubset,
@@ -316,6 +318,54 @@ def _resolve_data_dir(flag: Path | None, env: Mapping[str, str]) -> Path:
     return Path(raw)
 
 
+def _load_previous_snapshot(path: Path | None, snapshot_out: Path | None) -> Mapping[str, Any] | None:
+    if path is None:
+        return None
+    if snapshot_out is None:
+        raise ValueError("--previous-snapshot requires --snapshot-out")
+    parsed = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(parsed, Mapping):
+        raise ValueError(f"Previous snapshot must be a JSON object: {path}")
+    return parsed
+
+
+def _summary_row(res: SeriesModelResult) -> dict[str, Any]:
+    s = res.overall
+    return {
+        "model_alias": res.model_alias, "series_id": res.series.canonical_id,
+        "horizon_seconds": res.horizon_seconds, "target_quantile": res.target_quantile,
+        "mean_pinball_kw": s.mean_pinball_kw, "coverage_pct": s.coverage_pct,
+        "exceedance_count": s.exceedance_count, "abstention_rate_pct": s.abstention_rate_pct,
+        "saved_artifact_id": None if res.saved_artifact is None else res.saved_artifact.artifact_id,
+        "gcs_uri": None if res.saved_artifact is None else res.saved_artifact.gcs_uri,
+    }
+
+
+def _write_run_output(
+    result: BacktestRunResult, out_dir: Path, snapshot_out: Path | None, *, as_json: bool, out: TextIO,
+) -> None:
+    rows = [_summary_row(r) for r in result.results]
+    if as_json:
+        payload = {
+            "run_id": result.run_id, "spec_name": result.spec.name, "spec_sha256": result.spec_sha256,
+            "mode": result.spec.mode.value, "started_utc": result.started_utc, "completed_utc": result.completed_utc,
+            "out_dir": str(out_dir), "predictions_path": result.predictions_path,
+            "snapshot_path": str(snapshot_out) if snapshot_out is not None else None, "results": rows,
+        }
+        out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        return
+    out.write(f"Run {result.run_id} ({result.spec.mode.value}) · spec={result.spec.name} ({result.spec_sha256[:12]})\n")
+    out.write("MODEL\tSERIES\tHORIZON_S\tQ\tPINBALL_KW\tCOV_PCT\tEXCEED\tABSTAIN_PCT\n")
+    for r in rows:
+        pb = "n/a" if r["mean_pinball_kw"] is None else f"{r['mean_pinball_kw']:.4f}"
+        cov = "n/a" if r["coverage_pct"] is None else f"{r['coverage_pct']:.2f}"
+        abst = "n/a" if r["abstention_rate_pct"] is None else f"{r['abstention_rate_pct']:.2f}"
+        out.write(f"{r['model_alias']}\t{r['series_id']}\t{r['horizon_seconds']}\t{r['target_quantile']:g}\t{pb}\t{cov}\t{r['exceedance_count']}\t{abst}\n")
+    out.write(f"out_dir={out_dir}\n")
+    if snapshot_out is not None:
+        out.write(f"snapshot={snapshot_out}\n")
+
+
 def _run_backtest(args: argparse.Namespace, deps: _CliDeps) -> int:
     data_dir = _resolve_data_dir(args.data_dir, deps.env)
     artifacts_dir = _resolve_artifacts_dir(args.artifacts_dir, deps.env)
@@ -325,6 +375,7 @@ def _run_backtest(args: argparse.Namespace, deps: _CliDeps) -> int:
     forecaster_store = LocalForecasterStore(artifacts_dir, deps.forecaster_registry) if artifacts_dir is not None else None
     if artifact_bucket is not None and forecaster_store is None:
         raise ValueError("--artifact-bucket requires --artifacts-dir (or FORECAST_BACKTEST_DIR)")
+    prev_snapshot = _load_previous_snapshot(args.previous_snapshot, args.snapshot_out)
     spec = _resolve_spec(args, deps.clock, deps.forecaster_registry, forecaster_store)
     run_id, resume = _resolve_run_id(args, deps.clock)
     cfg = StagingConfig(require_pos_int(args.chunk_days, "--chunk-days") * 86400, args.duckdb_threads, args.duckdb_memory_limit_mb)
@@ -337,7 +388,9 @@ def _run_backtest(args: argparse.Namespace, deps: _CliDeps) -> int:
             object_store=obj_store, artifact_bucket_uri=artifact_bucket, staging_config=cfg, clock=deps.clock,
         )
         result = runner.run(spec, run_id=run_id, out_dir=args.out_dir, lock_path=lock_path, resume=resume)
-    deps.out.write(f"Run {result.run_id} ({result.spec.mode.value})\n")
+    if args.snapshot_out is not None:
+        write_models_snapshot(build_models_snapshot(result, deps.clock, previous_snapshot=prev_snapshot), args.snapshot_out)
+    _write_run_output(result, args.out_dir, args.snapshot_out, as_json=args.as_json, out=deps.out)
     return 0
 
 
