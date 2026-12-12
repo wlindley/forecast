@@ -3,22 +3,32 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timezone
+import json
 import math
+import time
 import unittest
 from zoneinfo import ZoneInfo
 
+import numpy as np
+
 from forecast_data import INTERVAL_SECONDS
+from forecasting.artifact_store import InMemoryForecasterStore
+from forecasting.base import Forecaster, ForecasterCodec
 from forecasting.baselines.diurnal_ratio import (
+    DiurnalRatioCodec,
     DiurnalRatioConfig,
     DiurnalRatioForecaster,
 )
+from forecasting.baselines.persistence import PersistenceForecaster
 from forecasting.models import (
+    ArtifactProvenance,
     ForecastContext,
     ForecastRequest,
     HistoryPoint,
     SeriesHistory,
     SeriesRef,
 )
+from forecasting.registry import default_registry
 
 T0 = 1_764_547_200  # 2025-12-01T00:00:00Z (Monday)
 DAY_SEC = 86400
@@ -187,6 +197,185 @@ class DiurnalRatioCoreBehaviorTest(unittest.TestCase):
         true_kw = (5.0 + 1.0 * math.sin(2.0 * math.pi * (target_dt.hour * 60 + target_dt.minute) / 1440.0)) * 20
         self.assertAlmostEqual(fc_norm.predicted_kw, true_kw, delta=0.5)
         self.assertGreater(abs(fc_raw.predicted_kw - true_kw), 5.0)
+
+
+class DiurnalRatioCalibrationAndContractTest(unittest.TestCase):
+    def test_weighted_conformal_coverage_heteroskedastic_monotonicity_and_recency(self) -> None:
+        rng = np.random.default_rng(42)
+        total_days = 40
+        n_total = total_days * 288
+        slots = np.arange(n_total) % 288
+        # Heteroskedastic heavy-tailed noise: 5x larger spread in evening peak (17:00-21:00) than overnight (01:00-05:00).
+        is_peak = (slots >= 17 * 12) & (slots < 21 * 12)
+        scale = np.where(is_peak, 10.0, 2.0)
+        noise = rng.standard_t(df=4, size=n_total) * scale
+        base = 120.0 + 30.0 * np.sin(2.0 * np.pi * slots / 288.0)
+        loads = base + noise
+        pts = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, float(loads[i]), 1) for i in range(n_total))
+
+        model = DiurnalRatioForecaster(normalize_by_active_entities=False)
+        lookback_steps = model.config.lookback_seconds // INTERVAL_SECONDS
+        h_steps = 12
+        # Evaluate 60 out-of-sample hourly origins over the last 5 days at q=0.999.
+        hits = 0
+        eval_indices = range(lookback_steps, n_total - h_steps, 24)
+        for idx in eval_indices:
+            win = pts[idx - lookback_steps + 1 : idx + 1]
+            as_of = win[-1].timestamp_utc
+            ctx = ForecastContext(REF, as_of, "UTC", SeriesHistory(REF, win[0].timestamp_utc, as_of, win))
+            fc = model.predict(ctx, ForecastRequest(origin_utc=as_of, horizon_seconds=3600, target_quantile=0.999))
+            assert fc is not None
+            if loads[idx + h_steps] <= fc.predicted_kw:
+                hits += 1
+        coverage = hits / len(eval_indices)
+        self.assertGreaterEqual(coverage, 0.96)
+
+        # Quantile monotonicity and heteroskedastic sigma_tod scaling (evening margin > overnight margin).
+        peak_idx = lookback_steps + 18 * 12  # origin 18:00 -> target 19:00 (peak)
+        quiet_idx = lookback_steps + 2 * 12  # origin 02:00 -> target 03:00 (quiet)
+        win_peak = pts[peak_idx - lookback_steps + 1 : peak_idx + 1]
+        win_quiet = pts[quiet_idx - lookback_steps + 1 : quiet_idx + 1]
+        ctx_peak = ForecastContext(REF, win_peak[-1].timestamp_utc, "UTC", SeriesHistory(REF, win_peak[0].timestamp_utc, win_peak[-1].timestamp_utc, win_peak))
+        ctx_quiet = ForecastContext(REF, win_quiet[-1].timestamp_utc, "UTC", SeriesHistory(REF, win_quiet[0].timestamp_utc, win_quiet[-1].timestamp_utc, win_quiet))
+        fc_50 = model.predict(ctx_peak, ForecastRequest(origin_utc=ctx_peak.as_of_utc, horizon_seconds=3600, target_quantile=0.5))
+        fc_90 = model.predict(ctx_peak, ForecastRequest(origin_utc=ctx_peak.as_of_utc, horizon_seconds=3600, target_quantile=0.9))
+        fc_999_peak = model.predict(ctx_peak, ForecastRequest(origin_utc=ctx_peak.as_of_utc, horizon_seconds=3600, target_quantile=0.999))
+        fc_999_quiet = model.predict(ctx_quiet, ForecastRequest(origin_utc=ctx_quiet.as_of_utc, horizon_seconds=3600, target_quantile=0.999))
+        assert fc_50 is not None and fc_90 is not None and fc_999_peak is not None and fc_999_quiet is not None
+        self.assertLess(fc_50.predicted_kw, fc_90.predicted_kw)
+        self.assertLess(fc_90.predicted_kw, fc_999_peak.predicted_kw)
+        self.assertGreater(
+            float(fc_999_peak.metadata_dict["conformal_margin_kw"]),
+            float(fc_999_quiet.metadata_dict["conformal_margin_kw"]) * 2.0,
+        )
+
+        # Recency weighting: shorter half-life yields a larger upper margin right after a recent volatility jump.
+        n_shift = 28 * 288
+        shift_rng = np.random.default_rng(7)
+        shift_noise = np.concatenate((shift_rng.normal(0.0, 1.0, 25 * 288), shift_rng.normal(0.0, 8.0, 3 * 288)))
+        shift_pts = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, float(100.0 + shift_noise[i]), 1) for i in range(n_shift))
+        shift_as_of = shift_pts[-1].timestamp_utc
+        ctx_shift = ForecastContext(REF, shift_as_of, "UTC", SeriesHistory(REF, T0, shift_as_of, shift_pts))
+        req_90 = ForecastRequest(origin_utc=shift_as_of, horizon_seconds=3600, target_quantile=0.9)
+        fast_m = DiurnalRatioForecaster(lookback_seconds=28 * DAY_SEC, calibration_window_seconds=21 * DAY_SEC, weight_half_life_seconds=2 * DAY_SEC, normalize_by_active_entities=False)
+        slow_m = DiurnalRatioForecaster(lookback_seconds=28 * DAY_SEC, calibration_window_seconds=21 * DAY_SEC, weight_half_life_seconds=90 * DAY_SEC, normalize_by_active_entities=False)
+        fc_fast = fast_m.predict(ctx_shift, req_90)
+        fc_slow = slow_m.predict(ctx_shift, req_90)
+        assert fc_fast is not None and fc_slow is not None
+        self.assertGreater(float(fc_fast.metadata_dict["conformal_margin_kw"]), float(fc_slow.metadata_dict["conformal_margin_kw"]))
+
+    def test_zero_lookahead_abstention_staleness_and_missing_gaps(self) -> None:
+        model = DiurnalRatioForecaster(lookback_seconds=14 * DAY_SEC, max_staleness_seconds=3600, ratio_window_seconds=1800, calibration_window_seconds=7 * DAY_SEC)
+        n_steps = 14 * 288
+        as_of = T0 + (n_steps - 1) * INTERVAL_SECONDS
+        # Lookahead violation raises ValueError.
+        future_ctx = ForecastContext(REF, as_of + 300, "UTC", SeriesHistory(REF, as_of + 300, as_of + 300, ()))
+        with self.assertRaises(ValueError):
+            model.predict(future_ctx, ForecastRequest(origin_utc=as_of))
+
+        # Interior missing gaps (every 5th tick missing) + exact boundary staleness (3600s > ratio_window 1800s).
+        ctx_gappy = _make_context(
+            T0, n_steps,
+            lambda ts, dt: None if (ts > as_of - 3600 or ((ts - T0) // INTERVAL_SECONDS) % 5 == 0) else 100.0 + 10.0 * math.sin(2.0 * math.pi * dt.hour / 24.0),
+        )
+        fc_boundary = model.predict(ctx_gappy, ForecastRequest(origin_utc=as_of, horizon_seconds=3600, target_quantile=0.999))
+        assert fc_boundary is not None
+        self.assertEqual(fc_boundary.metadata_dict["staleness_seconds"], "3600")
+        self.assertTrue(math.isfinite(fc_boundary.predicted_kw))
+
+        # Exceeds max_staleness_seconds -> abstains (None); also abstains on empty, all-missing, or too-short history.
+        self.assertIsNone(model.predict(ctx_gappy, ForecastRequest(origin_utc=as_of + 300, horizon_seconds=3600)))
+        self.assertIsNone(model.predict(ForecastContext(REF, as_of, "UTC", SeriesHistory(REF, as_of + 300, as_of, ())), ForecastRequest(origin_utc=as_of)))
+        self.assertIsNone(model.predict(ForecastContext(REF, as_of, "UTC", SeriesHistory(REF, as_of, as_of, (HistoryPoint(as_of, None, 0),))), ForecastRequest(origin_utc=as_of)))
+        short_ctx = _make_context(T0, 288, lambda _ts, _dt: 100.0)
+        self.assertIsNone(model.predict(short_ctx, ForecastRequest(origin_utc=short_ctx.as_of_utc, horizon_seconds=3600)))
+        self.assertIsNone(model.predict(short_ctx, ForecastRequest(origin_utc=short_ctx.as_of_utc, horizon_seconds=2 * DAY_SEC)))
+
+        # Persistent outage at 03:00 UTC across all days exercises global-median fallback without NaN.
+        ctx_hole = _make_context(
+            T0, 7 * 288,
+            lambda _ts, dt: None if (dt.hour == 3 and dt.minute == 0) else 100.0 + 5.0 * dt.hour,
+        )
+        fc_hole = model.predict(ctx_hole, ForecastRequest(origin_utc=ctx_hole.as_of_utc, horizon_seconds=3600, target_quantile=0.999))
+        assert fc_hole is not None and math.isfinite(fc_hole.predicted_kw)
+
+        # Ultra-sparse 2-day history with 1 valid tick every 30m exercises sparse sigma_tod fallback.
+        sparse_model = DiurnalRatioForecaster(
+            lookback_seconds=3 * DAY_SEC, calibration_window_seconds=2 * DAY_SEC,
+            calibration_stride_seconds=1800, min_calibration_samples=4,
+        )
+        ctx_sparse = _make_context(
+            T0, 2 * 288 + 1,
+            lambda ts, _dt: 80.0 + ((ts - T0) // 1800) % 5 if (ts - T0) % 1800 == 0 else None,
+        )
+        fc_sparse = sparse_model.predict(ctx_sparse, ForecastRequest(origin_utc=ctx_sparse.as_of_utc, horizon_seconds=1800, target_quantile=0.9))
+        assert fc_sparse is not None and math.isfinite(fc_sparse.predicted_kw)
+
+    def test_codec_roundtrip_config_validation_and_cpu_latency(self) -> None:
+        cfg = DiurnalRatioConfig(
+            lookback_seconds=21 * DAY_SEC,
+            max_staleness_seconds=1800,
+            normalize_by_active_entities=False,
+            ratio_window_seconds=1800,
+            damping_half_life_seconds=7200,
+            min_ratio=0.5,
+            max_ratio=2.5,
+            calibration_window_seconds=14 * DAY_SEC,
+            calibration_stride_seconds=3600,
+            weight_half_life_seconds=7 * DAY_SEC,
+            min_calibration_samples=12,
+        )
+        model = DiurnalRatioForecaster(config=cfg)
+        self.assertIsInstance(model, Forecaster)
+        codec = DiurnalRatioCodec()
+        self.assertIsInstance(codec, ForecasterCodec)
+        store = InMemoryForecasterStore(default_registry())
+        store.save(model, ArtifactProvenance("dr-1", REF, T0, 3600, 0.999, T0))
+        loaded = store.load("dr-1").forecaster
+        assert isinstance(loaded, DiurnalRatioForecaster)
+        self.assertEqual(loaded.config, cfg)
+
+        # Codec rejects wrong forecaster type and malformed/missing/extra JSON payloads.
+        with self.assertRaises(TypeError):
+            codec.serialize(PersistenceForecaster())
+        dummy_manifest = store.get_manifest("dr-1")
+        for bad_payload in (b"[]", b"{}", json.dumps({**cfg.to_dict(), "extra": 1}).encode("utf-8")):
+            with self.assertRaises(ValueError):
+                codec.deserialize(bad_payload, dummy_manifest)
+
+        # Config validation rejects bad types, unaligned spans, invalid ratio bounds, and unknown kwargs.
+        bad_kwargs: tuple[dict[str, object], ...] = (
+            {"lookback_seconds": 0},
+            {"lookback_seconds": 150},
+            {"max_staleness_seconds": -300},
+            {"max_staleness_seconds": True},
+            {"normalize_by_active_entities": 1},
+            {"lookback_seconds": 3600, "max_staleness_seconds": 7200},
+            {"min_ratio": 0.0},
+            {"min_ratio": 1.2},
+            {"max_ratio": 0.8},
+            {"min_ratio": float("nan")},
+            {"calibration_stride_seconds": 100},
+            {"min_calibration_samples": 0},
+            {"unknown_key": 42},
+        )
+        for kwargs in bad_kwargs:
+            with self.assertRaises(ValueError):
+                DiurnalRatioForecaster(**kwargs)
+        with self.assertRaises(TypeError):
+            DiurnalRatioForecaster(config="bad")  # type: ignore[arg-type]
+
+        # Bit-for-bit identical prediction after reload and reasonable CPU latency on 35d history.
+        n_full = 35 * 288
+        ctx_full = _make_context(T0, n_full, lambda _ts, dt: 100.0 + 25.0 * math.sin(2.0 * math.pi * (dt.hour * 60 + dt.minute) / 1440.0))
+        req = ForecastRequest(origin_utc=ctx_full.as_of_utc, horizon_seconds=3600, target_quantile=0.999)
+        self.assertEqual(loaded.predict(ctx_full, req), model.predict(ctx_full, req))
+        default_model = DiurnalRatioForecaster()
+        t_start = time.perf_counter()
+        fc_full = default_model.predict(ctx_full, req)
+        elapsed_ms = (time.perf_counter() - t_start) * 1000.0
+        assert fc_full is not None
+        self.assertLess(elapsed_ms, 100.0)
 
 
 if __name__ == "__main__":
