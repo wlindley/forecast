@@ -33,6 +33,31 @@ def event_body(section: str, action: str, body: object, *,
     }).encode()
 
 
+def push_body(ref: object = "refs/heads/main", *, deleted: object = False,
+              repo: str = "wlindley/forecast", sender: str = "wlindley") -> bytes:
+    return json.dumps({
+        "ref": ref, "deleted": deleted,
+        "repository": {"full_name": repo}, "sender": {"login": sender},
+    }).encode()
+
+
+def check_run_body(
+    *, action: object = "completed", name: object = "unit-tests",
+    conclusion: object = "failure", head_branch: object = "issue-82-pr1",
+    repo: str = "wlindley/forecast", sender: str = AGENT,
+) -> bytes:
+    return json.dumps({
+        "action": action,
+        "repository": {"full_name": repo},
+        "sender": {"login": sender},
+        "check_run": {
+            "name": name,
+            "conclusion": conclusion,
+            "check_suite": {"head_branch": head_branch},
+        },
+    }).encode()
+
+
 class WebhookTest(unittest.TestCase):
     def test_config_validation(self):
         bad = (("", "wlindley", SECRET), ("noslash", "wlindley", SECRET),
@@ -124,6 +149,53 @@ class WebhookTest(unittest.TestCase):
             with self.subTest(event=event, action=action, text=text, state=state):
                 body = event_body(section, action, text, state=state)
                 d = decide(event, sign(body), body, CONFIG)
+                self.assertEqual((d.action, d.http_status), (Action.IGNORE, 200))
+
+    def test_push_to_default_branch_dispatches_and_filters(self):
+        for sender in ("wlindley", AGENT):
+            with self.subTest(sender=sender):
+                body = push_body("refs/heads/main", sender=sender)
+                d = decide("push", sign(body), body, AGENT_CONFIG)
+                self.assertEqual((d.action, d.http_status), (Action.DISPATCH, 202))
+        ignored = (
+            (CONFIG, push_body("refs/heads/main", sender=AGENT)),
+            (AGENT_CONFIG, push_body("refs/heads/main", sender="stranger")),
+            (AGENT_CONFIG, push_body("refs/heads/main", deleted=True)),
+            (AGENT_CONFIG, push_body("refs/heads/feature")),
+            (AGENT_CONFIG, push_body("refs/tags/v1")),
+            (AGENT_CONFIG, push_body(None)),
+        )
+        for cfg, body in ignored:
+            with self.subTest(cfg=cfg.agent_logins, body=body):
+                d = decide("push", sign(body), body, cfg)
+                self.assertEqual((d.action, d.http_status), (Action.IGNORE, 200))
+        custom = WebhookConfig("wlindley/forecast", "wlindley", SECRET, default_branch="trunk")
+        trunk = push_body("refs/heads/trunk")
+        self.assertEqual(decide("push", sign(trunk), trunk, custom).action, Action.DISPATCH)
+        main = push_body("refs/heads/main")
+        self.assertEqual(decide("push", sign(main), main, custom).action, Action.IGNORE)
+
+    def test_check_run_failed_required_check_on_pr_branch_dispatches(self):
+        for sender, conclusion in (("wlindley", "failure"), (AGENT, "failure"), (AGENT, "timed_out")):
+            with self.subTest(sender=sender, conclusion=conclusion):
+                body = check_run_body(sender=sender, conclusion=conclusion)
+                d = decide("check_run", sign(body), body, AGENT_CONFIG)
+                self.assertEqual((d.action, d.http_status), (Action.DISPATCH, 202))
+        ignored = (
+            (CONFIG, check_run_body(sender=AGENT)),
+            (AGENT_CONFIG, check_run_body(sender="stranger")),
+            (AGENT_CONFIG, check_run_body(action="created")),
+            (AGENT_CONFIG, check_run_body(name="lint")),
+            (AGENT_CONFIG, check_run_body(conclusion="success")),
+            (AGENT_CONFIG, check_run_body(conclusion="cancelled")),
+            (AGENT_CONFIG, check_run_body(conclusion=None)),
+            (AGENT_CONFIG, check_run_body(head_branch="main")),
+            (AGENT_CONFIG, check_run_body(head_branch="")),
+            (AGENT_CONFIG, check_run_body(head_branch=None)),
+        )
+        for cfg, body in ignored:
+            with self.subTest(cfg=cfg.agent_logins, body=body):
+                d = decide("check_run", sign(body), body, cfg)
                 self.assertEqual((d.action, d.http_status), (Action.IGNORE, 200))
 
 

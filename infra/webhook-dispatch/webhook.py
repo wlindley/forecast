@@ -33,6 +33,7 @@ _EVENT_RULES: dict[str, tuple[frozenset[str], str]] = {
     "pull_request_review": (frozenset({"submitted", "edited"}), "review"),
     "pull_request_review_comment": (frozenset({"created", "edited"}), "comment"),
 }
+_FAILED_CONCLUSIONS = frozenset({"failure", "timed_out"})
 
 
 class Action(Enum):
@@ -120,6 +121,10 @@ def _decide_event(
 ) -> Decision:
     if event in _EVENT_RULES:
         return _decide_review_event(event, sender, payload, config)
+    if event == "push":
+        return _decide_push(sender, payload, config)
+    if event == "check_run":
+        return _decide_check_run(sender, payload, config)
     return Decision(Action.IGNORE, 200, f"ignored: event {event!r}")
 
 
@@ -141,3 +146,28 @@ def _decide_review_event(
     if not _nested_str(payload, section, "body").strip():
         return Decision(Action.IGNORE, 200, f"ignored: {event}.{action} empty body")
     return Decision(Action.DISPATCH, 202, f"dispatched: {event}.{action}")
+
+
+def _decide_push(sender: str, payload: dict[str, object], config: WebhookConfig) -> Decision:
+    if sender not in config.trusted_pushers:
+        return Decision(Action.IGNORE, 200, f"ignored: push sender {sender!r}")
+    if payload.get("ref") != f"refs/heads/{config.default_branch}" or bool(payload.get("deleted")):
+        return Decision(Action.IGNORE, 200, "ignored: push non-default or deleted ref")
+    return Decision(Action.DISPATCH, 202, f"dispatched: push.{config.default_branch}")
+
+
+def _decide_check_run(
+    sender: str, payload: dict[str, object], config: WebhookConfig
+) -> Decision:
+    if sender not in config.trusted_pushers:
+        return Decision(Action.IGNORE, 200, f"ignored: check_run sender {sender!r}")
+    if payload.get("action") != "completed":
+        return Decision(Action.IGNORE, 200, "ignored: check_run incomplete")
+    name = _nested_str(payload, "check_run", "name")
+    conclusion = _nested_str(payload, "check_run", "conclusion")
+    if name != config.required_check or conclusion not in _FAILED_CONCLUSIONS:
+        return Decision(Action.IGNORE, 200, f"ignored: check_run {name!r} {conclusion!r}")
+    branch = _nested_str(payload, "check_run", "check_suite", "head_branch")
+    if not branch or branch == config.default_branch:
+        return Decision(Action.IGNORE, 200, "ignored: check_run non-PR branch")
+    return Decision(Action.DISPATCH, 202, f"dispatched: check_run.{conclusion}")
