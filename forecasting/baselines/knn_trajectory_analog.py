@@ -19,15 +19,23 @@ Maintainer docs:
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal
+from zoneinfo import ZoneInfo
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy import stats
 
 from forecast_common.validation import require_finite_float, require_non_neg_int, require_pos_int
 from forecast_data import INTERVAL_SECONDS
 from forecasting.base import Forecaster, ForecasterCodec, validate_predict_inputs
 from forecasting.models import (
-    ArtifactManifest, Forecast, ForecastContext, ForecasterSpec, ForecastRequest, HistorySpec, require_aligned_span,
+    ArtifactManifest, Forecast, ForecastContext, ForecasterSpec, ForecastRequest, HistoryPoint, HistorySpec,
+    require_aligned_span,
 )
 
 KNN_ANALOG_MODEL_NAME = "knn_trajectory_analog"
@@ -127,6 +135,144 @@ class KnnTrajectoryAnalogConfig:
 
 
 _CONFIG_KEYS: frozenset[str] = frozenset(f.name for f in fields(KnnTrajectoryAnalogConfig))
+
+
+def _extract_raw_series(
+    points: tuple[HistoryPoint, ...], min_utc: int, anchor_utc: int, normalize: bool,
+) -> NDArray[np.float64]:
+    n_steps = (anchor_utc - min_utc) // INTERVAL_SECONDS + 1
+    raw = np.full(n_steps, np.nan, dtype=np.float64)
+    for pt in points:
+        if pt.load_kw is None or pt.timestamp_utc < min_utc:
+            continue
+        idx = (pt.timestamp_utc - min_utc) // INTERVAL_SECONDS
+        if idx < n_steps:
+            raw[idx] = pt.load_kw / pt.active_entities if normalize else pt.load_kw
+    return raw
+
+
+def _interpolate_short_gaps(values: NDArray[np.float64], max_gap: int) -> NDArray[np.float64]:
+    if max_gap <= 0 or values.size < 3:
+        return values.copy()
+    finite = np.isfinite(values)
+    if bool(finite.all()) or not bool(finite.any()):
+        return values.copy()
+    valid_idx = np.flatnonzero(finite)
+    if valid_idx.size < 2:
+        return values.copy()
+    pos = np.searchsorted(valid_idx, np.arange(values.size), side="right")
+    interior = (~finite) & (pos > 0) & (pos < valid_idx.size)
+    if not bool(interior.any()):
+        return values.copy()
+    idx_int = np.flatnonzero(interior)
+    left_idx, right_idx = valid_idx[pos[idx_int] - 1], valid_idx[pos[idx_int]]
+    short = (right_idx - left_idx - 1) <= max_gap
+    if not bool(short.any()):
+        return values.copy()
+    fill_idx = idx_int[short]
+    l_idx, r_idx = left_idx[short], right_idx[short]
+    alpha = (fill_idx - l_idx) / (r_idx - l_idx)
+    out = values.copy()
+    out[fill_idx] = values[l_idx] + alpha * (values[r_idx] - values[l_idx])
+    return out
+
+
+def _extract_query_window(
+    interp: NDArray[np.float64], window_steps: int, min_valid_fraction: float,
+) -> NDArray[np.float64] | None:
+    start_idx = interp.size - window_steps
+    if start_idx >= 0:
+        v_t = interp[start_idx:]
+    else:
+        v_t = np.full(window_steps, np.nan, dtype=np.float64)
+        v_t[-interp.size:] = interp
+    if float(np.isfinite(v_t).mean()) < min_valid_fraction:
+        return None
+    return v_t
+
+
+def _matching_tods(target_tod: int, tod_window_seconds: int) -> tuple[int, ...]:
+    half_steps = tod_window_seconds // INTERVAL_SECONDS
+    return tuple(sorted({(target_tod + k * INTERVAL_SECONDS) % 86_400 for k in range(-half_steps, half_steps + 1)}))
+
+
+def _dst_day_candidates(day: date, tods: tuple[int, ...], tz: ZoneInfo) -> list[int]:
+    found: list[int] = []
+    seen: set[int] = set()
+    for tod in tods:
+        hh, rem = divmod(tod, 3600)
+        mm, ss = divmod(rem, 60)
+        for fold in (0, 1):
+            dt = datetime(day.year, day.month, day.day, hh, mm, ss, tzinfo=tz, fold=fold)
+            ts = int(dt.timestamp())
+            if ts in seen:
+                continue
+            rt = datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(tz)
+            if (rt.year, rt.month, rt.day, rt.hour, rt.minute, rt.second) == (day.year, day.month, day.day, hh, mm, ss):
+                seen.add(ts)
+                found.append(ts)
+    return found
+
+
+def _day_candidates(day: date, tods: tuple[int, ...], tz: ZoneInfo) -> list[int]:
+    start_dt = datetime(day.year, day.month, day.day, 0, 0, tzinfo=tz, fold=0)
+    next_day = day + timedelta(days=1)
+    end_dt = datetime(next_day.year, next_day.month, next_day.day, 0, 0, tzinfo=tz, fold=0)
+    start_off = start_dt.utcoffset()
+    alt_off = datetime(day.year, day.month, day.day, 0, 0, tzinfo=tz, fold=1).utcoffset()
+    # Non-DST days have constant UTC offset across the whole day, avoiding per-slot ZoneInfo lookups.
+    if start_off == end_dt.utcoffset() and start_off == alt_off:
+        midnight_utc = int(start_dt.timestamp())
+        return [midnight_utc + tod for tod in tods]
+    return _dst_day_candidates(day, tods, tz)
+
+
+def _find_candidate_origins(
+    raw: NDArray[np.float64], min_utc: int, min_s: int, max_s: int,
+    anchor_utc: int, horizon_steps: int, tod_window_seconds: int, tz: ZoneInfo,
+) -> tuple[NDArray[np.int64], NDArray[np.bool_]]:
+    if max_s < min_s:
+        return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.bool_)
+    anchor_local = datetime.fromtimestamp(anchor_utc, tz=timezone.utc).astimezone(tz)
+    target_tod = anchor_local.hour * 3600 + anchor_local.minute * 60 + anchor_local.second
+    target_is_weekend = anchor_local.weekday() >= 5
+    tods = _matching_tods(target_tod, tod_window_seconds)
+    day = datetime.fromtimestamp(min_s, tz=timezone.utc).astimezone(tz).date() - timedelta(days=1)
+    last_day = datetime.fromtimestamp(max_s, tz=timezone.utc).astimezone(tz).date() + timedelta(days=1)
+    idxs: list[int] = []
+    same_dt: list[bool] = []
+    while day <= last_day:
+        is_same = (day.weekday() >= 5) == target_is_weekend
+        for ts in _day_candidates(day, tods, tz):
+            if min_s <= ts <= max_s and ts % INTERVAL_SECONDS == 0:
+                idx = (ts - min_utc) // INTERVAL_SECONDS
+                if np.isfinite(raw[idx]) and np.isfinite(raw[idx + horizon_steps]):
+                    idxs.append(idx)
+                    same_dt.append(is_same)
+        day += timedelta(days=1)
+    return np.asarray(idxs, dtype=np.int64), np.asarray(same_dt, dtype=np.bool_)
+
+
+def _gather_usable_pool(
+    interp: NDArray[np.float64], cand_idx: NDArray[np.int64], same_day_type: NDArray[np.bool_],
+    v_t: NDArray[np.float64], config: KnnTrajectoryAnalogConfig,
+) -> tuple[NDArray[np.int64], NDArray[np.float64], NDArray[np.bool_], bool] | None:
+    offsets = np.arange(-(v_t.size - 1), 1, dtype=np.int64)
+    grid_idx = cand_idx[:, None] + offsets[None, :]
+    in_bounds = grid_idx >= 0
+    v_cand = np.where(in_bounds, interp[np.where(in_bounds, grid_idx, 0)], np.nan)
+    lvl_mask = np.isfinite(v_cand) & np.isfinite(v_t)[None, :]
+    usable = lvl_mask.mean(axis=1) >= config.min_valid_fraction
+    cand_idx, same_day_type, v_cand, lvl_mask = (
+        cand_idx[usable], same_day_type[usable], v_cand[usable], lvl_mask[usable],
+    )
+    if cand_idx.size < config.min_neighbors:
+        return None
+    if config.match_day_type:
+        if int(same_day_type.sum()) >= config.min_neighbors:
+            return cand_idx[same_day_type], v_cand[same_day_type], lvl_mask[same_day_type], False
+        return cand_idx, v_cand, lvl_mask, True
+    return cand_idx, v_cand, lvl_mask, False
 
 
 class KnnTrajectoryAnalogForecaster(Forecaster):
