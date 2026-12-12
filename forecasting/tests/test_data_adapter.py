@@ -1,7 +1,9 @@
 """Boundary tests for `forecasting.data_adapter` (`DuckDbContextLoader`)."""
 from __future__ import annotations
 
+import os
 import pathlib
+import shutil
 import tempfile
 import unittest
 from datetime import date, datetime, timezone
@@ -200,6 +202,54 @@ class DuckDbContextLoaderCoreTest(unittest.TestCase):
         self.assertEqual(empty.target.points, ())
         self.assertEqual(self.loader.load_actual(SeriesRef("nz_emi", "region", "AucklandMetro"), t_day2), HistoryPoint(t_day2, 200.0, 1))
         self.assertIsNone(self.loader.load_actual(SeriesRef("nz_emi", "region", "Auckland"), t_day2))
+
+    def test_context_loader_reads_from_read_only_wal_store(self) -> None:
+        ro_dir = pathlib.Path(self._tmp.name) / "ro_wal_store"
+        ro_dir.mkdir()
+        writer_store = DuckDbParquetStore(ro_dir)
+        writer_store.write_observations([
+            Observation(T0, "nz_emi", "OTA2201", 100.0, False, Quality.RECONCILED),
+            Observation(T0, "nz_emi", "ISL0661", 40.0, False, Quality.RECONCILED),
+        ])
+        seed_dir = pathlib.Path(self._tmp.name) / "ro_wal_seed"
+        seed_dir.mkdir()
+        seed_db = seed_dir / "state.sqlite"
+        with StateDb(seed_db) as db:
+            db.replace_entity_hierarchy("nz_emi", [
+                HierarchyEntry("nz_emi", "OTA2201", "total", "NZ", date(2020, 1, 1)),
+                HierarchyEntry("nz_emi", "ISL0661", "total", "NZ", date(2020, 1, 1)),
+            ])
+            db.upsert_entities([
+                Entity("nz_emi", "OTA2201", "Otahuhu", (), T0, T0 + 300),
+                Entity("nz_emi", "ISL0661", "Islington", (), T0, T0 + 300),
+            ])
+        # Snapshot state.sqlite + uncheckpointed state.sqlite-wal without an in-process connection to ro_dir.
+        with StateDb(seed_db) as live_db:
+            live_db.upsert_observations([
+                Observation(T0 + 300, "nz_emi", "OTA2201", 120.0, False, Quality.LIVE),
+                Observation(T0 + 300, "nz_emi", "ISL0661", 50.0, False, Quality.LIVE),
+            ])
+            shutil.copyfile(seed_db, ro_dir / "state.sqlite")
+            shutil.copyfile(seed_dir / "state.sqlite-wal", ro_dir / "state.sqlite-wal")
+        try:
+            os.chmod(ro_dir / "state.sqlite", 0o444)
+            os.chmod(ro_dir / "state.sqlite-wal", 0o444)
+            os.chmod(ro_dir, 0o555)
+            ro_store = DuckDbParquetStore(ro_dir)
+            ro_loader = DuckDbContextLoader(ro_store, default_source_specs())
+            try:
+                tot = SeriesRef("nz_emi", "total")
+                ctx = ro_loader.load_context(tot, as_of_utc=T0, history_spec=HistorySpec(300))
+                self.assertEqual(ctx.target.points, (HistoryPoint(T0, 140.0, 2),))
+                actual = ro_loader.load_actual(tot, T0 + 300)
+                self.assertEqual(actual, HistoryPoint(T0 + 300, 170.0, 2))
+            finally:
+                ro_store.close()
+        finally:
+            os.chmod(ro_dir, 0o755)
+            for child in ro_dir.iterdir():
+                if child.is_file():
+                    os.chmod(child, 0o644)
 
 
 if __name__ == "__main__":
