@@ -127,7 +127,7 @@ def _build_persistence(params: Mapping[str, object]) -> Forecaster:
 def _build_diurnal_ratio(params: Mapping[str, object]) -> Forecaster:
     if not params:
         return DiurnalRatioForecaster()
-    return DiurnalRatioForecaster(**params)
+    return DiurnalRatioForecaster(None, **params)
 
 
 def default_registry() -> ForecasterRegistry:

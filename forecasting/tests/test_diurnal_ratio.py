@@ -361,7 +361,7 @@ class DiurnalRatioCalibrationAndContractTest(unittest.TestCase):
         )
         for kwargs in bad_kwargs:
             with self.assertRaises(ValueError):
-                DiurnalRatioForecaster(**kwargs)
+                DiurnalRatioForecaster(None, **kwargs)
         with self.assertRaises(TypeError):
             DiurnalRatioForecaster(config="bad")  # type: ignore[arg-type]
 
