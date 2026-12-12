@@ -1,6 +1,6 @@
 # Issue #108: `KnnTrajectoryAnalogForecaster` (Zero-Fit CPU)
 
-Status: **proposed** (awaiting owner approval)
+Status: **implemented** (approved by owner)
 
 ## 1. Goal & Scope
 
@@ -8,7 +8,7 @@ Implement `KnnTrajectoryAnalogForecaster` — a non-parametric, training-free (`
 
 ### Key Properties
 - **Zero offline fitting (`ModelKind.DIRECT`)**: stateless `predict()` with versioned UTF-8 JSON `KnnTrajectoryAnalogCodec` (never `pickle`), registered as `"knn_trajectory_analog"` in `forecasting.registry.default_registry()`.
-- **Zero new dependencies**: uses stdlib (`dataclasses`, `datetime`, `json`, `math`, `zoneinfo`), `numpy`, and `scipy.stats` (already in `requirements.txt`).
+- **Zero new dependencies**: uses stdlib (`dataclasses`, `datetime`, `json`, `math`, `zoneinfo`), `numpy`, and `scipy.special` (already in `requirements.txt`).
 - **Strict zero lookahead**: enforces `validate_predict_inputs(context, request)` and requires `s + effective_horizon <= context.as_of_utc` for every candidate origin `s`.
 - **Fast CPU execution (`<= 10 ms/call`)**: avoids per-tick `ZoneInfo` calls by resolving candidate local-TOD timestamps per calendar day (~61 days) and computing all trajectory distances in vectorized `numpy`.
 
