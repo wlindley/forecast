@@ -22,17 +22,24 @@ Maintainer docs:
     `open_query_connection` disables `preserve_insertion_order` and scopes
     `QUALIFY` deduplication solely to `(source, year, month)` timestamp slices
     that actually overlap SQLite live buffers, keeping full-dataset scans
-    (e.g. `verify`, `/api/health`) streaming in O(1) memory.
+    (e.g. `verify`, `/api/health`) streaming in O(1) memory. When `data_dir` or
+    `state.sqlite` is read-only (e.g. systemd `ReadOnlyPaths`), read-only paths
+    stage a private writable copy of `state.sqlite` (plus `-wal` if readable)
+    under `tempfile.gettempdir()`, cached by `(mtime_ns, size)` fingerprint and
+    cleaned up via `weakref.finalize` or `close()`.
 """
 from __future__ import annotations
 
+import contextlib
 import csv
 import json
 import os
 import pathlib
+import shutil
 import sqlite3
 import tempfile
 import threading
+import time
 import uuid
 import weakref
 from collections import defaultdict
@@ -60,6 +67,12 @@ from forecast_data.storage.query_helpers import (
 DEFAULT_DUCKDB_MEMORY_LIMIT_MB = 512
 DEFAULT_DUCKDB_THREADS = 2
 _MIN_DUCKDB_MEMORY_LIMIT_MB = 64
+_RO_SQLITE_STAGE_PREFIX = "forecast_sqlite_ro_"
+_RO_SQLITE_MAX_RETRIES = 3
+_RO_SQLITE_RETRY_DELAY_S = 0.05
+
+_FileSig = tuple[int, int]
+_SqliteFingerprint = tuple[_FileSig, _FileSig | None]
 
 _OBS_COLS = (
     ("timestamp_utc", "BIGINT"), ("entity_id", "VARCHAR"),
@@ -259,7 +272,7 @@ class _MonthLookup:
 
 
 def _verify_sqlite_v2(db_path: pathlib.Path) -> None:
-    with sqlite3.connect(db_path, timeout=30.0) as con:
+    with contextlib.closing(sqlite3.connect(db_path, timeout=30.0)) as con:
         tables = {
             str(r[0]) for r in con.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
@@ -275,6 +288,106 @@ def _verify_sqlite_v2(db_path: pathlib.Path) -> None:
             f"Incompatible state.sqlite schema at {db_path} (found {found or 'v1'}, expected v{SCHEMA_VERSION}). "
             "Delete the old v1 data directory and re-run backfill."
         )
+
+
+class _StagedSqliteCache:
+    """Mutable holder for a store's private read-only SQLite copy, decoupled from `self` for `weakref.finalize`."""
+
+    def __init__(self) -> None:
+        self.fingerprint: _SqliteFingerprint | None = None
+        self.tmp_dir: tempfile.TemporaryDirectory[str] | None = None
+        self.staged_path: pathlib.Path | None = None
+
+    def matches(self, fp: _SqliteFingerprint) -> bool:
+        return self.fingerprint == fp and self.staged_path is not None and self.staged_path.is_file()
+
+    def replace(
+        self, fp: _SqliteFingerprint, tmp_dir: tempfile.TemporaryDirectory[str], staged_path: pathlib.Path
+    ) -> tempfile.TemporaryDirectory[str] | None:
+        old = self.tmp_dir
+        self.fingerprint = fp
+        self.tmp_dir = tmp_dir
+        self.staged_path = staged_path
+        return old
+
+    def clear(self) -> tempfile.TemporaryDirectory[str] | None:
+        old = self.tmp_dir
+        self.fingerprint = None
+        self.tmp_dir = None
+        self.staged_path = None
+        return old
+
+
+def _cleanup_staged_sqlite(cache: _StagedSqliteCache) -> None:
+    old = cache.clear()
+    if old is not None:
+        old.cleanup()
+
+
+def _is_writable_sqlite_store(data_dir: pathlib.Path, db_path: pathlib.Path) -> bool:
+    return os.access(data_dir, os.W_OK) and os.access(db_path, os.W_OK)
+
+
+def _sqlite_wal_path(db_path: pathlib.Path) -> pathlib.Path:
+    return db_path.with_name(f"{db_path.name}-wal")
+
+
+def _sqlite_read_fingerprint(db_path: pathlib.Path) -> _SqliteFingerprint:
+    db_st = db_path.stat()
+    wal_path = _sqlite_wal_path(db_path)
+    wal_sig: _FileSig | None = None
+    if os.access(wal_path, os.R_OK):
+        try:
+            wal_st = wal_path.stat()
+            if wal_st.st_size > 0:
+                wal_sig = (wal_st.st_mtime_ns, wal_st.st_size)
+        except OSError:
+            wal_sig = None
+    return (db_st.st_mtime_ns, db_st.st_size), wal_sig
+
+
+def _copy_private_file(src: pathlib.Path, dst: pathlib.Path) -> None:
+    # Copy bytes without preserving read-only source mode (e.g. 0o444) so SQLite can create WAL -shm.
+    shutil.copyfile(src, dst)
+    os.chmod(dst, 0o600)
+
+
+def _stage_readable_sqlite_once(
+    db_path: pathlib.Path,
+) -> tuple[_SqliteFingerprint, tempfile.TemporaryDirectory[str], pathlib.Path]:
+    fp = _sqlite_read_fingerprint(db_path)
+    # Allocate under tempfile.gettempdir() so systemd PrivateTmp isolates the private copy.
+    tmp_dir = tempfile.TemporaryDirectory(prefix=_RO_SQLITE_STAGE_PREFIX)
+    try:
+        stage_root = pathlib.Path(tmp_dir.name)
+        staged_db = stage_root / db_path.name
+        _copy_private_file(db_path, staged_db)
+        wal_src = _sqlite_wal_path(db_path)
+        if os.access(wal_src, os.R_OK):
+            staged_wal = stage_root / wal_src.name
+            try:
+                if wal_src.stat().st_size > 0:
+                    _copy_private_file(wal_src, staged_wal)
+            except (FileNotFoundError, PermissionError):
+                staged_wal.unlink(missing_ok=True)
+        _verify_sqlite_v2(staged_db)
+    except Exception:
+        tmp_dir.cleanup()
+        raise
+    return fp, tmp_dir, staged_db
+
+
+def _stage_readable_sqlite_with_retry(
+    db_path: pathlib.Path,
+) -> tuple[_SqliteFingerprint, tempfile.TemporaryDirectory[str], pathlib.Path]:
+    # Concurrent writer checkpoints or WAL rotations mid-copy can cause transient SQLite errors;
+    # re-stage cleanly from scratch in a fresh temp directory up to _RO_SQLITE_MAX_RETRIES times.
+    for _ in range(_RO_SQLITE_MAX_RETRIES):
+        try:
+            return _stage_readable_sqlite_once(db_path)
+        except (sqlite3.DatabaseError, sqlite3.OperationalError):
+            time.sleep(_RO_SQLITE_RETRY_DELAY_S)
+    return _stage_readable_sqlite_once(db_path)
 
 
 def _verify_parquet_schema(con: duckdb.DuckDBPyConnection, path_or_glob: str, expected_cols: Sequence[str]) -> None:
@@ -489,7 +602,7 @@ def _inspect_sqlite_live_ranges(
 ) -> tuple[dict[tuple[str, int, int], tuple[int, int]], dict[tuple[str, int, int], tuple[int, int]]]:
     if start_utc is not None and end_utc is not None and start_utc >= end_utc:
         return {}, {}
-    with sqlite3.connect(db_path, timeout=30.0) as con:
+    with contextlib.closing(sqlite3.connect(db_path, timeout=30.0)) as con:
         obs_live = _table_live_ranges(con, "live_observations", source=source, start_utc=start_utc, end_utc=end_utc)
         cov_live = (
             _table_live_ranges(con, "live_covariates", source=source, start_utc=start_utc, end_utc=end_utc)
@@ -504,7 +617,7 @@ def _read_sqlite_freshness_inputs(
     if not db_path.is_file():
         return {}, {}, {}
     _verify_sqlite_v2(db_path)
-    with sqlite3.connect(db_path, timeout=30.0) as con:
+    with contextlib.closing(sqlite3.connect(db_path, timeout=30.0)) as con:
         ent_counts = {str(r[0]): int(r[1]) for r in con.execute("SELECT source, COUNT(entity_id) FROM entities GROUP BY source").fetchall()}
         live_ranges = _table_live_ranges(con, "live_observations")
         nm_rows = _group_sqlite_by_month(
@@ -770,6 +883,9 @@ class DuckDbParquetStore:
         self.covariates_dir = self.data_dir / "parquet" / "covariates"
         self._verified_cov_lock = threading.Lock()
         self._verified_cov_schemas: dict[pathlib.Path, tuple[int, int]] = {}
+        self._ro_sqlite_lock = threading.Lock()
+        self._ro_sqlite = _StagedSqliteCache()
+        self._ro_sqlite_finalizer = weakref.finalize(self, _cleanup_staged_sqlite, self._ro_sqlite)
 
     @property
     def memory_limit_mb(self) -> int:
@@ -784,6 +900,33 @@ class DuckDbParquetStore:
         """Return an immutable snapshot of covariate Parquet paths currently verified in cache."""
         with self._verified_cov_lock:
             return frozenset(self._verified_cov_schemas)
+
+    @property
+    def staged_sqlite_path(self) -> pathlib.Path | None:
+        """Return the active private staged SQLite copy for a read-only store, or `None`."""
+        with self._ro_sqlite_lock:
+            return self._ro_sqlite.staged_path
+
+    def close(self) -> None:
+        """Clean up any private temporary directory staged for read-only SQLite reads."""
+        with self._ro_sqlite_lock:
+            old = self._ro_sqlite.clear()
+        if old is not None:
+            old.cleanup()
+
+    def _resolve_readable_sqlite_path(self) -> pathlib.Path:
+        """Return a WAL-readable SQLite path (direct when writable, else cached private staged copy)."""
+        if not self.state_db_path.is_file() or _is_writable_sqlite_store(self.data_dir, self.state_db_path):
+            return self.state_db_path
+        with self._ro_sqlite_lock:
+            fp = _sqlite_read_fingerprint(self.state_db_path)
+            if self._ro_sqlite.matches(fp) and self._ro_sqlite.staged_path is not None:
+                return self._ro_sqlite.staged_path
+            staged_fp, tmp_dir, staged_path = _stage_readable_sqlite_with_retry(self.state_db_path)
+            old = self._ro_sqlite.replace(staged_fp, tmp_dir, staged_path)
+        if old is not None:
+            old.cleanup()
+        return staged_path
 
     def partition_path(self, dataset: str, source: str, year: int, month: int) -> pathlib.Path:
         src = validate_source_id(source)
@@ -898,10 +1041,11 @@ class DuckDbParquetStore:
         return cov_files
 
     def _attach_state_views(
-        self, con: duckdb.DuckDBPyConnection, *, attach_sqlite: bool, include_dimensions: bool
+        self, con: duckdb.DuckDBPyConnection, *, attach_sqlite: bool, include_dimensions: bool,
+        sqlite_path: pathlib.Path,
     ) -> None:
         if attach_sqlite:
-            con.execute(f"ATTACH '{_qpath(self.state_db_path)}' AS state_db (TYPE SQLITE, READ_ONLY)")
+            con.execute(f"ATTACH '{_qpath(sqlite_path)}' AS state_db (TYPE SQLITE, READ_ONLY)")
         if attach_sqlite and include_dimensions:
             con.execute("CREATE VIEW v_entities AS SELECT * FROM state_db.entities")
             con.execute("CREATE VIEW v_entity_hierarchy AS SELECT * FROM state_db.entity_hierarchy")
@@ -924,12 +1068,15 @@ class DuckDbParquetStore:
         obs_live: dict[tuple[str, int, int], tuple[int, int]],
         cov_live: dict[tuple[str, int, int], tuple[int, int]],
         attach_sqlite: bool, include_covariates: bool, include_dimensions: bool,
+        sqlite_path: pathlib.Path,
     ) -> None:
         obs_files = _filter_parquet_files(
             self._glob_partitions(self.observations_dir, source), source=source, start_utc=start_utc, end_utc=end_utc
         )
         sqlite_where = _sqlite_scope_where(source, start_utc, end_utc)
-        self._attach_state_views(con, attach_sqlite=attach_sqlite, include_dimensions=include_dimensions)
+        self._attach_state_views(
+            con, attach_sqlite=attach_sqlite, include_dimensions=include_dimensions, sqlite_path=sqlite_path
+        )
         obs_sql = _build_unified_view_sql(_OBS_VIEW_SPEC, obs_files, obs_live, sqlite_where=sqlite_where)
         con.execute(f"CREATE VIEW v_observations AS {obs_sql}")
         cov_sql = self._build_cov_view_sql(
@@ -947,12 +1094,13 @@ class DuckDbParquetStore:
         if start_utc is not None and end_utc is not None and start_utc > end_utc:
             raise ValueError(f"start_utc ({start_utc}) must be <= end_utc ({end_utc})")
         has_sqlite = self.state_db_path.is_file()
+        sqlite_path = self._resolve_readable_sqlite_path() if has_sqlite else self.state_db_path
         obs_live: dict[tuple[str, int, int], tuple[int, int]] = {}
         cov_live: dict[tuple[str, int, int], tuple[int, int]] = {}
         if has_sqlite:
-            _verify_sqlite_v2(self.state_db_path)
+            _verify_sqlite_v2(sqlite_path)
             obs_live, cov_live = _inspect_sqlite_live_ranges(
-                self.state_db_path, source=src, start_utc=start_utc, end_utc=end_utc, include_covariates=include_covariates,
+                sqlite_path, source=src, start_utc=start_utc, end_utc=end_utc, include_covariates=include_covariates,
             )
         attach_sqlite = has_sqlite and (include_dimensions or bool(obs_live) or bool(cov_live))
         tmp_dir = _make_connection_temp_dir(self.data_dir, "query_")
@@ -961,7 +1109,8 @@ class DuckDbParquetStore:
             _configure_duckdb(con, memory_limit_mb=self._memory_limit_mb, threads=self._threads, temp_dir=pathlib.Path(tmp_dir.name))
             self._create_unified_views(
                 con, source=src, start_utc=start_utc, end_utc=end_utc, obs_live=obs_live, cov_live=cov_live,
-                attach_sqlite=attach_sqlite, include_covariates=include_covariates, include_dimensions=include_dimensions,
+                attach_sqlite=attach_sqlite, include_covariates=include_covariates,
+                include_dimensions=include_dimensions, sqlite_path=sqlite_path,
             )
         except Exception:
             _close_scoped_connection(con, tmp_dir)
@@ -990,8 +1139,9 @@ class DuckDbParquetStore:
         src = validate_source_id(source)
         if not self.state_db_path.is_file():
             return ()
-        _verify_sqlite_v2(self.state_db_path)
-        with sqlite3.connect(self.state_db_path, timeout=30.0) as con:
+        sqlite_path = self._resolve_readable_sqlite_path()
+        _verify_sqlite_v2(sqlite_path)
+        with contextlib.closing(sqlite3.connect(sqlite_path, timeout=30.0)) as con:
             rows = con.execute(
                 "SELECT entity_id, name, metadata_json, first_seen_utc, last_seen_utc "
                 "FROM entities WHERE source = ? ORDER BY entity_id", (src,),
@@ -1011,13 +1161,14 @@ class DuckDbParquetStore:
         lvl = None if level is None else validate_identifier(level, "level")
         if not self.state_db_path.is_file():
             return ()
-        _verify_sqlite_v2(self.state_db_path)
+        sqlite_path = self._resolve_readable_sqlite_path()
+        _verify_sqlite_v2(sqlite_path)
         sql = "SELECT entity_id, level, group_key, start_date, end_date, include_in_parent_rollup FROM entity_hierarchy WHERE source = ?"
         params: list[object] = [src]
         if lvl is not None:
             sql += " AND level = ?"
             params.append(lvl)
-        with sqlite3.connect(self.state_db_path, timeout=30.0) as con:
+        with contextlib.closing(sqlite3.connect(sqlite_path, timeout=30.0)) as con:
             rows = con.execute(sql + " ORDER BY level, entity_id, start_date, group_key", params).fetchall()
         return tuple(
             HierarchyEntry(src, str(r[0]), str(r[1]), str(r[2]), date.fromisoformat(str(r[3])),
@@ -1082,7 +1233,8 @@ class DuckDbParquetStore:
     def inspect_source_freshness(self, sources: Sequence[str] | None = None) -> dict[str, SourceFreshnessStats]:
         """Compute exact per-source bounds and non-missing counts using Parquet footers + boundary/overlap slices."""
         wanted = None if sources is None else tuple(validate_source_id(s) for s in sources)
-        ent_counts, live_ranges, live_nm = _read_sqlite_freshness_inputs(self.state_db_path)
+        sqlite_path = self._resolve_readable_sqlite_path() if self.state_db_path.is_file() else self.state_db_path
+        ent_counts, live_ranges, live_nm = _read_sqlite_freshness_inputs(sqlite_path)
         by_src: dict[str, list[tuple[tuple[str, int, int], pathlib.Path]]] = defaultdict(list)
         for p in self._glob_partitions(self.observations_dir, None):
             key = _parse_partition_key(p)

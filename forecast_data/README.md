@@ -75,9 +75,11 @@ storage/analytics modules use `duckdb` (all pinned in
   (`parquet/{observations,covariates}/source=.../year=.../month=.../part.parquet`,
   covariates sorted by `(name, entity_id, timestamp_utc)`) atomically via
   temp-file + `os.replace`, supports direct disk-staged monthly backfill
-  flushes (`open_backfill_writer`) and streaming SQLite compaction, and exposes
+  flushes (`open_backfill_writer`) and streaming SQLite compaction, exposes
   unified DuckDB views (`v_observations`, `v_covariates`, `v_entities`,
-  `v_entity_hierarchy`).
+  `v_entity_hierarchy`), and transparently stages a cached private writable
+  SQLite copy under `tempfile.gettempdir()` when querying read-only WAL stores
+  (cleaned up via `weakref.finalize` or `close()`).
 - `ingest` (`IngestService`): source-agnostic checkpointed `backfill` (streams
   completed months directly to Parquet before committing checkpoints, keeping
   `state.sqlite` small), live `poll`, and daily `reconcile` (refreshes
