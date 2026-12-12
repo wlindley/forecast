@@ -72,11 +72,16 @@ class NzEmiCommonTest(unittest.TestCase):
     def test_nz_hierarchy_row_rollup_inclusion_and_validation(self):
         gn = NzHierarchyRow("OTA2201", "VECT", Island.NI, "Auckland", ReconciliationType.GN, date(2020, 1, 1), date(2025, 12, 31))
         en = NzHierarchyRow("EMB0011", "TENC", Island.NI, "Auckland", ReconciliationType.EN, date(2021, 5, 1), embedded_under_poc="OTA2201")
+        gg = NzHierarchyRow("TRU2201", "RHUI", Island.UNKNOWN, "Unknown", ReconciliationType.GG, date(2026, 12, 8))
         self.assertEqual((gn.is_embedded, gn.include_in_parent_rollup), (False, True))
         self.assertEqual((en.is_embedded, en.include_in_parent_rollup), (True, False))
+        self.assertEqual((gg.island, gg.island.value, gg.include_in_parent_rollup), (Island.UNKNOWN, "Unknown", True))
         self.assertTrue(gn.is_active_on(date(2020, 1, 1)) and not gn.is_active_on(date(2026, 1, 1)))
         with self.assertRaises(ValueError):
             NzHierarchyRow("OTA2201", "VECT", Island.NI, "Auckland", ReconciliationType.GN, date(2025, 1, 2), date(2025, 1, 1))
+        for bad_island in ("", "Unknown", None):
+            with self.subTest(bad_island=bad_island), self.assertRaises(ValueError):
+                NzHierarchyRow("OTA2201", "VECT", bad_island, "Auckland", ReconciliationType.GN, date(2020, 1, 1))  # type: ignore[arg-type]
 
     def test_empty_accumulator_and_unaligned_timestamp(self):
         t0 = to_epoch_utc(datetime(2026, 12, 3, 11, 0, tzinfo=timezone.utc))
