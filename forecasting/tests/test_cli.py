@@ -162,7 +162,7 @@ class ForecastingCliTest(unittest.TestCase):
         loader = _seeded_loader(_SAT1, hours=4)
         reg = default_registry()
         art_store = InMemoryForecasterStore(reg)
-        art_store.save(PersistenceForecaster(), ArtifactProvenance("art-1", _HP, _SAT1, CANONICAL_HORIZON_SECONDS, 0.999, _SAT1))
+        art_store.save(PersistenceForecaster(), ArtifactProvenance("art-1", (_HP,), _SAT1, CANONICAL_HORIZON_SECONDS, 0.999, _SAT1))
         with tempfile.TemporaryDirectory() as tmp:
             # run --bootstrap-days 0 emits a pending snapshot without bootstrapping.
             code, out, err = self._invoke(

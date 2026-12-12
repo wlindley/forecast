@@ -38,7 +38,7 @@ python3 -m forecasting snapshot --days 30 --out /var/lib/forecast-data/snapshots
    - Resolves the artifact bucket from `--artifact-bucket`, `$FORECAST_ARTIFACT_BUCKET`, or `$FORECAST_BACKUP_BUCKET` + `/backtest-artifacts`.
    - Enforces canonical series coverage (`heatpump/fleet_total` and `nz_emi/total/NZ`), `>= 288` evaluated slots per series, `<= 5%` abstention rate per series, `<= 30`-day candidate age, local resolvability, `>= 1%` relative improvement hysteresis over the current active forecaster, and Pacific-weekend race-free scheduling (`effective_from_utc` strictly after `now`, latest schedule entry, and latest issued forecast origin).
    - For artifact-backed winners, stages downloads from GCS, verifies SHA-256 and codec deserialization via `LocalForecasterStore`, and swaps atomically before appending to `forecasting.sqlite`.
-8. Persist and reload fitted model artifacts with `LocalForecasterStore(root_dir, registry)` or `InMemoryForecasterStore(registry)` using versioned SHA-256 verified manifests (never `pickle`).
+8. Persist and reload fitted model artifacts with `LocalForecasterStore(root_dir, registry)` or `InMemoryForecasterStore(registry)` using versioned SHA-256 verified manifests (schema v2 stores `series: tuple[SeriesRef, ...]` for single- or multi-series trained forecasters while remaining backward-compatible with v1 single-series manifests; never `pickle`). `TrainableForecaster.fit(training_contexts, ...)` accepts one or more aligned `ForecastContext`s so a single fitted `Forecaster` artifact can serve all canonical series.
 
 Run the package test suite (including its `mypy` gate):
 

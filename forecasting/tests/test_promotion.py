@@ -227,7 +227,11 @@ class PromoteBestForecasterTest(unittest.TestCase):
             src_store = LocalForecasterStore(root / "src_models", reg)
             src_store.save(
                 PersistenceForecaster(max_staleness_seconds=1800),
-                ArtifactProvenance("pers-art-1", SeriesRef("heatpump", "fleet_total"), _START, 3600, 0.999, _END),
+                ArtifactProvenance(
+                    "pers-art-1",
+                    (SeriesRef("heatpump", "fleet_total"), SeriesRef("nz_emi", "total", "NZ")),
+                    _START, 3600, 0.999, _END,
+                ),
             )
             obj = FakeObjectStore()
             obj.rsync(src_store.artifact_dir("pers-art-1"), f"{bucket}/pers-art-1")

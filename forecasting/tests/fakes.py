@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pathlib
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from forecast_data import ObjectStore
 from forecasting.base import (
@@ -63,12 +63,12 @@ class DummyTrainableForecaster(TrainableForecaster):
 
     def fit(
         self,
-        training_context: ForecastContext,
+        training_contexts: Sequence[ForecastContext],
         *,
         horizon_seconds: int,
         target_quantile: float = 0.999,
     ) -> Forecaster:
-        validate_fit_inputs(training_context, horizon_seconds=horizon_seconds, target_quantile=target_quantile)
+        validate_fit_inputs(training_contexts, horizon_seconds=horizon_seconds, target_quantile=target_quantile)
         return DummyForecaster()
 
 
