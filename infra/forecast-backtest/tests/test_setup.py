@@ -226,6 +226,14 @@ class ReadmeWorkflowSnippetTest(unittest.TestCase):
             "status_page import-external",
         ):
             self.assertIn(flag, non_comment)
+        for fallback in (
+            'mode="${BT_MODE:-verify}"',
+            'models="${BT_MODELS:-all}"',
+            'series="${BT_SERIES:-heatpump/fleet_total,nz_emi/total/NZ}"',
+            'horizon_seconds="${BT_HORIZON_SECONDS:-3600}"',
+            'mc_trials="${BT_MC_TRIALS:-0}"',
+        ):
+            self.assertIn(fallback, non_comment)
         # Inputs and event refs must be passed via env: rather than interpolated directly inside shell run: lines.
         for line in non_comment.splitlines():
             if "${{ inputs." in line or "${{ github.event." in line:
@@ -239,6 +247,19 @@ class ReadmeWorkflowSnippetTest(unittest.TestCase):
             script = "\n".join(line[10:] if line.startswith("          ") else line for line in raw_block.splitlines())
             proc = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True, check=False)
             self.assertEqual(proc.returncode, 0, f"bash -n failed on workflow run block #{idx}:\n{proc.stderr}")
+
+    def test_workflow_snippet_run_step_parses_with_bash_syntax_check(self) -> None:
+        raw_yaml = self._extract_workflow_yaml()
+        match = re.search(
+            r"name: Run backtest and stage model snapshot.*?run: \|\n(.*?)\n      - name:",
+            raw_yaml,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match, "Could not locate Run backtest shell block in README workflow snippet")
+        assert match is not None
+        script = "\n".join(line[10:] if line.startswith("          ") else line for line in match.group(1).splitlines())
+        proc = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True, check=False)
+        self.assertEqual(proc.returncode, 0, f"bash -n failed on workflow run block:\n{proc.stderr}")
 
 
 if __name__ == "__main__":

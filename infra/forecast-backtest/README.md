@@ -46,7 +46,7 @@ sudo -u forecast-backtest sudo -n true                               # must fail
 Because `forecast-agent` intentionally has no `Workflows` permission, copy this
 workflow to `.github/workflows/backtest.yml` on `main` to enable:
 - **Automatic incremental backtesting on merge to `main`** (when `forecasting/**` changes): evaluates only new, version-bumped, window-stale, or source-modified models on the pinned canonical window in `candidates.json`, merges updated rows/traces into `snapshots/models/latest.json`, writes `$GITHUB_STEP_SUMMARY`, and comments metrics on the merged PR (zero compute when only docs/tests/shared code changed).
-- **Weekly Sunday 11:00 UTC full refresh** (`0 11 * * 0`, 03:00 PST / 04:00 PDT): rolls the trailing 30-day canonical window across all registered models ahead of the Sunday 17:00 Pacific `forecast-data-promote.timer`.
+- **Weekly Sunday 11:00 UTC full refresh** (`0 11 * * 0`, 03:00 PST / 04:00 PDT): rolls the trailing 30-day canonical window across all registered models (refreshing `gs://<bucket>/backtest-artifacts/candidates.json`) ahead of the Sunday 17:00 Pacific `forecast-data-promote.timer`.
 - **Owner-only on-demand `workflow_dispatch`** for ad-hoc experiments, presets, or Monte Carlo runs.
 
 ```yaml
