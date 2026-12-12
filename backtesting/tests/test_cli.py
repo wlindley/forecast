@@ -1,9 +1,10 @@
 """Boundary and end-to-end CLI tests for `backtesting.cli` and `python3 -m backtesting`."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import io
 import json
+import math
 import pathlib
 import subprocess
 import sys
@@ -11,6 +12,9 @@ import tempfile
 import unittest
 
 from forecast_common.testing import FakeClock
+from forecast_data import INTERVAL_SECONDS, DuckDbParquetStore
+from forecast_data.models import Entity, HierarchyEntry, Observation, Quality
+from forecast_data.state import StateDb
 from forecasting import (
     ArtifactProvenance,
     LocalForecasterStore,
@@ -18,10 +22,11 @@ from forecasting import (
     SeriesRef,
     default_registry,
 )
+from status_page.models import SectionSnapshot
 
-from backtesting import compute_spec_sha256, load_experiment_spec
+from backtesting import RunLock, compute_spec_sha256, load_experiment_spec
 from backtesting.cli import main
-from backtesting.tests.fixtures import T0, build_test_registry
+from backtesting.tests.fixtures import T0, RecordingObjectStore, build_test_registry
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 SMOKE_PRESET = REPO_ROOT / "backtesting" / "presets" / "canonical_smoke.yaml"
@@ -127,6 +132,179 @@ class CliInspectCommandsTest(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("Valid spec canonical_smoke", proc.stdout)
+
+
+def _seed_parquet_fixture(data_dir: pathlib.Path, *, days: int = 7) -> None:
+    store = DuckDbParquetStore(data_dir)
+    steps = days * 288
+    with StateDb(store.state_db_path) as db:
+        db.replace_entity_hierarchy("nz_emi", [HierarchyEntry("nz_emi", "OTA2201", "total", "NZ", date(2020, 1, 1))])
+        db.upsert_entities([
+            Entity("heatpump", "HP1", "Site 1", (), T0 - 86400, T0 + steps * INTERVAL_SECONDS),
+            Entity("nz_emi", "OTA2201", "Otahuhu", (), T0 - 86400, T0 + steps * INTERVAL_SECONDS),
+        ])
+    obs: list[Observation] = []
+    for i in range(steps):
+        ts = T0 + i * INTERVAL_SECONDS
+        wave = 10.0 * math.sin(2.0 * math.pi * (i % 288) / 288.0) + 1.5 * math.cos(i / 7.0)
+        obs.append(Observation(ts, "heatpump", "HP1", round(50.0 + wave, 4), False, Quality.RECONCILED))
+        obs.append(Observation(ts, "nz_emi", "OTA2201", round(200.0 + 2.0 * wave, 4), False, Quality.RECONCILED))
+    store.write_observations(obs)
+
+
+class CliRunEndToEndTest(unittest.TestCase):
+    _tmp_data: tempfile.TemporaryDirectory[str]
+    data_dir: pathlib.Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp_data = tempfile.TemporaryDirectory()
+        cls.data_dir = pathlib.Path(cls._tmp_data.name)
+        _seed_parquet_fixture(cls.data_dir, days=7)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmp_data.cleanup()
+
+    def test_run_smoke_preset_snapshot_chain_and_checkpoint_resume(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            out1, out2 = root / "run1", root / "run2"
+            snap1, snap2 = root / "snap1.json", root / "snap2.json"
+
+            code1, stdout1, stderr1 = _invoke([
+                "run", "--spec", str(SMOKE_PRESET), "--data-dir", str(self.data_dir),
+                "--out-dir", str(out1), "--run-id", "smoke-1", "--snapshot-out", str(snap1), "--json",
+            ])
+            self.assertEqual(code1, 0, stderr1)
+            res1 = json.loads(stdout1)
+            self.assertEqual(res1["run_id"], "smoke-1")
+            self.assertEqual([r["series_id"] for r in res1["results"]], ["heatpump/fleet_total", "nz_emi/total/NZ"])
+            self.assertTrue((out1 / "run_result.json").is_file())
+            self.assertTrue((out1 / "predictions.csv").is_file())
+            self.assertTrue((out1 / "checkpoints.sqlite").is_file())
+            parsed_snap1 = SectionSnapshot.from_dict(json.loads(snap1.read_text(encoding="utf-8")))
+            self.assertEqual(parsed_snap1.section_id, "models")
+            self.assertEqual([r["runId"] for r in parsed_snap1.payload["recentRuns"]], ["smoke-1"])
+
+            code2, stdout2, stderr2 = _invoke([
+                "run", "--spec", str(SMOKE_PRESET), "--data-dir", str(self.data_dir),
+                "--out-dir", str(out2), "--run-id", "smoke-2",
+                "--snapshot-out", str(snap2), "--previous-snapshot", str(snap1),
+            ])
+            self.assertEqual(code2, 0, stderr2)
+            self.assertIn("MODEL\tSERIES", stdout2)
+            self.assertIn("heatpump/fleet_total", stdout2)
+            self.assertIn(f"snapshot={snap2}", stdout2)
+            parsed_snap2 = SectionSnapshot.from_dict(json.loads(snap2.read_text(encoding="utf-8")))
+            self.assertEqual([r["runId"] for r in parsed_snap2.payload["recentRuns"]], ["smoke-2", "smoke-1"])
+
+            rcode, rout, rerr = _invoke([
+                "run", "--spec", str(SMOKE_PRESET), "--data-dir", str(self.data_dir),
+                "--out-dir", str(out1), "--resume-run-id", "smoke-1", "--json",
+            ])
+            self.assertEqual(rcode, 0, rerr)
+            self.assertEqual(json.loads(rout)["run_id"], "smoke-1")
+
+            mcode, _, merr = _invoke([
+                "run", "--data-dir", str(self.data_dir), "--out-dir", str(out1), "--resume-run-id", "smoke-1",
+                "--models", "persistence", "--series", "heatpump/fleet_total",
+                "--start-date", "2025-12-01", "--end-date", "2025-12-03", "--initial-train-days", "1",
+            ])
+            self.assertNotEqual(mcode, 0)
+            self.assertIn("Error:", merr)
+
+    def test_run_lock_contention_exits_nonzero_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lock_path = root / "run.lock"
+            with RunLock(lock_path):
+                code, _, stderr = _invoke([
+                    "run", "--spec", str(SMOKE_PRESET), "--data-dir", str(self.data_dir),
+                    "--out-dir", str(root / "out"), "--lock-path", str(lock_path),
+                ])
+            self.assertNotEqual(code, 0)
+            self.assertIn("Lock contention:", stderr)
+
+    def test_run_adhoc_train_verify_gcs_sync_artifact_reload_and_env_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bt_dir = root / "backtest"
+            obj_store = RecordingObjectStore()
+            reg = build_test_registry()
+            env = {
+                "FORECAST_DATA_DIR": str(self.data_dir),
+                "FORECAST_BACKTEST_DIR": str(bt_dir),
+                "FORECAST_ARTIFACT_BUCKET": "gs://test-bucket/backtest-artifacts",
+            }
+            code, stdout, stderr = _invoke(
+                [
+                    "run", "--mode", "train_and_verify", "--models", "quantile_margin",
+                    "--series", "heatpump:fleet_total,nz_emi:total:NZ",
+                    "--start-date", "2025-12-01", "--end-date", "2025-12-04",
+                    "--initial-train-days", "1", "--stride-seconds", "3600",
+                    "--horizon-seconds", "3600", "--target-quantile", "0.999",
+                    "--save-artifact-prefix", "nightly", "--out-dir", str(root / "train_out"), "--json",
+                ],
+                env=env, forecaster_registry=reg, object_store=obj_store,
+            )
+            self.assertEqual(code, 0, stderr)
+            payload = json.loads(stdout)
+            self.assertEqual(len(payload["results"]), 2)
+            art_id = payload["results"][0]["saved_artifact_id"]
+            self.assertTrue(art_id and art_id.startswith("nightly"))
+            self.assertEqual(len(obj_store.calls), 2)
+            self.assertTrue(obj_store.calls[0][2].startswith("gs://test-bucket/backtest-artifacts/"))
+
+            acode, aout, aerr = _invoke(
+                ["list-artifacts", "--json"], env=env, forecaster_registry=reg,
+            )
+            self.assertEqual(acode, 0, aerr)
+            self.assertEqual(len(json.loads(aout)), 2)
+
+            vcode, vout, verr = _invoke(
+                [
+                    "run", "--mode", "verify", "--models", f"artifact:{art_id}",
+                    "--series", "heatpump/fleet_total", "--start-date", "2025-12-04",
+                    "--end-date", "2025-12-06", "--initial-train-days", "1",
+                    "--stride-seconds", "3600", "--out-dir", str(root / "art_out"), "--json",
+                ],
+                env=env, forecaster_registry=reg, object_store=obj_store,
+            )
+            self.assertEqual(vcode, 0, verr)
+            self.assertEqual(json.loads(vout)["results"][0]["model_alias"], art_id[:63])
+
+    def test_run_adhoc_monte_carlo_and_validation_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            code, stdout, stderr = _invoke([
+                "run", "--mode", "monte_carlo", "--models", "persistence",
+                "--series", "heatpump/fleet_total", "--start-date", "2025-12-01",
+                "--end-date", "2025-12-03", "--initial-train-days", "1",
+                "--stride-seconds", "3600", "--mc-trials", "2",
+                "--data-dir", str(self.data_dir), "--out-dir", str(root / "mc_out"), "--json",
+            ])
+            self.assertEqual(code, 0, stderr)
+            self.assertEqual(json.loads(stdout)["mode"], "monte_carlo")
+
+            bad_cases = [
+                ["run", "--spec", str(SMOKE_PRESET), "--mode", "verify", "--data-dir", str(self.data_dir), "--out-dir", str(root / "e1")],
+                ["run", "--spec", str(SMOKE_PRESET), "--out-dir", str(root / "e2")],
+                ["run", "--data-dir", str(self.data_dir), "--out-dir", str(root / "e3")],
+                ["run", "--models", "persistence", "--series", "badref", "--data-dir", str(self.data_dir), "--out-dir", str(root / "e4")],
+                ["run", "--models", "persistence", "--series", "heatpump/fleet_total", "--start-date", "20251201", "--data-dir", str(self.data_dir), "--out-dir", str(root / "e5")],
+                ["run", "--mode", "verify", "--models", "persistence", "--series", "heatpump/fleet_total", "--mc-trials", "3", "--data-dir", str(self.data_dir), "--out-dir", str(root / "e6")],
+                ["run", "--mode", "monte_carlo", "--models", "persistence", "--series", "heatpump/fleet_total", "--mc-trials", "0", "--data-dir", str(self.data_dir), "--out-dir", str(root / "e7")],
+                ["run", "--spec", str(SMOKE_PRESET), "--previous-snapshot", str(root / "p.json"), "--data-dir", str(self.data_dir), "--out-dir", str(root / "e8")],
+                ["run", "--spec", str(SMOKE_PRESET), "--run-id", "a", "--resume-run-id", "b", "--data-dir", str(self.data_dir), "--out-dir", str(root / "e9")],
+                ["run", "--spec", str(SMOKE_PRESET), "--artifact-bucket", "gs://b/p", "--data-dir", str(self.data_dir), "--out-dir", str(root / "e10")],
+                ["run", "--models", "unknown_model", "--series", "heatpump/fleet_total", "--data-dir", str(self.data_dir), "--out-dir", str(root / "e11")],
+            ]
+            for argv in bad_cases:
+                with self.subTest(argv=argv):
+                    ecode, _, eerr = _invoke(argv)
+                    self.assertNotEqual(ecode, 0)
+                    self.assertIn("Error:", eerr)
 
 
 if __name__ == "__main__":
