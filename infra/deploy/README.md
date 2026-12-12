@@ -67,7 +67,7 @@ You can also re-deploy any prior commit SHA directly via GitHub Actions →
 - **What auto-deploys on merge to `main`:** `forecast_common/**`, `forecast_data/**`,
   `forecasting/**` (staged and smoke-tested when present), `requirements.txt`,
   and `infra/forecast-data/**` (`systemd/*.{service,timer}` including
-  `forecast-data-forecast.timer` and `/etc/forecast-data/config.env` layout paths).
+  `forecast-data-forecast.timer`, `forecast-data-promote.timer`, and `/etc/forecast-data/config.env` layout paths).
 - **What intentionally remains manual:** `infra/deploy/` (the root-owned trust
   anchor itself cannot self-modify), `infra/agents-vm/`, Cloud Run functions,
   and `/etc/forecast-data/env` (secrets). Re-run `sudo bash infra/deploy/setup.sh`

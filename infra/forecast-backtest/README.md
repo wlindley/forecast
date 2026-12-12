@@ -44,14 +44,20 @@ sudo -u forecast-backtest sudo -n true                               # must fail
 
 ### 4. Copy `.github/workflows/backtest.yml` once after merge
 Because `forecast-agent` intentionally has no `Workflows` permission, copy this
-workflow to `.github/workflows/backtest.yml` on `main` once `backtesting/` lands:
+workflow to `.github/workflows/backtest.yml` on `main` to enable on-demand runs
+and weekly Sunday 11:00 UTC (03:00 PST / 04:00 PDT) scheduled runs that refresh
+`gs://<bucket>/backtest-artifacts/candidates.json` ahead of the Sunday 17:00
+Pacific `forecast-data-promote.timer`:
 
 ```yaml
-# On-demand backtesting on the cgroup-isolated forecast-backtest runner.
-# Security invariants: workflow_dispatch only (never pull_request*), owner guard, single-flight concurrency.
+# On-demand and weekly scheduled backtesting on the cgroup-isolated forecast-backtest runner.
+# Security invariants: workflow_dispatch (owner-only) + schedule on main only (never pull_request*), single-flight concurrency.
 name: backtest
 
 on:
+  schedule:
+    # Sunday 11:00 UTC (03:00 PST / 04:00 PDT), ahead of the Sunday 17:00 Pacific promotion timer.
+    - cron: "0 11 * * 0"
   workflow_dispatch:
     inputs:
       spec_path:
@@ -66,9 +72,9 @@ on:
         type: choice
         options: [verify, train_and_verify, monte_carlo]
       models:
-        description: "Comma-separated model names (or artifact:<id>)"
+        description: "Comma-separated model names (or 'all', or artifact:<id>)"
         required: false
-        default: "persistence"
+        default: "all"
         type: string
       series:
         description: "Comma-separated series refs (source/level[/key] or source:level[:key])"
@@ -110,7 +116,7 @@ concurrency:
 
 jobs:
   backtest:
-    if: github.event_name == 'workflow_dispatch' && github.actor == 'wlindley'
+    if: (github.event_name == 'workflow_dispatch' && github.actor == 'wlindley') || (github.event_name == 'schedule' && github.ref == 'refs/heads/main')
     runs-on: [self-hosted, forecast-backtest]
     timeout-minutes: 360
     permissions:
@@ -173,9 +179,19 @@ jobs:
           if [[ -n ${BT_SPEC_PATH} ]]; then
             args+=(--spec "${BT_SPEC_PATH}")
           else
-            args+=(--mode "${BT_MODE}" --horizon-seconds "${BT_HORIZON_SECONDS}" --mc-trials "${BT_MC_TRIALS}")
-            [[ -n ${BT_MODELS} ]] && args+=(--models "${BT_MODELS}")
-            [[ -n ${BT_SERIES} ]] && args+=(--series "${BT_SERIES}")
+            # Scheduled runs leave workflow_dispatch inputs empty; default to canonical full-model verify.
+            mode="${BT_MODE:-verify}"
+            models="${BT_MODELS:-all}"
+            series="${BT_SERIES:-heatpump/fleet_total,nz_emi/total/NZ}"
+            horizon_seconds="${BT_HORIZON_SECONDS:-3600}"
+            mc_trials="${BT_MC_TRIALS:-0}"
+            args+=(
+              --mode "${mode}"
+              --models "${models}"
+              --series "${series}"
+              --horizon-seconds "${horizon_seconds}"
+              --mc-trials "${mc_trials}"
+            )
             [[ -n ${BT_START_DATE} ]] && args+=(--start-date "${BT_START_DATE}")
             [[ -n ${BT_END_DATE} ]] && args+=(--end-date "${BT_END_DATE}")
           fi
