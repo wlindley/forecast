@@ -28,12 +28,17 @@ from forecasting import (
 ```bash
 python3 -m forecasting status [--data-dir /var/lib/forecast-data] [--json]
 python3 -m forecasting switch --model persistence --effective-from 2026-11-07T00:00:00-08:00 --reason "Promote"
+python3 -m forecasting promote [--dry-run] [--artifact-bucket gs://<bucket>/backtest-artifacts] [--json]
 python3 -m forecasting backfill --days 30 --bootstrap
 python3 -m forecasting run --bootstrap-days 30 --lookback-minutes 60
 python3 -m forecasting snapshot --days 30 --out /var/lib/forecast-data/snapshots/active_model/latest.json
 ```
 
-7. Persist and reload fitted model artifacts with `LocalForecasterStore(root_dir, registry)` or `InMemoryForecasterStore(registry)` using versioned SHA-256 verified manifests (never `pickle`).
+7. Auto-promote the best verified candidate from GCS (`gs://<bucket>/backtest-artifacts/candidates.json`) via `GcsCandidateRegistryStore`, `evaluate_candidates`, `promote_best_forecaster`, or `python3 -m forecasting promote`:
+   - Resolves the artifact bucket from `--artifact-bucket`, `$FORECAST_ARTIFACT_BUCKET`, or `$FORECAST_BACKUP_BUCKET` + `/backtest-artifacts`.
+   - Enforces canonical series coverage (`heatpump/fleet_total` and `nz_emi/total/NZ`), `>= 288` evaluated slots per series, `<= 5%` abstention rate per series, `<= 30`-day candidate age, local resolvability, `>= 1%` relative improvement hysteresis over the current active forecaster, and Pacific-weekend race-free scheduling (`effective_from_utc` strictly after `now`, latest schedule entry, and latest issued forecast origin).
+   - For artifact-backed winners, stages downloads from GCS, verifies SHA-256 and codec deserialization via `LocalForecasterStore`, and swaps atomically before appending to `forecasting.sqlite`.
+8. Persist and reload fitted model artifacts with `LocalForecasterStore(root_dir, registry)` or `InMemoryForecasterStore(registry)` using versioned SHA-256 verified manifests (schema v2 stores `series: tuple[SeriesRef, ...]` for single- or multi-series trained forecasters while remaining backward-compatible with v1 single-series manifests; never `pickle`). `TrainableForecaster.fit(training_contexts, ...)` accepts one or more aligned `ForecastContext`s so a single fitted `Forecaster` artifact can serve all canonical series.
 
 Run the package test suite (including its `mypy` gate):
 
@@ -55,16 +60,21 @@ forecast_common.{clock,files,validation}  forecast_data (public facade)
     forecasting.base   forecasting.canonical  sqlite_schema
       /    |    \             |               /        \
      v     v     v            v              v          v
-in_memory artifact baselines/* boundaries.stores   (shared WAL DB)
-_loader   _store       |       /      |      \
-                       v      v       v       v
-                  registry scoring schedule_store forecast_log
-                       \     /   \     |        /
-                        v   /     v    v       v
-                       runner       snapshot
-                            \       /
-                             v     v
-                        cli.py <- __main__.py
+in_memory artifact baselines/* boundaries.{stores,candidates} (shared WAL DB)
+_loader   _store       |       /      |      \       \
+                       v      v       v       v       v
+                  registry scoring schedule_store forecast_log candidate_store
+                       \     /   \     |        /            /
+                        v   /     v    v       v            /
+                       runner       snapshot               /
+                         |  \       /                     /
+                         v   \     /                     /
+                     promotion \   /                    /
+                           \    v v                    /
+                            cli.py <------------------+
+                              ^
+                              |
+                         __main__.py
 ```
 
 ### Key Invariants

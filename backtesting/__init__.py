@@ -58,6 +58,7 @@ from backtesting.engine import (
     merge_evaluation_summaries,
     run_monte_carlo_candidate,
     run_walk_forward_candidate,
+    run_walk_forward_joint_trainable,
 )
 from backtesting.metrics import (
     BacktestEvaluationSummary,
@@ -206,6 +207,7 @@ __all__ = [
     "open_bounded_duckdb_loader",
     "run_monte_carlo_candidate",
     "run_walk_forward_candidate",
+    "run_walk_forward_joint_trainable",
     "stage_window_from_loader",
     "summarize_backtest_slots",
     "write_models_snapshot",

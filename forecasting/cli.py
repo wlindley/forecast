@@ -8,12 +8,15 @@ User docs:
     - `backfill [--days 30] [--bootstrap]`
     - `run [--bootstrap-days 30] [--lookback-minutes 60] [--snapshot-out PATH]`
     - `snapshot [--days 30] [--out PATH]`
+    - `promote [--artifact-bucket GS_URI] [--dry-run] [--effective-from ISO|now]
+      [--max-abstention-pct 5.0] [--min-improvement-pct 1.0] [--min-evaluated-slots 288]
+      [--max-age-days 30] [--json]`
 
 Maintainer docs:
     Top of the `forecasting` DAG; never imported by `forecasting/__init__.py`.
-    Accepts `clock`, `registry`, `context_loader`, `artifact_store`, `env`,
-    `stdout`, and `stderr` overrides on `main(...)` so CLI boundary tests run
-    deterministically with `FakeClock`, `InMemoryContextLoader`, and temp dirs.
+    Accepts `clock`, `registry`, `context_loader`, `artifact_store`,
+    `object_store`, `candidate_store`, `env`, `stdout`, and `stderr` overrides
+    on `main(...)` so CLI boundary tests run deterministically with fakes.
 """
 from __future__ import annotations
 
@@ -21,15 +24,18 @@ import argparse
 import json
 import os
 import pathlib
+import subprocess
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TextIO
 
 from forecast_common.clock import Clock, SystemClock, parse_iso_utc
 from forecast_common.files import atomic_write_text
 from forecast_data import (
     DuckDbParquetStore,
+    GcsCliObjectStore,
+    ObjectStore,
     align_5m_floor,
     default_source_specs,
     to_epoch_utc,
@@ -37,10 +43,18 @@ from forecast_data import (
 )
 from forecasting.artifact_store import LocalForecasterStore
 from forecasting.base import ContextLoader, ForecasterStore
-from forecasting.boundaries import ActiveForecasterEntry, ParamValue
+from forecasting.boundaries import (
+    ActiveForecasterEntry,
+    CandidateRegistryStore,
+    ParamValue,
+    derive_artifact_bucket_uri,
+    validate_gcs_uri,
+)
+from forecasting.candidate_store import GcsCandidateRegistryStore
 from forecasting.canonical import ScheduleRuleError
 from forecasting.data_adapter import DuckDbContextLoader
 from forecasting.forecast_log import SqliteForecastLogStore
+from forecasting.promotion import PromotionPolicy, promote_best_forecaster
 from forecasting.registry import ForecasterRegistry, default_registry
 from forecasting.runner import ActiveForecasterService, ForecasterResolver, switch_active_forecaster
 from forecasting.schedule_store import SqliteForecasterScheduleStore
@@ -50,19 +64,37 @@ from forecasting.sqlite_schema import ForecastingSchemaError
 DEFAULT_DATA_DIR = "/var/lib/forecast-data"
 
 
+@dataclass(frozen=True)
+class _CliDeps:
+    data_dir: pathlib.Path
+    registry: ForecasterRegistry
+    artifact_store: ForecasterStore
+    loader: ContextLoader | None
+    object_store: ObjectStore | None
+    candidate_store: CandidateRegistryStore | None
+    clock: Clock
+    env: Mapping[str, str]
+    out: TextIO
+
+
 def _add_data_dir_arg(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--data-dir", default=argparse.SUPPRESS, help="Data directory (default: $FORECAST_DATA_DIR)")
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="forecasting", description="Active forecaster timeline, runner, and snapshots")
-    parser.add_argument("--data-dir", default=None, help="Data directory (default: $FORECAST_DATA_DIR)")
-    sub = parser.add_subparsers(dest="command", required=True)
+def _add_promote_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    pr = sub.add_parser("promote", help="Promote the best verified GCS candidate forecaster to active")
+    _add_data_dir_arg(pr)
+    pr.add_argument("--artifact-bucket", default=None, help="GCS artifact bucket URI (defaults to env)")
+    pr.add_argument("--dry-run", action="store_true", help="Evaluate candidates without syncing or mutating schedule")
+    pr.add_argument("--effective-from", default=None, help="Optional explicit ISO-8601 timestamp or 'now'")
+    pr.add_argument("--max-abstention-pct", type=float, default=5.0, help="Max allowed abstention %% per series")
+    pr.add_argument("--min-improvement-pct", type=float, default=1.0, help="Min relative %% gain over active")
+    pr.add_argument("--min-evaluated-slots", type=int, default=288, help="Min evaluated 5m slots per series")
+    pr.add_argument("--max-age-days", type=int, default=30, help="Max candidate age in days (0 disables)")
+    pr.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON output")
 
-    st = sub.add_parser("status", help="Show active forecaster and schedule timeline")
-    _add_data_dir_arg(st)
-    st.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
 
+def _add_switch_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     sw = sub.add_parser("switch", help="Append a Pacific-weekend active-forecaster transition")
     _add_data_dir_arg(sw)
     sw.add_argument("--model", required=True, help="Registered model name")
@@ -73,21 +105,29 @@ def _build_parser() -> argparse.ArgumentParser:
     sw.add_argument("--effective-from", required=True, help="ISO-8601 timestamp with offset, or 'now'")
     sw.add_argument("--reason", default="", help="Optional transition note")
 
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="forecasting", description="Active forecaster timeline, runner, and snapshots")
+    parser.add_argument("--data-dir", default=None, help="Data directory (default: $FORECAST_DATA_DIR)")
+    sub = parser.add_subparsers(dest="command", required=True)
+    st = sub.add_parser("status", help="Show active forecaster and schedule timeline")
+    _add_data_dir_arg(st)
+    st.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+    _add_switch_subparser(sub)
     bf = sub.add_parser("backfill", help="Run idempotent leak-free historical backfill")
     _add_data_dir_arg(bf)
     bf.add_argument("--days", type=int, default=30)
     bf.add_argument("--bootstrap", action="store_true")
-
     rn = sub.add_parser("run", help="Bootstrap/backfill if needed, issue due forecasts, and write snapshot")
     _add_data_dir_arg(rn)
     rn.add_argument("--bootstrap-days", type=int, default=30)
     rn.add_argument("--lookback-minutes", type=int, default=60)
     rn.add_argument("--snapshot-out", type=pathlib.Path, default=None)
-
     sn = sub.add_parser("snapshot", help="Build active_model status snapshot JSON")
     _add_data_dir_arg(sn)
     sn.add_argument("--days", type=int, default=30)
     sn.add_argument("--out", type=pathlib.Path, default=None)
+    _add_promote_subparser(sub)
     return parser
 
 
@@ -188,50 +228,96 @@ def _cmd_snapshot(
     return 0
 
 
+def _resolve_artifact_bucket(flag: str | None, env: Mapping[str, str]) -> str:
+    if flag and flag.strip():
+        return validate_gcs_uri(flag.strip(), "artifact_bucket")
+    explicit = env.get("FORECAST_ARTIFACT_BUCKET", "").strip()
+    if explicit:
+        return validate_gcs_uri(explicit, "FORECAST_ARTIFACT_BUCKET")
+    backup = env.get("FORECAST_BACKUP_BUCKET", "").strip()
+    if backup:
+        return derive_artifact_bucket_uri(backup)
+    raise ValueError("Artifact bucket URI required via --artifact-bucket, FORECAST_ARTIFACT_BUCKET, or FORECAST_BACKUP_BUCKET")
+
+
+def _build_promotion_policy(args: argparse.Namespace) -> PromotionPolicy:
+    if args.max_age_days < 0:
+        raise ValueError(f"--max-age-days must be >= 0, got {args.max_age_days!r}")
+    return PromotionPolicy(
+        max_abstention_rate_pct=args.max_abstention_pct,
+        min_evaluated_slots=args.min_evaluated_slots,
+        min_relative_improvement=args.min_improvement_pct / 100.0,
+        max_candidate_age_seconds=None if args.max_age_days == 0 else args.max_age_days * 86400,
+    )
+
+
+def _cmd_promote(
+    args: argparse.Namespace, sched: SqliteForecasterScheduleStore, flog: SqliteForecastLogStore, deps: _CliDeps,
+) -> int:
+    policy = _build_promotion_policy(args)
+    effective_utc = None if args.effective_from is None else _parse_effective_from(args.effective_from, deps.clock)
+    bucket_uri: str | None = None
+    obj_store = deps.object_store or GcsCliObjectStore()
+    c_store = deps.candidate_store
+    if c_store is None:
+        bucket_uri = _resolve_artifact_bucket(args.artifact_bucket, deps.env)
+        c_store = GcsCandidateRegistryStore(obj_store, bucket_uri)
+    decision = promote_best_forecaster(
+        c_store, sched, flog, deps.registry, deps.artifact_store, deps.clock,
+        policy=policy, object_store=obj_store, artifact_bucket_uri=bucket_uri,
+        effective_from_utc=effective_utc, dry_run=args.dry_run,
+    )
+    payload = {"command": "promote", "dryRun": args.dry_run, "artifactBucket": bucket_uri, **decision.to_dict()}
+    deps.out.write(json.dumps(payload, indent=2) + "\n")
+    return 0
+
+
 def _dispatch(
-    args: argparse.Namespace, data_dir: pathlib.Path, sched: SqliteForecasterScheduleStore,
-    flog: SqliteForecastLogStore, registry: ForecasterRegistry, art_store: ForecasterStore,
-    loader: ContextLoader | None, clock: Clock, out: TextIO,
+    args: argparse.Namespace, sched: SqliteForecasterScheduleStore, flog: SqliteForecastLogStore, deps: _CliDeps,
 ) -> int:
     if args.command == "status":
-        return _cmd_status(args, sched, flog, clock, out)
+        return _cmd_status(args, sched, flog, deps.clock, deps.out)
     if args.command == "switch":
-        return _cmd_switch(args, sched, flog, registry, art_store, clock, out)
-    active_loader = loader if loader is not None else _default_loader(data_dir)
+        return _cmd_switch(args, sched, flog, deps.registry, deps.artifact_store, deps.clock, deps.out)
+    if args.command == "promote":
+        return _cmd_promote(args, sched, flog, deps)
+    active_loader = deps.loader if deps.loader is not None else _default_loader(deps.data_dir)
     if args.command == "snapshot":
-        return _cmd_snapshot(args, sched, flog, active_loader, clock, out)
-    svc = ActiveForecasterService(sched, flog, active_loader, ForecasterResolver(registry, art_store), clock)
+        return _cmd_snapshot(args, sched, flog, active_loader, deps.clock, deps.out)
+    svc = ActiveForecasterService(sched, flog, active_loader, ForecasterResolver(deps.registry, deps.artifact_store), deps.clock)
     if args.command == "backfill":
         res = svc.backfill(days=args.days, bootstrap=args.bootstrap)
-        out.write(json.dumps({"command": "backfill", "result": res.to_dict()}, indent=2) + "\n")
+        deps.out.write(json.dumps({"command": "backfill", "result": res.to_dict()}, indent=2) + "\n")
         return 0
-    return _cmd_run(args, data_dir, svc, sched, flog, active_loader, clock, out)
+    return _cmd_run(args, deps.data_dir, svc, sched, flog, active_loader, deps.clock, deps.out)
+
+
+_CLI_ERRORS = (
+    ScheduleRuleError, ForecastingSchemaError, KeyError, ValueError, TypeError, OSError, subprocess.CalledProcessError,
+)
 
 
 def main(
-    argv: Sequence[str] | None = None,
-    *,
-    clock: Clock | None = None,
-    registry: ForecasterRegistry | None = None,
-    context_loader: ContextLoader | None = None,
-    artifact_store: ForecasterStore | None = None,
-    env: Mapping[str, str] | None = None,
-    stdout: TextIO | None = None,
-    stderr: TextIO | None = None,
+    argv: Sequence[str] | None = None, *, clock: Clock | None = None, registry: ForecasterRegistry | None = None,
+    context_loader: ContextLoader | None = None, artifact_store: ForecasterStore | None = None,
+    object_store: ObjectStore | None = None, candidate_store: CandidateRegistryStore | None = None,
+    env: Mapping[str, str] | None = None, stdout: TextIO | None = None, stderr: TextIO | None = None,
 ) -> int:
     """Parse CLI args, open `forecasting.sqlite`, dispatch subcommand, and return exit code."""
     out, err = stdout or sys.stdout, stderr or sys.stderr
     active_env = os.environ if env is None else env
     args = _build_parser().parse_args(list(argv) if argv is not None else None)
     data_dir = pathlib.Path(getattr(args, "data_dir", None) or active_env.get("FORECAST_DATA_DIR", DEFAULT_DATA_DIR))
-    active_clock = clock or SystemClock()
     active_reg = registry or default_registry()
-    active_art = artifact_store or LocalForecasterStore(data_dir / "models", active_reg)
+    deps = _CliDeps(
+        data_dir, active_reg, artifact_store or LocalForecasterStore(data_dir / "models", active_reg),
+        context_loader, object_store, candidate_store, clock or SystemClock(), active_env, out,
+    )
     db_path = data_dir / "forecasting.sqlite"
     try:
         with SqliteForecasterScheduleStore(db_path) as sched, SqliteForecastLogStore(db_path) as flog:
-            return _dispatch(args, data_dir, sched, flog, active_reg, active_art, context_loader, active_clock, out)
-    except (ScheduleRuleError, ForecastingSchemaError, KeyError, ValueError, TypeError, OSError) as exc:
+            return _dispatch(args, sched, flog, deps)
+    except _CLI_ERRORS as exc:
         err.write(f"error: {exc}\n")
         return 1
 
