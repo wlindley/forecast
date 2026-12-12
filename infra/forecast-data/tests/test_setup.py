@@ -59,6 +59,7 @@ class SystemdUnitsTest(unittest.TestCase):
             "forecast-data-poll-nz.timer": "*:0/5",
             "forecast-data-poll-heatpump.timer": "*:0/15",
             "forecast-data-forecast.timer": "*:0/5",
+            "forecast-data-promote.timer": "Sun *-*-* 17:00:00 America/Los_Angeles",
             "forecast-data-reconcile.timer": "*-*-* 02:30:00 UTC",
             "forecast-data-backup.timer": "*-*-* 03:30:00 UTC",
         }
@@ -68,6 +69,14 @@ class SystemdUnitsTest(unittest.TestCase):
                 self.assertEqual(unit["Timer"]["OnCalendar"], schedule)
                 target_service = unit["Timer"]["Unit"]
                 self.assertTrue(os.path.isfile(os.path.join(SYSTEMD_DIR, target_service)))
+
+    def test_setup_enables_every_systemd_timer(self):
+        setup_raw = (INFRA_DIR / "setup.sh").read_text(encoding="utf-8")
+        timers = sorted(f for f in os.listdir(SYSTEMD_DIR) if f.endswith(".timer"))
+        self.assertGreaterEqual(len(timers), 6)
+        for timer in timers:
+            with self.subTest(timer=timer):
+                self.assertIn(timer, setup_raw)
 
     def test_all_services_enforce_isolation_and_hardening(self):
         services = sorted(f for f in os.listdir(SYSTEMD_DIR) if f.endswith(".service"))
@@ -101,6 +110,23 @@ class SystemdUnitsTest(unittest.TestCase):
         self.assertEqual(fc["Service"]["MemoryMax"], "512M")
         rec = parse_unit(os.path.join(SYSTEMD_DIR, "forecast-data-reconcile.service"))
         self.assertIn("--nz-days-back 14", rec["Service"]["ExecStart"])
+
+    def test_promote_service_and_timer_enforce_sunday_pacific_schedule_and_limits(self):
+        svc = parse_unit(os.path.join(SYSTEMD_DIR, "forecast-data-promote.service"))
+        self.assertEqual(svc["Unit"]["After"], "network-online.target")
+        self.assertEqual(svc["Unit"]["Wants"], "network-online.target")
+        self.assertEqual(svc["Service"]["Type"], "oneshot")
+        self.assertEqual(
+            svc["Service"]["ExecStart"],
+            "/opt/forecast-data/current/venv/bin/python -m forecasting.cli promote",
+        )
+        self.assertEqual(svc["Service"]["MemoryMax"], "512M")
+        tmr = parse_unit(os.path.join(SYSTEMD_DIR, "forecast-data-promote.timer"))
+        self.assertEqual(tmr["Timer"]["OnCalendar"], "Sun *-*-* 17:00:00 America/Los_Angeles")
+        self.assertEqual(tmr["Timer"]["RandomizedDelaySec"], "60s")
+        self.assertEqual(tmr["Timer"]["Persistent"], "false")
+        self.assertEqual(tmr["Timer"]["Unit"], "forecast-data-promote.service")
+        self.assertEqual(tmr["Install"]["WantedBy"], "timers.target")
 
 
 if __name__ == "__main__":
