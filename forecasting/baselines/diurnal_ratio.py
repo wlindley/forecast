@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from datetime import datetime
+import json
 import math
 from operator import attrgetter
 from zoneinfo import ZoneInfo
@@ -29,7 +30,17 @@ from numpy.typing import NDArray
 
 from forecast_common.validation import require_finite_float, require_pos_int
 from forecast_data import INTERVAL_SECONDS
-from forecasting.models import ForecastContext, HistoryPoint, require_aligned_span
+from forecasting.base import Forecaster, ForecasterCodec, validate_predict_inputs
+from forecasting.models import (
+    ArtifactManifest,
+    Forecast,
+    ForecastContext,
+    ForecasterSpec,
+    ForecastRequest,
+    HistoryPoint,
+    HistorySpec,
+    require_aligned_span,
+)
 
 DIURNAL_RATIO_MODEL_NAME = "diurnal_ratio"
 DIURNAL_RATIO_MODEL_VERSION = "1"
@@ -346,3 +357,140 @@ def _weighted_conformal_quantile(
     cdf[-1] = 1.0
     idx = min(int(np.searchsorted(cdf, q_adj, side="left")), u_sorted.size - 1)
     return float(u_sorted[idx]), n_eff
+
+
+def _calibrate_conformal(
+    hist: _HistoryArrays, cfg: DiurnalRatioConfig, request: ForecastRequest, gamma: float
+) -> tuple[NDArray[np.float64], NDArray[np.float64], float, int, float] | None:
+    """Build causal profiles, `sigma_tod`, and finite-sample weighted conformal quantile."""
+    h_steps = request.horizon_seconds // INTERVAL_SECONDS
+    s_idx, win_ends, day_k = _select_calibration_origins(hist, cfg, h_steps)
+    if s_idx.size < cfg.min_calibration_samples:
+        return None
+    prof_stack, has_prof = _build_causal_profiles(
+        hist.day_grid, hist.day_is_weekend, set(day_k.tolist()), hist.grid_has_nan
+    )
+    n_days = hist.day_grid.shape[1]
+    if not has_prof[n_days]:
+        return None
+    ok = has_prof[day_k]
+    if int(np.sum(ok)) < cfg.min_calibration_samples:
+        return None
+    sigma_tod = _compute_sigma_tod(hist.day_grid, hist.day_is_weekend, prof_stack[n_days], hist.grid_has_nan)
+    t_idx = s_idx[ok] + h_steps
+    z_hat, _, _ = _eval_batch_points(
+        hist, prof_stack, day_k[ok], win_ends[ok], hist.dense_day_type[t_idx], hist.dense_tod_slot[t_idx], cfg, gamma
+    )
+    u_cal = (hist.dense_z[t_idx] - z_hat) / sigma_tod[hist.dense_tod_slot[t_idx]]
+    age_cal = ((hist.dense_z.size - 1) - t_idx).astype(np.float64) * INTERVAL_SECONDS
+    q_u, n_eff = _weighted_conformal_quantile(u_cal, age_cal, request.target_quantile, cfg.weight_half_life_seconds)
+    return prof_stack, sigma_tod, q_u, u_cal.size, n_eff
+
+
+def _resolve_config(config: DiurnalRatioConfig | None, overrides: Mapping[str, object]) -> DiurnalRatioConfig:
+    if config is not None and not isinstance(config, DiurnalRatioConfig):
+        raise TypeError(f"config must be DiurnalRatioConfig, got {type(config).__name__}")
+    base = config if config is not None else DiurnalRatioConfig()
+    if not overrides:
+        return base
+    unknown = set(overrides) - {f.name for f in fields(DiurnalRatioConfig)}
+    if unknown:
+        raise ValueError(f"Unknown DiurnalRatioConfig parameters: {sorted(unknown)!r}")
+    merged = base.to_dict()
+    merged.update(overrides)
+    return DiurnalRatioConfig.from_dict(merged)
+
+
+class DiurnalRatioForecaster(Forecaster):
+    """Zero-fit diurnal-ratio forecaster with weighted conformal residual calibration."""
+
+    def __init__(self, config: DiurnalRatioConfig | None = None, **overrides: object) -> None:
+        self._config = _resolve_config(config, overrides)
+        self._spec = ForecasterSpec(
+            name=DIURNAL_RATIO_MODEL_NAME,
+            version=DIURNAL_RATIO_MODEL_VERSION,
+            history=HistorySpec(lookback_seconds=self._config.lookback_seconds),
+            description="Scales local weekday/weekend diurnal profile by current load ratio with conformal margin.",
+        )
+
+    @property
+    def spec(self) -> ForecasterSpec:
+        return self._spec
+
+    @property
+    def config(self) -> DiurnalRatioConfig:
+        return self._config
+
+    def _build_forecast(
+        self, context: ForecastContext, request: ForecastRequest, hist: _HistoryArrays, prof_stack: NDArray[np.float64],
+        sigma_tod: NDArray[np.float64], tz: ZoneInfo, gamma: float, q_u: float, n_cal: int, n_eff: float, staleness: int,
+    ) -> Forecast:
+        _, tgt_dt, tgt_slot = _project_local_time(np.array([request.target_utc], dtype=np.int64), tz)
+        slot_i = int(tgt_slot[0])
+        win_steps = self._config.ratio_window_seconds // INTERVAL_SECONDS
+        origin_idx = (request.origin_utc - hist.ts_start) // INTERVAL_SECONDS
+        latest_idx = (request.origin_utc - staleness - hist.ts_start) // INTERVAL_SECONDS
+        win_end = origin_idx if (origin_idx - latest_idx) < win_steps else latest_idx
+        full_day = np.array([hist.day_grid.shape[1]], dtype=np.int32)
+        z_pts, is_mult, reg_vals = _eval_batch_points(
+            hist, prof_stack, full_day, np.array([win_end], dtype=np.int32), tgt_dt, tgt_slot, self._config, gamma
+        )
+        margin_z = q_u * float(sigma_tod[slot_i])
+        predicted_kw = (float(z_pts[0]) + margin_z) * hist.scale
+        mode = "multiplicative" if bool(is_mult[0]) else "additive"
+        reg_key = "regime_factor" if mode == "multiplicative" else "regime_shift"
+        metadata = (
+            ("mode", mode), (reg_key, f"{float(reg_vals[0]):.6f}"), ("conformal_margin_kw", f"{margin_z * hist.scale:.6f}"),
+            ("calibration_samples", str(n_cal)), ("n_eff", f"{n_eff:.2f}"), ("staleness_seconds", str(staleness)),
+        )
+        return Forecast(
+            context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
+            predicted_kw, self._spec.name, self._spec.version, metadata=metadata,
+        )
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        validate_predict_inputs(context, request)
+        latest = context.target.latest_valid
+        if latest is None or latest.load_kw is None:
+            return None
+        staleness = request.origin_utc - latest.timestamp_utc
+        if staleness > self._config.max_staleness_seconds:
+            return None
+        tz = ZoneInfo(context.timezone)
+        hist = _build_history_arrays(context, latest, self._config.normalize_by_active_entities, tz)
+        if hist is None:
+            return None
+        gamma = 0.5 ** (request.horizon_seconds / float(self._config.damping_half_life_seconds))
+        cal = _calibrate_conformal(hist, self._config, request, gamma)
+        if cal is None:
+            return None
+        prof_stack, sigma_tod, q_u, n_cal, n_eff = cal
+        return self._build_forecast(context, request, hist, prof_stack, sigma_tod, tz, gamma, q_u, n_cal, n_eff, staleness)
+
+
+class DiurnalRatioCodec(ForecasterCodec):
+    """Versioned UTF-8 JSON codec for `DiurnalRatioForecaster` (never pickle)."""
+
+    @property
+    def model_name(self) -> str:
+        return DIURNAL_RATIO_MODEL_NAME
+
+    @property
+    def model_version(self) -> str:
+        return DIURNAL_RATIO_MODEL_VERSION
+
+    @property
+    def format_version(self) -> str:
+        return DIURNAL_RATIO_FORMAT_VERSION
+
+    def serialize(self, forecaster: Forecaster) -> bytes:
+        if not isinstance(forecaster, DiurnalRatioForecaster):
+            raise TypeError(f"Expected DiurnalRatioForecaster, got {type(forecaster).__name__}")
+        return json.dumps(forecaster.config.to_dict(), sort_keys=True).encode("utf-8")
+
+    def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> DiurnalRatioForecaster:
+        del manifest
+        data = json.loads(payload.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"Invalid DiurnalRatioForecaster payload: {data!r}")
+        return DiurnalRatioForecaster(config=DiurnalRatioConfig.from_dict(data))
