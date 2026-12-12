@@ -208,10 +208,20 @@ class RecordingObjectStore(ObjectStore):
             self.objects[f"{prefix}{path.relative_to(src_dir).as_posix()}"] = path.read_bytes()
 
     def cp(self, src: str | pathlib.Path, dst: str | pathlib.Path) -> None:
-        self.calls.append(("cp", str(src), str(dst)))
-        self.objects[str(dst)] = pathlib.Path(src).read_bytes()
+        src_s, dst_s = str(src), str(dst)
+        self.calls.append(("cp", src_s, dst_s))
+        if src_s.startswith("gs://") and not dst_s.startswith("gs://"):
+            if src_s not in self.objects:
+                raise FileNotFoundError(f"Missing fake GCS object: {src_s}")
+            pathlib.Path(dst_s).parent.mkdir(parents=True, exist_ok=True)
+            pathlib.Path(dst_s).write_bytes(self.objects[src_s])
+            return
+        self.objects[dst_s] = pathlib.Path(src_s).read_bytes()
 
     def ls(self, remote_prefix: str) -> tuple[str, ...]:
+        self.calls.append(("ls", remote_prefix, ""))
+        if remote_prefix in self.objects:
+            return (remote_prefix,)
         prefix = remote_prefix.rstrip("/") + "/"
         return tuple(sorted(k for k in self.objects if k.startswith(prefix)))
 

@@ -30,6 +30,9 @@ class BacktestingTypecheckTest(unittest.TestCase):
             "run_walk_forward_candidate",
             "BacktestRunner",
             "compute_spec_sha256",
+            "CandidatePublishSummary",
+            "extract_canonical_candidates",
+            "publish_candidates",
             "build_models_snapshot",
             "write_models_snapshot",
         )
