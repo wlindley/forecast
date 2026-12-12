@@ -1,18 +1,18 @@
 # Issue #109: Weekly Auto-Promotion of Best Known Forecaster
 
-Status: **proposed** (awaiting approval from owner `wlindley`)
+Status: **in progress** (PR 1 of 3 — `forecasting` candidate registry, promotion engine, and CLI; approved by `wlindley` with promotion moved to Sunday 17:00 Pacific)
 
 ## 1. Goals, Confirmed Owner Decisions & Core Invariants
 
-Automatically promote the best verified `Forecaster` to active every Saturday at **09:00 `America/Los_Angeles`** without provisioning a new self-hosted runner, while keeping `forecast-data` and `forecast-backtest` strictly isolated across process, filesystem, cgroup, and package-layer boundaries.
+Automatically promote the best verified `Forecaster` to active every Sunday at **17:00 `America/Los_Angeles`** without provisioning a new self-hosted runner, while keeping `forecast-data` and `forecast-backtest` strictly isolated across process, filesystem, cgroup, and package-layer boundaries.
 
 ### Confirmed Owner Decisions (Issue #109)
 1. **Source of truth:** Accumulated GCS candidate registry (`gs://<bucket>/backtest-artifacts/candidates.json`) updated by `backtesting` whenever a canonical walk-forward `verify` or `train_and_verify` run completes on `forecast-backtest`.
 2. **Ranking metric & guardrails:** Require verified evaluation on both canonical benchmark series (`heatpump/fleet_total` and `nz_emi/total/NZ`) at `horizon_seconds=3600` and `target_quantile=0.999` (excluding synthetic `monte_carlo`-only runs and calendar-filtered runs). Rank by **lowest equal-weighted mean `normalized_pinball_pct`**, require `abstention_rate_pct <= 5.0` and sufficient evaluated slots on each series, **no-op if the winner is already active**, and enforce a **`>= 1%` relative improvement hysteresis margin** over the currently active forecaster when the active forecaster is also eligible in the registry.
 3. **Trained artifacts (single-artifact now, multi-series `train_and_verify` later):** Support direct models and single-artifact models synced from GCS into `LocalForecasterStore` (preserving the existing `forecasting.sqlite` schema unchanged). Modifying `train_and_verify` to emit one shared trained forecaster artifact for both time series will be tracked in a **separate follow-up PR**; the candidate schema and publisher designed here already support single-artifact `train_and_verify` outputs seamlessly once that PR lands.
 4. **Scheduling scope:** Build both:
-   - The Saturday 09:00 Pacific promotion pipeline (`forecast-data-promote.{service,timer}`, auto-deployed by `deploy.yml`) + manual `python3 -m forecasting promote [--dry-run]` CLI.
-   - The recommended weekly Saturday early-morning scheduled trigger (`0 11 * * 6`, 03:00 PST / 04:00 PDT) for `.github/workflows/backtest.yml` (documented and tested in `infra/forecast-backtest/README.md` for manual copy by `wlindley`, since `forecast-agent` never edits `.github/workflows/`), backed by `--models all` in `backtesting run`.
+   - The Sunday 17:00 Pacific promotion pipeline (`forecast-data-promote.{service,timer}`, auto-deployed by `deploy.yml`) + manual `python3 -m forecasting promote [--dry-run]` CLI.
+   - The recommended weekly Sunday early-morning scheduled trigger (`0 11 * * 0`, 03:00 PST / 04:00 PDT) for `.github/workflows/backtest.yml` (documented and tested in `infra/forecast-backtest/README.md` for manual copy by `wlindley`, since `forecast-agent` never edits `.github/workflows/`), backed by `--models all` in `backtesting run`.
 
 ### Non-Negotiable Invariants
 - **No new self-hosted runner, VM, or `forecasting.sqlite` schema migration:** Promotion runs as a hardened systemd oneshot timer (`forecast-data-promote.{service,timer}`) under the existing `forecast-data` user on `agents-vm`, reading `FORECAST_BACKUP_BUCKET` from `/etc/forecast-data/config.env` and mutating `/var/lib/forecast-data/forecasting.sqlite` strictly through `switch_active_forecaster(...)`.
@@ -45,7 +45,7 @@ flowchart LR
   end
 
   subgraph DataHost["forecast-data user (systemd timers)"]
-    PROMO_T["forecast-data-promote.timer\n(Sat 09:00 America/Los_Angeles)"]
+    PROMO_T["forecast-data-promote.timer\n(Sun 17:00 America/Los_Angeles)"]
     PROMO_S["forecast-data-promote.service\n(python -m forecasting.cli promote)"]
     FC_T["forecast-data-forecast.timer (*/5m)"]
     SQLITE["/var/lib/forecast-data/forecasting.sqlite"]
@@ -283,7 +283,7 @@ Eligible candidates are scored by equal-weighted mean `normalized_pinball_pct` a
 `relative_improvement = (active_score - winner_score) / active_score` when `active_score > 0.0`, else `0.0`.
 
 ### 5.3 Race-Free `effective_from_utc` Selection
-When `promote` runs automatically at Saturday 09:00 PT, `forecast-data-forecast.timer` (`*:0/5`) may have just issued `origin_utc = 09:00:00 PT`. To guarantee zero `ScheduleRuleError` backdating races:
+When `promote` runs automatically at Sunday 17:00 PT, `forecast-data-forecast.timer` (`*:0/5`) may have just issued `origin_utc = 17:00:00 PT`. To guarantee zero `ScheduleRuleError` backdating races:
 - Default `effective_from_utc` (when `--effective-from` is omitted):
   ```python
   next_slot = align_5m_floor(now_utc) + INTERVAL_SECONDS
@@ -293,7 +293,7 @@ When `promote` runs automatically at Saturday 09:00 PT, `forecast-data-forecast.
       (latest_origin + INTERVAL_SECONDS) if latest_origin is not None else 0,
   )
   ```
-- Validated via `require_pacific_weekend(floor_bound)`. At Sat 09:00:xx PT this picks **Sat 09:05:00 PT**, so the next 5-minute forecast tick switches seamlessly to the newly promoted forecaster and rebuilds `active_model/latest.json`.
+- Validated via `require_pacific_weekend(floor_bound)`. At Sun 17:00:xx PT this picks **Sun 17:05:00 PT**, so the next 5-minute forecast tick switches seamlessly to the newly promoted forecaster and rebuilds `active_model/latest.json`.
 - If `--effective-from <iso>` is explicitly passed, it is parsed and validated through the exact same `validate_5m_timestamp` + `require_pacific_weekend` + no-backdating rules as `forecasting switch`.
 
 ### 5.4 Atomic Verified GCS Artifact Sync (`sync_artifact_from_gcs`)
@@ -352,10 +352,10 @@ UMask=0027
 **`forecast-data-promote.timer`:**
 ```ini
 [Unit]
-Description=Promote best verified Forecaster every Saturday at 09:00 Pacific
+Description=Promote best verified Forecaster every Sunday at 17:00 Pacific
 
 [Timer]
-OnCalendar=Sat *-*-* 09:00:00 America/Los_Angeles
+OnCalendar=Sun *-*-* 17:00:00 America/Los_Angeles
 RandomizedDelaySec=60s
 Persistent=false
 Unit=forecast-data-promote.service
@@ -364,12 +364,12 @@ Unit=forecast-data-promote.service
 WantedBy=timers.target
 ```
 
-- **Why `Persistent=false`:** If `agents-vm` is ever down over a weekend and boots on a weekday, `Persistent=true` would fire immediately on Monday and fail `require_pacific_weekend`. With `Persistent=false`, the timer only ever fires at Saturday ~09:00 Pacific; manual weekend catch-up is always available via `sudo systemctl start forecast-data-promote.service`.
+- **Why `Persistent=false`:** If `agents-vm` is ever down over a weekend and boots on a weekday, `Persistent=true` would fire immediately on Monday and fail `require_pacific_weekend`. With `Persistent=false`, the timer only ever fires at Sunday ~17:00 Pacific; manual weekend catch-up is always available via `sudo systemctl start forecast-data-promote.service`.
 - **Auto-deployment:** `infra/deploy/forecast_deploy/unit_validator.py` already permits `forecast-data-*.{service,timer}` invoking `python -m forecasting.cli ...` with these exact hardening directives, and `apply_release.py` automatically installs and runs `systemctl enable --now forecast-data-promote.timer` on merge to `main`. `infra/forecast-data/setup.sh` will also include `forecast-data-promote.timer` for fresh installs.
 
 ### 6.2 Weekly Scheduled Backtest Workflow (`infra/forecast-backtest/README.md`)
 Because `forecast-agent` cannot edit `.github/workflows/`, PR 3 updates the documented workflow snippet in `infra/forecast-backtest/README.md` (verified by `infra/forecast-backtest/tests/test_setup.py`) for one-step manual application to `.github/workflows/backtest.yml`:
-- Adds `schedule: - cron: "0 11 * * 6"` (Saturday 11:00 UTC = 03:00 PST / 04:00 PDT — 5 to 6 hours before the Saturday 09:00 PT promotion timer, after daily `reconcile`/`backup` and `active-model-snapshot`).
+- Adds `schedule: - cron: "0 11 * * 0"` (Sunday 11:00 UTC = 03:00 PST / 04:00 PDT — 13 to 14 hours before the Sunday 17:00 PT promotion timer, after daily `reconcile`/`backup` and `active-model-snapshot`).
 - Extends job guard from:
   `if: github.event_name == 'workflow_dispatch' && github.actor == 'wlindley'`
   to:
@@ -395,7 +395,7 @@ Because `forecast-agent` cannot edit `.github/workflows/`, PR 3 updates the docu
   - Equal-weighted ranking: verifies a model slightly better on `heatpump/fleet_total` and `nz_emi/total/NZ` in `normalized_pinball_pct` wins even when raw kW pinball is dominated by `nz_emi`.
   - Already active -> `ALREADY_ACTIVE` (no schedule write).
   - Hysteresis boundary: `< 1%` improvement -> `BELOW_IMPROVEMENT_MARGIN`; exact `>= 1%` improvement -> `PROMOTED`; `active_score == 0.0` -> holds active; active missing or ineligible in registry -> promotes eligible winner.
-  - Race-free `effective_from_utc`: Saturday 09:00:15 PT with `latest_origin_utc == 09:00:00 PT` schedules `09:05:00 PT` without `ScheduleRuleError`.
+  - Race-free `effective_from_utc`: Sunday 17:00:15 PT with `latest_origin_utc == 17:00:00 PT` schedules `17:05:00 PT` without `ScheduleRuleError`.
   - Weekday invocation: `dry_run=True` succeeds with `DRY_RUN_WOULD_PROMOTE`; `dry_run=False` fails closed with `ScheduleRuleError` and zero writes.
   - Artifact promotion: downloads from `FakeObjectStore` into staging dir, verifies SHA-256 + codec, swaps into `LocalForecasterStore`, appends `ActiveForecasterEntry` with `artifact_id`, and resolves via `ForecasterResolver`. Corrupt payload / SHA-256 mismatch / spec mismatch fails closed with zero files left in `models/` and zero schedule writes. Already-local verified artifact skips GCS download.
 - **`forecasting/tests/test_cli.py`**:
@@ -416,9 +416,9 @@ Because `forecast-agent` cannot edit `.github/workflows/`, PR 3 updates the docu
 - **`backtesting/tests/test_typecheck.py`**: `assert_mypy_passes` covers `backtesting/candidates.py`.
 
 ### 7.3 Infra & Deploy Tests
-- **`infra/forecast-data/tests/test_setup.py`**: asserts `forecast-data-promote.timer` has `OnCalendar=Sat *-*-* 09:00:00 America/Los_Angeles`, `Persistent=false`, references `forecast-data-promote.service`, passes full hardening checks (`User=forecast-data`, `MemoryMax=512M`, `ProtectSystem=strict`, etc.), and is enabled by `setup.sh`.
+- **`infra/forecast-data/tests/test_setup.py`**: asserts `forecast-data-promote.timer` has `OnCalendar=Sun *-*-* 17:00:00 America/Los_Angeles`, `Persistent=false`, references `forecast-data-promote.service`, passes full hardening checks (`User=forecast-data`, `MemoryMax=512M`, `ProtectSystem=strict`, etc.), and is enabled by `setup.sh`.
 - **`infra/deploy/tests/test_unit_validator.py`**: validates the live repo `infra/forecast-data/systemd/` directory directly via `validate_release_units(...)` so unit drift against the root deploy validator fails CI immediately.
-- **`infra/forecast-backtest/tests/test_setup.py`**: verifies the updated workflow snippet in `infra/forecast-backtest/README.md` preserves security invariants (`schedule: - cron: "0 11 * * 6"`, `github.ref == 'refs/heads/main'`, no `pull_request*`, `--models all` scheduled fallback).
+- **`infra/forecast-backtest/tests/test_setup.py`**: verifies the updated workflow snippet in `infra/forecast-backtest/README.md` preserves security invariants (`schedule: - cron: "0 11 * * 0"`, `github.ref == 'refs/heads/main'`, no `pull_request*`, `--models all` scheduled fallback).
 - **`quality/tests/test_conformance.py`**: passes with zero new allowlist entries and zero edits to `layers.json`.
 
 ---
@@ -430,4 +430,4 @@ To keep every PR small, focused, and safe with auto-deploy (`deploy.yml`):
 1. **PR 1 (`forecasting`):** Candidate registry schema/boundary (`forecasting/boundaries/candidates.py`), GCS & in-memory stores (`forecasting/candidate_store.py`), promotion engine + atomic artifact sync (`forecasting/promotion.py`), `forecasting promote` CLI (`forecasting/cli.py`), tests, and `forecasting/README.md`. *(Auto-deploys the `promote` CLI to `agents-vm` before any timer invokes it.)*
 2. **PR 2 (`backtesting`):** Canonical candidate extractor & GCS publisher (`backtesting/candidates.py`), `--models all` and auto-publish wiring in `backtesting/cli.py`, tests, and `backtesting/README.md`.
 3. **PR 3 (`infra` & docs):** `infra/forecast-data/systemd/forecast-data-promote.{service,timer}`, `infra/forecast-data/setup.sh`, `infra/forecast-data/README.md`, `infra/forecast-backtest/README.md` weekly scheduled workflow snippet, infra/deploy live-unit tests, and marking `docs/design/issue-109.md` implemented. *(Auto-deploys and enables `forecast-data-promote.timer` on `agents-vm`.)*
-4. **Owner one-time step after PR 3 merges:** Copy the updated `backtest.yml` workflow snippet from `infra/forecast-backtest/README.md` into `.github/workflows/backtest.yml` to activate Saturday 11:00 UTC scheduled backtesting.
+4. **Owner one-time step after PR 3 merges:** Copy the updated `backtest.yml` workflow snippet from `infra/forecast-backtest/README.md` into `.github/workflows/backtest.yml` to activate Sunday 11:00 UTC scheduled backtesting.
