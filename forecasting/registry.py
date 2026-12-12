@@ -2,8 +2,9 @@
 
 User docs:
     Call `default_registry()` to construct a registry pre-populated with
-    `"persistence"`, `"seasonal_quantile"`, and their versioned JSON codecs.
-    Use `create(name, params)` for prediction-ready `Forecaster`s,
+    built-in baselines (`"persistence"`, `"persistence_residual_quantile"`,
+    `"seasonal_quantile"`) and their versioned JSON codecs. Use
+    `create(name, params)` for prediction-ready `Forecaster`s,
     `create_trainable(name, params)` for unfitted `TrainableForecaster`
     blueprints, and pass the registry directly as `codecs` to
     `LocalForecasterStore` / `InMemoryForecasterStore`.
@@ -11,6 +12,7 @@ User docs:
 Maintainer docs:
     Depends on `forecasting.models`, `forecasting.base`, and built-in model
     modules (`forecasting.baselines.persistence`,
+    `forecasting.baselines.persistence_residual_quantile`,
     `forecasting.baselines.seasonal_quantile`). Keep concrete model imports
     isolated here so runners and evaluators stay model-agnostic.
 """
@@ -21,6 +23,11 @@ from typing import TypeVar
 
 from forecasting.base import CodecLookup, Forecaster, ForecasterCodec, TrainableForecaster
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
+from forecasting.baselines.persistence_residual_quantile import (
+    PARAM_KEYS as _PRQ_PARAM_KEYS,
+    PersistenceResidualQuantileCodec,
+    PersistenceResidualQuantileForecaster,
+)
 from forecasting.baselines.seasonal_quantile import SeasonalQuantileCodec, SeasonalQuantileForecaster
 from forecasting.models import ForecasterSpec
 
@@ -124,6 +131,13 @@ def _build_persistence(params: Mapping[str, object]) -> Forecaster:
     return PersistenceForecaster()
 
 
+def _build_persistence_residual_quantile(params: Mapping[str, object]) -> Forecaster:
+    unknown = set(params) - _PRQ_PARAM_KEYS
+    if unknown:
+        raise ValueError(f"Unknown parameters for persistence_residual_quantile forecaster: {sorted(unknown)!r}")
+    return PersistenceResidualQuantileForecaster(**params)  # type: ignore[arg-type]
+
+
 _SEASONAL_QUANTILE_PARAMS = frozenset({
     "lookback_seconds",
     "slot_window",
@@ -145,6 +159,8 @@ def default_registry() -> ForecasterRegistry:
     registry = ForecasterRegistry()
     registry.register(PersistenceForecaster().spec, _build_persistence)
     registry.register_codec(PersistenceCodec())
+    registry.register(PersistenceResidualQuantileForecaster().spec, _build_persistence_residual_quantile)
+    registry.register_codec(PersistenceResidualQuantileCodec())
     registry.register(SeasonalQuantileForecaster().spec, _build_seasonal_quantile)
     registry.register_codec(SeasonalQuantileCodec())
     return registry
