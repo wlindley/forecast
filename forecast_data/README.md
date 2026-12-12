@@ -54,7 +54,9 @@ storage/analytics modules use `duckdb` (all pinned in
 - `nz_emi` (`NzEmiSource`, `NZ_EMI_SPEC`, `nsp_rows_to_catalog`) wrapping:
   - `nz_emi_common` (`NZ_TZ`, `Island`, `ReconciliationType`, `NzHierarchyRow`,
     `NzDispatchBatch`, `NzRtdAccumulator`, `decode_utf8_text`, `parse_optional_float`).
-  - `nz_emi_hist` (`NzEmiHistoricalClient`, `parse_dispatch_csv`, `parse_nsp_csv`).
+  - `nz_emi_hist` (`NzEmiHistoricalClient`, `parse_dispatch_csv`, `parse_nsp_csv`
+    — validates required NSP headers, maps blank `Island` to `Island.UNKNOWN`,
+    and skips isolated malformed rows up to `max(5, 5%)`).
   - `nz_emi_live` (`NzEmiLiveClient`, `NzEmiAuthError`, `parse_rtd_json`,
     `resolve_nz_interval_utc`).
 - `heatpump` (`HeatpumpSource`, `HEATPUMP_SPEC`, `HeatpumpClient`,
@@ -82,9 +84,11 @@ storage/analytics modules use `duckdb` (all pinned in
   (cleaned up via `weakref.finalize` or `close()`).
 - `ingest` (`IngestService`): source-agnostic checkpointed `backfill` (streams
   completed months directly to Parquet before committing checkpoints, keeping
-  `state.sqlite` small), live `poll`, and daily `reconcile` (refreshes
-  catalogs, logs live-vs-historical parity deltas per `(source, trading_date)`,
-  and compacts rows older than the 48h buffer to Parquet).
+  `state.sqlite` small), live `poll`, and daily `reconcile` (refreshes catalogs
+  with per-source fault isolation so dispatch reconciliation and Parquet
+  compaction still proceed on catalog errors while exiting non-zero from the
+  CLI, logs live-vs-historical parity deltas per `(source, trading_date)`, and
+  compacts rows older than the 48h buffer to Parquet).
 - `backup` (`BackupService`): compacts finalized SQLite rows, snapshots
   `state.sqlite` (and optional `forecasting.sqlite` when present) safely via
   `sqlite3.Connection.backup`, writes a SHA-256 `manifest.json` + `latest.json`,

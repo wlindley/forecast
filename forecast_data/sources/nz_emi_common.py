@@ -40,8 +40,10 @@ class ReconciliationType(str, Enum):
 
 
 class Island(str, Enum):
+    """NZ EMI island classification (`NI`, `SI`, or `Unknown` when omitted on new NSPs)."""
     NI = "NI"
     SI = "SI"
+    UNKNOWN = "Unknown"
 
 
 @dataclass(frozen=True)
