@@ -1,0 +1,28 @@
+# Canonical starter smoke backtest preset for `python3 -m backtesting`.
+# Evaluates the persistence baseline on the two canonical benchmark series
+# (`heatpump/fleet_total` and `nz_emi/total/NZ`) at horizon=3600s, q=0.999.
+name: canonical_smoke
+mode: verify
+models:
+  - alias: persistence
+    name: persistence
+    kind: direct
+series:
+  - source: heatpump
+    level: fleet_total
+  - source: nz_emi
+    level: total
+    key: NZ
+subset:
+  # 7-day 5m-aligned UTC span: 2025-12-01T00:00:00Z -> 2025-12-08T00:00:00Z
+  start_utc: 1764547200
+  end_utc: 1765152000
+walk_forward:
+  window_type: expanding
+  initial_train_seconds: 86400
+  origin_stride_seconds: 3600
+horizons_seconds:
+  - 3600
+target_quantiles:
+  - 0.999
+include_persistence_baseline: true

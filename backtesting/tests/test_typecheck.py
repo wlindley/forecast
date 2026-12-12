@@ -12,8 +12,29 @@ class BacktestingTypecheckTest(unittest.TestCase):
         assert_mypy_passes(self, "backtesting")
 
     def test_public_facade_exports_all_symbols(self) -> None:
-        self.assertIn("ExperimentSpec", backtesting.__all__)
-        self.assertIn("build_folds", backtesting.__all__)
+        expected = (
+            "ExperimentSpec",
+            "load_experiment_spec",
+            "BacktestFold",
+            "build_folds",
+            "StagingConfig",
+            "open_bounded_duckdb_loader",
+            "SqliteCheckpointStore",
+            "RunLock",
+            "BacktestLockError",
+            "MstlBlockBootstrapGenerator",
+            "default_generator_registry",
+            "BacktestEvaluationSummary",
+            "default_metric_registry",
+            "BacktestRunResult",
+            "run_walk_forward_candidate",
+            "BacktestRunner",
+            "compute_spec_sha256",
+            "build_models_snapshot",
+            "write_models_snapshot",
+        )
+        for symbol in expected:
+            self.assertIn(symbol, backtesting.__all__)
         for symbol in backtesting.__all__:
             self.assertTrue(hasattr(backtesting, symbol), symbol)
 

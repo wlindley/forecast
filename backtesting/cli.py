@@ -1,0 +1,436 @@
+"""Thin CLI entrypoint for running backtests, validating specs, and listing registries/artifacts.
+
+User docs:
+    Run an experiment from a validated YAML/JSON spec or ad-hoc flags:
+        python3 -m backtesting run --spec backtesting/presets/canonical_smoke.yaml \\
+            --data-dir /var/lib/forecast-data --out-dir out/smoke
+    Validate a spec and print its canonical SHA-256 digest:
+        python3 -m backtesting validate-spec backtesting/presets/canonical_smoke.yaml
+    List registered forecasters, Monte Carlo generators, and built-in metrics:
+        python3 -m backtesting list [--json]
+    List persisted model artifact manifests in a local artifact store:
+        python3 -m backtesting list-artifacts --artifacts-dir /var/lib/forecast-backtest/artifacts
+
+Maintainer docs:
+    Top-level entrypoint of the `backtesting` DAG (registered in
+    `quality/contract/layers.json`). Contains only CLI parsing, dependency
+    wiring, and presentation formatting—zero domain or scoring logic. Accepts
+    optional `env`, `clock`, registry, `object_store`, and stream injections so
+    boundary tests run deterministically with simple hand-written fakes.
+"""
+from __future__ import annotations
+
+import argparse
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+import json
+import os
+from pathlib import Path
+import sys
+from typing import Any, TextIO
+
+from forecast_common.clock import Clock, SystemClock
+from forecast_common.validation import require_pos_int
+from forecast_data import INTERVAL_SECONDS, GcsCliObjectStore, ObjectStore
+from forecasting import (
+    CANONICAL_HORIZON_SECONDS,
+    CANONICAL_TARGET_QUANTILE,
+    ForecasterRegistry,
+    LocalForecasterStore,
+    SeriesRef,
+    default_registry,
+)
+
+from backtesting.checkpoint import BacktestLockError, CheckpointMismatchError, SqliteCheckpointStore
+from backtesting.engine import BacktestRunResult, SeriesModelResult
+from backtesting.metrics import MetricRegistry, default_metric_registry
+from backtesting.monte_carlo import SyntheticGeneratorRegistry, default_generator_registry
+from backtesting.runner import BacktestRunner, compute_spec_sha256
+from backtesting.snapshot import build_models_snapshot, write_models_snapshot
+from backtesting.specs import (
+    ExperimentSpec,
+    HistorySubset,
+    ModelCandidateSpec,
+    ModelKind,
+    MonteCarloSpec,
+    RunMode,
+    WalkForwardPolicy,
+    load_experiment_spec,
+)
+from backtesting.staging import StagingConfig, open_bounded_duckdb_loader
+
+_AD_HOC_FLAGS: tuple[str, ...] = (
+    "mode", "models", "series", "start_date", "end_date", "horizon_seconds",
+    "target_quantile", "mc_trials", "initial_train_days", "stride_seconds", "save_artifact_prefix",
+)
+
+
+@dataclass(frozen=True)
+class _CliDeps:
+    env: Mapping[str, str]
+    clock: Clock
+    forecaster_registry: ForecasterRegistry
+    generator_registry: SyntheticGeneratorRegistry
+    metric_registry: MetricRegistry
+    object_store: ObjectStore | None
+    out: TextIO
+
+
+def _env_str(env: Mapping[str, str], key: str) -> str | None:
+    raw = env.get(key, "").strip()
+    return raw if raw else None
+
+
+def _resolve_artifacts_dir(flag: Path | None, env: Mapping[str, str]) -> Path | None:
+    if flag is not None:
+        return flag
+    bt_dir = _env_str(env, "FORECAST_BACKTEST_DIR")
+    return Path(bt_dir) / "artifacts" if bt_dir is not None else None
+
+
+def _add_run_spec_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--spec", type=Path, default=None, help="Path to JSON/YAML ExperimentSpec.")
+    p.add_argument("--mode", choices=("verify", "train_and_verify", "monte_carlo"), default=None)
+    p.add_argument("--models", default=None, help="Comma-separated model names or artifact:<id>.")
+    p.add_argument("--series", default=None, help="Comma-separated source/level[/key] or source:level[:key].")
+    p.add_argument("--start-date", default=None, help="UTC start date (YYYY-MM-DD).")
+    p.add_argument("--end-date", default=None, help="UTC end date (YYYY-MM-DD).")
+    p.add_argument("--horizon-seconds", type=int, default=None, help="Forecast horizon in seconds.")
+    p.add_argument("--target-quantile", type=float, default=None, help="Target upper quantile in (0, 1).")
+    p.add_argument("--mc-trials", type=int, default=None, help="Monte Carlo trials (monte_carlo mode).")
+    p.add_argument("--initial-train-days", type=int, default=None, help="Initial walk-forward train days.")
+    p.add_argument("--stride-seconds", type=int, default=None, help="Evaluation origin stride in seconds.")
+    p.add_argument("--save-artifact-prefix", default=None, help="Optional prefix for saved artifacts.")
+
+
+def _add_run_runtime_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--data-dir", type=Path, default=None, help="Parquet data dir (default $FORECAST_DATA_DIR).")
+    p.add_argument("--out-dir", type=Path, required=True, help="Output directory for results and checkpoints.")
+    p.add_argument("--artifacts-dir", type=Path, default=None, help="LocalForecasterStore root dir.")
+    p.add_argument("--artifact-bucket", default=None, help="GCS URI prefix (default $FORECAST_ARTIFACT_BUCKET).")
+    p.add_argument("--lock-path", type=Path, default=None, help="Single-flight lock file path.")
+    p.add_argument("--run-id", default=None, help="Explicit run identifier.")
+    p.add_argument("--resume-run-id", default=None, help="Resume an existing checkpointed run ID.")
+    p.add_argument("--snapshot-out", type=Path, default=None, help="Optional path for models snapshot JSON.")
+    p.add_argument("--previous-snapshot", type=Path, default=None, help="Optional prior snapshot JSON.")
+    p.add_argument("--duckdb-memory-limit-mb", type=int, default=256, help="DuckDB memory cap in MiB.")
+    p.add_argument("--duckdb-threads", type=int, default=1, help="DuckDB worker threads.")
+    p.add_argument("--chunk-days", type=int, default=14, help="Chunk staging span in days.")
+    p.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON output.")
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python3 -m backtesting",
+        description="Run backtests, validate experiment specs, and inspect registries or artifacts.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    p_run = sub.add_parser("run", help="Execute a backtest from --spec or ad-hoc flags.")
+    _add_run_spec_args(p_run)
+    _add_run_runtime_args(p_run)
+    p_val = sub.add_parser("validate-spec", help="Load & validate a JSON/YAML ExperimentSpec and print its SHA-256.")
+    p_val.add_argument("path", type=Path, help="Path to a .json, .yaml, or .yml ExperimentSpec file.")
+    p_val.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+    p_list = sub.add_parser("list", help="List registered forecasters, Monte Carlo generators, and metrics.")
+    p_list.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+    p_art = sub.add_parser("list-artifacts", help="List saved model manifests in LocalForecasterStore.")
+    p_art.add_argument("--artifacts-dir", type=Path, default=None, help="Artifact store root.")
+    p_art.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+    return parser
+
+
+def _run_validate_spec(args: argparse.Namespace, *, out: TextIO) -> int:
+    spec = load_experiment_spec(args.path)
+    digest = compute_spec_sha256(spec)
+    if args.as_json:
+        payload = {"name": spec.name, "mode": spec.mode.value, "models": len(spec.models), "series": len(spec.series), "sha256": digest}
+        out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        return 0
+    out.write(f"Valid spec {spec.name} (mode={spec.mode.value}, models={len(spec.models)}, series={len(spec.series)})\n")
+    out.write(f"sha256={digest}\n")
+    return 0
+
+
+def _write_registry_text(
+    direct: list[dict[str, str]], trainable: list[dict[str, str]],
+    generators: list[str], metrics: list[dict[str, object]], out: TextIO,
+) -> None:
+    out.write("Direct forecasters:\n")
+    for item in direct or [{"name": "(none)", "version": ""}]:
+        out.write(f"  {item['name']}" + (f" (v{item['version']})\n" if item["version"] else "\n"))
+    out.write("Trainable forecasters:\n")
+    for item in trainable or [{"name": "(none)", "version": ""}]:
+        out.write(f"  {item['name']}" + (f" (v{item['version']})\n" if item["version"] else "\n"))
+    out.write("Monte Carlo generators:\n")
+    for name in generators or ["(none)"]:
+        out.write(f"  {name}\n")
+    out.write("Built-in metrics:\n")
+    for m in metrics:
+        out.write(f"  {m['name']} ({'lower_is_better' if m['lower_is_better'] else 'higher_is_better'})\n")
+
+
+def _run_list(args: argparse.Namespace, deps: _CliDeps) -> int:
+    direct = [{"name": s.name, "version": s.version} for s in deps.forecaster_registry.specs]
+    trainable = [{"name": s.name, "version": s.version} for s in deps.forecaster_registry.trainable_specs]
+    generators = list(deps.generator_registry.names)
+    metrics = [{"name": n, "lower_is_better": deps.metric_registry.get(n).lower_is_better} for n in deps.metric_registry.names]
+    if args.as_json:
+        payload = {"direct_forecasters": direct, "trainable_forecasters": trainable, "generators": generators, "metrics": metrics}
+        deps.out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        return 0
+    _write_registry_text(direct, trainable, generators, metrics, deps.out)
+    return 0
+
+
+def _run_list_artifacts(args: argparse.Namespace, deps: _CliDeps) -> int:
+    artifacts_dir = _resolve_artifacts_dir(args.artifacts_dir, deps.env)
+    if artifacts_dir is None:
+        raise ValueError("--artifacts-dir is required (or set FORECAST_BACKTEST_DIR)")
+    manifests = LocalForecasterStore(artifacts_dir, deps.forecaster_registry).list_manifests()
+    if args.as_json:
+        deps.out.write(json.dumps([m.to_dict() for m in manifests], indent=2, sort_keys=True) + "\n")
+        return 0
+    if not manifests:
+        deps.out.write("(no artifacts)\n")
+        return 0
+    deps.out.write("ARTIFACT_ID\tMODEL\tSERIES\tHORIZON_S\tQ\tTRAINED_AS_OF_UTC\n")
+    for m in manifests:
+        deps.out.write(
+            f"{m.artifact_id}\t{m.model_name}:v{m.model_version}\t{m.series.canonical_id}\t"
+            f"{m.horizon_seconds}\t{m.target_quantile:g}\t{m.trained_as_of_utc}\n"
+        )
+    return 0
+
+
+def _parse_utc_date(raw: str, flag: str) -> int:
+    text = raw.strip()
+    if len(text) != 10 or text[4] != "-" or text[7] != "-":
+        raise ValueError(f"{flag} must be YYYY-MM-DD, got {raw!r}")
+    try:
+        day = date.fromisoformat(text)
+    except ValueError as exc:
+        raise ValueError(f"{flag} must be YYYY-MM-DD, got {raw!r}") from exc
+    return int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp())
+
+
+def _parse_series_token(raw: str) -> SeriesRef:
+    token = raw.strip()
+    sep = "/" if "/" in token else (":" if ":" in token else "")
+    parts = token.split(sep, 2) if sep else []
+    if len(parts) not in (2, 3) or any(not p.strip() for p in parts):
+        raise ValueError(f"Invalid series ref {raw!r}; expected source/level[/key] or source:level[:key]")
+    source, level = parts[0].strip(), parts[1].strip()
+    if len(parts) == 2:
+        return SeriesRef(source, level)
+    third = parts[2].strip()
+    if level == "fixed_cohort" and third.startswith("before:"):
+        return SeriesRef(source, level, cohort_before_utc=int(third[7:]))
+    return SeriesRef(source, level, key=third)
+
+
+def _parse_model_token(
+    raw: str, mode: RunMode, reg: ForecasterRegistry, store: LocalForecasterStore | None,
+) -> ModelCandidateSpec:
+    token = raw.strip()
+    if not token:
+        raise ValueError("Empty model entry in --models")
+    if token.startswith("artifact:"):
+        if store is None:
+            raise ValueError(f"Artifact model {token!r} requires --artifacts-dir (or FORECAST_BACKTEST_DIR)")
+        art_id = token.split(":", 1)[1].strip()
+        manifest = store.get_manifest(art_id)
+        return ModelCandidateSpec(alias=art_id[:63], name=manifest.model_name, kind=ModelKind.ARTIFACT, artifact_id=art_id)
+    if mode is RunMode.TRAIN_AND_VERIFY and token in reg.trainable_names:
+        return ModelCandidateSpec(alias=token, name=token, kind=ModelKind.TRAINABLE)
+    if mode is RunMode.MONTE_CARLO and token in reg.trainable_names and token not in reg.names:
+        return ModelCandidateSpec(alias=token, name=token, kind=ModelKind.TRAINABLE)
+    if token in reg.names:
+        return ModelCandidateSpec(alias=token, name=token, kind=ModelKind.DIRECT)
+    if token in reg.trainable_names:
+        return ModelCandidateSpec(alias=token, name=token, kind=ModelKind.TRAINABLE)
+    raise ValueError(f"Unknown model {token!r}; direct={list(reg.names)}, trainable={list(reg.trainable_names)}")
+
+
+def _build_adhoc_mc(mode: RunMode, mc_trials: int | None, start_utc: int, end_utc: int) -> MonteCarloSpec | None:
+    if mode is not RunMode.MONTE_CARLO:
+        if mc_trials is not None and mc_trials != 0:
+            raise ValueError("--mc-trials > 0 requires --mode monte_carlo")
+        return None
+    trials = 20 if mc_trials is None else mc_trials
+    if trials <= 0:
+        raise ValueError("--mode monte_carlo requires --mc-trials > 0")
+    return MonteCarloSpec(start_utc, end_utc, min(7 * 86400, end_utc - start_utc), trials=trials)
+
+
+def _build_adhoc_spec(
+    args: argparse.Namespace, clock: Clock, reg: ForecasterRegistry, store: LocalForecasterStore | None,
+) -> ExperimentSpec:
+    if not args.models or not args.series:
+        raise ValueError("Ad-hoc run requires --models and --series (or pass --spec)")
+    mode = RunMode(args.mode or "verify")
+    train_days = require_pos_int(7 if args.initial_train_days is None else args.initial_train_days, "--initial-train-days")
+    now_day = clock.now_utc().date()
+    end_utc = _parse_utc_date(args.end_date, "--end-date") if args.end_date else int(datetime(now_day.year, now_day.month, now_day.day, tzinfo=timezone.utc).timestamp())
+    start_utc = _parse_utc_date(args.start_date, "--start-date") if args.start_date else end_utc - max(30, train_days + 7) * 86400
+    models = tuple(_parse_model_token(t, mode, reg, store) for t in args.models.split(","))
+    series = tuple(_parse_series_token(t) for t in args.series.split(","))
+    horizon = CANONICAL_HORIZON_SECONDS if args.horizon_seconds is None else args.horizon_seconds
+    quantile = CANONICAL_TARGET_QUANTILE if args.target_quantile is None else args.target_quantile
+    stride = INTERVAL_SECONDS if args.stride_seconds is None else args.stride_seconds
+    return ExperimentSpec(
+        name=f"adhoc_{mode.value}", mode=mode, models=models, series=series,
+        subset=HistorySubset(start_utc, end_utc),
+        walk_forward=WalkForwardPolicy("expanding", train_days * 86400, origin_stride_seconds=stride),
+        horizons_seconds=(horizon,), target_quantiles=(quantile,),
+        monte_carlo=_build_adhoc_mc(mode, args.mc_trials, start_utc, end_utc),
+        save_artifact_prefix=args.save_artifact_prefix,
+    )
+
+
+def _resolve_spec(
+    args: argparse.Namespace, clock: Clock, reg: ForecasterRegistry, store: LocalForecasterStore | None,
+) -> ExperimentSpec:
+    if args.spec is not None:
+        conflicts = [f"--{k.replace('_', '-')}" for k in _AD_HOC_FLAGS if getattr(args, k) is not None]
+        if conflicts:
+            raise ValueError(f"Cannot combine --spec with ad-hoc flags: {', '.join(conflicts)}")
+        return load_experiment_spec(args.spec)
+    return _build_adhoc_spec(args, clock, reg, store)
+
+
+def _resolve_run_id(args: argparse.Namespace, clock: Clock) -> tuple[str, bool]:
+    if args.resume_run_id is not None:
+        if args.run_id is not None and args.run_id != args.resume_run_id:
+            raise ValueError("--run-id and --resume-run-id cannot differ")
+        return str(args.resume_run_id), True
+    if args.run_id is not None:
+        return str(args.run_id), False
+    return f"bt-{clock.now_utc().strftime('%Y%m%dT%H%M%SZ')}", False
+
+
+def _resolve_data_dir(flag: Path | None, env: Mapping[str, str]) -> Path:
+    if flag is not None:
+        return flag
+    raw = _env_str(env, "FORECAST_DATA_DIR")
+    if raw is None:
+        raise ValueError("--data-dir is required (or set FORECAST_DATA_DIR)")
+    return Path(raw)
+
+
+def _load_previous_snapshot(path: Path | None, snapshot_out: Path | None) -> Mapping[str, Any] | None:
+    if path is None:
+        return None
+    if snapshot_out is None:
+        raise ValueError("--previous-snapshot requires --snapshot-out")
+    parsed = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(parsed, Mapping):
+        raise ValueError(f"Previous snapshot must be a JSON object: {path}")
+    return parsed
+
+
+def _summary_row(res: SeriesModelResult) -> dict[str, Any]:
+    s = res.overall
+    return {
+        "model_alias": res.model_alias, "series_id": res.series.canonical_id,
+        "horizon_seconds": res.horizon_seconds, "target_quantile": res.target_quantile,
+        "mean_pinball_kw": s.mean_pinball_kw, "coverage_pct": s.coverage_pct,
+        "exceedance_count": s.exceedance_count, "abstention_rate_pct": s.abstention_rate_pct,
+        "saved_artifact_id": None if res.saved_artifact is None else res.saved_artifact.artifact_id,
+        "gcs_uri": None if res.saved_artifact is None else res.saved_artifact.gcs_uri,
+    }
+
+
+def _write_run_output(
+    result: BacktestRunResult, out_dir: Path, snapshot_out: Path | None, *, as_json: bool, out: TextIO,
+) -> None:
+    rows = [_summary_row(r) for r in result.results]
+    if as_json:
+        payload = {
+            "run_id": result.run_id, "spec_name": result.spec.name, "spec_sha256": result.spec_sha256,
+            "mode": result.spec.mode.value, "started_utc": result.started_utc, "completed_utc": result.completed_utc,
+            "out_dir": str(out_dir), "predictions_path": result.predictions_path,
+            "snapshot_path": str(snapshot_out) if snapshot_out is not None else None, "results": rows,
+        }
+        out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        return
+    out.write(f"Run {result.run_id} ({result.spec.mode.value}) · spec={result.spec.name} ({result.spec_sha256[:12]})\n")
+    out.write("MODEL\tSERIES\tHORIZON_S\tQ\tPINBALL_KW\tCOV_PCT\tEXCEED\tABSTAIN_PCT\n")
+    for r in rows:
+        pb = "n/a" if r["mean_pinball_kw"] is None else f"{r['mean_pinball_kw']:.4f}"
+        cov = "n/a" if r["coverage_pct"] is None else f"{r['coverage_pct']:.2f}"
+        abst = "n/a" if r["abstention_rate_pct"] is None else f"{r['abstention_rate_pct']:.2f}"
+        out.write(f"{r['model_alias']}\t{r['series_id']}\t{r['horizon_seconds']}\t{r['target_quantile']:g}\t{pb}\t{cov}\t{r['exceedance_count']}\t{abst}\n")
+    out.write(f"out_dir={out_dir}\n")
+    if snapshot_out is not None:
+        out.write(f"snapshot={snapshot_out}\n")
+
+
+def _run_backtest(args: argparse.Namespace, deps: _CliDeps) -> int:
+    data_dir = _resolve_data_dir(args.data_dir, deps.env)
+    artifacts_dir = _resolve_artifacts_dir(args.artifacts_dir, deps.env)
+    artifact_bucket = args.artifact_bucket or _env_str(deps.env, "FORECAST_ARTIFACT_BUCKET")
+    bt_dir = _env_str(deps.env, "FORECAST_BACKTEST_DIR")
+    lock_path = args.lock_path if args.lock_path is not None else (Path(bt_dir) / "run.lock" if bt_dir is not None else None)
+    forecaster_store = LocalForecasterStore(artifacts_dir, deps.forecaster_registry) if artifacts_dir is not None else None
+    if artifact_bucket is not None and forecaster_store is None:
+        raise ValueError("--artifact-bucket requires --artifacts-dir (or FORECAST_BACKTEST_DIR)")
+    prev_snapshot = _load_previous_snapshot(args.previous_snapshot, args.snapshot_out)
+    spec = _resolve_spec(args, deps.clock, deps.forecaster_registry, forecaster_store)
+    run_id, resume = _resolve_run_id(args, deps.clock)
+    cfg = StagingConfig(require_pos_int(args.chunk_days, "--chunk-days") * 86400, args.duckdb_threads, args.duckdb_memory_limit_mb)
+    obj_store = (deps.object_store or GcsCliObjectStore()) if artifact_bucket is not None else None
+    loader = open_bounded_duckdb_loader(data_dir, config=cfg)
+    with SqliteCheckpointStore(args.out_dir / "checkpoints.sqlite") as cp_store:
+        runner = BacktestRunner(
+            loader, forecaster_registry=deps.forecaster_registry, generator_registry=deps.generator_registry,
+            metric_registry=deps.metric_registry, forecaster_store=forecaster_store, checkpoint_store=cp_store,
+            object_store=obj_store, artifact_bucket_uri=artifact_bucket, staging_config=cfg, clock=deps.clock,
+        )
+        result = runner.run(spec, run_id=run_id, out_dir=args.out_dir, lock_path=lock_path, resume=resume)
+    if args.snapshot_out is not None:
+        write_models_snapshot(build_models_snapshot(result, deps.clock, previous_snapshot=prev_snapshot), args.snapshot_out)
+    _write_run_output(result, args.out_dir, args.snapshot_out, as_json=args.as_json, out=deps.out)
+    return 0
+
+
+def _dispatch(args: argparse.Namespace, deps: _CliDeps) -> int:
+    if args.command == "run":
+        return _run_backtest(args, deps)
+    if args.command == "validate-spec":
+        return _run_validate_spec(args, out=deps.out)
+    if args.command == "list":
+        return _run_list(args, deps)
+    return _run_list_artifacts(args, deps)
+
+
+def main(
+    argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
+    clock: Clock | None = None, forecaster_registry: ForecasterRegistry | None = None,
+    generator_registry: SyntheticGeneratorRegistry | None = None, metric_registry: MetricRegistry | None = None,
+    object_store: ObjectStore | None = None, stream: TextIO | None = None, err_stream: TextIO | None = None,
+) -> int:
+    """Execute the `backtesting` CLI and return a POSIX exit code."""
+    args = _build_parser().parse_args(argv)
+    err = err_stream if err_stream is not None else sys.stderr
+    deps = _CliDeps(
+        os.environ if env is None else env,
+        clock if clock is not None else SystemClock(),
+        forecaster_registry if forecaster_registry is not None else default_registry(),
+        generator_registry if generator_registry is not None else default_generator_registry(),
+        metric_registry if metric_registry is not None else default_metric_registry(),
+        object_store,
+        stream if stream is not None else sys.stdout,
+    )
+    try:
+        return _dispatch(args, deps)
+    except BacktestLockError as exc:
+        err.write(f"Lock contention: {exc}\n")
+        return 1
+    except (CheckpointMismatchError, ValueError, TypeError, KeyError, OSError) as exc:
+        err.write(f"Error: {exc}\n")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
