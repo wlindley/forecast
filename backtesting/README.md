@@ -1,28 +1,69 @@
 # `backtesting`
 
-Validated experiment specs, leak-free walk-forward splitting, bounded DuckDB staging, SQLite WAL checkpoints, vectorized metrics, synthetic Monte Carlo generators, execution engine, and checkpointed runner for `wlindley/forecast`.
+Validated experiment specs, leak-free walk-forward splitting, bounded DuckDB staging, SQLite WAL checkpoints, vectorized metrics, synthetic Monte Carlo generators, execution engine, checkpointed runner, status-page `models` snapshots, and thin CLI for `wlindley/forecast`.
 
 ## User / Consumer Guide
 
-Import specs and fold splitting from `backtesting`, and import engine/runner primitives from their submodules (`backtesting.engine`, `backtesting.runner`, `backtesting.checkpoint`, `backtesting.staging`, `backtesting.metrics`, `backtesting.monte_carlo`):
+### CLI Quickstart (`python3 -m backtesting`)
+
+1. **Validate a spec and print its canonical SHA-256 digest** (using the starter canonical smoke preset):
+   ```bash
+   python3 -m backtesting validate-spec backtesting/presets/canonical_smoke.yaml
+   ```
+2. **Inspect registered direct/trainable forecasters, Monte Carlo generators, and built-in metrics**:
+   ```bash
+   python3 -m backtesting list
+   python3 -m backtesting list --json
+   ```
+3. **Run the canonical smoke preset** against local Parquet data and emit a `models` status snapshot:
+   ```bash
+   python3 -m backtesting run \
+     --spec backtesting/presets/canonical_smoke.yaml \
+     --data-dir /var/lib/forecast-data \
+     --out-dir out/smoke \
+     --snapshot-out out/smoke/models_snapshot.json
+   ```
+4. **Run ad-hoc verification, training, or Monte Carlo** (accepting `source/level[/key]` or `source:level[:key]`):
+   ```bash
+   python3 -m backtesting run \
+     --mode verify \
+     --models persistence \
+     --series heatpump/fleet_total,nz_emi/total/NZ \
+     --start-date 2025-12-01 --end-date 2025-12-08 \
+     --initial-train-days 1 --stride-seconds 3600 \
+     --horizon-seconds 3600 --target-quantile 0.999 \
+     --data-dir /var/lib/forecast-data \
+     --out-dir out/adhoc-verify
+   ```
+   - Runtime env defaults (overridable via flags): `--data-dir` (`$FORECAST_DATA_DIR`), `--artifacts-dir` (`$FORECAST_BACKTEST_DIR/artifacts`), `--artifact-bucket` (`$FORECAST_ARTIFACT_BUCKET`), `--lock-path` (`$FORECAST_BACKTEST_DIR/run.lock`).
+   - Resume an interrupted run cleanly with `--resume-run-id <run_id>` pointing at the same `--out-dir` (`checkpoints.sqlite` + streaming `predictions.csv`).
+   - Pass `--previous-snapshot <path>` alongside `--snapshot-out <path>` so `recentRuns` accumulates across runs.
+   - Pass `--json` to any subcommand for machine-readable output.
+5. **List saved model artifacts** in a `LocalForecasterStore`:
+   ```bash
+   python3 -m backtesting list-artifacts --artifacts-dir /var/lib/forecast-backtest/artifacts
+   ```
+
+### Python Facade
+
+Import all public classes and functions directly from `backtesting`:
 
 ```python
-from backtesting import ExperimentSpec, build_folds, load_experiment_spec
-from backtesting.checkpoint import SqliteCheckpointStore
-from backtesting.runner import BacktestRunner
+from backtesting import (
+    BacktestRunner,
+    ExperimentSpec,
+    SqliteCheckpointStore,
+    StagingConfig,
+    build_models_snapshot,
+    load_experiment_spec,
+    open_bounded_duckdb_loader,
+    write_models_snapshot,
+)
 ```
 
-### Quick Start
-
-1. Load or construct an `ExperimentSpec` (`RunMode.VERIFY`, `RunMode.TRAIN_AND_VERIFY`, or `RunMode.MONTE_CARLO`).
-2. Instantiate `BacktestRunner(context_loader, forecaster_store=..., checkpoint_store=..., object_store=..., artifact_bucket_uri=...)`.
-3. Execute with optional single-flight lock, checkpoint resume, and atomic output export:
-   ```python
-   result = runner.run(spec, run_id="bt-001", out_dir="out/bt-001", lock_path="run.lock", resume=False)
-   ```
-   - `out_dir/run_result.json` is written atomically and round-trips via `BacktestRunResult.from_dict(...)`.
-   - `out_dir/predictions.csv` streams per-slot predictions fold-by-fold or trial-by-trial without buffering full runs in RAM.
-   - `RunMode.TRAIN_AND_VERIFY` fits a final `Forecaster` up to `subset.end_utc - 300s`, saves it to `ForecasterStore` with provenance tags, and optionally syncs it to `gs://<bucket>/backtest-artifacts/<artifact_id>` via `ObjectStore.rsync(...)` without touching `active_model`.
+- `out_dir/run_result.json` is written atomically and round-trips via `BacktestRunResult.from_dict(...)`.
+- `out_dir/predictions.csv` streams per-slot predictions fold-by-fold or trial-by-trial without buffering full runs in RAM.
+- `RunMode.TRAIN_AND_VERIFY` fits a final `Forecaster` up to `subset.end_utc - 300s`, saves it to `ForecasterStore` with provenance tags, and optionally syncs it to `gs://<bucket>/backtest-artifacts/<artifact_id>` via `ObjectStore.rsync(...)` without touching `active_model`.
 
 Run the package test suite (including `mypy` static type checks):
 
@@ -50,11 +91,19 @@ forecast_common   forecast_data   forecasting
                        |
                        v
               backtesting.runner (BacktestRunner, RunLock, checkpoints, CSV/JSON export)
+                       |
+                       v
+              backtesting.snapshot (SectionSnapshot JSON builder & streaming CSV traces)
+                       |
+          +------------+------------+
+          v                         v
+ backtesting (__init__.py)   backtesting.cli  <--  backtesting.__main__
+    (public facade)            (thin CLI entrypoints in layers.json)
 ```
 
 ### Key Invariants
 
-- **Strict layer discipline**: `backtesting` depends only on public entrypoints (`forecast_common.*`, `forecast_data`, `forecasting`) as enforced by `quality/contract/layers.json`.
+- **Strict layer discipline**: `backtesting` depends only on public entrypoints (`forecast_common.*`, `forecast_data`, `forecasting`), with `backtesting/cli.py` and `backtesting/__main__.py` registered as thin entrypoints in `quality/contract/layers.json`.
 - **Immutability & fail-fast validation**: Every domain spec, fold, metric summary, and result type is `@dataclass(frozen=True)` with strict `to_dict()` / `from_dict()` key validation.
 - **Zero lookahead leakage by construction**:
   - `WalkForwardPolicy.effective_embargo_seconds(horizon_seconds)` enforces `embargo >= horizon_seconds`.

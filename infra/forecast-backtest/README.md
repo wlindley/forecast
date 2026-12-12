@@ -55,25 +55,25 @@ on:
   workflow_dispatch:
     inputs:
       spec_path:
-        description: "Optional backtest spec file path"
+        description: "Optional backtest spec file path (e.g. backtesting/presets/canonical_smoke.yaml)"
         required: false
         default: ""
         type: string
       mode:
-        description: "Execution mode (standard or monte_carlo)"
+        description: "Execution mode (verify, train_and_verify, or monte_carlo)"
         required: false
-        default: "standard"
+        default: "verify"
         type: choice
-        options: [standard, monte_carlo]
+        options: [verify, train_and_verify, monte_carlo]
       models:
-        description: "Comma-separated model names"
+        description: "Comma-separated model names (or artifact:<id>)"
         required: false
         default: "persistence"
         type: string
       series:
-        description: "Comma-separated series refs"
+        description: "Comma-separated series refs (source/level[/key] or source:level[:key])"
         required: false
-        default: "heatpump:fleet_total,nz_emi:total:NZ"
+        default: "heatpump/fleet_total,nz_emi/total/NZ"
         type: string
       start_date:
         description: "UTC ISO start date (YYYY-MM-DD)"
@@ -91,7 +91,7 @@ on:
         default: "3600"
         type: string
       mc_trials:
-        description: "Monte Carlo trials (0 for deterministic)"
+        description: "Monte Carlo trials (0 for non-MC modes)"
         required: false
         default: "0"
         type: string
@@ -124,6 +124,16 @@ jobs:
           venv="${FORECAST_BACKTEST_DIR}/venv"
           [[ -x ${venv}/bin/python ]] || python3 -m venv "${venv}"
           "${venv}/bin/pip" install --quiet --upgrade -r requirements.txt
+      - name: Fetch previous models snapshot from status-data
+        id: prev
+        run: |
+          prev_snap="${RUNNER_TEMP}/prev-models-latest.json"
+          rm -f "${prev_snap}"
+          if git ls-remote --exit-code --heads origin status-data >/dev/null 2>&1; then
+            git fetch --depth 1 origin refs/heads/status-data
+            git show FETCH_HEAD:snapshots/models/latest.json > "${prev_snap}" 2>/dev/null || rm -f "${prev_snap}"
+          fi
+          echo "prev_snap=${prev_snap}" >> "${GITHUB_OUTPUT}"
       - name: Run backtest and stage model snapshot
         id: run
         env:
@@ -136,21 +146,42 @@ jobs:
           BT_HORIZON_SECONDS: ${{ inputs.horizon_seconds }}
           BT_MC_TRIALS: ${{ inputs.mc_trials }}
           BT_RESUME_RUN_ID: ${{ inputs.resume_run_id }}
+          PREV_SNAP: ${{ steps.prev.outputs.prev_snap }}
         run: |
           set -euo pipefail
-          out_dir="${FORECAST_BACKTEST_DIR}/runs/gha-${GITHUB_RUN_ID}"
+          run_id="${BT_RESUME_RUN_ID:-gha-${GITHUB_RUN_ID}}"
+          out_dir="${FORECAST_BACKTEST_DIR}/runs/${run_id}"
+          raw_snap="${RUNNER_TEMP}/models-snapshot.json"
           snap_dir="${RUNNER_TEMP}/status-data"
-          mkdir -p "${out_dir}" "${snap_dir}/snapshots/models"
-          args=(-m backtesting.cli run --data-dir "${FORECAST_DATA_DIR}" --out-dir "${out_dir}"
-            --snapshot-out "${snap_dir}/snapshots/models/latest.json"
-            --mode "${BT_MODE}" --horizon-seconds "${BT_HORIZON_SECONDS}" --mc-trials "${BT_MC_TRIALS}")
-          [[ -n ${BT_SPEC_PATH} ]] && args+=(--spec "${BT_SPEC_PATH}")
-          [[ -n ${BT_MODELS} ]] && args+=(--models "${BT_MODELS}")
-          [[ -n ${BT_SERIES} ]] && args+=(--series "${BT_SERIES}")
-          [[ -n ${BT_START_DATE} ]] && args+=(--start-date "${BT_START_DATE}")
-          [[ -n ${BT_END_DATE} ]] && args+=(--end-date "${BT_END_DATE}")
-          [[ -n ${BT_RESUME_RUN_ID} ]] && args+=(--resume-run-id "${BT_RESUME_RUN_ID}")
+          rm -rf "${snap_dir}"
+          mkdir -p "${out_dir}" "${snap_dir}"
+          args=(
+            -m backtesting run
+            --data-dir "${FORECAST_DATA_DIR}"
+            --out-dir "${out_dir}"
+            --artifacts-dir "${FORECAST_BACKTEST_DIR}/artifacts"
+            --lock-path "${FORECAST_BACKTEST_DIR}/run.lock"
+            --snapshot-out "${raw_snap}"
+          )
+          [[ -n ${FORECAST_ARTIFACT_BUCKET:-} ]] && args+=(--artifact-bucket "${FORECAST_ARTIFACT_BUCKET}")
+          [[ -s ${PREV_SNAP} ]] && args+=(--previous-snapshot "${PREV_SNAP}")
+          if [[ -n ${BT_RESUME_RUN_ID} ]]; then
+            args+=(--resume-run-id "${BT_RESUME_RUN_ID}")
+          else
+            args+=(--run-id "${run_id}")
+          fi
+          if [[ -n ${BT_SPEC_PATH} ]]; then
+            args+=(--spec "${BT_SPEC_PATH}")
+          else
+            args+=(--mode "${BT_MODE}" --horizon-seconds "${BT_HORIZON_SECONDS}" --mc-trials "${BT_MC_TRIALS}")
+            [[ -n ${BT_MODELS} ]] && args+=(--models "${BT_MODELS}")
+            [[ -n ${BT_SERIES} ]] && args+=(--series "${BT_SERIES}")
+            [[ -n ${BT_START_DATE} ]] && args+=(--start-date "${BT_START_DATE}")
+            [[ -n ${BT_END_DATE} ]] && args+=(--end-date "${BT_END_DATE}")
+          fi
           "${FORECAST_BACKTEST_DIR}/venv/bin/python" "${args[@]}"
+          "${FORECAST_BACKTEST_DIR}/venv/bin/python" -m status_page import-external \
+            --section models --file "${raw_snap}" --history-dir "${snap_dir}"
           echo "out_dir=${out_dir}" >> "${GITHUB_OUTPUT}"
           echo "snap_dir=${snap_dir}" >> "${GITHUB_OUTPUT}"
       - name: Upload full prediction artifacts
@@ -170,6 +201,7 @@ jobs:
               --message "Update backtest models snapshot (${GITHUB_RUN_ID})"
           fi
 ```
+After pushing to `status-data`, trigger `status-page.yml` manually (or wait for its scheduled build) to republish the GitHub Pages site with the updated `Model Performance` section.
 
 ## Maintainer Guide
 

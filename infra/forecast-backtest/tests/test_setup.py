@@ -205,6 +205,13 @@ class ReadmeWorkflowSnippetTest(unittest.TestCase):
         self.assertIn("actions/upload-artifact@", non_comment)
         self.assertIn("infra/status-page/push_history.sh", non_comment)
         self.assertIn("snapshots/models/latest.json", non_comment)
+        self.assertIn("options: [verify, train_and_verify, monte_carlo]", non_comment)
+        self.assertIn('default: "verify"', non_comment)
+        for flag in (
+            "--artifacts-dir", "--artifact-bucket", "--lock-path",
+            "--snapshot-out", "--previous-snapshot", "status_page import-external",
+        ):
+            self.assertIn(flag, non_comment)
         # Inputs must be passed via env: rather than interpolated directly inside shell run: lines.
         for line in non_comment.splitlines():
             if "${{ inputs." in line:
