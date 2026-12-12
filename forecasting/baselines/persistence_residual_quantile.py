@@ -83,6 +83,23 @@ def _require_bool(value: object, name: str) -> bool:
     return value
 
 
+def _constant_utc_offset(tz: ZoneInfo, min_s: int, max_s: int) -> int | None:
+    """Return constant UTC offset in seconds across `[min_s, max_s]`, or `None` if DST shifts."""
+    first = datetime.fromtimestamp(min_s, tz=tz).utcoffset()
+    if first is None:
+        return None
+    offset = int(first.total_seconds())
+    # Weekly probes plus both endpoints catch any IANA DST transition in the span.
+    probe = min_s + 7 * _SECONDS_PER_DAY
+    while probe < max_s:
+        cur = datetime.fromtimestamp(probe, tz=tz).utcoffset()
+        if cur is None or int(cur.total_seconds()) != offset:
+            return None
+        probe += 7 * _SECONDS_PER_DAY
+    last = datetime.fromtimestamp(max_s, tz=tz).utcoffset()
+    return offset if last is not None and int(last.total_seconds()) == offset else None
+
+
 def _day_utc_bracket(
     cur_day: date, target_hms: tuple[int, int, int], w_delta: timedelta, tz: ZoneInfo, min_s: int, max_s: int
 ) -> tuple[int, int] | None:
@@ -150,12 +167,77 @@ def _append_dst_bracket(
             typed_pairs.append(pair)
 
 
+def _append_const_offset_slice(
+    points: tuple[HistoryPoint, ...],
+    lo_idx: int,
+    hi_idx: int,
+    *,
+    dense: bool,
+    offset: int,
+    day_matches: bool | None,
+    query: _DeltaQuery,
+    all_pairs: list[_DeltaPair],
+    typed_pairs: list[_DeltaPair],
+) -> None:
+    h_steps, horizon, norm, target_wknd = query.h_steps, query.horizon_seconds, query.normalize, query.target_is_weekend
+    for i in range(lo_idx, hi_idx):
+        pt_s = points[i]
+        ys = pt_s.load_kw
+        if ys is None:
+            continue
+        pt_e = points[i + h_steps] if dense else _find_endpoint(points, i, pt_s.timestamp_utc + horizon, h_steps)
+        if pt_e is None or pt_e.load_kw is None:
+            continue
+        delta = (pt_e.load_kw / pt_e.active_entities) - (ys / pt_s.active_entities) if norm else pt_e.load_kw - ys
+        pair = (pt_s.timestamp_utc, delta)
+        all_pairs.append(pair)
+        matches = day_matches if day_matches is not None else (((pt_s.timestamp_utc + offset) // _SECONDS_PER_DAY + 3) % 7 >= 5) == target_wknd
+        if matches:
+            typed_pairs.append(pair)
+
+
+def _collect_const_offset_deltas(
+    points: tuple[HistoryPoint, ...], min_s: int, max_s: int, offset: int, query: _DeltaQuery
+) -> tuple[list[_DeltaPair], list[_DeltaPair]]:
+    """Fast integer-offset ToD scan when UTC offset is constant across `[min_s, max_s]`."""
+    all_pairs: list[_DeltaPair] = []
+    typed_pairs: list[_DeltaPair] = []
+    base_ts, n, w, h_steps = points[0].timestamp_utc, len(points), query.tod_window_seconds, query.h_steps
+    no_wrap = w <= query.target_tod_sec < _SECONDS_PER_DAY - w
+    pad = 0 if no_wrap else 1
+    day_s = ((min_s + offset) // _SECONDS_PER_DAY - pad) * _SECONDS_PER_DAY
+    end_day_s = ((max_s + offset) // _SECONDS_PER_DAY + pad) * _SECONDS_PER_DAY
+    cursor = 0
+    while day_s <= end_day_s:
+        lo_c, hi_c = max(min_s, day_s + query.target_tod_sec - w - offset), min(max_s, day_s + query.target_tod_sec + w - offset)
+        day_matches = (((day_s // _SECONDS_PER_DAY + 3) % 7 >= 5) == query.target_is_weekend) if no_wrap else None
+        day_s += _SECONDS_PER_DAY
+        if lo_c > hi_c:
+            continue
+        i0, i1 = (lo_c - base_ts) // INTERVAL_SECONDS, (hi_c - base_ts) // INTERVAL_SECONDS
+        # Dense proof: matching start and end+h indices guarantees zero missing 5m slots between them.
+        dense = (
+            cursor <= i0 <= i1 and i1 + h_steps < n
+            and points[i0].timestamp_utc == lo_c and points[i1 + h_steps].timestamp_utc == hi_c + query.horizon_seconds
+        )
+        lo_idx = i0 if dense else bisect_left(points, lo_c, lo=cursor, key=_GET_TS)
+        cursor = (i1 + 1) if dense else bisect_right(points, hi_c, lo=lo_idx, key=_GET_TS)
+        _append_const_offset_slice(
+            points, lo_idx, cursor, dense=dense, offset=offset, day_matches=day_matches,
+            query=query, all_pairs=all_pairs, typed_pairs=typed_pairs,
+        )
+    return all_pairs, typed_pairs
+
+
 def _collect_tod_deltas(
     points: tuple[HistoryPoint, ...], min_s: int, max_s: int, query: _DeltaQuery
 ) -> tuple[list[_DeltaPair], list[_DeltaPair]]:
     """Collect causal ToD-matched `(s, delta)` pairs in ascending timestamp order."""
     if not points or max_s < min_s:
         return [], []
+    const_offset = _constant_utc_offset(query.tz, min_s, max_s)
+    if const_offset is not None:
+        return _collect_const_offset_deltas(points, min_s, max_s, const_offset, query)
     all_pairs: list[_DeltaPair] = []
     typed_pairs: list[_DeltaPair] = []
     cur_day = datetime.fromtimestamp(min_s, tz=query.tz).date() - timedelta(days=1)
