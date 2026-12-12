@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import json
 import math
 from zoneinfo import ZoneInfo
 
@@ -27,15 +28,22 @@ from numpy.typing import NDArray
 
 from forecast_common.validation import require_finite_float
 from forecast_data import INTERVAL_SECONDS
-from forecasting.base import Forecaster, validate_predict_inputs
+from forecasting.base import Forecaster, ForecasterCodec, validate_predict_inputs
 from forecasting.models import (
-    Forecast, ForecastContext, ForecasterSpec, ForecastRequest, HistorySpec, SeriesHistory,
+    ArtifactManifest, Forecast, ForecastContext, ForecasterSpec, ForecastRequest, HistorySpec, SeriesHistory,
     require_aligned_span,
 )
 
 RAMP_BLENDED_SEASONAL_MODEL_NAME = "ramp_blended_seasonal"
 RAMP_BLENDED_SEASONAL_MODEL_VERSION = "1"
 RAMP_BLENDED_SEASONAL_FORMAT_VERSION = "1"
+RAMP_BLENDED_SEASONAL_PARAM_KEYS: frozenset[str] = frozenset(
+    {
+        "max_staleness_seconds", "lookback_seconds", "slope_window_seconds", "phi",
+        "tau_ramp_seconds", "tau_level_seconds", "residual_stride_seconds",
+        "residual_half_life_days", "normalize_by_active_entities",
+    }
+)
 
 _SLOTS_PER_DAY = 86_400 // INTERVAL_SECONDS
 _TOTAL_BUCKETS = 2 * _SLOTS_PER_DAY
@@ -310,6 +318,16 @@ class RampBlendedSeasonalForecaster(Forecaster):
     def spec(self) -> ForecasterSpec:
         return self._spec
 
+    def params_dict(self) -> dict[str, int | float | bool]:
+        """Return an immutable snapshot of validated forecaster parameters."""
+        p = self._params
+        return {
+            "max_staleness_seconds": p.max_staleness_seconds, "lookback_seconds": p.lookback_seconds,
+            "slope_window_seconds": p.slope_window_seconds, "phi": p.phi, "tau_ramp_seconds": p.tau_ramp_seconds,
+            "tau_level_seconds": p.tau_level_seconds, "residual_stride_seconds": p.residual_stride_seconds,
+            "residual_half_life_days": p.residual_half_life_days, "normalize_by_active_entities": p.normalize_by_active_entities,
+        }
+
     def _point_forecast(
         self, values: NDArray[np.float64], buckets: NDArray[np.intp], profile: NDArray[np.float64],
         latest_idx: int, target_bucket: int, h_eff: int,
@@ -390,3 +408,30 @@ class RampBlendedSeasonalForecaster(Forecaster):
             (y_hat + float(sigma[target_tod]) * z_q) * scale, self._spec.name, self._spec.version, meta,
         )
 
+
+class RampBlendedSeasonalCodec(ForecasterCodec):
+    """Versioned UTF-8 JSON codec for `RampBlendedSeasonalForecaster` (never pickle)."""
+
+    @property
+    def model_name(self) -> str:
+        return RAMP_BLENDED_SEASONAL_MODEL_NAME
+
+    @property
+    def model_version(self) -> str:
+        return RAMP_BLENDED_SEASONAL_MODEL_VERSION
+
+    @property
+    def format_version(self) -> str:
+        return RAMP_BLENDED_SEASONAL_FORMAT_VERSION
+
+    def serialize(self, forecaster: Forecaster) -> bytes:
+        if not isinstance(forecaster, RampBlendedSeasonalForecaster):
+            raise TypeError(f"Expected RampBlendedSeasonalForecaster, got {type(forecaster).__name__}")
+        return json.dumps(forecaster.params_dict(), sort_keys=True).encode("utf-8")
+
+    def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> RampBlendedSeasonalForecaster:
+        del manifest
+        data = json.loads(payload.decode("utf-8"))
+        if not isinstance(data, dict) or set(data) != RAMP_BLENDED_SEASONAL_PARAM_KEYS:
+            raise ValueError(f"Invalid RampBlendedSeasonalForecaster payload: {data!r}")
+        return RampBlendedSeasonalForecaster(**data)
