@@ -13,7 +13,9 @@ Maintainer docs:
 """
 from __future__ import annotations
 
+import json
 import re
+from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
@@ -22,6 +24,7 @@ from forecast_common.validation import (
     require_finite_float,
     require_non_empty_str,
     require_non_neg_int,
+    require_pos_int,
     validate_path_id,
     validate_sha256_hex,
 )
@@ -45,6 +48,7 @@ _RECORD_KEYS = frozenset({
     "artifact_gcs_uri", "horizon_seconds", "target_quantile", "run_id", "run_mode",
     "spec_sha256", "subset_start_utc", "subset_end_utc", "evaluated_at_utc", "series_scores",
 })
+_REGISTRY_KEYS = frozenset({"schema_version", "updated_at_utc", "candidates"})
 
 
 def validate_gcs_uri(uri: object, field_name: str = "gcs_uri") -> str:
@@ -104,6 +108,13 @@ def _normalize_scores(raw: object) -> tuple[CandidateSeriesScore, ...]:
         items.append(item)
     items.sort(key=lambda s: s.series_id)
     return tuple(items)
+
+
+def _record_sort_key(rec: CandidateRecord) -> tuple[str, str, str, str, str]:
+    return (
+        rec.model_name, rec.model_version, rec.artifact_id or "",
+        rec.forecaster_id, json.dumps(rec.params_dict, sort_keys=True),
+    )
 
 
 @dataclass(frozen=True)
@@ -247,3 +258,78 @@ class CandidateRecord:
             series_scores=tuple(CandidateSeriesScore.from_dict(item) for item in raw_scores),
         )
 
+
+@dataclass(frozen=True)
+class CandidateRegistry:
+    """Deterministic collection of unique `CandidateRecord` entries persisted in GCS."""
+
+    schema_version: int = CANDIDATE_REGISTRY_SCHEMA_VERSION
+    updated_at_utc: int = 0
+    candidates: tuple[CandidateRecord, ...] = ()
+
+    def __post_init__(self) -> None:
+        ver = require_pos_int(self.schema_version, "schema_version")
+        if ver != CANDIDATE_REGISTRY_SCHEMA_VERSION:
+            raise ValueError(f"Unsupported candidate registry schema_version: {ver!r}")
+        require_non_neg_int(self.updated_at_utc, "updated_at_utc")
+        if not isinstance(self.candidates, tuple):
+            raise ValueError(f"candidates must be a tuple, got {type(self.candidates).__name__}")
+        seen: set[CandidateIdentityKey] = set()
+        for item in self.candidates:
+            if not isinstance(item, CandidateRecord):
+                raise ValueError(f"candidates entries must be CandidateRecord, got {type(item).__name__}")
+            if item.identity_key in seen:
+                raise ValueError(f"Duplicate candidate identity_key: {item.identity_key!r}")
+            seen.add(item.identity_key)
+        object.__setattr__(self, "candidates", tuple(sorted(self.candidates, key=_record_sort_key)))
+
+    def upsert(self, incoming: Sequence[CandidateRecord], *, updated_at_utc: int) -> CandidateRegistry:
+        """Return a new registry merging `incoming` by `identity_key` (newer `evaluated_at_utc` wins)."""
+        ts = require_non_neg_int(updated_at_utc, "updated_at_utc")
+        merged = {cand.identity_key: cand for cand in self.candidates}
+        for cand in incoming:
+            if not isinstance(cand, CandidateRecord):
+                raise ValueError(f"incoming entries must be CandidateRecord, got {type(cand).__name__}")
+            existing = merged.get(cand.identity_key)
+            if existing is None or cand.evaluated_at_utc >= existing.evaluated_at_utc:
+                merged[cand.identity_key] = cand
+        return CandidateRegistry(updated_at_utc=ts, candidates=tuple(merged.values()))
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": self.schema_version,
+            "updated_at_utc": self.updated_at_utc,
+            "candidates": [c.to_dict() for c in self.candidates],
+        }
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict(), indent=2, sort_keys=True, allow_nan=False) + "\n"
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, object]) -> CandidateRegistry:
+        d = _require_mapping_keys(data, _REGISTRY_KEYS, _REGISTRY_KEYS, "CandidateRegistry")
+        raw_cands = d["candidates"]
+        if not isinstance(raw_cands, list):
+            raise ValueError(f"candidates must be a list, got {type(raw_cands).__name__}")
+        return cls(
+            schema_version=d["schema_version"], updated_at_utc=d["updated_at_utc"],  # type: ignore[arg-type]
+            candidates=tuple(CandidateRecord.from_dict(item) for item in raw_cands),
+        )
+
+    @classmethod
+    def from_json(cls, raw: str) -> CandidateRegistry:
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Malformed candidate registry JSON: {exc}") from exc
+        return cls.from_dict(parsed)
+
+
+class CandidateRegistryStore(ABC):
+    """Persistence boundary for reading and updating the shared candidate registry."""
+
+    @abstractmethod
+    def load(self) -> CandidateRegistry | None: ...
+
+    @abstractmethod
+    def save(self, registry: CandidateRegistry) -> str: ...
