@@ -410,4 +410,4 @@ Split into two clean, small-commit PRs (each commit ≤ 200 LOC):
    RULESET=$(gh api repos/wlindley/forecast/rulesets -q '.[] | select(.name=="protect-main") | .id')
    gh api -X PUT repos/wlindley/forecast/rulesets/$RULESET --input infra/github/ruleset-main.json
    ```
-3. Redeploy Cloud Run `webhook-dispatch` adding `AGENT_LOGINS=forecast-agent[bot]` to `--set-env-vars`, and in the `forecast-agent` GitHub App settings (**Permissions & events → Subscribe to events**) additionally check **Push** and **Check run** (alongside existing **Pull request review** and **Pull request review comment**).
+3. Redeploy Cloud Run `webhook-dispatch` adding `AGENT_LOGINS=forecast-agent[bot]` to `--set-env-vars`, and in the `forecast-agent` GitHub App settings (**Permissions & events**): under **Repository permissions**, set **Checks: Read-only** (which unlocks **Check run**), then under **Subscribe to events** additionally check **Push** and **Check run** (alongside existing **Pull request review** and **Pull request review comment**), save, and accept the updated permission on the `wlindley/forecast` installation.
