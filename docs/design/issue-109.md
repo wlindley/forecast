@@ -1,6 +1,6 @@
 # Issue #109: Weekly Auto-Promotion of Best Known Forecaster
 
-Status: **in progress** (PR 1 of 3 — `forecasting` candidate registry, promotion engine, and CLI; approved by `wlindley` with promotion moved to Sunday 17:00 Pacific)
+Status: **in progress** (PR 1 merged; joint multi-series `train_and_verify` PR open; remaining PRs: `backtesting` candidate publisher and `infra` Sunday 17:00 Pacific timer)
 
 ## 1. Goals, Confirmed Owner Decisions & Core Invariants
 
@@ -9,7 +9,7 @@ Automatically promote the best verified `Forecaster` to active every Sunday at *
 ### Confirmed Owner Decisions (Issue #109)
 1. **Source of truth:** Accumulated GCS candidate registry (`gs://<bucket>/backtest-artifacts/candidates.json`) updated by `backtesting` whenever a canonical walk-forward `verify` or `train_and_verify` run completes on `forecast-backtest`.
 2. **Ranking metric & guardrails:** Require verified evaluation on both canonical benchmark series (`heatpump/fleet_total` and `nz_emi/total/NZ`) at `horizon_seconds=3600` and `target_quantile=0.999` (excluding synthetic `monte_carlo`-only runs and calendar-filtered runs). Rank by **lowest equal-weighted mean `normalized_pinball_pct`**, require `abstention_rate_pct <= 5.0` and sufficient evaluated slots on each series, **no-op if the winner is already active**, and enforce a **`>= 1%` relative improvement hysteresis margin** over the currently active forecaster when the active forecaster is also eligible in the registry.
-3. **Trained artifacts (single-artifact now, multi-series `train_and_verify` later):** Support direct models and single-artifact models synced from GCS into `LocalForecasterStore` (preserving the existing `forecasting.sqlite` schema unchanged). Modifying `train_and_verify` to emit one shared trained forecaster artifact for both time series will be tracked in a **separate follow-up PR**; the candidate schema and publisher designed here already support single-artifact `train_and_verify` outputs seamlessly once that PR lands.
+3. **Trained artifacts (single shared artifact across canonical series):** Support direct models and single-artifact models synced from GCS into `LocalForecasterStore` (preserving the existing `forecasting.sqlite` schema unchanged). `train_and_verify` fits one joint `Forecaster` across all `spec.series` per walk-forward fold and persists one shared final artifact (with multi-series `ArtifactManifest` v2) attached to every canonical series slice so the candidate publisher and promotion engine promote it seamlessly.
 4. **Scheduling scope:** Build both:
    - The Sunday 17:00 Pacific promotion pipeline (`forecast-data-promote.{service,timer}`, auto-deployed by `deploy.yml`) + manual `python3 -m forecasting promote [--dry-run]` CLI.
    - The recommended weekly Sunday early-morning scheduled trigger (`0 11 * * 0`, 03:00 PST / 04:00 PDT) for `.github/workflows/backtest.yml` (documented and tested in `infra/forecast-backtest/README.md` for manual copy by `wlindley`, since `forecast-agent` never edits `.github/workflows/`), backed by `--models all` in `backtesting run`.
@@ -24,7 +24,6 @@ Automatically promote the best verified `Forecaster` to active every Sunday at *
 - **Single-flight & host isolation:** Weekly backtesting stays inside `forecast-backtest.slice` (`concurrency: forecast-backtest`); `forecast-data-promote.service` uses `MemoryMax=512M`, `ProtectSystem=strict`, `ProtectHome=true`, `NoNewPrivileges=true`, `PrivateTmp=true`, `ReadWritePaths=/var/lib/forecast-data`, and `UMask=0027`, passing `forecast_deploy.unit_validator` unchanged.
 
 ### Explicitly Out of Scope
-- Modifying `backtesting`'s `train_and_verify` mode to train a single joint/multi-series model artifact for both canonical series (tracked as a separate follow-up PR per owner decision #3).
 - Extending `ActiveForecasterEntry` or `forecasting.sqlite` with per-series `artifact_ids` maps.
 - Directly editing `.github/workflows/backtest.yml` from agent PRs (documented snippet provided for one-step owner update).
 

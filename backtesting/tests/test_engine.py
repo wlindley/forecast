@@ -29,6 +29,7 @@ from backtesting.engine import (
     merge_evaluation_summaries,
     run_monte_carlo_candidate,
     run_walk_forward_candidate,
+    run_walk_forward_joint_trainable,
 )
 from backtesting.metrics import (
     ComputeCost,
@@ -50,12 +51,15 @@ from backtesting.specs import (
 from backtesting.staging import StagingConfig
 from backtesting.tests.fixtures import (
     SERIES,
+    SERIES_HP,
+    SERIES_NZ,
     T0,
     MaxPredMetric,
     QuantileMarginForecaster,
     RecordingObjectStore,
     build_test_registry,
     make_diurnal_loader,
+    make_multi_series_loader,
 )
 
 
@@ -94,7 +98,15 @@ class ResultModelsAndMergeTest(unittest.TestCase):
         aid1 = build_artifact_id("bt", "ridge", "nz_emi/network/VECTOR", 3600, 0.999)
         aid2 = build_artifact_id("bt", "ridge", "nz_emi_network_VECTOR", 3600, 0.999)
         self.assertNotEqual(aid1, aid2)
+        joint_ab = build_artifact_id("bt", "ridge", ("heatpump/fleet_total", "nz_emi/total/NZ"), 3600, 0.999)
+        joint_ba = build_artifact_id("bt", "ridge", ("nz_emi/total/NZ", "heatpump/fleet_total"), 3600, 0.999)
+        self.assertEqual(joint_ab, joint_ba)
+        self.assertIn("-joint2-", joint_ab)
         self.assertLessEqual(len(build_artifact_id("p" * 60, "m" * 60, "s" * 90, 3600, 0.999)), 128)
+        with self.assertRaises(ValueError):
+            build_artifact_id("bt", "ridge", (), 3600, 0.999)
+        with self.assertRaises(ValueError):
+            build_artifact_id("bt", "ridge", ("a", "a"), 3600, 0.999)
         s1 = (EvaluatedSlot(T0 + 3600, T0, 100.0, 110.0), EvaluatedSlot(T0 + 3900, T0 + 300, 120.0, None))
         s2 = (EvaluatedSlot(T0 + 7200, T0 + 3600, 90.0, 80.0), EvaluatedSlot(T0 + 7500, T0 + 3900, 110.0, 115.0))
         b1 = (EvaluatedSlot(T0 + 3600, T0, 100.0, 95.0), EvaluatedSlot(T0 + 3900, T0 + 300, 120.0, 100.0))
@@ -135,7 +147,7 @@ class WalkForwardAndSaveTest(unittest.TestCase):
         self.assertGreater(direct_res.overall.compute.peak_rss_mb or 0.0, 0.0)
 
         # Valid artifact trained strictly before fold 0 first_eval_origin_utc (T0 + 4h - 300s)
-        valid_art = ArtifactProvenance("art-ok", SERIES, T0 + 3 * 3600 - INTERVAL_SECONDS, 3600, 0.999, T0)
+        valid_art = ArtifactProvenance("art-ok", (SERIES,), T0 + 3 * 3600 - INTERVAL_SECONDS, 3600, 0.999, T0)
         store.save(QuantileMarginForecaster(15.0), valid_art)
         art_cand = ModelCandidateSpec("saved_ok", "quantile_margin", ModelKind.ARTIFACT, artifact_id="art-ok")
         art_res = run_walk_forward_candidate(
@@ -145,7 +157,7 @@ class WalkForwardAndSaveTest(unittest.TestCase):
         self.assertGreater(art_res.overall.pinball_skill_score or -1.0, 0.0)
 
         # Future-trained artifact must fail fast on lookahead leakage
-        future_art = ArtifactProvenance("art-future", SERIES, T0 + 5 * 3600, 3600, 0.999, T0)
+        future_art = ArtifactProvenance("art-future", (SERIES,), T0 + 5 * 3600, 3600, 0.999, T0)
         store.save(QuantileMarginForecaster(15.0), future_art)
         future_cand = ModelCandidateSpec("saved_bad", "quantile_margin", ModelKind.ARTIFACT, artifact_id="art-future")
         with self.assertRaisesRegex(ValueError, "Lookahead violation"):
@@ -203,8 +215,8 @@ class WalkForwardAndSaveTest(unittest.TestCase):
             gcs = RecordingObjectStore()
             clock = FakeClock(datetime(2025, 12, 2, 12, 0, tzinfo=timezone.utc))
             saved = fit_and_save_final_model(
-                cand, SERIES, subset, loader, store, run_id="run-tv-1", horizon_seconds=3600,
-                target_quantile=0.999, overall_summary=res.overall, forecaster_registry=reg,
+                cand, (SERIES,), subset, loader, store, run_id="run-tv-1", horizon_seconds=3600,
+                target_quantile=0.999, overall_summaries=(res.overall,), forecaster_registry=reg,
                 save_artifact_prefix="tv", object_store=gcs, artifact_bucket_uri="gs://my-bucket/backtest-artifacts",
                 clock=clock,
             )
@@ -216,7 +228,7 @@ class WalkForwardAndSaveTest(unittest.TestCase):
             self.assertIn(f"{saved.gcs_uri}/payload.bin", gcs.objects)
             loaded = store.load(saved.artifact_id)
             tags = loaded.manifest.tags_dict
-            for key in ("run_id", "model_alias", "mean_pinball_kw", "coverage_pct", "subset_start_utc", "subset_end_utc"):
+            for key in ("run_id", "model_alias", "series_count", "mean_pinball_kw", "coverage_pct", "subset_start_utc", "subset_end_utc"):
                 self.assertIn(key, tags)
             self.assertEqual(tags["run_id"], "run-tv-1")
             ctx = loader.load_context(SERIES, subset.end_utc - INTERVAL_SECONDS, loaded.forecaster.spec.history)
@@ -226,20 +238,79 @@ class WalkForwardAndSaveTest(unittest.TestCase):
             # Error guards on save & GCS sync
             with self.assertRaises(ValueError):
                 fit_and_save_final_model(
-                    ModelCandidateSpec("p", "persistence", ModelKind.DIRECT), SERIES, subset, loader, store,
-                    run_id="r", horizon_seconds=3600, target_quantile=0.999, overall_summary=res.overall,
+                    ModelCandidateSpec("p", "persistence", ModelKind.DIRECT), (SERIES,), subset, loader, store,
+                    run_id="r", horizon_seconds=3600, target_quantile=0.999, overall_summaries=(res.overall,),
                 )
             with self.assertRaises(ValueError):
                 fit_and_save_final_model(
-                    cand, SERIES, subset, loader, store, run_id="r", horizon_seconds=3600, target_quantile=0.999,
-                    overall_summary=res.overall, forecaster_registry=reg, object_store=gcs, artifact_bucket_uri=None,
+                    cand, (SERIES,), subset, loader, store, run_id="r", horizon_seconds=3600, target_quantile=0.999,
+                    overall_summaries=(), forecaster_registry=reg,
+                )
+            with self.assertRaises(ValueError):
+                fit_and_save_final_model(
+                    cand, (SERIES,), subset, loader, store, run_id="r", horizon_seconds=3600, target_quantile=0.999,
+                    overall_summaries=(res.overall,), forecaster_registry=reg, object_store=gcs, artifact_bucket_uri=None,
                 )
             with self.assertRaises(TypeError):
                 fit_and_save_final_model(
-                    cand, SERIES, subset, loader, InMemoryForecasterStore(reg), run_id="r", horizon_seconds=3600,
-                    target_quantile=0.999, overall_summary=res.overall, forecaster_registry=reg,
+                    cand, (SERIES,), subset, loader, InMemoryForecasterStore(reg), run_id="r", horizon_seconds=3600,
+                    target_quantile=0.999, overall_summaries=(res.overall,), forecaster_registry=reg,
                     object_store=gcs, artifact_bucket_uri="gs://my-bucket/backtest-artifacts",
                 )
+
+    def test_joint_trainable_walk_forward_and_single_final_artifact_for_two_series(self) -> None:
+        loader = make_multi_series_loader(T0, steps=144)  # 12 hours for heatpump + nz_emi
+        fit_log: list[tuple[int, int, int, int]] = []
+        fit_series: list[tuple[str, ...]] = []
+        reg = build_test_registry(fit_log=fit_log, fit_series_log=fit_series)
+        subset = HistorySubset(T0, T0 + 12 * 3600)
+        policy = WalkForwardPolicy("sliding", initial_train_seconds=3 * 3600, refit_cadence_seconds=2 * 3600, origin_stride_seconds=1800)
+        cand = ModelCandidateSpec("qm", "quantile_margin", ModelKind.TRAINABLE, params=(("lookback_seconds", 10 * 3600), ("scale", 0.5)))
+
+        results = run_walk_forward_joint_trainable(
+            cand, (SERIES_HP, SERIES_NZ), subset, policy, loader,
+            horizon_seconds=3600, target_quantile=0.999, forecaster_registry=reg,
+        )
+        self.assertEqual(len(results), 2)
+        res_hp, res_nz = results
+        self.assertEqual((res_hp.series, res_nz.series), (SERIES_HP, SERIES_NZ))
+        # Fits ONCE per fold across both series (not once per series), strictly clamped with zero lookahead.
+        self.assertEqual(len(fit_log), len(res_hp.folds))
+        self.assertTrue(all(s == (SERIES_HP.canonical_id, SERIES_NZ.canonical_id) for s in fit_series))
+        for fold, (as_of, min_ts, max_ts, _) in zip(res_hp.folds, fit_log, strict=True):
+            self.assertEqual(as_of, fold.train_as_of_utc)
+            self.assertGreaterEqual(min_ts, fold.train_start_utc)
+            self.assertLessEqual(max_ts, fold.train_as_of_utc)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = LocalForecasterStore(pathlib.Path(tmp) / "artifacts", reg)
+            gcs = RecordingObjectStore()
+            saved = fit_and_save_final_model(
+                cand, (SERIES_HP, SERIES_NZ), subset, loader, store, run_id="joint-run-1",
+                horizon_seconds=3600, target_quantile=0.999, overall_summaries=(res_hp.overall, res_nz.overall),
+                forecaster_registry=reg, save_artifact_prefix="joint", object_store=gcs,
+                artifact_bucket_uri="gs://my-bucket/backtest-artifacts",
+            )
+            self.assertIn("-joint2-", saved.artifact_id)
+            self.assertEqual(saved.series_id, f"{SERIES_HP.canonical_id},{SERIES_NZ.canonical_id}")
+            self.assertEqual(len(gcs.calls), 1)
+            loaded = store.load(saved.artifact_id)
+            self.assertEqual(loaded.manifest.series, (SERIES_HP, SERIES_NZ))
+            self.assertEqual(loaded.manifest.tags_dict["series_count"], "2")
+            # One reloaded forecaster serves both series with series-specific learned margins.
+            as_of = subset.end_utc - INTERVAL_SECONDS
+            req = ForecastRequest(as_of, 3600, 0.999)
+            fc_hp = loaded.forecaster.predict(loader.load_context(SERIES_HP, as_of, loaded.forecaster.spec.history), req)
+            fc_nz = loaded.forecaster.predict(loader.load_context(SERIES_NZ, as_of, loaded.forecaster.spec.history), req)
+            assert fc_hp is not None and fc_nz is not None
+            self.assertLess(fc_hp.predicted_kw, 100.0)
+            self.assertGreater(fc_nz.predicted_kw, 4000.0)
+
+        with self.assertRaises(ValueError):
+            run_walk_forward_joint_trainable(
+                ModelCandidateSpec("p", "persistence", ModelKind.DIRECT), (SERIES_HP, SERIES_NZ),
+                subset, policy, loader, horizon_seconds=3600, target_quantile=0.999, forecaster_registry=reg,
+            )
 
 
 class MonteCarloEngineTest(unittest.TestCase):
@@ -307,7 +378,7 @@ class MonteCarloEngineTest(unittest.TestCase):
                 horizon_seconds=3600, target_quantile=0.999, forecaster_registry=reg,
             )
         store = InMemoryForecasterStore(reg)
-        store.save(QuantileMarginForecaster(5.0), ArtifactProvenance("fut", SERIES, cal_end + 3600, 3600, 0.999, T0))
+        store.save(QuantileMarginForecaster(5.0), ArtifactProvenance("fut", (SERIES,), cal_end + 3600, 3600, 0.999, T0))
         with self.assertRaisesRegex(ValueError, "Lookahead violation"):
             run_monte_carlo_candidate(
                 ModelCandidateSpec("a", "quantile_margin", ModelKind.ARTIFACT, artifact_id="fut"), SERIES,

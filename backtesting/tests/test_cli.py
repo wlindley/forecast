@@ -109,7 +109,7 @@ class CliInspectCommandsTest(unittest.TestCase):
 
             store = LocalForecasterStore(art_dir, default_registry())
             prov = ArtifactProvenance(
-                "pers-001", SeriesRef("heatpump", "fleet_total"), T0, 3600, 0.999, T0 + 300,
+                "pers-001", (SeriesRef("heatpump", "fleet_total"),), T0, 3600, 0.999, T0 + 300,
             )
             store.save(PersistenceForecaster(), prov)
 
@@ -254,26 +254,36 @@ class CliRunEndToEndTest(unittest.TestCase):
             self.assertEqual(len(payload["results"]), 2)
             art_id = payload["results"][0]["saved_artifact_id"]
             self.assertTrue(art_id and art_id.startswith("nightly"))
-            self.assertEqual(len(obj_store.calls), 2)
+            self.assertEqual(payload["results"][1]["saved_artifact_id"], art_id)
+            self.assertEqual(payload["results"][0]["gcs_uri"], payload["results"][1]["gcs_uri"])
+            self.assertEqual(len(obj_store.calls), 1)
             self.assertTrue(obj_store.calls[0][2].startswith("gs://test-bucket/backtest-artifacts/"))
 
             acode, aout, aerr = _invoke(
                 ["list-artifacts", "--json"], env=env, forecaster_registry=reg,
             )
             self.assertEqual(acode, 0, aerr)
-            self.assertEqual(len(json.loads(aout)), 2)
+            manifests = json.loads(aout)
+            self.assertEqual(len(manifests), 1)
+            self.assertEqual(len(manifests[0]["series"]), 2)
+
+            tcode, tout, terr = _invoke(["list-artifacts"], env=env, forecaster_registry=reg)
+            self.assertEqual(tcode, 0, terr)
+            self.assertIn("heatpump/fleet_total,nz_emi/total/NZ", tout)
 
             vcode, vout, verr = _invoke(
                 [
                     "run", "--mode", "verify", "--models", f"artifact:{art_id}",
-                    "--series", "heatpump/fleet_total", "--start-date", "2025-12-04",
+                    "--series", "heatpump/fleet_total,nz_emi/total/NZ", "--start-date", "2025-12-04",
                     "--end-date", "2025-12-06", "--initial-train-days", "1",
                     "--stride-seconds", "3600", "--out-dir", str(root / "art_out"), "--json",
                 ],
                 env=env, forecaster_registry=reg, object_store=obj_store,
             )
             self.assertEqual(vcode, 0, verr)
-            self.assertEqual(json.loads(vout)["results"][0]["model_alias"], art_id[:63])
+            vresults = json.loads(vout)["results"]
+            self.assertEqual(len(vresults), 2)
+            self.assertTrue(all(r["model_alias"] == art_id[:63] for r in vresults))
 
     def test_run_adhoc_verify_persistence_and_seasonal_quantile(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

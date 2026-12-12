@@ -197,7 +197,7 @@ def _run_list_artifacts(args: argparse.Namespace, deps: _CliDeps) -> int:
     deps.out.write("ARTIFACT_ID\tMODEL\tSERIES\tHORIZON_S\tQ\tTRAINED_AS_OF_UTC\n")
     for m in manifests:
         deps.out.write(
-            f"{m.artifact_id}\t{m.model_name}:v{m.model_version}\t{m.series.canonical_id}\t"
+            f"{m.artifact_id}\t{m.model_name}:v{m.model_version}\t{','.join(m.series_ids)}\t"
             f"{m.horizon_seconds}\t{m.target_quantile:g}\t{m.trained_as_of_utc}\n"
         )
     return 0
