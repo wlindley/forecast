@@ -9,6 +9,7 @@ import forecasting
 from forecasting.artifact_store import InMemoryForecasterStore, LocalForecasterStore
 from forecasting.base import CodecLookup, Forecaster, TrainableForecaster
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
+from forecasting.baselines.seasonal_quantile import SeasonalQuantileForecaster
 from forecasting.models import ArtifactProvenance, ForecasterSpec, HistorySpec, SeriesRef
 from forecasting.registry import ForecasterRegistry, default_registry
 from forecasting.tests.fakes import DummyTrainableForecaster
@@ -28,10 +29,11 @@ class ForecasterRegistryTest(unittest.TestCase):
     def test_default_registry_creates_persistence_and_resolves_codec(self) -> None:
         reg = default_registry()
         self.assertIsInstance(reg, CodecLookup)
-        self.assertEqual(reg.names, ("persistence",))
+        self.assertEqual(reg.names, ("persistence", "seasonal_quantile"))
         self.assertEqual(reg.trainable_names, ())
-        self.assertEqual(reg.codec_keys, (("persistence", "1"),))
+        self.assertEqual(reg.codec_keys, (("persistence", "1"), ("seasonal_quantile", "1")))
         self.assertEqual(reg.get_spec("persistence").name, "persistence")
+        self.assertEqual(reg.get_spec("seasonal_quantile").name, "seasonal_quantile")
 
         model = reg.create("persistence", {"max_staleness_seconds": 600})
         self.assertIsInstance(model, PersistenceForecaster)
@@ -40,6 +42,14 @@ class ForecasterRegistryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             reg.create("persistence", {"unknown_param": 1})
 
+        sq = reg.create("seasonal_quantile", {"slot_window": 2, "half_life_days": None})
+        self.assertIsInstance(sq, SeasonalQuantileForecaster)
+        assert isinstance(sq, SeasonalQuantileForecaster)
+        self.assertEqual(sq.slot_window, 2)
+        self.assertIsNone(sq.half_life_days)
+        with self.assertRaises(ValueError):
+            reg.create("seasonal_quantile", {"unknown_param": 1})
+
         # Registry directly satisfies CodecLookup for ForecasterStore!
         store = InMemoryForecasterStore(reg)
         ref = SeriesRef("nz_emi", "network", "VECTOR")
@@ -47,6 +57,11 @@ class ForecasterRegistryTest(unittest.TestCase):
         reloaded = store.load("reg-1").forecaster
         assert isinstance(reloaded, PersistenceForecaster)
         self.assertEqual(reloaded.max_staleness_seconds, 600)
+        store.save(sq, ArtifactProvenance("reg-sq-1", ref, T0, 3600, 0.999, T0))
+        reloaded_sq = store.load("reg-sq-1").forecaster
+        assert isinstance(reloaded_sq, SeasonalQuantileForecaster)
+        self.assertEqual(reloaded_sq.slot_window, 2)
+        self.assertIsNone(reloaded_sq.half_life_days)
 
     def test_separate_direct_and_trainable_namespaces_and_strict_return_checks(self) -> None:
         reg = ForecasterRegistry()
