@@ -1,6 +1,6 @@
 # Issue #109: Weekly Auto-Promotion of Best Known Forecaster
 
-Status: **in progress** (PR 1 `forecasting` and joint multi-series `train_and_verify` merged; PR 2 `backtesting` candidate publisher & `--models all` open; remaining: PR 3 `infra` Sunday 17:00 Pacific timer & weekly `backtest.yml` snippet)
+Status: **implemented** (PR #118 `forecasting`, PR #121 joint multi-series `train_and_verify`, PR #122 `backtesting` candidate publisher & `--models all`, and PR 3 `infra` Sunday 17:00 Pacific timer & weekly `backtest.yml` snippet; owner one-time step: copy the updated `backtest.yml` snippet from `infra/forecast-backtest/README.md` into `.github/workflows/backtest.yml`)
 
 ## 1. Goals, Confirmed Owner Decisions & Core Invariants
 
@@ -398,7 +398,7 @@ Because `forecast-agent` cannot edit `.github/workflows/`, PR 3 updates the docu
   - Weekday invocation: `dry_run=True` succeeds with `DRY_RUN_WOULD_PROMOTE`; `dry_run=False` fails closed with `ScheduleRuleError` and zero writes.
   - Artifact promotion: downloads from `FakeObjectStore` into staging dir, verifies SHA-256 + codec, swaps into `LocalForecasterStore`, appends `ActiveForecasterEntry` with `artifact_id`, and resolves via `ForecasterResolver`. Corrupt payload / SHA-256 mismatch / spec mismatch fails closed with zero files left in `models/` and zero schedule writes. Already-local verified artifact skips GCS download.
 - **`forecasting/tests/test_cli.py`**:
-  - `promote` CLI boundary tests: `--dry-run`, actual promotion on Saturday, env fallback from `FORECAST_BACKUP_BUCKET` -> `/backtest-artifacts`, explicit `--artifact-bucket`, `--min-improvement-pct`, `--max-abstention-pct`, `--max-age-days`, exit 0 on no-op, exit 1 on corrupt registry or weekday non-dry-run.
+  - `promote` CLI boundary tests: `--dry-run`, actual promotion on Sunday, env fallback from `FORECAST_BACKUP_BUCKET` -> `/backtest-artifacts`, explicit `--artifact-bucket`, `--min-improvement-pct`, `--max-abstention-pct`, `--max-age-days`, exit 0 on no-op, exit 1 on corrupt registry or weekday non-dry-run.
 - **`forecasting/tests/test_typecheck.py`**: `assert_mypy_passes` covers all new modules.
 
 ### 7.2 `backtesting` Tests
