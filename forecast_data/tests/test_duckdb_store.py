@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import concurrent.futures
+import gc
+import os
 import pathlib
+import shutil
 import sqlite3
+import stat
 import tempfile
 import unittest
 from datetime import date, datetime, timezone
@@ -28,6 +32,18 @@ def _one(con: ScopedDuckDbConnection, sql: str) -> tuple[Any, ...]:
     row = con.execute(sql).fetchone()
     assert row is not None
     return row
+
+
+def _restore_tree_perms(root: pathlib.Path) -> None:
+    if not root.exists():
+        return
+    os.chmod(root, 0o755)
+    for dirpath, dirnames, filenames in os.walk(root):
+        os.chmod(dirpath, 0o755)
+        for name in dirnames:
+            os.chmod(pathlib.Path(dirpath) / name, 0o755)
+        for name in filenames:
+            os.chmod(pathlib.Path(dirpath) / name, 0o644)
 
 # 2026-11-30T11:00:00Z == 2026-12-01T00:00:00+13:00 (NZDT) -> NZ date 2026-12-01, UTC month 2026-11
 TS_NOV = to_epoch_utc(datetime(2026, 11, 30, 11, 0, tzinfo=timezone.utc))
@@ -493,6 +509,181 @@ class DuckDbParquetStoreTest(unittest.TestCase):
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             self.assertEqual(list(pool.map(_spill_query, range(2))), [300000, 300000])
+
+    def _seed_ro_wal_store(self, root: pathlib.Path, *, keep_uncheckpointed_wal: bool) -> None:
+        writer_store = DuckDbParquetStore(root)
+        writer_store.write_observations([
+            Observation(TS_NOV, "nz_emi", "OTA2201", 90.0, False, Quality.RECONCILED),
+        ])
+        seed_dir = self.data_dir / f"_seed_{root.name}"
+        seed_dir.mkdir(exist_ok=True)
+        seed_db = seed_dir / "state.sqlite"
+        with StateDb(seed_db) as db:
+            db.upsert_entities([Entity("nz_emi", "OTA2201", "Otahuhu", (("island", "NI"),), TS_NOV, TS_DEC)])
+            db.replace_entity_hierarchy("nz_emi", [
+                HierarchyEntry("nz_emi", "OTA2201", "total", "NZ", date(2020, 1, 1)),
+            ])
+            db.upsert_observations([
+                Observation(TS_DEC, "nz_emi", "OTA2201", 100.0, False, Quality.LIVE),
+            ])
+        if not keep_uncheckpointed_wal:
+            shutil.copyfile(seed_db, writer_store.state_db_path)
+            return
+        # Write uncheckpointed WAL frames in a separate seed DB, then snapshot state.sqlite + state.sqlite-wal
+        # without an open in-process connection to `root` (matching a separate-process reader like forecast-backtest).
+        with StateDb(seed_db) as live_db:
+            live_db.upsert_observations([
+                Observation(TS_DEC2, "nz_emi", "OTA2201", 115.0, False, Quality.LIVE),
+            ])
+            live_db.upsert_entities([Entity("nz_emi", "ISL0661", "Islington", (), TS_DEC2, TS_DEC2)])
+            shutil.copyfile(seed_db, writer_store.state_db_path)
+            shutil.copyfile(seed_dir / "state.sqlite-wal", root / "state.sqlite-wal")
+
+    def _harden_ro(self, root: pathlib.Path, *, wal_mode: int | None = 0o444) -> None:
+        os.chmod(root / "state.sqlite", 0o444)
+        wal = root / "state.sqlite-wal"
+        if wal.exists() and wal_mode is not None:
+            os.chmod(wal, wal_mode)
+        os.chmod(root, 0o555)
+
+    def test_read_only_wal_dir_with_readable_wal_serves_all_read_paths(self) -> None:
+        ro_dir = self.data_dir / "ro_with_wal"
+        ro_dir.mkdir()
+        self._seed_ro_wal_store(ro_dir, keep_uncheckpointed_wal=True)
+        self.assertGreater((ro_dir / "state.sqlite-wal").stat().st_size, 0)
+        before_entries = sorted(p.name for p in ro_dir.iterdir())
+        try:
+            self._harden_ro(ro_dir, wal_mode=0o444)
+            ro_store = DuckDbParquetStore(ro_dir)
+            with ro_store.open_query_connection() as con:
+                obs = con.execute(
+                    "SELECT timestamp_utc, load_kw, quality FROM v_observations ORDER BY timestamp_utc"
+                ).fetchall()
+                ents_v = con.execute("SELECT entity_id FROM v_entities ORDER BY entity_id").fetchall()
+                hier_v = con.execute("SELECT entity_id, group_key FROM v_entity_hierarchy").fetchall()
+            self.assertEqual(obs, [(TS_NOV, 90.0, "reconciled"), (TS_DEC, 100.0, "live"), (TS_DEC2, 115.0, "live")])
+            self.assertEqual(ents_v, [("ISL0661",), ("OTA2201",)])
+            self.assertEqual(hier_v, [("OTA2201", "NZ")])
+            self.assertEqual([e.entity_id for e in ro_store.read_entities("nz_emi")], ["ISL0661", "OTA2201"])
+            hier = ro_store.read_entity_hierarchy("nz_emi")
+            self.assertEqual([(h.entity_id, h.group_key) for h in hier], [("OTA2201", "NZ")])
+            fresh = ro_store.inspect_source_freshness()["nz_emi"]
+            self.assertEqual((fresh.earliest_utc, fresh.latest_utc, fresh.observation_count, fresh.entity_count), (TS_NOV, TS_DEC2, 3, 2))
+            staged = ro_store.staged_sqlite_path
+            assert staged is not None
+            self.assertNotEqual(staged.parent, ro_dir)
+            self.assertTrue(staged.parent.name.startswith("forecast_sqlite_ro_"))
+            self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o600)
+            self.assertEqual(sorted(p.name for p in ro_dir.iterdir()), before_entries)
+            ro_store.close()
+            self.assertIsNone(ro_store.staged_sqlite_path)
+            self.assertFalse(staged.parent.exists())
+        finally:
+            _restore_tree_perms(ro_dir)
+
+    def test_read_only_wal_dir_with_unreadable_and_missing_wal_uses_checkpointed_rows(self) -> None:
+        cases: tuple[tuple[str, bool, int | None], ...] = (
+            ("ro_unreadable_wal", True, 0o000),
+            ("ro_missing_wal", False, None),
+        )
+        for name, keep_wal, wal_mode in cases:
+            ro_dir = self.data_dir / name
+            ro_dir.mkdir()
+            self._seed_ro_wal_store(ro_dir, keep_uncheckpointed_wal=keep_wal)
+            if not keep_wal:
+                self.assertFalse((ro_dir / "state.sqlite-wal").exists())
+            try:
+                self._harden_ro(ro_dir, wal_mode=wal_mode)
+                ro_store = DuckDbParquetStore(ro_dir)
+                with ro_store.open_query_connection() as con:
+                    obs = con.execute("SELECT timestamp_utc, load_kw FROM v_observations ORDER BY timestamp_utc").fetchall()
+                self.assertEqual(obs, [(TS_NOV, 90.0), (TS_DEC, 100.0)])
+                self.assertEqual([e.entity_id for e in ro_store.read_entities("nz_emi")], ["OTA2201"])
+                self.assertEqual(len(ro_store.read_entity_hierarchy("nz_emi")), 1)
+                fresh = ro_store.inspect_source_freshness()
+                self.assertEqual((fresh["nz_emi"].observation_count, fresh["nz_emi"].entity_count), (2, 1))
+                ro_store.close()
+            finally:
+                _restore_tree_perms(ro_dir)
+
+    def test_read_only_sqlite_cache_reuse_invalidation_fast_path_and_cleanup(self) -> None:
+        # Fast path on writable store must never stage a private copy.
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_entities([Entity("nz_emi", "OTA2201", "Otahuhu")])
+        self.assertEqual(len(self.store.read_entities("nz_emi")), 1)
+        self.assertIsNone(self.store.staged_sqlite_path)
+
+        ro_dir = self.data_dir / "ro_cache"
+        ro_dir.mkdir()
+        self._seed_ro_wal_store(ro_dir, keep_uncheckpointed_wal=False)
+        try:
+            self._harden_ro(ro_dir, wal_mode=None)
+            ro_store = DuckDbParquetStore(ro_dir)
+            self.assertEqual([e.entity_id for e in ro_store.read_entities("nz_emi")], ["OTA2201"])
+            p1 = ro_store.staged_sqlite_path
+            assert p1 is not None
+            stat1 = p1.stat()
+
+            # Repeated reads across methods & threads must reuse the exact staged copy without re-copying.
+            def _read_once(_: int) -> tuple[pathlib.Path | None, int]:
+                count = len(ro_store.read_entities("nz_emi"))
+                return ro_store.staged_sqlite_path, count
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                results = list(pool.map(_read_once, range(4)))
+            self.assertEqual(results, [(p1, 1)] * 4)
+            with ro_store.open_query_connection() as con:
+                self.assertEqual(_one(con, "SELECT COUNT(*) FROM v_observations")[0], 2)
+            self.assertEqual(ro_store.staged_sqlite_path, p1)
+            self.assertEqual((p1.stat().st_ino, p1.stat().st_mtime_ns), (stat1.st_ino, stat1.st_mtime_ns))
+
+            # Update state.sqlite on disk, re-harden, and confirm cache invalidation + old dir cleanup.
+            _restore_tree_perms(ro_dir)
+            with StateDb(ro_dir / "state.sqlite") as db:
+                db.upsert_entities([Entity("nz_emi", "ISL0661", "Islington")])
+            st_db = (ro_dir / "state.sqlite").stat()
+            os.utime(ro_dir / "state.sqlite", ns=(st_db.st_atime_ns, st_db.st_mtime_ns + 1_000_000))
+            self._harden_ro(ro_dir, wal_mode=None)
+
+            self.assertEqual([e.entity_id for e in ro_store.read_entities("nz_emi")], ["ISL0661", "OTA2201"])
+            p2 = ro_store.staged_sqlite_path
+            assert p2 is not None
+            self.assertNotEqual(p2, p1)
+            self.assertFalse(p1.parent.exists())
+
+            # Finalizer cleans up staged directory when store is garbage-collected.
+            staged_dir = p2.parent
+            del ro_store
+            gc.collect()
+            self.assertFalse(staged_dir.exists())
+        finally:
+            _restore_tree_perms(ro_dir)
+
+    def test_read_only_sqlite_propagates_v1_schema_and_corruption_without_leaks(self) -> None:
+        bad_dir = self.data_dir / "ro_corrupt"
+        bad_dir.mkdir()
+        (bad_dir / "state.sqlite").write_bytes(b"not-a-valid-sqlite-file")
+        try:
+            self._harden_ro(bad_dir, wal_mode=None)
+            ro_store = DuckDbParquetStore(bad_dir)
+            with self.assertRaises(sqlite3.DatabaseError):
+                ro_store.read_entities("nz_emi")
+            self.assertIsNone(ro_store.staged_sqlite_path)
+        finally:
+            _restore_tree_perms(bad_dir)
+
+        v1_dir = self.data_dir / "ro_v1"
+        v1_dir.mkdir()
+        with sqlite3.connect(v1_dir / "state.sqlite") as con:
+            con.execute("CREATE TABLE live_observations (timestamp_utc INTEGER)")
+        try:
+            self._harden_ro(v1_dir, wal_mode=None)
+            ro_store = DuckDbParquetStore(v1_dir)
+            with self.assertRaises(SchemaVersionError):
+                ro_store.open_query_connection()
+            self.assertIsNone(ro_store.staged_sqlite_path)
+        finally:
+            _restore_tree_perms(v1_dir)
 
 
 if __name__ == "__main__":
