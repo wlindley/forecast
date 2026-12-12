@@ -35,11 +35,25 @@ from typing import Callable, Iterable, Mapping
 
 from forecast_common.clock import parse_iso_utc
 from issue_agent.boundaries import EnvFactory, GhRunner
+from issue_agent.shepherd_policy import (
+    GITHUB_ACTIONS_APP_ID,
+    REQUIRED_CHECK_NAME,
+    CheckStatus,
+    PullRequestState,
+    ReviewDecision,
+    ReviewState,
+    latest_owner_approval,
+)
 from issue_agent.thread import (
     MARKER, CodeLocation, Entry, EntryKind, Kind, Thread, Trust, pending,
 )
 
 SEEN_REACTION = "eyes"
+_REVIEW_STATES: frozenset[str] = frozenset({s.value for s in ReviewState})
+_PR_STATE_FIELDS = (
+    "number,title,url,author,body,createdAt,"
+    "headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,autoMergeRequest"
+)
 
 Runner = GhRunner
 
@@ -99,6 +113,34 @@ def _entry(raw: dict, kind: EntryKind | None = None) -> Entry:
                  kind=kind, source_id=source_id, location=location)
 
 
+def _review_decision(raw: dict) -> ReviewDecision | None:
+    when = raw.get("submitted_at")
+    state = raw.get("state")
+    review_id = _pos_int(raw.get("id"))
+    author = _login(raw.get("user") or {})
+    if not when or state not in _REVIEW_STATES or review_id is None or not author:
+        return None
+    return ReviewDecision(author, ReviewState(state), parse_iso_utc(when, "submitted_at"), review_id)
+
+
+def _parse_check_runs(payload: dict) -> tuple[CheckStatus, int | None]:
+    runs = [
+        r for r in (payload.get("check_runs") or ())
+        if isinstance(r, dict)
+        and (r.get("app") or {}).get("id") == GITHUB_ACTIONS_APP_ID
+        and r.get("name") == REQUIRED_CHECK_NAME
+        and _pos_int(r.get("id")) is not None
+    ]
+    if not runs:
+        return CheckStatus.PENDING, None
+    latest = max(runs, key=lambda r: int(r["id"]))
+    if latest.get("status") != "completed":
+        return CheckStatus.PENDING, None
+    if latest.get("conclusion") == "success":
+        return CheckStatus.PASSED, None
+    return CheckStatus.FAILED, int(latest["id"])
+
+
 def _reaction_path(repo: str, thread: Thread, entry: Entry) -> str | None:
     if entry.kind is EntryKind.ISSUE_BODY:
         return f"repos/{repo}/issues/{thread.number}/reactions"
@@ -125,6 +167,9 @@ class GitHubSource:
         out = self._run(["api", "--paginate", "--slurp", f"repos/{self._repo}/{path}?per_page=100"])
         return [item for page in json.loads(out) for item in page]
 
+    def _api_obj(self, path: str) -> dict:
+        return json.loads(self._run(["api", f"repos/{self._repo}/{path}"]))
+
     def _entries(self, path: str, kind: EntryKind) -> list[Entry]:
         return [_entry(item, kind) for item in self._api(path)]
 
@@ -139,16 +184,20 @@ class GitHubSource:
                              self._entries(f"issues/{r['number']}/comments", EntryKind.ISSUE_COMMENT))
                 for r in raws]
 
-    def _pr_entries(self, number: int) -> list[Entry]:
+    def _pr_entries_and_decisions(self, number: int) -> tuple[list[Entry], tuple[ReviewDecision, ...]]:
         # Drafts (no submitted_at) aren't published; empty-body reviews (bare
-        # approvals carrying inline comments) are noise.
-        reviews = [_entry(v, EntryKind.REVIEW) for v in self._api(f"pulls/{number}/reviews")
-                   if v.get("submitted_at") and v.get("body")]
-        return [
+        # approvals carrying inline comments) are omitted from Thread entries
+        # but preserved as ReviewDecision for shepherd approval state.
+        raw_reviews = self._api(f"pulls/{number}/reviews")
+        review_entries = [_entry(v, EntryKind.REVIEW) for v in raw_reviews
+                          if v.get("submitted_at") and v.get("body")]
+        decisions = tuple(d for v in raw_reviews if (d := _review_decision(v)) is not None)
+        entries = [
             *self._entries(f"issues/{number}/comments", EntryKind.ISSUE_COMMENT),
-            *reviews,
+            *review_entries,
             *self._entries(f"pulls/{number}/comments", EntryKind.REVIEW_COMMENT),
         ]
+        return entries, decisions
 
     def _opened_by_agent(self, raw: dict) -> bool:
         # Marked, and by the owner (legacy) or an agent login: admits() checks both.
@@ -157,7 +206,46 @@ class GitHubSource:
     def pull_requests(self) -> list[Thread]:
         fields = "number,title,url,author,body,createdAt"
         raws = filter(self._opened_by_agent, self._list("pr", fields))
-        return [self._thread(Kind.PULL_REQUEST, r, self._pr_entries(r["number"])) for r in raws]
+        return [self._thread(Kind.PULL_REQUEST, r, self._pr_entries_and_decisions(r["number"])[0])
+                for r in raws]
+
+    def _build_pr_state(self, raw: dict) -> PullRequestState:
+        entries, decisions = self._pr_entries_and_decisions(raw["number"])
+        thread = self._thread(Kind.PULL_REQUEST, raw, entries)
+        state = PullRequestState(
+            thread=thread,
+            head_ref=raw["headRefName"],
+            head_oid=raw["headRefOid"],
+            base_ref=raw["baseRefName"],
+            is_draft=bool(raw.get("isDraft")),
+            is_cross_repo=bool(raw.get("isCrossRepository")),
+            auto_merge_enabled=raw.get("autoMergeRequest") is not None,
+            reviews=decisions,
+            check_status=CheckStatus.PENDING,
+        )
+        if state.is_draft or state.is_cross_repo or state.base_ref != "main":
+            return state
+        if latest_owner_approval(state, self._trust.owner) is None:
+            return state
+        payload = self._api_obj(
+            f"commits/{state.head_oid}/check-runs?check_name={REQUIRED_CHECK_NAME}&per_page=100"
+        )
+        check_status, failed_id = _parse_check_runs(payload)
+        return PullRequestState(
+            thread=thread, head_ref=state.head_ref, head_oid=state.head_oid,
+            base_ref=state.base_ref, is_draft=False, is_cross_repo=False,
+            auto_merge_enabled=state.auto_merge_enabled, reviews=decisions,
+            check_status=check_status, failed_check_run_id=failed_id,
+        )
+
+    def pull_request_states(self) -> list[PullRequestState]:
+        """Return open trusted PRs with review decisions and required check status."""
+        raws = filter(self._opened_by_agent, self._list("pr", _PR_STATE_FIELDS))
+        return [self._build_pr_state(r) for r in raws]
+
+    def main_head_oid(self) -> str:
+        """Return the current commit SHA of `refs/heads/main`."""
+        return str(self._api_obj("git/ref/heads/main")["object"]["sha"])
 
     def pending(self) -> list[Thread]:
         return pending([*self.issues(), *self.pull_requests()], self._trust)

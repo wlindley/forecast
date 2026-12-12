@@ -7,14 +7,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from issue_agent.agy_runner import RunResult
-from issue_agent.dispatch import _parse_args, dispatch
+from issue_agent.dispatch import OfflineEnv, _parse_args, dispatch
+from issue_agent.shepherd import Shepherd
+from issue_agent.shepherd_policy import CheckStatus, PullRequestState, ReviewDecision, ReviewState
 from issue_agent.tests.fakes import (
     FakeClock,
+    FakeShepherdGit,
+    FakeShepherdGitHub,
+    FakeShepherdPRSource,
     FakeSource,
     FakeWorkspace,
     SequenceFakeRunner as FakeRunner,
+    VerdictFakeRunner,
 )
-from issue_agent.thread import Entry, Kind, Thread, Trust
+from issue_agent.thread import MARKER, Entry, Kind, Thread, Trust
 
 OWNER = "wlindley"
 TRUST = Trust(OWNER, {"forecast-agent[bot]"})
@@ -301,6 +307,85 @@ class ParallelDispatchTest(unittest.TestCase):
         custom = _parse_args(["--max-workers", "3", "--poll-interval", "0", "--pickup-window", "600"])
         self.assertEqual((custom.max_workers, custom.poll_interval, custom.pickup_window),
                          (3, 0.0, 600.0))
+
+
+def _make_approved_pr(number: int, *, extra: tuple[Entry, ...] = ()) -> PullRequestState:
+    t0 = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
+    t1 = datetime(2026, 1, 1, 0, 5, tzinfo=timezone.utc)
+    entries = (Entry("forecast-agent[bot]", f"{MARKER}\nPR #{number}", t0), *extra)
+    thread = Thread(Kind.PULL_REQUEST, number, f"PR {number}", f"https://example.test/pr/{number}", entries)
+    return PullRequestState(
+        thread=thread, head_ref=f"issue-{number}-fix", head_oid="a" * 40, base_ref="main",
+        is_draft=False, is_cross_repo=False, auto_merge_enabled=False,
+        reviews=(ReviewDecision(OWNER, ReviewState.APPROVED, t1, number),),
+        check_status=CheckStatus.PASSED,
+    )
+
+
+class ShepherdDispatchTest(unittest.TestCase):
+    def test_offline_env_strips_github_tokens(self) -> None:
+        env = OfflineEnv({"PATH": "/usr/bin", "GH_TOKEN": "secret1", "GITHUB_TOKEN": "secret2"})()
+        self.assertEqual(env, {"PATH": "/usr/bin"})
+
+    def test_shepherd_runs_prioritized_ahead_of_issues_and_logs_privately(self) -> None:
+        ws = FakeWorkspace()
+        pr = _make_approved_pr(9)
+        git, gh = FakeShepherdGit(), FakeShepherdGitHub()
+        shepherd = Shepherd(git, gh, VerdictFakeRunner(), TRUST)
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as td:
+            rc = dispatch(
+                FakeSource([make_thread(10)]), FakeRunner([RunResult(True)]), TRUST, "/src", Path(td),
+                max_workers=1, workspace=ws, poll_interval_s=0, out=out,
+                shepherd=shepherd, pr_source=FakeShepherdPRSource([pr]),
+            )
+            self.assertEqual(rc, 0)
+            # Shepherd PR #9 ran before normal issue #10 under max_workers=1
+            self.assertEqual(ws.opened, ["/work/shepherd-9", "/work/issue-10"])
+            self.assertEqual(gh.merged, [(9, "a" * 40)])
+            self.assertIn("shepherd pr #9: merged (ok)", out.getvalue())
+            shepherd_logs = list(Path(td).glob("*-shepherd-9.json"))
+            self.assertEqual(len(shepherd_logs), 1)
+            self.assertEqual(json.loads(shepherd_logs[0].read_text())["action"], "merged")
+
+    def test_pr_with_unanswered_comment_defers_to_worker_and_deduplicates_on_repoll(self) -> None:
+        comment = Entry(OWNER, "fix this nit", datetime(2026, 1, 1, 0, 6, tzinfo=timezone.utc))
+        deferred_pr = _make_approved_pr(7, extra=(comment,))
+        eligible_pr = _make_approved_pr(8)
+        git, gh = FakeShepherdGit(), FakeShepherdGitHub()
+        shepherd = Shepherd(git, gh, VerdictFakeRunner(), TRUST)
+        pr_source = FakeShepherdPRSource([deferred_pr, eligible_pr])
+        release = threading.Event()
+
+        class SlowWorker:
+            def run(self, prompt: str, cwd: str, model: str | None = None) -> RunResult:
+                del prompt, cwd, model
+                release.wait(timeout=0.05)
+                return RunResult(True)
+
+        ws = FakeWorkspace()
+        with tempfile.TemporaryDirectory() as td:
+            rc = dispatch(
+                FakeSource([deferred_pr.thread]), SlowWorker(), TRUST, "/src", Path(td),
+                max_workers=2, workspace=ws, poll_interval_s=0.01, pickup_window_s=10.0,
+                out=io.StringIO(), shepherd=shepherd, pr_source=pr_source,
+            )
+            self.assertEqual(rc, 0)
+            # PR #7 ran as normal worker (pr-7), PR #8 ran once as shepherd (deduplicated across re-polls)
+            self.assertIn("/work/pr-7", ws.opened)
+            self.assertEqual(ws.opened.count("/work/shepherd-8"), 1)
+            self.assertEqual(gh.merged, [(8, "a" * 40)])
+
+    def test_zero_pending_and_zero_eligible_exits_zero(self) -> None:
+        out = io.StringIO()
+        shepherd = Shepherd(FakeShepherdGit(), FakeShepherdGitHub(), VerdictFakeRunner(), TRUST)
+        with tempfile.TemporaryDirectory() as td:
+            rc = dispatch(
+                FakeSource([]), FakeRunner([]), TRUST, "/w", Path(td), out=out,
+                shepherd=shepherd, pr_source=FakeShepherdPRSource([]),
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("0 pending", out.getvalue())
 
 
 if __name__ == "__main__":

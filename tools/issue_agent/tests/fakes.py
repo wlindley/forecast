@@ -13,12 +13,19 @@ from issue_agent.boundaries import (
     AgentRunner,
     GhRunner,
     GitRunner,
+    MergeOutcomeKind,
     MonotonicClock,
+    ResolvedTreeState,
     RunResult,
+    ShepherdGit,
+    ShepherdGitHub,
+    ShepherdPRSource,
     SubprocessExec,
     ThreadSource,
     WorkspaceFactory,
 )
+from issue_agent.conflict_check import MergeSnapshot
+from issue_agent.shepherd_policy import PullRequestState
 from issue_agent.thread import Thread
 
 
@@ -81,18 +88,44 @@ class FakeGh(GhRunner):
         prs: Iterable[dict[str, Any]] = (),
         api: Mapping[str, list[dict[str, Any]]] | None = None,
         pages: Mapping[str, list[list[dict[str, Any]]]] | None = None,
+        objects: Mapping[str, dict[str, Any]] | None = None,
     ) -> None:
         self.issues, self.prs = issues, prs
         self.calls: list[list[str]] = []
         self.pages = {path: [items] for path, items in (api or {}).items()} | dict(pages or {})
+        self.objects = dict(objects or {})
 
     def __call__(self, args: list[str]) -> str:
         self.calls.append(args)
         if args[0] == "api":
             if "--method" in args:
                 return "{}"
-            return json.dumps(self.pages.get(args[-1].split("?")[0], [[]]))
+            path = args[-1].split("?")[0]
+            if "--slurp" not in args:
+                return json.dumps(self.objects.get(path, {}))
+            return json.dumps(self.pages.get(path, [[]]))
         return json.dumps(list(self.issues if args[0] == "issue" else self.prs))
+
+
+class ScriptedGh(GhRunner):
+    """`GhRunner` fake returning scripted outputs/errors and capturing `--body-file` text."""
+
+    def __init__(self, outcomes: Iterable[str | BaseException] = ()) -> None:
+        self._outcomes = list(outcomes)
+        self.calls: list[list[str]] = []
+        self.comment_bodies: list[str] = []
+
+    def __call__(self, args: list[str]) -> str:
+        self.calls.append(list(args))
+        if "--body-file" in args:
+            idx = args.index("--body-file")
+            self.comment_bodies.append(Path(args[idx + 1]).read_text(encoding="utf-8"))
+        if not self._outcomes:
+            return ""
+        outcome = self._outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
 
 
 class FakeGit(GitRunner):
@@ -206,3 +239,156 @@ class FakeSource(ThreadSource):
         if thread.number in self._fail_ack:
             raise RuntimeError("secret error body should not leak")
         self.acked.append(thread.number)
+
+
+class VerdictFakeRunner(AgentRunner):
+    """`AgentRunner` fake writing a scripted JSON verdict file extracted from the prompt."""
+
+    def __init__(
+        self,
+        result: RunResult = RunResult(True, model="sonnet"),
+        verdict_payload: str | None = None,
+    ) -> None:
+        self._result = result
+        self._verdict_payload = verdict_payload
+        self.calls: list[tuple[str, str]] = []
+
+    def run(self, prompt: str, cwd: str, model: str | None = None) -> RunResult:
+        del model
+        self.calls.append((prompt, cwd))
+        if self._verdict_payload is not None:
+            for token in prompt.split("`"):
+                if token.endswith("verdict.json"):
+                    Path(token).write_text(self._verdict_payload, encoding="utf-8")
+                    break
+        return self._result
+
+
+class FakeShepherdGit(ShepherdGit):
+    """Hand-written `ShepherdGit` fake with configurable merge/tree state."""
+
+    def __init__(
+        self,
+        *,
+        head_oid: str = "a" * 40,
+        up_to_date: bool = True,
+        changed: tuple[str, ...] = ("app.py",),
+        merge_outcome: MergeOutcomeKind = MergeOutcomeKind.CLEAN,
+        snapshot: MergeSnapshot | None = None,
+        resolved_state: ResolvedTreeState | None = None,
+        commit_sha: str | None = "d" * 40,
+    ) -> None:
+        self.head_oid = head_oid
+        self.up_to_date = up_to_date
+        self.changed = changed
+        self.merge_outcome = merge_outcome
+        self.snapshot = snapshot
+        self.resolved_state = resolved_state
+        self.commit_sha = commit_sha
+        self.pushed: list[str] = []
+        self.aborted = 0
+        self.commits: list[str] = []
+
+    def checkout_branch(self, cwd: str, branch: str) -> str:
+        del cwd, branch
+        return self.head_oid
+
+    def is_ancestor(self, cwd: str, ancestor: str, descendant: str) -> bool:
+        del cwd, ancestor, descendant
+        return self.up_to_date
+
+    def changed_files(self, cwd: str, rev_range: str) -> tuple[str, ...]:
+        del cwd, rev_range
+        return self.changed
+
+    def start_merge(self, cwd: str, target_ref: str) -> MergeOutcomeKind:
+        del cwd, target_ref
+        return self.merge_outcome
+
+    def snapshot_merge(self, cwd: str, ours_sha: str, theirs_sha: str) -> MergeSnapshot:
+        del cwd, ours_sha, theirs_sha
+        assert self.snapshot is not None
+        return self.snapshot
+
+    def inspect_resolution(self, cwd: str, conflicted_paths: frozenset[str]) -> ResolvedTreeState:
+        del cwd, conflicted_paths
+        assert self.resolved_state is not None
+        return self.resolved_state
+
+    def commit_merge(self, cwd: str) -> str:
+        del cwd
+        assert self.commit_sha is not None
+        self.commits.append("merge")
+        return self.commit_sha
+
+    def commit_all(self, cwd: str, message: str) -> str | None:
+        del cwd
+        if self.commit_sha is None:
+            return None
+        self.commits.append(message)
+        return self.commit_sha
+
+    def abort_merge(self, cwd: str) -> None:
+        del cwd
+        self.aborted += 1
+
+    def push_branch(self, cwd: str, branch: str) -> None:
+        del cwd
+        self.pushed.append(branch)
+
+
+class FakeShepherdGitHub(ShepherdGitHub):
+    """Hand-written `ShepherdGitHub` fake recording merges, toggles, and comments."""
+
+    def __init__(
+        self,
+        *,
+        fail_disable_on: frozenset[int] = frozenset(),
+        job_log: str = "FAIL: test_x",
+    ) -> None:
+        self._fail_disable_on = fail_disable_on
+        self._job_log = job_log
+        self.merged: list[tuple[int, str]] = []
+        self.auto_enabled: list[tuple[int, str]] = []
+        self.auto_disabled: list[int] = []
+        self.comments: list[tuple[int, str]] = []
+        self.events: list[str] = []
+
+    def merge_pr(self, number: int, head_oid: str) -> None:
+        self.merged.append((number, head_oid))
+        self.events.append(f"merge:{number}")
+
+    def enable_auto_merge(self, number: int, head_oid: str) -> None:
+        self.auto_enabled.append((number, head_oid))
+        self.events.append(f"enable:{number}")
+
+    def disable_auto_merge(self, number: int) -> None:
+        call_idx = len(self.auto_disabled) + 1
+        self.auto_disabled.append(number)
+        self.events.append(f"disable:{number}")
+        if call_idx in self._fail_disable_on:
+            raise RuntimeError("disarm API failure")
+
+    def comment_pr(self, number: int, body: str) -> None:
+        self.comments.append((number, body))
+        self.events.append(f"comment:{number}")
+
+    def fetch_failed_job_log(self, check_run_id: int, *, max_lines: int = 200, max_bytes: int = 12_288) -> str:
+        del check_run_id, max_lines, max_bytes
+        return self._job_log
+
+
+class FakeShepherdPRSource(ShepherdPRSource):
+    """Scripted `ShepherdPRSource` fake for dispatcher integration tests."""
+
+    def __init__(self, states: Iterable[PullRequestState], main_oid: str = "m" * 40) -> None:
+        self._states = list(states)
+        self._main_oid = main_oid
+        self.calls = 0
+
+    def pull_request_states(self) -> list[PullRequestState]:
+        self.calls += 1
+        return list(self._states)
+
+    def main_head_oid(self) -> str:
+        return self._main_oid
