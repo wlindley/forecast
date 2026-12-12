@@ -1,6 +1,6 @@
 # Issue #109: Weekly Auto-Promotion of Best Known Forecaster
 
-Status: **in progress** (PR 1 merged; joint multi-series `train_and_verify` PR open; remaining PRs: `backtesting` candidate publisher and `infra` Sunday 17:00 Pacific timer)
+Status: **in progress** (PR 1 `forecasting` and joint multi-series `train_and_verify` merged; PR 2 `backtesting` candidate publisher & `--models all` open; remaining: PR 3 `infra` Sunday 17:00 Pacific timer & weekly `backtest.yml` snippet)
 
 ## 1. Goals, Confirmed Owner Decisions & Core Invariants
 
