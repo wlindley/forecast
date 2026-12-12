@@ -4,10 +4,18 @@ import { makeSampleActiveModelPayload } from "../data/activeModelValidator.test"
 import { makeSampleCodeQualityPayload } from "../data/codeQualityValidator.test";
 import { makeSampleCodeReviewPayload } from "../data/codeReviewValidator.test";
 import type { SectionSnapshot } from "../data/types";
-import { makeManifest, makeManifestEntry, makeOverviewPayload, makeSectionSnapshot } from "../testing/fixtures";
+import {
+  makeManifest,
+  makeManifestEntry,
+  makeOverviewPayload,
+  makeSampleModelsPayload,
+  makeSampleMonteCarloModelsPayload,
+  makeSectionSnapshot,
+} from "../testing/fixtures";
 import { ActiveModelPage } from "./ActiveModelPage";
 import { CodeQualityPage } from "./CodeQualityPage";
 import { CodeReviewPage } from "./CodeReviewPage";
+import { ModelsPage } from "./ModelsPage";
 import { DuplicatePageError, PageRegistry, createDefaultPageRegistry } from "./registry";
 import { OverviewPage } from "./OverviewPage";
 import { SectionPlaceholderPage } from "./SectionPlaceholderPage";
@@ -49,10 +57,11 @@ describe("PageRegistry and pages", () => {
     const registry = createDefaultPageRegistry();
     expect(registry.resolve("overview")).toBe(OverviewPage);
     expect(registry.resolve("active_model")).toBe(ActiveModelPage);
+    expect(registry.resolve("models")).toBe(ModelsPage);
     expect(registry.resolve("code_quality")).toBe(CodeQualityPage);
     expect(registry.resolve("code_review")).toBe(CodeReviewPage);
-    expect(registry.resolve("models")).toBe(SectionPlaceholderPage);
-    expect(registry.registeredIds()).toEqual(["overview", "active_model", "code_quality", "code_review"]);
+    expect(registry.resolve("pipeline_health")).toBe(SectionPlaceholderPage);
+    expect(registry.registeredIds()).toEqual(["overview", "active_model", "models", "code_quality", "code_review"]);
 
     const custom = new PageRegistry([{ sectionId: "overview", Component: OverviewPage }]);
     expect(() => custom.register({ sectionId: "overview", Component: OverviewPage })).toThrow(DuplicatePageError);
@@ -372,5 +381,60 @@ describe("PageRegistry and pages", () => {
     expect(liveHtml).toContain("Worst 30d Exceedances");
     expect(liveHtml).toContain("12.4 kW");
     expect(liveHtml).toContain('data-switch-marker="quantile-v2@2"');
+  });
+
+  it("renders ModelsPage pending state, train_and_verify leaderboard/trace, and Monte Carlo distributions", () => {
+    const pendingHtml = renderToStaticMarkup(
+      <ModelsPage manifest={MANIFEST} entry={MODELS_ENTRY} snapshot={null} onNavigate={() => {}} />,
+    );
+    expect(pendingHtml).toContain("Model Performance");
+    expect(pendingHtml).toContain("Awaiting first Model Performance snapshot.");
+    expect(pendingHtml).toContain("import-external --section models");
+
+    const awaitingSnap = makeSectionSnapshot({
+      sectionId: "models", category: "forecasting", title: "Model Performance",
+      status: "pending", payload: { awaitingFirstSnapshot: true }, history: [],
+    });
+    const awaitingHtml = renderToStaticMarkup(
+      <ModelsPage manifest={MANIFEST} entry={MODELS_ENTRY} snapshot={awaitingSnap} onNavigate={() => {}} />,
+    );
+    expect(awaitingHtml).toContain("import-external --section models");
+
+    const trainSnap = makeSectionSnapshot({
+      sectionId: "models", category: "forecasting", title: "Model Performance",
+      status: "ok",
+      payload: makeSampleModelsPayload() as unknown as Readonly<Record<string, unknown>>,
+      history: [],
+    });
+    const trainHtml = renderToStaticMarkup(
+      <ModelsPage manifest={MANIFEST} entry={{ ...MODELS_ENTRY, status: "ok" }} snapshot={trainSnap} onNavigate={() => {}} />,
+    );
+    expect(trainHtml).toContain('data-run-mode="train_and_verify"');
+    expect(trainHtml).toContain("run-train-20261211");
+    expect(trainHtml).toContain("nightly_train_verify");
+    expect(trainHtml).toContain("2026-12-11 12:00 PST");
+    expect(trainHtml).toContain('data-artifact-badge="nightly-margin_v2-20261211"');
+    expect(trainHtml).toContain('data-gcs-badge="1"');
+    expect(trainHtml).toContain("Forecast vs. Actual — margin_v2 (heatpump:fleet_total)");
+    expect(trainHtml).toContain('data-exceedance-marker="1"');
+    expect(trainHtml).toContain("Recent Runs History");
+    expect(trainHtml).toContain("run-verify-20261210");
+    expect(trainHtml).not.toContain("Monte Carlo Trial Distributions");
+
+    const mcSnap = makeSectionSnapshot({
+      sectionId: "models", category: "forecasting", title: "Model Performance",
+      status: "ok",
+      payload: makeSampleMonteCarloModelsPayload() as unknown as Readonly<Record<string, unknown>>,
+      history: [],
+    });
+    const mcHtml = renderToStaticMarkup(
+      <ModelsPage manifest={MANIFEST} entry={{ ...MODELS_ENTRY, status: "ok" }} snapshot={mcSnap} onNavigate={() => {}} />,
+    );
+    expect(mcHtml).toContain('data-run-mode="monte_carlo"');
+    expect(mcHtml).toContain("Monte Carlo Trial Distributions");
+    expect(mcHtml).toContain('data-mc-metric="pinball"');
+    expect(mcHtml).toContain('data-mc-metric="coverage"');
+    expect(mcHtml).toContain("19/20 (95.0%)");
+    expect(mcHtml).toContain("14/20 (70.0%)");
   });
 });

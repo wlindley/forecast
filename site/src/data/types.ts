@@ -548,3 +548,175 @@ export interface ActiveModelPayload {
   readonly timeline: readonly ActiveForecasterTimelineEntry[];
   readonly series: readonly ActiveModelSeriesPayload[];
 }
+
+export const MODELS_RUN_MODES = ["verify", "train_and_verify", "monte_carlo"] as const;
+export type ModelsRunMode = (typeof MODELS_RUN_MODES)[number];
+
+export const MODELS_KINDS = ["direct", "trainable", "artifact"] as const;
+export type ModelsKind = (typeof MODELS_KINDS)[number];
+
+export interface ModelsSavedArtifact {
+  readonly modelAlias: string;
+  readonly seriesId: string;
+  readonly horizonSeconds: number;
+  readonly targetQuantile: number;
+  readonly artifactId: string;
+  readonly trainedAsOfUtc: number;
+  readonly trainedAsOfPacific: string;
+  readonly gcsUri: string | null;
+}
+
+export interface ModelsMetricQuantiles {
+  readonly nValid: number;
+  readonly mean: number | null;
+  readonly std: number | null;
+  readonly min: number | null;
+  readonly p05: number | null;
+  readonly p50: number | null;
+  readonly p95: number | null;
+  readonly max: number | null;
+}
+
+export interface ModelsMonteCarloSummary {
+  readonly trialCount: number;
+  readonly slaTargetCoveragePct: number;
+  readonly slaPassCount: number;
+  readonly slaPassRatePct: number;
+  readonly pinballP50Kw: number | null;
+  readonly pinballP95Kw: number | null;
+  readonly coverageP05Pct: number | null;
+  readonly coverageP50Pct: number | null;
+}
+
+export interface ModelsMonteCarloDistribution {
+  readonly modelAlias: string;
+  readonly seriesId: string;
+  readonly horizonSeconds: number;
+  readonly targetQuantile: number;
+  readonly trialCount: number;
+  readonly slaTargetCoveragePct: number;
+  readonly slaPassCount: number;
+  readonly slaPassRatePct: number;
+  readonly pinballKw: ModelsMetricQuantiles;
+  readonly normalizedPinballPct: ModelsMetricQuantiles;
+  readonly pinballSkillScore: ModelsMetricQuantiles;
+  readonly coveragePct: ModelsMetricQuantiles;
+  readonly meanExcessKw: ModelsMetricQuantiles;
+  readonly maxShortfallKw: ModelsMetricQuantiles;
+  readonly abstentionRatePct: ModelsMetricQuantiles;
+  readonly maeKw: ModelsMetricQuantiles;
+  readonly rmseKw: ModelsMetricQuantiles;
+}
+
+export interface ModelsLeaderboardEntry {
+  readonly modelAlias: string;
+  readonly modelName: string;
+  readonly modelVersion: string;
+  readonly modelKind: ModelsKind;
+  readonly seriesId: string;
+  readonly horizonSeconds: number;
+  readonly targetQuantile: number;
+  readonly meanPinballKw: number | null;
+  readonly normalizedPinballPct: number | null;
+  readonly pinballSkillScore: number | null;
+  readonly fallbackPinballKw: number | null;
+  readonly coveragePct: number | null;
+  readonly exceedanceCount: number;
+  readonly exceedanceRatePct: number | null;
+  readonly meanExcessKw: number | null;
+  readonly meanShortfallKw: number | null;
+  readonly maxShortfallKw: number | null;
+  readonly abstentionRatePct: number | null;
+  readonly maeKw: number | null;
+  readonly rmseKw: number | null;
+  readonly meanBiasKw: number | null;
+  readonly evaluatedSlots: number;
+  readonly abstainedSlots: number;
+  readonly totalSlots: number;
+  readonly fitSeconds: number;
+  readonly predictSeconds: number;
+  readonly peakRssMb: number | null;
+  readonly foldCount: number;
+  readonly savedArtifact: ModelsSavedArtifact | null;
+  readonly monteCarlo: ModelsMonteCarloSummary | null;
+}
+
+export interface ModelsTraceDetailPoint {
+  readonly tsUtc: number;
+  readonly actualKw: number | null;
+  readonly forecastKw: number | null;
+  readonly baselineKw: number | null;
+  readonly isExceedance: boolean;
+}
+
+export interface ModelsTraceHourlyBucket {
+  readonly bucketStartUtc: number;
+  readonly actualMinKw: number | null;
+  readonly actualMeanKw: number | null;
+  readonly actualMaxKw: number | null;
+  readonly forecastAtMaxActualKw: number | null;
+  readonly forecastMeanKw: number | null;
+  readonly exceedanceCount: number;
+  readonly abstainedCount: number;
+  readonly slotCount: number;
+}
+
+export interface ModelsTraceExceedance {
+  readonly tsUtc: number;
+  readonly actualKw: number;
+  readonly forecastKw: number;
+  readonly shortfallKw: number;
+}
+
+export interface ModelsTrace {
+  readonly seriesId: string;
+  readonly modelAlias: string;
+  readonly horizonSeconds: number;
+  readonly targetQuantile: number;
+  readonly detailTail: readonly ModelsTraceDetailPoint[];
+  readonly hourly: readonly ModelsTraceHourlyBucket[];
+  readonly exceedances: readonly ModelsTraceExceedance[];
+  readonly totalExceedances: number;
+  readonly exceedancesTruncated: boolean;
+}
+
+export interface ModelsLatestRun {
+  readonly runId: string;
+  readonly specName: string;
+  readonly specSha256: string;
+  readonly mode: ModelsRunMode;
+  readonly startedUtc: number;
+  readonly completedUtc: number;
+  readonly startedPacific: string;
+  readonly completedPacific: string;
+  readonly seriesIds: readonly string[];
+  readonly horizonsSeconds: readonly number[];
+  readonly targetQuantiles: readonly number[];
+  readonly includePersistenceBaseline: boolean;
+}
+
+export interface ModelsRecentRun {
+  readonly runId: string;
+  readonly specName: string;
+  readonly mode: ModelsRunMode;
+  readonly startedUtc: number;
+  readonly completedUtc: number;
+  readonly completedPacific: string;
+  readonly seriesCount: number;
+  readonly modelCount: number;
+  readonly resultCount: number;
+  readonly bestModelAlias: string | null;
+  readonly bestSeriesId: string | null;
+  readonly bestMeanPinballKw: number | null;
+  readonly bestCoveragePct: number | null;
+}
+
+export interface ModelsPayload {
+  readonly schemaVersion: number;
+  readonly timezone: string;
+  readonly latestRun: ModelsLatestRun;
+  readonly leaderboard: readonly ModelsLeaderboardEntry[];
+  readonly traces: readonly ModelsTrace[];
+  readonly monteCarloDistributions: readonly ModelsMonteCarloDistribution[];
+  readonly recentRuns: readonly ModelsRecentRun[];
+}

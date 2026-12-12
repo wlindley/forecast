@@ -36,10 +36,10 @@ python3 tools/run_tests.py site/tests
 ### Strict One-Way Module DAG (`site/src/`)
 ```text
 main.tsx ──▶ App.tsx ──▶ components/Layout.tsx
-               │  │  └──▶ pages/registry.ts ──▶ pages/{OverviewPage,ActiveModelPage,CodeQualityPage,CodeReviewPage,SectionPlaceholderPage}.tsx ──▶ pages/pageProps.ts
-               │  │                                 └──▶ components/{ActiveModelViews,ForecastVsActualChart,CodeReviewViews,QualityTrendChart,...}.tsx
+               │  │  └──▶ pages/registry.ts ──▶ pages/{OverviewPage,ActiveModelPage,ModelsPage,CodeQualityPage,CodeReviewPage,SectionPlaceholderPage}.tsx ──▶ pages/pageProps.ts
+               │  │                                 └──▶ components/{ActiveModelViews,ForecastVsActualChart,ModelsViews,MonteCarloChart,CodeReviewViews,QualityTrendChart,...}.tsx
                │  └─────▶ state/refreshController.ts ──▶ state/{navStateStorage,reloadScheduler,router}.ts
-               │             ├──▶ data/client.ts ──▶ data/validators.ts ──▶ data/{activeModelValidator,codeQualityValidator,codeReviewValidator,types}.ts
+               │             ├──▶ data/client.ts ──▶ data/validators.ts ──▶ data/{activeModelValidator,modelsValidator,codeQualityValidator,codeReviewValidator,jsonPrimitives,types}.ts
                │             └──▶ boundaries/browser.ts
                └────────▶ state/router.ts ──▶ {boundaries/browser.ts, data/types.ts}
 ```
@@ -47,6 +47,7 @@ main.tsx ──▶ App.tsx ──▶ components/Layout.tsx
 ### Registered Dashboard Pages
 - `overview` (`OverviewPage.tsx`): repository build metadata, section health table, and build history.
 - `active_model` (`ActiveModelPage.tsx`): global active Forecaster header, canonical series switcher (`heatpump:fleet_total` / `nz_emi:total:NZ`), trailing `1h`/`24h`/`30d` Pinball ($\tau = 0.999$) & coverage KPI cards, adaptive 30-day Forecast vs. Actual SVG chart (`ForecastVsActualChart.tsx`) with Pacific weekend switch markers, and top-10 worst exceedances.
+- `models` (`ModelsPage.tsx`): latest backtest/Monte Carlo run summary & series/horizon/quantile filters, sortable model leaderboard with saved-artifact & GCS badges, Pacific-time Forecast vs. Actual trace chart (`detailTail` 5m / `hourly` envelope + exceedance markers), Monte Carlo whisker distribution charts (`MonteCarloChart.tsx`) with SLA pass-rate badges, and recent runs history.
 - `code_quality` (`CodeQualityPage.tsx`): structural conformance, module DAG, coverage, test speed, commit hygiene, hotspots, and nightly mutation testing.
 - `code_review` (`CodeReviewPage.tsx`): advisory nightly BARS qualitative review dashboard.
 
