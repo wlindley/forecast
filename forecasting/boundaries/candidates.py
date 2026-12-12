@@ -14,7 +14,7 @@ Maintainer docs:
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -22,17 +22,28 @@ from forecast_common.validation import (
     require_finite_float,
     require_non_empty_str,
     require_non_neg_int,
+    validate_path_id,
+    validate_sha256_hex,
 )
+from forecast_data import validate_5m_timestamp, validate_identifier
+from forecasting.boundaries.stores import ParamValue, normalize_params, validate_forecaster_id
+from forecasting.models import require_aligned_span, require_quantile, require_version, validate_artifact_id
 
 CANDIDATE_REGISTRY_SCHEMA_VERSION: Final[int] = 1
 CANDIDATE_REGISTRY_FILENAME: Final[str] = "candidates.json"
 CANDIDATE_RUN_MODES: Final[frozenset[str]] = frozenset({"verify", "train_and_verify"})
+CandidateIdentityKey = tuple[str, str, tuple[tuple[str, ParamValue], ...], str | None]
 
 _BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$")
 _SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _SCORE_KEYS = frozenset({
     "series_id", "evaluated_slots", "total_slots", "normalized_pinball_pct",
     "abstention_rate_pct", "mean_pinball_kw", "coverage_pct", "pinball_skill_score",
+})
+_RECORD_KEYS = frozenset({
+    "forecaster_id", "model_name", "model_version", "params", "artifact_id",
+    "artifact_gcs_uri", "horizon_seconds", "target_quantile", "run_id", "run_mode",
+    "spec_sha256", "subset_start_utc", "subset_end_utc", "evaluated_at_utc", "series_scores",
 })
 
 
@@ -79,6 +90,22 @@ def _opt_float(value: object, field: str, *, lo: float | None = None, hi: float 
     return num
 
 
+def _normalize_scores(raw: object) -> tuple[CandidateSeriesScore, ...]:
+    if not isinstance(raw, tuple) or not raw:
+        raise ValueError("series_scores must be a non-empty tuple of CandidateSeriesScore")
+    seen: set[str] = set()
+    items: list[CandidateSeriesScore] = []
+    for item in raw:
+        if not isinstance(item, CandidateSeriesScore):
+            raise ValueError(f"series_scores entries must be CandidateSeriesScore, got {type(item).__name__}")
+        if item.series_id in seen:
+            raise ValueError(f"Duplicate series_id in series_scores: {item.series_id!r}")
+        seen.add(item.series_id)
+        items.append(item)
+    items.sort(key=lambda s: s.series_id)
+    return tuple(items)
+
+
 @dataclass(frozen=True)
 class CandidateSeriesScore:
     """Verified walk-forward score summary for one series in a candidate record."""
@@ -122,3 +149,101 @@ class CandidateSeriesScore:
             mean_pinball_kw=d.get("mean_pinball_kw"), coverage_pct=d.get("coverage_pct"),  # type: ignore[arg-type]
             pinball_skill_score=d.get("pinball_skill_score"),  # type: ignore[arg-type]
         )
+
+
+@dataclass(frozen=True)
+class CandidateRecord:
+    """Verified walk-forward candidate entry eligible for weekly auto-promotion."""
+
+    forecaster_id: str
+    model_name: str
+    model_version: str
+    params: tuple[tuple[str, ParamValue], ...]
+    artifact_id: str | None
+    artifact_gcs_uri: str | None
+    horizon_seconds: int
+    target_quantile: float
+    run_id: str
+    run_mode: str
+    spec_sha256: str
+    subset_start_utc: int
+    subset_end_utc: int
+    evaluated_at_utc: int
+    series_scores: tuple[CandidateSeriesScore, ...]
+
+    def __post_init__(self) -> None:
+        validate_forecaster_id(self.forecaster_id)
+        validate_identifier(self.model_name, "model_name")
+        require_version(self.model_version, "model_version")
+        object.__setattr__(self, "params", normalize_params(self.params))
+        if self.artifact_id is not None:
+            validate_artifact_id(self.artifact_id)
+        if self.artifact_gcs_uri is not None:
+            if self.artifact_id is None:
+                raise ValueError("artifact_gcs_uri requires artifact_id to be set")
+            object.__setattr__(self, "artifact_gcs_uri", validate_gcs_uri(self.artifact_gcs_uri, "artifact_gcs_uri"))
+        require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
+        object.__setattr__(self, "target_quantile", require_quantile(self.target_quantile))
+        validate_path_id(self.run_id, "run_id", max_len=128)
+        if not isinstance(self.run_mode, str) or self.run_mode not in CANDIDATE_RUN_MODES:
+            raise ValueError(f"run_mode must be one of {sorted(CANDIDATE_RUN_MODES)}, got {self.run_mode!r}")
+        validate_sha256_hex(self.spec_sha256, "spec_sha256")
+        if validate_5m_timestamp(self.subset_start_utc) >= validate_5m_timestamp(self.subset_end_utc):
+            raise ValueError("subset_start_utc must be strictly before subset_end_utc")
+        require_non_neg_int(self.evaluated_at_utc, "evaluated_at_utc")
+        object.__setattr__(self, "series_scores", _normalize_scores(self.series_scores))
+
+    @property
+    def identity_key(self) -> CandidateIdentityKey:
+        return (self.model_name, self.model_version, self.params, self.artifact_id)
+
+    @property
+    def params_dict(self) -> dict[str, ParamValue]:
+        return dict(self.params)
+
+    @property
+    def scores_by_series(self) -> dict[str, CandidateSeriesScore]:
+        return {score.series_id: score for score in self.series_scores}
+
+    def canonical_mean_normalized_pinball_pct(self, required_series_ids: Sequence[str]) -> float | None:
+        """Equal-weighted mean `normalized_pinball_pct` across `required_series_ids`, or `None` if incomplete."""
+        if not required_series_ids:
+            return None
+        by_series = self.scores_by_series
+        values: list[float] = []
+        for sid in required_series_ids:
+            score = by_series.get(sid)
+            if score is None or score.normalized_pinball_pct is None:
+                return None
+            values.append(score.normalized_pinball_pct)
+        return sum(values) / len(values)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "forecaster_id": self.forecaster_id, "model_name": self.model_name,
+            "model_version": self.model_version, "params": self.params_dict,
+            "artifact_id": self.artifact_id, "artifact_gcs_uri": self.artifact_gcs_uri,
+            "horizon_seconds": self.horizon_seconds, "target_quantile": self.target_quantile,
+            "run_id": self.run_id, "run_mode": self.run_mode, "spec_sha256": self.spec_sha256,
+            "subset_start_utc": self.subset_start_utc, "subset_end_utc": self.subset_end_utc,
+            "evaluated_at_utc": self.evaluated_at_utc,
+            "series_scores": [s.to_dict() for s in self.series_scores],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, object]) -> CandidateRecord:
+        d = _require_mapping_keys(data, _RECORD_KEYS, _RECORD_KEYS, "CandidateRecord")
+        raw_params, raw_scores = d["params"], d["series_scores"]
+        if not isinstance(raw_params, Mapping):
+            raise ValueError(f"params must be a mapping, got {type(raw_params).__name__}")
+        if not isinstance(raw_scores, list):
+            raise ValueError(f"series_scores must be a list, got {type(raw_scores).__name__}")
+        return cls(
+            forecaster_id=d["forecaster_id"], model_name=d["model_name"], model_version=d["model_version"],  # type: ignore[arg-type]
+            params=tuple(raw_params.items()), artifact_id=d["artifact_id"], artifact_gcs_uri=d["artifact_gcs_uri"],  # type: ignore[arg-type]
+            horizon_seconds=d["horizon_seconds"], target_quantile=d["target_quantile"], run_id=d["run_id"],  # type: ignore[arg-type]
+            run_mode=d["run_mode"], spec_sha256=d["spec_sha256"], subset_start_utc=d["subset_start_utc"],  # type: ignore[arg-type]
+            subset_end_utc=d["subset_end_utc"], evaluated_at_utc=d["evaluated_at_utc"],  # type: ignore[arg-type]
+            series_scores=tuple(CandidateSeriesScore.from_dict(item) for item in raw_scores),
+        )
+
