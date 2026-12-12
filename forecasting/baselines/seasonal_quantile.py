@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from functools import lru_cache
+import json
 import math
 from zoneinfo import ZoneInfo
 
@@ -30,8 +31,9 @@ from forecast_common.validation import (
     require_pos_int,
 )
 from forecast_data import INTERVAL_SECONDS
-from forecasting.base import Forecaster, validate_predict_inputs
+from forecasting.base import Forecaster, ForecasterCodec, validate_predict_inputs
 from forecasting.models import (
+    ArtifactManifest,
     Forecast,
     ForecastContext,
     ForecasterSpec,
@@ -54,6 +56,13 @@ DEFAULT_NORMALIZE_BY_ACTIVE_ENTITIES = True
 _SECONDS_PER_DAY = 86_400
 _SLOTS_PER_DAY = _SECONDS_PER_DAY // INTERVAL_SECONDS
 _MAX_SLOT_WINDOW = _SLOTS_PER_DAY // 2
+_CODEC_KEYS = frozenset({
+    "lookback_seconds",
+    "slot_window",
+    "half_life_days",
+    "min_samples",
+    "normalize_by_active_entities",
+})
 
 
 def _validate_slot_window(value: object) -> int:
@@ -342,3 +351,43 @@ class SeasonalQuantileForecaster(Forecaster):
             ),
         )
 
+
+class SeasonalQuantileCodec(ForecasterCodec):
+    """Versioned UTF-8 JSON codec for `SeasonalQuantileForecaster` (never pickle)."""
+
+    @property
+    def model_name(self) -> str:
+        return SEASONAL_QUANTILE_MODEL_NAME
+
+    @property
+    def model_version(self) -> str:
+        return SEASONAL_QUANTILE_MODEL_VERSION
+
+    @property
+    def format_version(self) -> str:
+        return SEASONAL_QUANTILE_FORMAT_VERSION
+
+    def serialize(self, forecaster: Forecaster) -> bytes:
+        if not isinstance(forecaster, SeasonalQuantileForecaster):
+            raise TypeError(f"Expected SeasonalQuantileForecaster, got {type(forecaster).__name__}")
+        payload = {
+            "lookback_seconds": forecaster.lookback_seconds,
+            "slot_window": forecaster.slot_window,
+            "half_life_days": forecaster.half_life_days,
+            "min_samples": forecaster.min_samples,
+            "normalize_by_active_entities": forecaster.normalize_by_active_entities,
+        }
+        return json.dumps(payload, sort_keys=True).encode("utf-8")
+
+    def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> SeasonalQuantileForecaster:
+        del manifest
+        data = json.loads(payload.decode("utf-8"))
+        if not isinstance(data, dict) or set(data) != _CODEC_KEYS:
+            raise ValueError(f"Invalid SeasonalQuantileForecaster payload: {data!r}")
+        return SeasonalQuantileForecaster(
+            lookback_seconds=data["lookback_seconds"],
+            slot_window=data["slot_window"],
+            half_life_days=data["half_life_days"],
+            min_samples=data["min_samples"],
+            normalize_by_active_entities=data["normalize_by_active_entities"],
+        )
