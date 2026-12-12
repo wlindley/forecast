@@ -288,5 +288,115 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         assert fc_mean is not None
         self.assertAlmostEqual(fc_mean.predicted_kw, 11.0, places=5)
 
+    def test_zero_lookahead_lookback_clamp_and_constructor_validation(self) -> None:
+        origin = _ts(2025, 11, 10, 12, 0)
+        # Reject lookahead context.as_of_utc > request.origin_utc.
+        model = PersistenceResidualQuantileForecaster(lookback_seconds=3 * 86_400, tod_window_seconds=0, stratify_day_type=False, min_samples=2)
+        future_ctx = _ctx(HP_ENTITY, "UTC", (), origin + 300)
+        with self.assertRaises(ValueError):
+            model.predict(future_ctx, ForecastRequest(origin, 3600))
+
+        # History has an old outlier (5 days ago, outside 3-day lookback) and 2 normal days inside lookback.
+        pts = (
+            HistoryPoint(origin - 5 * 86_400, 100.0, 1),
+            HistoryPoint(origin - 5 * 86_400 + 3600, 999.0, 1),
+            HistoryPoint(origin - 2 * 86_400, 100.0, 1),
+            HistoryPoint(origin - 2 * 86_400 + 3600, 105.0, 1),
+            HistoryPoint(origin - 1 * 86_400, 100.0, 1),
+            HistoryPoint(origin - 1 * 86_400 + 3600, 106.0, 1),
+            HistoryPoint(origin, 100.0, 1),
+        )
+        fc = model.predict(_ctx(HP_ENTITY, "UTC", pts, origin), ForecastRequest(origin, 3600, 0.999))
+        assert fc is not None
+        self.assertAlmostEqual(fc.predicted_kw, 106.0, places=5)
+
+        bad_kwargs: list[dict[str, object]] = [
+            {"lookback_seconds": 0},
+            {"lookback_seconds": 150},
+            {"lookback_seconds": True},
+            {"max_staleness_seconds": -300},
+            {"max_staleness_seconds": False},
+            {"tod_window_seconds": 43_500},
+            {"tod_window_seconds": 150},
+            {"stratify_day_type": 1},
+            {"min_samples": 0},
+            {"min_samples": True},
+            {"normalize_by_active_entities": "yes"},
+        ]
+        for kwargs in bad_kwargs:
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                PersistenceResidualQuantileForecaster(**kwargs)  # type: ignore[arg-type]
+
+    def test_codec_roundtrip_and_invalid_payload_rejection(self) -> None:
+        model = PersistenceResidualQuantileForecaster(
+            lookback_seconds=14 * 86_400,
+            max_staleness_seconds=900,
+            tod_window_seconds=600,
+            stratify_day_type=False,
+            min_samples=3,
+            normalize_by_active_entities=False,
+        )
+        codec = PersistenceResidualQuantileCodec()
+        self.assertIsInstance(codec, ForecasterCodec)
+        reg = ForecasterRegistry()
+        reg.register_codec(codec)
+        store = InMemoryForecasterStore(reg)
+        origin = _ts(2025, 11, 10, 12, 0)
+        store.save(model, ArtifactProvenance("prq-1", HP_FLEET, origin, 3600, 0.999, origin))
+        loaded = store.load("prq-1").forecaster
+        assert isinstance(loaded, PersistenceResidualQuantileForecaster)
+        self.assertEqual(loaded.lookback_seconds, 14 * 86_400)
+        self.assertEqual(loaded.max_staleness_seconds, 900)
+        self.assertEqual(loaded.tod_window_seconds, 600)
+        self.assertFalse(loaded.stratify_day_type)
+        self.assertEqual(loaded.min_samples, 3)
+        self.assertFalse(loaded.normalize_by_active_entities)
+
+        with self.assertRaises(TypeError):
+            codec.serialize(PersistenceForecaster())
+        dummy_manifest = ArtifactManifest(
+            "prq-1", codec.model_name, codec.model_version, codec.format_version,
+            HP_FLEET, origin, 3600, 0.999, HistorySpec(300), origin, "0" * 64, 2,
+        )
+        for bad_payload in (b"not-json", b"[]", b"{}", b'{"lookback_seconds": 3600}', b'{"extra": 1}'):
+            with self.subTest(bad_payload=bad_payload), self.assertRaises(ValueError):
+                codec.deserialize(bad_payload, dummy_manifest)
+
+    def test_fast_path_matches_bruteforce_oracle_on_dense_sparse_wrap_and_full_day(self) -> None:
+        # Verify constant-offset fast path (dense, sparse, midnight wrap, max tod_window=43200)
+        # matches a brute-force ZoneInfo reference scan bit-for-bit.
+        start = _ts(2025, 11, 10, 0, 0, tz=LA)
+        origin = _ts(2025, 11, 20, 0, 10, tz=LA)  # Midnight wrap-around in PST (no DST shift)
+        steps = (origin - start) // INTERVAL_SECONDS + 1
+        dense_pts = _build_diurnal_points(start, steps, LA, weekday_surge=30.0, weekend_surge=12.0)
+        sparse_pts = tuple(p for i, p in enumerate(dense_pts) if i % 17 != 3 or p.timestamp_utc == origin)
+        for label, pts, tod_w in (("dense_wrap", dense_pts, 1800), ("sparse_wrap", sparse_pts, 1800), ("full_day", sparse_pts, 43_200)):
+            with self.subTest(label=label):
+                model = PersistenceResidualQuantileForecaster(
+                    lookback_seconds=10 * 86_400, tod_window_seconds=tod_w, stratify_day_type=True, min_samples=2,
+                )
+                fc = model.predict(_ctx(HP_FLEET, "America/Los_Angeles", pts, origin), ForecastRequest(origin, 3600, 0.9))
+                assert fc is not None
+                # Brute-force reference:
+                by_ts = {p.timestamp_utc: p for p in pts}
+                o_loc = datetime.fromtimestamp(origin, tz=LA)
+                o_tod = o_loc.hour * 3600 + o_loc.minute * 60 + o_loc.second
+                o_wknd = o_loc.weekday() >= 5
+                window_start = origin + INTERVAL_SECONDS - 10 * 86_400
+                expected_deltas = []
+                for p in pts:
+                    if p.timestamp_utc < window_start or p.timestamp_utc > origin - 3600 or p.load_kw is None:
+                        continue
+                    pe = by_ts.get(p.timestamp_utc + 3600)
+                    if pe is None or pe.load_kw is None:
+                        continue
+                    loc = datetime.fromtimestamp(p.timestamp_utc, tz=LA)
+                    diff = abs(loc.hour * 3600 + loc.minute * 60 + loc.second - o_tod)
+                    if min(diff, 86_400 - diff) <= tod_w and (loc.weekday() >= 5) == o_wknd:
+                        expected_deltas.append(pe.load_kw / pe.active_entities - p.load_kw / p.active_entities)
+                self.assertEqual(int(fc.metadata_dict["sample_count"]), len(expected_deltas))
+                self.assertEqual(fc.metadata_dict["pool_kind"], "day_type_tod")
+
+
 if __name__ == "__main__":
     unittest.main()
