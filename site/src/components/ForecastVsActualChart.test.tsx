@@ -8,13 +8,14 @@ describe("ForecastVsActualChart", () => {
   const payload = parseActiveModelPayload(makeSampleActiveModelPayload());
   const series = payload.series[0];
 
-  it("renders 30d hourly envelope, switch marker, and 5m exceedance markers by default", () => {
+  it("renders 30d hourly envelope, switch marker, and 5m exceedance markers in local time", () => {
     const html = renderToStaticMarkup(
       <ForecastVsActualChart
         series={series}
         timeline={payload.timeline}
         horizonSeconds={payload.horizonSeconds}
         asOfUtc={payload.asOfUtc}
+        timeZone="America/New_York"
       />,
     );
     expect(html).toContain('role="img"');
@@ -22,11 +23,13 @@ describe("ForecastVsActualChart", () => {
     expect(html).toContain("Active Forecaster");
     expect(html).toContain('data-switch-marker="quantile-v2@2"');
     expect(html).toContain('data-exceedance-marker="1"');
-    expect(html).toContain("Pacific Time");
+    expect(html).toContain("Axis in local time (America/New_York)");
+    expect(html).toContain("EST");
+    expect(html).not.toContain("Pacific Time");
     expect(html).not.toContain("Showing top");
   });
 
-  it("renders 24h exact 5-minute view and 7d view cleanly", () => {
+  it("renders 24h exact 5-minute view and 7d view cleanly across timezones", () => {
     const html24 = renderToStaticMarkup(
       <ForecastVsActualChart
         series={series}
@@ -34,9 +37,12 @@ describe("ForecastVsActualChart", () => {
         horizonSeconds={payload.horizonSeconds}
         asOfUtc={payload.asOfUtc}
         initialWindow="24h"
+        timeZone="America/Los_Angeles"
       />,
     );
     expect(html24).toContain("Exact 5m Actual");
+    expect(html24).toContain("Axis in local time (America/Los_Angeles)");
+    expect(html24).toContain("PST");
     expect(html24).toContain('data-exceedance-marker="1"');
 
     const html7d = renderToStaticMarkup(
@@ -46,6 +52,7 @@ describe("ForecastVsActualChart", () => {
         horizonSeconds={payload.horizonSeconds}
         asOfUtc={payload.asOfUtc}
         initialWindow="7d"
+        timeZone="America/New_York"
       />,
     );
     expect(html7d).toContain("Hourly Peak Actual");

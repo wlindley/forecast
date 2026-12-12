@@ -8,10 +8,10 @@
  *   SVG coordinates.
  *
  * Maintainer docs:
- *   Depends only on `../data/pacificTime` and `../data/types`. Keeps SVG math
+ *   Depends only on `../data/timeFormat` and `../data/types`. Keeps SVG math
  *   pure and side-effect free so React rendering stays declarative and concise.
  */
-import { formatPacificAxisLabel, formatPacificDateTime, type AxisWindow } from "../data/pacificTime";
+import { formatLocalAxisLabel, formatLocalDateTime, type AxisWindow } from "../data/timeFormat";
 import type { ActiveForecasterTimelineEntry, ActiveModelSeriesPayload } from "../data/types";
 
 export const CHART_W = 760;
@@ -98,20 +98,22 @@ function formatKwTick(v: number): string {
   return Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1);
 }
 
-function buildAxes(s: Scale, window: AxisWindow): { readonly yTicks: readonly AxisTick[]; readonly xTicks: readonly AxisTick[] } {
+function buildAxes(
+  s: Scale, window: AxisWindow, timeZone?: string,
+): { readonly yTicks: readonly AxisTick[]; readonly xTicks: readonly AxisTick[] } {
   const yTicks = [0, 1, 2, 3].map((i) => {
     const val = s.minY + ((s.maxY - s.minY) * i) / 3;
     return { pos: s.yOf(val), label: formatKwTick(val) };
   });
   const xTicks = [0, 1, 2, 3, 4].map((i) => {
     const ts = Math.round(s.startUtc + ((s.endUtc - s.startUtc) * i) / 4);
-    return { pos: s.xOf(ts), label: formatPacificAxisLabel(ts, window) };
+    return { pos: s.xOf(ts), label: formatLocalAxisLabel(ts, window, timeZone) };
   });
   return { yTicks, xTicks };
 }
 
 function buildSwitches(
-  timeline: readonly ActiveForecasterTimelineEntry[], horizonSeconds: number, s: Scale,
+  timeline: readonly ActiveForecasterTimelineEntry[], horizonSeconds: number, s: Scale, timeZone?: string,
 ): readonly SwitchMarker[] {
   return timeline
     .slice(1)
@@ -119,17 +121,19 @@ function buildSwitches(
     .filter(({ switchTs }) => switchTs >= s.startUtc && switchTs <= s.endUtc)
     .map(({ entry, switchTs }) => ({
       key: `${entry.effectiveFromUtc}-${entry.forecasterId}`, x: s.xOf(switchTs), label: entry.forecasterId,
-      tooltip: `Switch to ${entry.forecasterId} at ${formatPacificDateTime(switchTs)} (effective ${formatPacificDateTime(entry.effectiveFromUtc)})`,
+      tooltip: `Switch to ${entry.forecasterId} at ${formatLocalDateTime(switchTs, timeZone)} (effective ${formatLocalDateTime(entry.effectiveFromUtc, timeZone)})`,
     }));
 }
 
-function exceedanceTooltip(ts: number, actual: number, forecast: number, shortfall: number, fcId: string | null): string {
-  return `${formatPacificDateTime(ts)} · Actual ${actual.toFixed(1)} kW > Forecast ${forecast.toFixed(1)} kW (shortfall ${shortfall.toFixed(1)} kW · ${fcId ?? "unknown"})`;
+function exceedanceTooltip(
+  ts: number, actual: number, forecast: number, shortfall: number, fcId: string | null, timeZone?: string,
+): string {
+  return `${formatLocalDateTime(ts, timeZone)} · Actual ${actual.toFixed(1)} kW > Forecast ${forecast.toFixed(1)} kW (shortfall ${shortfall.toFixed(1)} kW · ${fcId ?? "unknown"})`;
 }
 
 function build24hModel(
   series: ActiveModelSeriesPayload, timeline: readonly ActiveForecasterTimelineEntry[],
-  horizonSeconds: number, startUtc: number, asOfUtc: number,
+  horizonSeconds: number, startUtc: number, asOfUtc: number, timeZone?: string,
 ): ChartModel {
   const pts = series.detail24h.filter((p) => p.tsUtc >= startUtc && p.tsUtc <= asOfUtc);
   const vals = pts.flatMap((p) => [p.actualKw, p.forecastKw]).filter((v): v is number => v !== null);
@@ -138,19 +142,19 @@ function build24hModel(
     .filter((p) => p.isExceedance && p.actualKw !== null && p.forecastKw !== null)
     .map((p) => ({
       key: `exc-${p.tsUtc}`, x: s.xOf(p.tsUtc), y: s.yOf(p.actualKw as number),
-      tooltip: exceedanceTooltip(p.tsUtc, p.actualKw as number, p.forecastKw as number, (p.actualKw as number) - (p.forecastKw as number), p.forecasterId),
+      tooltip: exceedanceTooltip(p.tsUtc, p.actualKw as number, p.forecastKw as number, (p.actualKw as number) - (p.forecastKw as number), p.forecasterId, timeZone),
     }));
   return {
     hasData: vals.length > 0, bandPaths: [],
     actualPath: buildLinePath(pts.map((p) => [p.tsUtc, p.actualKw] as const), s),
     forecastPath: buildLinePath(pts.map((p) => [p.tsUtc, p.forecastKw] as const), s),
-    exceedances, switches: buildSwitches(timeline, horizonSeconds, s), ...buildAxes(s, "24h"),
+    exceedances, switches: buildSwitches(timeline, horizonSeconds, s, timeZone), ...buildAxes(s, "24h", timeZone),
   };
 }
 
 function buildEnvelopeModel(
   series: ActiveModelSeriesPayload, timeline: readonly ActiveForecasterTimelineEntry[],
-  horizonSeconds: number, startUtc: number, asOfUtc: number, window: AxisWindow,
+  horizonSeconds: number, startUtc: number, asOfUtc: number, window: AxisWindow, timeZone?: string,
 ): ChartModel {
   const buckets = series.hourly30d.filter((b) => b.bucketStartUtc + 3600 >= startUtc && b.bucketStartUtc <= asOfUtc);
   const excs = series.exceedances30d.filter((e) => e.tsUtc >= startUtc && e.tsUtc <= asOfUtc);
@@ -162,23 +166,23 @@ function buildEnvelopeModel(
   const mid = (bStart: number): number => Math.max(startUtc, Math.min(asOfUtc, bStart + 1800));
   const exceedances: ChartMarker[] = excs.map((e) => ({
     key: `exc-${e.tsUtc}`, x: s.xOf(e.tsUtc), y: s.yOf(e.actualKw),
-    tooltip: exceedanceTooltip(e.tsUtc, e.actualKw, e.forecastKw, e.shortfallKw, e.forecasterId),
+    tooltip: exceedanceTooltip(e.tsUtc, e.actualKw, e.forecastKw, e.shortfallKw, e.forecasterId, timeZone),
   }));
   return {
     hasData: vals.length > 0,
     bandPaths: buildBandPaths(buckets.map((b) => [mid(b.bucketStartUtc), b.actualMinKw, b.actualMaxKw] as const), s),
     actualPath: buildLinePath(buckets.map((b) => [mid(b.bucketStartUtc), b.actualMaxKw] as const), s),
     forecastPath: buildLinePath(buckets.map((b) => [mid(b.bucketStartUtc), b.forecastAtMaxActualKw] as const), s),
-    exceedances, switches: buildSwitches(timeline, horizonSeconds, s), ...buildAxes(s, window),
+    exceedances, switches: buildSwitches(timeline, horizonSeconds, s, timeZone), ...buildAxes(s, window, timeZone),
   };
 }
 
 export function buildChartModel(
   series: ActiveModelSeriesPayload, timeline: readonly ActiveForecasterTimelineEntry[],
-  horizonSeconds: number, asOfUtc: number, window: AxisWindow,
+  horizonSeconds: number, asOfUtc: number, window: AxisWindow, timeZone?: string,
 ): ChartModel {
   const startUtc = asOfUtc - WINDOW_SECS[window];
   return window === "24h"
-    ? build24hModel(series, timeline, horizonSeconds, startUtc, asOfUtc)
-    : buildEnvelopeModel(series, timeline, horizonSeconds, startUtc, asOfUtc, window);
+    ? build24hModel(series, timeline, horizonSeconds, startUtc, asOfUtc, timeZone)
+    : buildEnvelopeModel(series, timeline, horizonSeconds, startUtc, asOfUtc, window, timeZone);
 }
