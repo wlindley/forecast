@@ -14,6 +14,7 @@ import { CodeQualityPage } from "./CodeQualityPage";
 import { CodeReviewPage } from "./CodeReviewPage";
 import { ModelsPage } from "./ModelsPage";
 import { OverviewPage } from "./OverviewPage";
+import { PipelineHealthPage } from "./PipelineHealthPage";
 import type { PageComponent, PageDefinition } from "./pageProps";
 import { SectionPlaceholderPage } from "./SectionPlaceholderPage";
 
@@ -57,6 +58,7 @@ export function createDefaultPageRegistry(): PageRegistry {
     { sectionId: "overview", Component: OverviewPage },
     { sectionId: "active_model", Component: ActiveModelPage },
     { sectionId: "models", Component: ModelsPage },
+    { sectionId: "pipeline_health", Component: PipelineHealthPage },
     { sectionId: "code_quality", Component: CodeQualityPage },
     { sectionId: "code_review", Component: CodeReviewPage },
   ]);

@@ -27,6 +27,7 @@ from datetime import date, datetime, timezone
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 from typing import Any, TextIO
 
@@ -37,11 +38,13 @@ from forecasting import (
     CANONICAL_HORIZON_SECONDS,
     CANONICAL_TARGET_QUANTILE,
     ForecasterRegistry,
+    GcsCandidateRegistryStore,
     LocalForecasterStore,
     SeriesRef,
     default_registry,
 )
 
+from backtesting.candidates import CandidatePublishSummary, publish_candidates
 from backtesting.checkpoint import BacktestLockError, CheckpointMismatchError, SqliteCheckpointStore
 from backtesting.engine import BacktestRunResult, SeriesModelResult
 from backtesting.metrics import MetricRegistry, default_metric_registry
@@ -92,7 +95,7 @@ def _resolve_artifacts_dir(flag: Path | None, env: Mapping[str, str]) -> Path | 
 def _add_run_spec_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--spec", type=Path, default=None, help="Path to JSON/YAML ExperimentSpec.")
     p.add_argument("--mode", choices=("verify", "train_and_verify", "monte_carlo"), default=None)
-    p.add_argument("--models", default=None, help="Comma-separated model names or artifact:<id>.")
+    p.add_argument("--models", default=None, help="Comma-separated model names, 'all', or artifact:<id>.")
     p.add_argument("--series", default=None, help="Comma-separated source/level[/key] or source:level[:key].")
     p.add_argument("--start-date", default=None, help="UTC start date (YYYY-MM-DD).")
     p.add_argument("--end-date", default=None, help="UTC end date (YYYY-MM-DD).")
@@ -117,6 +120,7 @@ def _add_run_runtime_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--duckdb-memory-limit-mb", type=int, default=256, help="DuckDB memory cap in MiB.")
     p.add_argument("--duckdb-threads", type=int, default=1, help="DuckDB worker threads.")
     p.add_argument("--chunk-days", type=int, default=14, help="Chunk staging span in days.")
+    p.add_argument("--no-publish-candidates", action="store_true", help="Skip updating candidates.json in GCS.")
     p.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON output.")
 
 
@@ -197,7 +201,7 @@ def _run_list_artifacts(args: argparse.Namespace, deps: _CliDeps) -> int:
     deps.out.write("ARTIFACT_ID\tMODEL\tSERIES\tHORIZON_S\tQ\tTRAINED_AS_OF_UTC\n")
     for m in manifests:
         deps.out.write(
-            f"{m.artifact_id}\t{m.model_name}:v{m.model_version}\t{m.series.canonical_id}\t"
+            f"{m.artifact_id}\t{m.model_name}:v{m.model_version}\t{','.join(m.series_ids)}\t"
             f"{m.horizon_seconds}\t{m.target_quantile:g}\t{m.trained_as_of_utc}\n"
         )
     return 0
@@ -252,6 +256,35 @@ def _parse_model_token(
     raise ValueError(f"Unknown model {token!r}; direct={list(reg.names)}, trainable={list(reg.trainable_names)}")
 
 
+def _expand_all_models(mode: RunMode, reg: ForecasterRegistry) -> tuple[ModelCandidateSpec, ...]:
+    if mode is RunMode.TRAIN_AND_VERIFY:
+        if not reg.trainable_names:
+            raise ValueError("Cannot expand --models all: no trainable forecasters registered")
+        return tuple(ModelCandidateSpec(alias=n, name=n, kind=ModelKind.TRAINABLE) for n in reg.trainable_names)
+    if not reg.names:
+        raise ValueError("Cannot expand --models all: no direct forecasters registered")
+    return tuple(ModelCandidateSpec(alias=n, name=n, kind=ModelKind.DIRECT) for n in reg.names)
+
+
+def _parse_model_tokens(
+    raw_models: str, mode: RunMode, reg: ForecasterRegistry, store: LocalForecasterStore | None,
+) -> tuple[ModelCandidateSpec, ...]:
+    tokens = [t.strip() for t in raw_models.split(",")]
+    if any(not t for t in tokens):
+        raise ValueError("Empty model entry in --models")
+    has_all = "all" in tokens
+    specs: list[ModelCandidateSpec] = []
+    seen: set[str] = set()
+    for token in tokens:
+        expanded = _expand_all_models(mode, reg) if token == "all" else (_parse_model_token(token, mode, reg, store),)
+        for spec in expanded:
+            if has_all and spec.alias in seen:
+                continue
+            seen.add(spec.alias)
+            specs.append(spec)
+    return tuple(specs)
+
+
 def _build_adhoc_mc(mode: RunMode, mc_trials: int | None, start_utc: int, end_utc: int) -> MonteCarloSpec | None:
     if mode is not RunMode.MONTE_CARLO:
         if mc_trials is not None and mc_trials != 0:
@@ -273,7 +306,7 @@ def _build_adhoc_spec(
     now_day = clock.now_utc().date()
     end_utc = _parse_utc_date(args.end_date, "--end-date") if args.end_date else int(datetime(now_day.year, now_day.month, now_day.day, tzinfo=timezone.utc).timestamp())
     start_utc = _parse_utc_date(args.start_date, "--start-date") if args.start_date else end_utc - max(30, train_days + 7) * 86400
-    models = tuple(_parse_model_token(t, mode, reg, store) for t in args.models.split(","))
+    models = _parse_model_tokens(args.models, mode, reg, store)
     series = tuple(_parse_series_token(t) for t in args.series.split(","))
     horizon = CANONICAL_HORIZON_SECONDS if args.horizon_seconds is None else args.horizon_seconds
     quantile = CANONICAL_TARGET_QUANTILE if args.target_quantile is None else args.target_quantile
@@ -341,19 +374,10 @@ def _summary_row(res: SeriesModelResult) -> dict[str, Any]:
     }
 
 
-def _write_run_output(
-    result: BacktestRunResult, out_dir: Path, snapshot_out: Path | None, *, as_json: bool, out: TextIO,
+def _write_run_text(
+    result: BacktestRunResult, rows: list[dict[str, Any]], out_dir: Path, snapshot_out: Path | None,
+    candidate_publish: CandidatePublishSummary | None, out: TextIO,
 ) -> None:
-    rows = [_summary_row(r) for r in result.results]
-    if as_json:
-        payload = {
-            "run_id": result.run_id, "spec_name": result.spec.name, "spec_sha256": result.spec_sha256,
-            "mode": result.spec.mode.value, "started_utc": result.started_utc, "completed_utc": result.completed_utc,
-            "out_dir": str(out_dir), "predictions_path": result.predictions_path,
-            "snapshot_path": str(snapshot_out) if snapshot_out is not None else None, "results": rows,
-        }
-        out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
-        return
     out.write(f"Run {result.run_id} ({result.spec.mode.value}) · spec={result.spec.name} ({result.spec_sha256[:12]})\n")
     out.write("MODEL\tSERIES\tHORIZON_S\tQ\tPINBALL_KW\tCOV_PCT\tEXCEED\tABSTAIN_PCT\n")
     for r in rows:
@@ -364,6 +388,46 @@ def _write_run_output(
     out.write(f"out_dir={out_dir}\n")
     if snapshot_out is not None:
         out.write(f"snapshot={snapshot_out}\n")
+    if candidate_publish is not None:
+        if candidate_publish.skipped:
+            out.write(f"candidates=skipped ({candidate_publish.skip_reason})\n")
+        else:
+            out.write(
+                f"candidates=published {candidate_publish.published_count} "
+                f"(total={candidate_publish.registry_size}) -> {candidate_publish.registry_uri}\n"
+            )
+
+
+def _write_run_output(
+    result: BacktestRunResult, out_dir: Path, snapshot_out: Path | None, *,
+    candidate_publish: CandidatePublishSummary | None = None, as_json: bool, out: TextIO,
+) -> None:
+    rows = [_summary_row(r) for r in result.results]
+    if as_json:
+        payload = {
+            "run_id": result.run_id, "spec_name": result.spec.name, "spec_sha256": result.spec_sha256,
+            "mode": result.spec.mode.value, "started_utc": result.started_utc, "completed_utc": result.completed_utc,
+            "out_dir": str(out_dir), "predictions_path": result.predictions_path,
+            "snapshot_path": str(snapshot_out) if snapshot_out is not None else None,
+            "candidate_publish": None if candidate_publish is None else candidate_publish.to_dict(),
+            "results": rows,
+        }
+        out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        return
+    _write_run_text(result, rows, out_dir, snapshot_out, candidate_publish, out)
+
+
+def _publish_run_candidates(
+    result: BacktestRunResult, artifact_bucket: str | None, *, no_publish: bool,
+    forecaster_store: LocalForecasterStore | None, obj_store: ObjectStore | None, clock: Clock,
+) -> CandidatePublishSummary | None:
+    if artifact_bucket is None or no_publish:
+        return None
+    assert obj_store is not None
+    return publish_candidates(
+        result, GcsCandidateRegistryStore(obj_store, artifact_bucket), clock,
+        artifact_bucket_uri=artifact_bucket, forecaster_store=forecaster_store, object_store=obj_store,
+    )
 
 
 def _run_backtest(args: argparse.Namespace, deps: _CliDeps) -> int:
@@ -390,7 +454,11 @@ def _run_backtest(args: argparse.Namespace, deps: _CliDeps) -> int:
         result = runner.run(spec, run_id=run_id, out_dir=args.out_dir, lock_path=lock_path, resume=resume)
     if args.snapshot_out is not None:
         write_models_snapshot(build_models_snapshot(result, deps.clock, previous_snapshot=prev_snapshot), args.snapshot_out)
-    _write_run_output(result, args.out_dir, args.snapshot_out, as_json=args.as_json, out=deps.out)
+    pub = _publish_run_candidates(
+        result, artifact_bucket, no_publish=args.no_publish_candidates,
+        forecaster_store=forecaster_store, obj_store=obj_store, clock=deps.clock,
+    )
+    _write_run_output(result, args.out_dir, args.snapshot_out, candidate_publish=pub, as_json=args.as_json, out=deps.out)
     return 0
 
 
@@ -427,7 +495,7 @@ def main(
     except BacktestLockError as exc:
         err.write(f"Lock contention: {exc}\n")
         return 1
-    except (CheckpointMismatchError, ValueError, TypeError, KeyError, OSError) as exc:
+    except (CheckpointMismatchError, ValueError, TypeError, KeyError, OSError, subprocess.CalledProcessError) as exc:
         err.write(f"Error: {exc}\n")
         return 1
 

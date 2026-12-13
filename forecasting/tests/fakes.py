@@ -1,15 +1,21 @@
-"""Shared domain-ABC test doubles for `forecasting` unit tests.
+"""Shared domain-ABC and boundary test doubles for `forecasting` unit tests.
 
 User docs:
-    Import `DummyForecaster` and `DummyTrainableForecaster` in unit tests that
-    exercise `Forecaster` / `TrainableForecaster` ABC contracts or
-    `ForecasterRegistry` without concrete model dependencies.
+    Import `DummyForecaster`, `DummyTrainableForecaster`, and `FakeObjectStore`
+    in unit tests that exercise `Forecaster` / `TrainableForecaster` /
+    `ObjectStore` contracts without concrete models or subprocess I/O.
 
 Maintainer docs:
-    Keep doubles minimal and strictly faithful to `forecasting.base` ABCs.
+    Keep doubles minimal and strictly faithful to `forecasting.base` and
+    `forecast_data.ObjectStore` ABCs.
 """
 from __future__ import annotations
 
+import pathlib
+import subprocess
+from collections.abc import Mapping, Sequence
+
+from forecast_data import ObjectStore
 from forecasting.base import (
     Forecaster,
     TrainableForecaster,
@@ -57,10 +63,74 @@ class DummyTrainableForecaster(TrainableForecaster):
 
     def fit(
         self,
-        training_context: ForecastContext,
+        training_contexts: Sequence[ForecastContext],
         *,
         horizon_seconds: int,
         target_quantile: float = 0.999,
     ) -> Forecaster:
-        validate_fit_inputs(training_context, horizon_seconds=horizon_seconds, target_quantile=target_quantile)
+        validate_fit_inputs(training_contexts, horizon_seconds=horizon_seconds, target_quantile=target_quantile)
         return DummyForecaster()
+
+
+class FakeObjectStore(ObjectStore):
+    """In-memory `ObjectStore` fake faithful to `gcloud storage` `rsync`/`cp`/`ls`."""
+
+    def __init__(self, initial: Mapping[str, bytes] | None = None, *, fail_ls: Exception | None = None) -> None:
+        self.objects: dict[str, bytes] = dict(initial or {})
+        self.calls: list[tuple[str, str, str]] = []
+        self.fail_ls = fail_ls
+
+    def cp(self, src: str | pathlib.Path, dst: str | pathlib.Path) -> None:
+        src_s, dst_s = str(src), str(dst)
+        self.calls.append(("cp", src_s, dst_s))
+        if src_s.startswith("gs://") and not dst_s.startswith("gs://"):
+            if src_s not in self.objects:
+                raise subprocess.CalledProcessError(1, ["gcloud", "storage", "cp", src_s], stderr="matched no objects")
+            pathlib.Path(dst_s).parent.mkdir(parents=True, exist_ok=True)
+            pathlib.Path(dst_s).write_bytes(self.objects[src_s])
+        elif not src_s.startswith("gs://") and dst_s.startswith("gs://"):
+            self.objects[dst_s] = pathlib.Path(src_s).read_bytes()
+        else:
+            raise ValueError(f"FakeObjectStore.cp expects one local and one gs:// path: {src_s!r} -> {dst_s!r}")
+
+    def rsync(self, src: str | pathlib.Path, dst: str | pathlib.Path, *, delete_unmatched: bool = False) -> None:
+        src_s, dst_s = str(src), str(dst)
+        self.calls.append(("rsync", src_s, dst_s))
+        if dst_s.startswith("gs://") and not src_s.startswith("gs://"):
+            prefix = dst_s.rstrip("/") + "/"
+            src_dir = pathlib.Path(src_s)
+            uploaded: set[str] = set()
+            if src_dir.is_dir():
+                for path in sorted(p for p in src_dir.rglob("*") if p.is_file()):
+                    key = f"{prefix}{path.relative_to(src_dir).as_posix()}"
+                    self.objects[key] = path.read_bytes()
+                    uploaded.add(key)
+            if delete_unmatched:
+                for key in [k for k in self.objects if k.startswith(prefix) and k not in uploaded]:
+                    del self.objects[key]
+            return
+        if src_s.startswith("gs://") and not dst_s.startswith("gs://"):
+            prefix = src_s.rstrip("/") + "/"
+            dst_dir = pathlib.Path(dst_s)
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            for key, data in sorted(self.objects.items()):
+                if key.startswith(prefix):
+                    target = dst_dir / key[len(prefix):]
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
+            return
+        raise ValueError(f"FakeObjectStore.rsync expects one local and one gs:// path: {src_s!r} -> {dst_s!r}")
+
+    def ls(self, remote_prefix: str) -> tuple[str, ...]:
+        self.calls.append(("ls", remote_prefix, ""))
+        if self.fail_ls is not None:
+            raise self.fail_ls
+        if remote_prefix in self.objects:
+            return (remote_prefix,)
+        prefix = remote_prefix.rstrip("/") + "/"
+        found: set[str] = set()
+        for key in self.objects:
+            if key.startswith(prefix):
+                rest = key[len(prefix):]
+                found.add(f"{prefix}{rest.split('/', 1)[0]}/" if "/" in rest else key)
+        return tuple(sorted(found))

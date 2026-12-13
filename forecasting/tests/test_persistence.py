@@ -75,7 +75,7 @@ class PersistenceForecasterTest(unittest.TestCase):
         codec = PersistenceCodec()
         self.assertIsInstance(codec, ForecasterCodec)
         store = InMemoryForecasterStore(_SingleCodecLookup(codec))
-        store.save(model, ArtifactProvenance("pers-1", ref, T0, 3600, 0.999, T0))
+        store.save(model, ArtifactProvenance("pers-1", (ref,), T0, 3600, 0.999, T0))
         loaded = store.load("pers-1").forecaster
         assert isinstance(loaded, PersistenceForecaster)
         self.assertEqual(loaded.max_staleness_seconds, 900)

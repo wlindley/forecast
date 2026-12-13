@@ -79,6 +79,21 @@ def _build_heatpump(http: HttpClient, env: Mapping[str, str]) -> DataSource:
     return HeatpumpSource(HeatpumpClient(http))
 
 
+def live_enabled_source_ids(
+    specs: tuple[SourceSpec, ...], env: Mapping[str, str] | None = None
+) -> frozenset[str]:
+    """Return source IDs with live polling credentials/capability enabled in `env`."""
+    environ = env or {}
+    enabled: set[str] = set()
+    for spec in specs:
+        if not spec.supports_live:
+            continue
+        if spec.source_id == NZ_EMI_SPEC.source_id and not environ.get("NZ_EMI_API_KEY", "").strip():
+            continue
+        enabled.add(spec.source_id)
+    return frozenset(enabled)
+
+
 def default_registry() -> SourceRegistry:
     """Build the default registry containing all built-in electrical load sources."""
     registry = SourceRegistry()

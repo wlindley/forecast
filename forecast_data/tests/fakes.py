@@ -169,17 +169,21 @@ class FakeDataSource(DataSource):
     def __init__(
         self,
         *,
+        source_id: str = "grid_sim",
         fail_once_key: str | None = None,
         on_fetch: Callable[[str], None] | None = None,
+        catalog_error: Exception | None = None,
     ) -> None:
+        self._source_id = source_id
         self._spec = SourceSpec(
-            source_id="grid_sim", display_name="Grid Sim", timezone="UTC", earliest_date=date(2026, 12, 1),
+            source_id=source_id, display_name="Grid Sim", timezone="UTC", earliest_date=date(2026, 12, 1),
             covariates=(CovariateSpec("wind_kw", "Wind (kW)", RollupAgg.SUM),),
             hierarchy_levels=(HierarchyLevel("total", "Total", default_key="ALL"),),
             supports_live=True, supports_reconcile=True,
         )
         self._fail_once = fail_once_key
         self._on_fetch = on_fetch
+        self._catalog_error = catalog_error
         self._lock = threading.Lock()
         self.fetched_units: list[str] = []
 
@@ -188,9 +192,11 @@ class FakeDataSource(DataSource):
         return self._spec
 
     def fetch_catalog(self) -> CatalogBatch:
+        if self._catalog_error is not None:
+            raise self._catalog_error
         return CatalogBatch(
-            entities=(Entity("grid_sim", "N1", "Node 1"),),
-            hierarchy=(HierarchyEntry("grid_sim", "N1", "total", "ALL", date(2026, 1, 1)),),
+            entities=(Entity(self._source_id, "N1", "Node 1"),),
+            hierarchy=(HierarchyEntry(self._source_id, "N1", "total", "ALL", date(2026, 1, 1)),),
         )
 
     def plan_backfill(
@@ -215,16 +221,16 @@ class FakeDataSource(DataSource):
         day: date = unit.payload  # type: ignore[assignment]
         ts = to_epoch_utc(datetime(day.year, day.month, day.day, tzinfo=timezone.utc))
         return SourceBatch(
-            observations=(Observation(ts, "grid_sim", "N1", 100.0 + day.day, False, Quality.RECONCILED),),
-            covariates=(Covariate(ts, "grid_sim", "N1", "wind_kw", 25.0, Quality.RECONCILED),),
+            observations=(Observation(ts, self._source_id, "N1", 100.0 + day.day, False, Quality.RECONCILED),),
+            covariates=(Covariate(ts, self._source_id, "N1", "wind_kw", 25.0, Quality.RECONCILED),),
         )
 
     def fetch_live(self, ctx: PollContext) -> PollBatch:
         ts = to_epoch_utc(datetime(2026, 12, 3, 0, 0, tzinfo=timezone.utc))
         return PollBatch(SourceBatch(
-            observations=(Observation(ts, "grid_sim", "N1", 90.0, False, Quality.LIVE),),
-            covariates=(Covariate(ts, "grid_sim", "N1", "wind_kw", 20.0, Quality.LIVE),),
-            entities=(Entity("grid_sim", "N1", "Node 1", last_seen_utc=ts),),
+            observations=(Observation(ts, self._source_id, "N1", 90.0, False, Quality.LIVE),),
+            covariates=(Covariate(ts, self._source_id, "N1", "wind_kw", 20.0, Quality.LIVE),),
+            entities=(Entity(self._source_id, "N1", "Node 1", last_seen_utc=ts),),
         ), new_cursor=str(ts))
 
     def plan_reconcile(self, now_utc: datetime, days_back: int) -> tuple[ReconcileUnit, ...]:
@@ -234,6 +240,6 @@ class FakeDataSource(DataSource):
 
     def fetch_reconcile_unit(self, unit: ReconcileUnit) -> SourceBatch | None:
         return SourceBatch(observations=(
-            Observation(unit.start_utc, "grid_sim", "N1", 100.0, False, Quality.RECONCILED),
-            Observation(unit.start_utc + 300, "grid_sim", "N1", 120.0, False, Quality.RECONCILED),
+            Observation(unit.start_utc, self._source_id, "N1", 100.0, False, Quality.RECONCILED),
+            Observation(unit.start_utc + 300, self._source_id, "N1", 120.0, False, Quality.RECONCILED),
         ))

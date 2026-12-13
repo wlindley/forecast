@@ -17,6 +17,8 @@ from forecast_data.models import Entity, HierarchyEntry, Observation, Quality
 from forecast_data.state import StateDb
 from forecasting import (
     ArtifactProvenance,
+    ForecasterRegistry,
+    GcsCandidateRegistryStore,
     LocalForecasterStore,
     PersistenceForecaster,
     SeriesRef,
@@ -81,6 +83,7 @@ class CliInspectCommandsTest(unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         self.assertIn("Direct forecasters:", stdout)
         self.assertIn("persistence (v1)", stdout)
+        self.assertIn("seasonal_quantile (v1)", stdout)
         self.assertIn("diurnal_ratio (v1)", stdout)
         self.assertIn("mstl_block_bootstrap", stdout)
         self.assertIn("empirical_copula", stdout)
@@ -91,7 +94,10 @@ class CliInspectCommandsTest(unittest.TestCase):
         jcode, jout, jerr = _invoke(["list", "--json"], forecaster_registry=reg)
         self.assertEqual(jcode, 0, jerr)
         payload = json.loads(jout)
-        self.assertEqual([m["name"] for m in payload["direct_forecasters"]], ["persistence", "diurnal_ratio"])
+        self.assertEqual(
+            [m["name"] for m in payload["direct_forecasters"]],
+            ["persistence", "seasonal_quantile", "diurnal_ratio"],
+        )
         self.assertEqual([m["name"] for m in payload["trainable_forecasters"]], ["quantile_margin"])
         self.assertIn("mstl_block_bootstrap", payload["generators"])
         self.assertIn("pinball_kw", [m["name"] for m in payload["metrics"]])
@@ -109,7 +115,7 @@ class CliInspectCommandsTest(unittest.TestCase):
 
             store = LocalForecasterStore(art_dir, default_registry())
             prov = ArtifactProvenance(
-                "pers-001", SeriesRef("heatpump", "fleet_total"), T0, 3600, 0.999, T0 + 300,
+                "pers-001", (SeriesRef("heatpump", "fleet_total"),), T0, 3600, 0.999, T0 + 300,
             )
             store.save(PersistenceForecaster(), prov)
 
@@ -254,26 +260,163 @@ class CliRunEndToEndTest(unittest.TestCase):
             self.assertEqual(len(payload["results"]), 2)
             art_id = payload["results"][0]["saved_artifact_id"]
             self.assertTrue(art_id and art_id.startswith("nightly"))
-            self.assertEqual(len(obj_store.calls), 2)
-            self.assertTrue(obj_store.calls[0][2].startswith("gs://test-bucket/backtest-artifacts/"))
+            self.assertEqual(payload["results"][1]["saved_artifact_id"], art_id)
+            self.assertEqual(payload["results"][0]["gcs_uri"], payload["results"][1]["gcs_uri"])
+            rsync_calls = [c for c in obj_store.calls if c[0] == "rsync"]
+            self.assertEqual(len(rsync_calls), 1)
+            self.assertTrue(rsync_calls[0][2].startswith("gs://test-bucket/backtest-artifacts/"))
+            self.assertEqual(payload["candidate_publish"]["published_count"], 1)
+            self.assertEqual(payload["candidate_publish"]["registry_size"], 1)
+            reg_after_train = GcsCandidateRegistryStore(obj_store, env["FORECAST_ARTIFACT_BUCKET"]).load()
+            assert reg_after_train is not None
+            self.assertEqual([c.artifact_id for c in reg_after_train.candidates], [art_id])
 
             acode, aout, aerr = _invoke(
                 ["list-artifacts", "--json"], env=env, forecaster_registry=reg,
             )
             self.assertEqual(acode, 0, aerr)
-            self.assertEqual(len(json.loads(aout)), 2)
+            manifests = json.loads(aout)
+            self.assertEqual(len(manifests), 1)
+            self.assertEqual(len(manifests[0]["series"]), 2)
+
+            tcode, tout, terr = _invoke(["list-artifacts"], env=env, forecaster_registry=reg)
+            self.assertEqual(tcode, 0, terr)
+            self.assertIn("heatpump/fleet_total,nz_emi/total/NZ", tout)
 
             vcode, vout, verr = _invoke(
                 [
                     "run", "--mode", "verify", "--models", f"artifact:{art_id}",
-                    "--series", "heatpump/fleet_total", "--start-date", "2025-12-04",
+                    "--series", "heatpump/fleet_total,nz_emi/total/NZ", "--start-date", "2025-12-04",
                     "--end-date", "2025-12-06", "--initial-train-days", "1",
                     "--stride-seconds", "3600", "--out-dir", str(root / "art_out"), "--json",
                 ],
                 env=env, forecaster_registry=reg, object_store=obj_store,
             )
             self.assertEqual(vcode, 0, verr)
-            self.assertEqual(json.loads(vout)["results"][0]["model_alias"], art_id[:63])
+            vresults = json.loads(vout)["results"]
+            self.assertEqual(len(vresults), 2)
+            self.assertTrue(all(r["model_alias"] == art_id[:63] for r in vresults))
+            self.assertEqual(json.loads(vout)["candidate_publish"]["published_count"], 1)
+
+    def test_run_models_all_and_candidate_publish_opt_out(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bt_dir = root / "backtest"
+            obj_store = RecordingObjectStore()
+            env = {
+                "FORECAST_DATA_DIR": str(self.data_dir),
+                "FORECAST_BACKTEST_DIR": str(bt_dir),
+                "FORECAST_ARTIFACT_BUCKET": "gs://test-bucket/backtest-artifacts",
+            }
+            # --models all expands direct models in verify mode and auto-publishes candidates.json.
+            code, stdout, stderr = _invoke(
+                [
+                    "run", "--mode", "verify", "--models", "all,persistence",
+                    "--series", "heatpump/fleet_total,nz_emi/total/NZ",
+                    "--start-date", "2025-12-01", "--end-date", "2025-12-07",
+                    "--initial-train-days", "4", "--stride-seconds", "3600",
+                    "--out-dir", str(root / "all_verify"), "--json",
+                ],
+                env=env, object_store=obj_store,
+            )
+            self.assertEqual(code, 0, stderr)
+            payload = json.loads(stdout)
+            self.assertEqual(
+                sorted({r["model_alias"] for r in payload["results"]}),
+                ["diurnal_ratio", "persistence", "seasonal_quantile"],
+            )
+            self.assertEqual(payload["candidate_publish"]["published_count"], 3)
+            self.assertEqual(payload["candidate_publish"]["registry_size"], 3)
+
+            # --no-publish-candidates skips publishing to GCS completely.
+            obj_store_noop = RecordingObjectStore()
+            ncode, nout, nerr = _invoke(
+                [
+                    "run", "--mode", "verify", "--models", "persistence",
+                    "--series", "heatpump/fleet_total,nz_emi/total/NZ",
+                    "--start-date", "2025-12-01", "--end-date", "2025-12-04",
+                    "--initial-train-days", "1", "--stride-seconds", "3600",
+                    "--no-publish-candidates", "--out-dir", str(root / "no_pub"), "--json",
+                ],
+                env=env, object_store=obj_store_noop,
+            )
+            self.assertEqual(ncode, 0, nerr)
+            self.assertIsNone(json.loads(nout)["candidate_publish"])
+            self.assertEqual(obj_store_noop.calls, [])
+
+            # --models all in train_and_verify mode expands trainable models.
+            tcode, tout, terr = _invoke(
+                [
+                    "run", "--mode", "train_and_verify", "--models", "all",
+                    "--series", "heatpump/fleet_total,nz_emi/total/NZ",
+                    "--start-date", "2025-12-01", "--end-date", "2025-12-04",
+                    "--initial-train-days", "1", "--stride-seconds", "3600",
+                    "--out-dir", str(root / "all_train"),
+                ],
+                env=env, forecaster_registry=build_test_registry(), object_store=obj_store,
+            )
+            self.assertEqual(tcode, 0, terr)
+            self.assertIn("quantile_margin", tout)
+            self.assertIn("candidates=published 1 (total=4)", tout)
+
+            # Non-canonical single-series run prints candidates=skipped without touching GCS.
+            obj_store_skip = RecordingObjectStore()
+            scode, sout, serr = _invoke(
+                [
+                    "run", "--mode", "verify", "--models", "persistence",
+                    "--series", "heatpump/fleet_total",
+                    "--start-date", "2025-12-01", "--end-date", "2025-12-04",
+                    "--initial-train-days", "1", "--stride-seconds", "3600",
+                    "--out-dir", str(root / "skip_pub"),
+                ],
+                env=env, object_store=obj_store_skip,
+            )
+            self.assertEqual(scode, 0, serr)
+            self.assertIn("candidates=skipped (no_canonical_candidates)", sout)
+            self.assertEqual(obj_store_skip.calls, [])
+
+            # Empty registry slice fails cleanly on --models all.
+            ecode1, _, eerr1 = _invoke(
+                [
+                    "run", "--mode", "verify", "--models", "all",
+                    "--series", "heatpump/fleet_total", "--data-dir", str(self.data_dir),
+                    "--out-dir", str(root / "empty_direct"),
+                ],
+                forecaster_registry=ForecasterRegistry(),
+            )
+            self.assertNotEqual(ecode1, 0)
+            self.assertIn("no direct forecasters registered", eerr1)
+
+            ecode2, _, eerr2 = _invoke(
+                [
+                    "run", "--mode", "train_and_verify", "--models", "all",
+                    "--series", "heatpump/fleet_total", "--data-dir", str(self.data_dir),
+                    "--out-dir", str(root / "empty_trainable"),
+                ],
+                forecaster_registry=default_registry(),
+            )
+            self.assertNotEqual(ecode2, 0)
+            self.assertIn("no trainable forecasters registered", eerr2)
+
+    def test_run_adhoc_verify_persistence_and_seasonal_quantile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            code, stdout, stderr = _invoke([
+                "run", "--mode", "verify", "--models", "persistence,seasonal_quantile",
+                "--series", "heatpump/fleet_total,nz_emi/total/NZ",
+                "--start-date", "2025-12-01", "--end-date", "2025-12-07",
+                "--initial-train-days", "4", "--stride-seconds", "3600",
+                "--horizon-seconds", "3600", "--target-quantile", "0.999",
+                "--data-dir", str(self.data_dir), "--out-dir", str(pathlib.Path(tmp) / "sq_out"), "--json",
+            ])
+            self.assertEqual(code, 0, stderr)
+            results = json.loads(stdout)["results"]
+            self.assertEqual(len(results), 4)
+            sq_results = [r for r in results if r["model_alias"] == "seasonal_quantile"]
+            self.assertEqual(len(sq_results), 2)
+            for row in sq_results:
+                self.assertEqual(row["abstention_rate_pct"], 0.0)
+                self.assertIsNotNone(row["mean_pinball_kw"])
+                self.assertIsNotNone(row["coverage_pct"])
 
     def test_run_adhoc_monte_carlo_and_validation_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

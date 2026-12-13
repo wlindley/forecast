@@ -330,7 +330,7 @@ class DiurnalRatioCalibrationAndContractTest(unittest.TestCase):
         codec = DiurnalRatioCodec()
         self.assertIsInstance(codec, ForecasterCodec)
         store = InMemoryForecasterStore(default_registry())
-        store.save(model, ArtifactProvenance("dr-1", REF, T0, 3600, 0.999, T0))
+        store.save(model, ArtifactProvenance("dr-1", (REF,), T0, 3600, 0.999, T0))
         loaded = store.load("dr-1").forecaster
         assert isinstance(loaded, DiurnalRatioForecaster)
         self.assertEqual(loaded.config, cfg)

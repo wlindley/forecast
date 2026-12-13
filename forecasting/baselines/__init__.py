@@ -1,7 +1,8 @@
-"""Baseline forecaster implementations (`PersistenceForecaster`, `DiurnalRatioForecaster`, and codecs).
+"""Baseline forecaster implementations (`PersistenceForecaster`, `SeasonalQuantileForecaster`, `DiurnalRatioForecaster`, and codecs).
 
 User docs:
-    Import `PersistenceForecaster`, `PersistenceCodec`, `DiurnalRatioConfig`,
+    Import `PersistenceForecaster`, `PersistenceCodec`,
+    `SeasonalQuantileForecaster`, `SeasonalQuantileCodec`, `DiurnalRatioConfig`,
     `DiurnalRatioForecaster`, and `DiurnalRatioCodec` from
     `forecasting.baselines` (or via `forecasting`) for reference baseline models.
 
@@ -17,6 +18,7 @@ from forecasting.baselines.diurnal_ratio import (
     DiurnalRatioForecaster,
 )
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
+from forecasting.baselines.seasonal_quantile import SeasonalQuantileCodec, SeasonalQuantileForecaster
 
 __all__ = [
     "DiurnalRatioCodec",
@@ -24,4 +26,6 @@ __all__ = [
     "DiurnalRatioForecaster",
     "PersistenceCodec",
     "PersistenceForecaster",
+    "SeasonalQuantileCodec",
+    "SeasonalQuantileForecaster",
 ]

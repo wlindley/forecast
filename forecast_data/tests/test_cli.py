@@ -126,6 +126,25 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertGreaterEqual(json.loads(out)["observations_compacted"], 1)
 
+    def test_reconcile_returns_exit_code_one_when_catalog_refresh_fails(self) -> None:
+        # Clock is 2026-12-03T12:00Z = 2026-12-04T01:00+13:00 (NZ), so days_back=1 reconciles 2026-12-03.
+        d_rec = date(2026, 12, 3)
+        rec_csv = (
+            "TradingDate,TradingPeriod,IntervalDateTime,CaseTypeCode,PointOfConnectionCode,"
+            "UnitCode,LoadMegawatts,GenerationMegawatts,DollarsPerMegawattHour,IsDeadFlag,IsDisconnectedFlag\n"
+            "2026-12-03,1,2026-12-03T00:00:00+13:00,RTD,OTA2201,N/A,1.2,0.0,50.0,N,N\n"
+        ).encode("utf-8")
+        http = FakeHttpClient({
+            DEFAULT_NSP_DIR_URL: _NSP_HTML,
+            f"{DEFAULT_NSP_DIR_URL}/20261204_NetworkSupplyPointsTable.csv": b"bad,header\n1,2\n",
+            dispatch_csv_url(d_rec): rec_csv,
+        })
+        with self.assertLogs("forecast_data.ingest", level="WARNING"):
+            code, out, err = self._run(["reconcile", "--source", "nz_emi", "--nz-days-back", "1"], http=http)
+        self.assertEqual(code, 1, err)
+        payload = json.loads(out)
+        self.assertEqual((payload["failed_catalogs"], payload["reconciled_days"], payload["failed_days"]), (1, 1, 0))
+
     def test_invalid_date_range_returns_exit_code_two(self) -> None:
         code, _out, err = self._run(["backfill", "--source", "nz_emi", "--start", "2026-12-05", "--end", "2026-12-01"])
         self.assertEqual(code, 2)

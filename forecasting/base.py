@@ -17,6 +17,7 @@ Maintainer docs:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from forecast_data import INTERVAL_SECONDS, validate_5m_timestamp
@@ -45,7 +46,7 @@ class Forecaster(ABC):
 
 
 class TrainableForecaster(ABC):
-    """Unfitted model blueprint that fits on historical context to produce a `Forecaster`."""
+    """Unfitted model blueprint that fits on one or more series contexts to produce one `Forecaster`."""
 
     @property
     @abstractmethod
@@ -57,7 +58,7 @@ class TrainableForecaster(ABC):
 
     @abstractmethod
     def fit(
-        self, training_context: ForecastContext, *, horizon_seconds: int, target_quantile: float = 0.999
+        self, training_contexts: Sequence[ForecastContext], *, horizon_seconds: int, target_quantile: float = 0.999
     ) -> Forecaster: ...
 
 
@@ -172,9 +173,29 @@ def validate_predict_inputs(context: ForecastContext, request: ForecastRequest) 
 
 
 def validate_fit_inputs(
-    training_context: ForecastContext, *, horizon_seconds: int, target_quantile: float = 0.999
-) -> None:
-    """Validate `TrainableForecaster.fit()` arguments via `ForecastRequest` invariants."""
-    if not isinstance(training_context, ForecastContext):
-        raise TypeError(f"training_context must be ForecastContext, got {type(training_context).__name__}")
-    ForecastRequest(origin_utc=training_context.as_of_utc, horizon_seconds=horizon_seconds, target_quantile=target_quantile)
+    training_contexts: Sequence[ForecastContext], *, horizon_seconds: int, target_quantile: float = 0.999
+) -> tuple[ForecastContext, ...]:
+    """Validate multi-series `TrainableForecaster.fit()` arguments and return an immutable tuple."""
+    if isinstance(training_contexts, (str, bytes)) or not isinstance(training_contexts, Sequence):
+        raise TypeError(
+            f"training_contexts must be a Sequence[ForecastContext], got {type(training_contexts).__name__}"
+        )
+    if not training_contexts:
+        raise ValueError("training_contexts must be non-empty")
+    validated: list[ForecastContext] = []
+    seen_series: set[SeriesRef] = set()
+    as_of_utc: int | None = None
+    for ctx in training_contexts:
+        if not isinstance(ctx, ForecastContext):
+            raise TypeError(f"training_contexts elements must be ForecastContext, got {type(ctx).__name__}")
+        if ctx.series in seen_series:
+            raise ValueError(f"Duplicate series in training_contexts: {ctx.series.canonical_id!r}")
+        if as_of_utc is None:
+            as_of_utc = ctx.as_of_utc
+        elif ctx.as_of_utc != as_of_utc:
+            raise ValueError(f"All training_contexts must share as_of_utc: got {as_of_utc} and {ctx.as_of_utc}")
+        seen_series.add(ctx.series)
+        validated.append(ctx)
+    assert as_of_utc is not None
+    ForecastRequest(origin_utc=as_of_utc, horizon_seconds=horizon_seconds, target_quantile=target_quantile)
+    return tuple(validated)

@@ -10,6 +10,7 @@ from forecasting.artifact_store import InMemoryForecasterStore, LocalForecasterS
 from forecasting.base import CodecLookup, Forecaster, TrainableForecaster
 from forecasting.baselines.diurnal_ratio import DiurnalRatioForecaster
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
+from forecasting.baselines.seasonal_quantile import SeasonalQuantileForecaster
 from forecasting.models import ArtifactProvenance, ForecasterSpec, HistorySpec, SeriesRef
 from forecasting.registry import ForecasterRegistry, default_registry
 from forecasting.tests.fakes import DummyTrainableForecaster
@@ -29,10 +30,11 @@ class ForecasterRegistryTest(unittest.TestCase):
     def test_default_registry_creates_persistence_and_resolves_codec(self) -> None:
         reg = default_registry()
         self.assertIsInstance(reg, CodecLookup)
-        self.assertEqual(reg.names, ("persistence", "diurnal_ratio"))
+        self.assertEqual(reg.names, ("persistence", "seasonal_quantile", "diurnal_ratio"))
         self.assertEqual(reg.trainable_names, ())
-        self.assertEqual(reg.codec_keys, (("persistence", "1"), ("diurnal_ratio", "1")))
+        self.assertEqual(reg.codec_keys, (("persistence", "1"), ("seasonal_quantile", "1"), ("diurnal_ratio", "1")))
         self.assertEqual(reg.get_spec("persistence").name, "persistence")
+        self.assertEqual(reg.get_spec("seasonal_quantile").name, "seasonal_quantile")
         self.assertEqual(reg.get_spec("diurnal_ratio").name, "diurnal_ratio")
 
         model = reg.create("persistence", {"max_staleness_seconds": 600})
@@ -41,6 +43,14 @@ class ForecasterRegistryTest(unittest.TestCase):
         self.assertEqual(model.max_staleness_seconds, 600)
         with self.assertRaises(ValueError):
             reg.create("persistence", {"unknown_param": 1})
+
+        sq = reg.create("seasonal_quantile", {"slot_window": 2, "half_life_days": None})
+        self.assertIsInstance(sq, SeasonalQuantileForecaster)
+        assert isinstance(sq, SeasonalQuantileForecaster)
+        self.assertEqual(sq.slot_window, 2)
+        self.assertIsNone(sq.half_life_days)
+        with self.assertRaises(ValueError):
+            reg.create("seasonal_quantile", {"unknown_param": 1})
 
         diurnal = reg.create("diurnal_ratio", {"max_staleness_seconds": 900, "normalize_by_active_entities": False})
         self.assertIsInstance(diurnal, DiurnalRatioForecaster)
@@ -53,11 +63,16 @@ class ForecasterRegistryTest(unittest.TestCase):
         # Registry directly satisfies CodecLookup for ForecasterStore!
         store = InMemoryForecasterStore(reg)
         ref = SeriesRef("nz_emi", "network", "VECTOR")
-        store.save(model, ArtifactProvenance("reg-1", ref, T0, 3600, 0.999, T0))
+        store.save(model, ArtifactProvenance("reg-1", (ref,), T0, 3600, 0.999, T0))
         reloaded = store.load("reg-1").forecaster
         assert isinstance(reloaded, PersistenceForecaster)
         self.assertEqual(reloaded.max_staleness_seconds, 600)
-        store.save(diurnal, ArtifactProvenance("reg-2", ref, T0, 3600, 0.999, T0))
+        store.save(sq, ArtifactProvenance("reg-sq-1", (ref,), T0, 3600, 0.999, T0))
+        reloaded_sq = store.load("reg-sq-1").forecaster
+        assert isinstance(reloaded_sq, SeasonalQuantileForecaster)
+        self.assertEqual(reloaded_sq.slot_window, 2)
+        self.assertIsNone(reloaded_sq.half_life_days)
+        store.save(diurnal, ArtifactProvenance("reg-2", (ref,), T0, 3600, 0.999, T0))
         reloaded_dr = store.load("reg-2").forecaster
         assert isinstance(reloaded_dr, DiurnalRatioForecaster)
         self.assertEqual(reloaded_dr.config, diurnal.config)
@@ -111,7 +126,7 @@ class ForecasterRegistryTest(unittest.TestCase):
         assert fc1 is not None and fc1.predicted_kw == 123.0
         with tempfile.TemporaryDirectory() as tmp:
             store = LocalForecasterStore(pathlib.Path(tmp), reg)
-            store.save(model, ArtifactProvenance("e2e-1", ref, T0 + 300, 3600, 0.999, T0 + 301))
+            store.save(model, ArtifactProvenance("e2e-1", (ref,), T0 + 300, 3600, 0.999, T0 + 301))
             fc2 = store.load("e2e-1").forecaster.predict(ctx, req)
         self.assertEqual(fc2, fc1)
 

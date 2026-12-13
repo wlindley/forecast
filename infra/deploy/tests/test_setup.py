@@ -115,7 +115,9 @@ class RepoSystemdUnitsPolicyTest(unittest.TestCase):
         self.assertIn("forecast-data-web.service", names)
         self.assertIn("forecast-data-forecast.service", names)
         self.assertIn("forecast-data-forecast.timer", names)
-        self.assertGreaterEqual(len(units), 11)
+        self.assertIn("forecast-data-promote.service", names)
+        self.assertIn("forecast-data-promote.timer", names)
+        self.assertGreaterEqual(len(units), 13)
 
 
 class DeployWorkflowSecurityTest(unittest.TestCase):

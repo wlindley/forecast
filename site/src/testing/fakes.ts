@@ -68,10 +68,12 @@ interface ScheduledTask {
 
 export class FakeBrowserEnv {
   private now: number;
+  private tz: string;
   private nextTimerId = 1;
 
-  constructor(initialNowMs = 1_700_000_000_000) {
+  constructor(initialNowMs = 1_700_000_000_000, initialTimeZone = "UTC") {
     this.now = initialNowMs;
+    this.tz = initialTimeZone;
   }
   private readonly tasks = new Map<TimerHandle, ScheduledTask>();
   private hidden = false;
@@ -100,7 +102,7 @@ export class FakeBrowserEnv {
         setTimeout: (cb, ms) => this.schedule(cb, ms, null),
         clearTimeout: (id) => { this.tasks.delete(id); },
       },
-      clock: { nowMs: () => this.now },
+      clock: { nowMs: () => this.now, timeZone: () => this.tz },
       visibility: {
         isHidden: () => this.hidden,
         subscribe: (fn) => {
@@ -133,6 +135,10 @@ export class FakeBrowserEnv {
 
   get currentNowMs(): number {
     return this.now;
+  }
+
+  setTimeZone(next: string): void {
+    this.tz = next;
   }
 
   setScroll(x: number, y: number): void {
