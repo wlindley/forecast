@@ -24,16 +24,25 @@ function FilterRow<T extends string | number>({
   readonly formatOption: (v: T) => string; readonly onSelect: (v: T | null) => void;
 }): ReactElement | null {
   if (options.length === 0) return null;
+  const single = options.length === 1;
   return (
-    <div className="segmented" role="group" aria-label={label}>
-      <button type="button" className={`seg-btn ${selected === null ? "seg-btn--active" : ""}`} aria-pressed={selected === null} onClick={() => onSelect(null)}>
-        All {label}
-      </button>
-      {options.map((opt) => (
-        <button key={String(opt)} type="button" className={`seg-btn ${selected === opt ? "seg-btn--active" : ""}`} aria-pressed={selected === opt} onClick={() => onSelect(opt)}>
-          {formatOption(opt)}
-        </button>
-      ))}
+    <div className="filter-group">
+      <span className="filter-label">{label}</span>
+      <div className="segmented" role="group" aria-label={label}>
+        {!single && (
+          <button type="button" className={`seg-btn ${selected === null ? "seg-btn--active" : ""}`} aria-pressed={selected === null} onClick={() => onSelect(null)}>
+            All
+          </button>
+        )}
+        {options.map((opt) => {
+          const active = single ? true : selected === opt;
+          return (
+            <button key={String(opt)} type="button" className={`seg-btn ${active ? "seg-btn--active" : ""}`} aria-pressed={active} onClick={() => onSelect(single ? null : opt)}>
+              {formatOption(opt)}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -48,27 +57,24 @@ export function LatestRunSummaryCard({
   const mode = MODE_META[run.mode];
   const tz = normalizeTimeZone(timeZone);
   return (
-    <section className="card">
-      <div className="card-head">
-        <div>
-          <h2>{title}</h2>
+    <section className="card card--compact">
+      <div className="run-header-bar">
+        <div className="run-header-main">
+          <div className="run-title-row">
+            <h2>{title}</h2>
+            <StatusBadge status={status} />
+            <span className={mode.cls} data-run-mode={run.mode}>{mode.label}</span>
+            <span className="pill mono" title={`Spec: ${run.specName} · SHA: ${run.specSha256.slice(0, 10)}`}>Run: {run.runId}</span>
+            <span className="pill">{run.seriesIds.length} series</span>
+          </div>
           <p className="meta">
-            Completed <span title={formatUtcIso(run.completedUtc)}>{formatLocalDateTime(run.completedUtc, tz)}</span> · Timezone: {tz}
+            Completed <span title={formatUtcIso(run.completedUtc)}>{formatLocalDateTime(run.completedUtc, tz)}</span> · Timezone: {tz} · Spec: {run.specName} · Persistence baseline: {run.includePersistenceBaseline ? "on" : "off"}
           </p>
         </div>
-        <StatusBadge status={status} />
-      </div>
-      <div className="pill-row">
-        <span className={mode.cls} data-run-mode={run.mode}>{mode.label}</span>
-        <span className="pill mono">Run: {run.runId}</span>
-        <span className="pill">Spec: {run.specName}</span>
-        <span className="pill mono">SHA: {run.specSha256.slice(0, 10)}</span>
-        <span className="pill">{run.seriesIds.length} series</span>
-        <span className="pill">Persistence baseline: {run.includePersistenceBaseline ? "on" : "off"}</span>
-      </div>
-      <div className="filter-bar">
-        <FilterRow label="Horizons" options={run.horizonsSeconds} selected={filter.horizonSeconds} formatOption={formatHorizonLabel} onSelect={(horizonSeconds) => onFilterChange({ ...filter, horizonSeconds })} />
-        <FilterRow label="Quantiles" options={run.targetQuantiles} selected={filter.targetQuantile} formatOption={(q) => `τ=${q}`} onSelect={(targetQuantile) => onFilterChange({ ...filter, targetQuantile })} />
+        <div className="filter-bar">
+          <FilterRow label="Horizon" options={run.horizonsSeconds} selected={filter.horizonSeconds} formatOption={formatHorizonLabel} onSelect={(horizonSeconds) => onFilterChange({ ...filter, horizonSeconds })} />
+          <FilterRow label="Quantile" options={run.targetQuantiles} selected={filter.targetQuantile} formatOption={(q) => `τ=${q}`} onSelect={(targetQuantile) => onFilterChange({ ...filter, targetQuantile })} />
+        </div>
       </div>
     </section>
   );
