@@ -1,28 +1,44 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import nullcontext
+from dataclasses import dataclass
+import json
 import math
 import unittest
 
 import numpy as np
+from numpy.typing import NDArray
 from scipy import special
 
 from forecast_data import INTERVAL_SECONDS
+from forecasting.artifact_store import InMemoryForecasterStore
+from forecasting.base import ForecasterCodec
 from forecasting.baselines.moirai import (
     DEFAULT_MOIRAI_QUANTILES,
+    MOIRAI_CODEC_SCHEMA_VERSION,
+    MOIRAI_FORMAT_VERSION,
     MOIRAI_MODEL_NAME,
     MOIRAI_MODEL_VERSION,
+    MOIRAI_OPTIONAL_DEPENDENCIES,
+    MoiraiCodec,
     MoiraiConfig,
     MoiraiForecaster,
+    Uni2tsMoiraiBackend,
     resolve_target_quantile,
 )
+from forecasting.baselines.persistence import PersistenceForecaster
 from forecasting.models import (
+    ArtifactManifest,
+    ArtifactProvenance,
     ForecastContext,
     ForecastRequest,
     HistoryPoint,
+    HistorySpec,
     SeriesHistory,
     SeriesRef,
 )
+from forecasting.registry import default_registry
 from forecasting.tests.fakes import FakeMoiraiBackend
 
 T0 = 1_764_547_200
@@ -193,6 +209,165 @@ class MoiraiTailAndGridTest(unittest.TestCase):
         vals = [p.predicted_kw for p in preds if p is not None]
         self.assertEqual(len(vals), 7)
         self.assertTrue(all(vals[i] <= vals[i + 1] for i in range(len(vals) - 1)))
+
+
+@dataclass
+class _TensorBox:
+    arr: NDArray[np.float64]
+
+    def detach(self) -> _TensorBox:
+        return self
+
+    def cpu(self) -> _TensorBox:
+        return self
+
+    def numpy(self) -> NDArray[np.float64]:
+        return self.arr
+
+
+@dataclass
+class _RuntimeTorch:
+    no_grad_calls: int = 0
+
+    def no_grad(self) -> object:
+        self.no_grad_calls += 1
+        return nullcontext()
+
+
+@dataclass
+class _RuntimeModule:
+    quantile_levels: tuple[float, ...] | None = None
+    eval_calls: int = 0
+
+    def to(self, device: str) -> _RuntimeModule:
+        assert device == "cpu"
+        return self
+
+    def eval(self) -> _RuntimeModule:
+        self.eval_calls += 1
+        return self
+
+
+@dataclass
+class _RuntimeForecast:
+    module: _RuntimeModule
+    prediction_length: int
+    context_length: int
+    target_dim: int
+    feat_dynamic_real_dim: int
+    past_feat_dynamic_real_dim: int
+    output: object = None
+
+    def eval(self) -> _RuntimeForecast:
+        return self
+
+    def predict(self, past_target: list[NDArray[np.float32]]) -> object:
+        assert len(past_target) == 1 and past_target[0].dtype == np.float32
+        return self.output
+
+
+class MoiraiCodecRegistryAndBackendTest(unittest.TestCase):
+    def test_codec_utf8_json_roundtrip_store_persistence_and_rejections(self) -> None:
+        codec = MoiraiCodec()
+        self.assertIsInstance(codec, ForecasterCodec)
+        self.assertEqual(codec.model_name, MOIRAI_MODEL_NAME)
+        self.assertEqual(codec.model_version, MOIRAI_MODEL_VERSION)
+        self.assertEqual(codec.format_version, MOIRAI_FORMAT_VERSION)
+
+        cfg = MoiraiConfig(context_steps=2048, max_staleness_seconds=1800, min_history_points=24, tail_df=3.8)
+        model = MoiraiForecaster(config=cfg)
+        raw = codec.serialize(model)
+        parsed = json.loads(raw.decode("utf-8"))
+        self.assertEqual(parsed, {"schema_version": MOIRAI_CODEC_SCHEMA_VERSION, "config": cfg.to_dict()})
+
+        manifest = ArtifactManifest(
+            "m-1", MOIRAI_MODEL_NAME, MOIRAI_MODEL_VERSION, MOIRAI_FORMAT_VERSION,
+            (REF,), T0, 3600, 0.999, HistorySpec(2048 * INTERVAL_SECONDS), T0, "a" * 64, len(raw),
+        )
+        restored = codec.deserialize(raw, manifest)
+        self.assertEqual(restored.config, cfg)
+
+        store = InMemoryForecasterStore(default_registry())
+        store.save(model, ArtifactProvenance("moirai-art-1", (REF,), T0, 3600, 0.999, T0))
+        loaded = store.load("moirai-art-1").forecaster
+        assert isinstance(loaded, MoiraiForecaster)
+        self.assertEqual(loaded.config, cfg)
+
+        with self.assertRaises(TypeError):
+            codec.serialize(PersistenceForecaster())
+        for bad_bytes in (
+            b"\xff\xfe",
+            b"not-json",
+            b"[]",
+            json.dumps({"schema_version": 2, "config": cfg.to_dict()}).encode("utf-8"),
+            json.dumps({"schema_version": 1, "config": cfg.to_dict(), "extra": 1}).encode("utf-8"),
+        ):
+            with self.assertRaises(ValueError):
+                codec.deserialize(bad_bytes, manifest)
+
+    def test_registry_discovery_param_validation_and_constructor_guards(self) -> None:
+        reg = default_registry()
+        self.assertIn(MOIRAI_MODEL_NAME, reg.names)
+        spec = reg.get_spec(MOIRAI_MODEL_NAME)
+        self.assertEqual(spec.optional_dependencies, MOIRAI_OPTIONAL_DEPENDENCIES)
+        self.assertEqual(spec.history.lookback_seconds, 4096 * INTERVAL_SECONDS)
+
+        created = reg.create(MOIRAI_MODEL_NAME, {"tail_df": 4.2, "context_steps": 512})
+        assert isinstance(created, MoiraiForecaster)
+        self.assertEqual(created.config.tail_df, 4.2)
+        self.assertEqual(created.config.context_steps, 512)
+        with self.assertRaises(ValueError):
+            reg.create(MOIRAI_MODEL_NAME, {"unknown_param": 1})
+        with self.assertRaises(ValueError):
+            MoiraiForecaster(config=MoiraiConfig(), tail_df=4.5)
+        with self.assertRaises(TypeError):
+            MoiraiForecaster(config="bad")  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            MoiraiForecaster(backend="bad")  # type: ignore[arg-type]
+
+    def test_uni2ts_backend_raises_clear_import_error_when_optional_deps_missing(self) -> None:
+        model = MoiraiForecaster()
+        if model.spec.is_available:
+            self.skipTest("optional torch/uni2ts dependencies are installed")
+        ctx = _make_context(T0, 16, lambda i: 20.0 + i)
+        with self.assertRaises(ImportError) as err:
+            model.predict(ctx, ForecastRequest(origin_utc=ctx.as_of_utc, horizon_seconds=3600))
+        msg = str(err.exception)
+        self.assertIn("torch", msg)
+        self.assertIn("uni2ts", msg)
+
+    def test_uni2ts_backend_caches_runtime_normalizes_layouts_and_handles_tensors(self) -> None:
+        loads: list[str] = []
+        torch_rt = _RuntimeTorch()
+        mod_rt = _RuntimeModule(quantile_levels=(0.1, 0.5, 0.9))
+        q_mat = np.array(
+            [[[1.0, 2.0, 3.0, 3.5], [4.0, 5.0, 6.0, 6.5], [7.0, 8.0, 9.0, 9.5]]],
+            dtype=np.float64,
+        )
+        outputs: list[object] = [_TensorBox(q_mat), q_mat[0].T, np.array([1.0, 2.0]), np.zeros((2, 2))]
+
+        def make_forecast(**kwargs: object) -> _RuntimeForecast:
+            return _RuntimeForecast(**kwargs, output=outputs.pop(0))  # type: ignore[arg-type]
+
+        def loader(model_id: str) -> tuple[object, object, object]:
+            loads.append(model_id)
+            return torch_rt, make_forecast, mod_rt
+
+        backend = Uni2tsMoiraiBackend(runtime_loader=loader)
+        series = np.linspace(1.0, 16.0, 16, dtype=np.float64)
+        lvls1, vals1 = backend.predict_quantiles(series, 4, model_id="m/small", context_length=16)
+        lvls2, vals2 = backend.predict_quantiles(series, 4, model_id="m/small", context_length=16)
+        self.assertEqual(loads, ["m/small"])
+        self.assertEqual(torch_rt.no_grad_calls, 2)
+        self.assertEqual(lvls1, (0.1, 0.5, 0.9))
+        self.assertEqual(lvls2, (0.1, 0.5, 0.9))
+        np.testing.assert_allclose(vals1, [3.5, 6.5, 9.5])
+        np.testing.assert_allclose(vals2, [3.5, 6.5, 9.5])
+
+        with self.assertRaises(ValueError):
+            backend.predict_quantiles(series, 4, model_id="m/small", context_length=16)
+        with self.assertRaises(ValueError):
+            backend.predict_quantiles(series, 4, model_id="m/small", context_length=16)
 
 
 if __name__ == "__main__":
