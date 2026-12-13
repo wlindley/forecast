@@ -1,52 +1,79 @@
 import type {
+  ModelsKind,
   ModelsLeaderboardEntry,
   ModelsMonteCarloDistribution,
+  ModelsSavedArtifact,
   ModelsTrace,
 } from "../data/types";
 
 export type LeaderboardSortKey =
-  | "meanPinballKw"
   | "normalizedPinballPct"
   | "pinballSkillScore"
-  | "fallbackPinballKw"
   | "coveragePct"
   | "exceedanceCount"
-  | "maxShortfallKw"
   | "abstentionRatePct"
-  | "maeKw"
-  | "rmseKw"
   | "runtimeSeconds";
 
 export type SortDirection = "asc" | "desc";
 
 export interface ModelsFilter {
-  readonly seriesId: string | null;
   readonly horizonSeconds: number | null;
   readonly targetQuantile: number | null;
 }
 
+export interface SeriesStatusSummary {
+  readonly seriesId: string;
+  readonly shortLabel: string;
+  readonly coveragePct: number | null;
+  readonly normalizedPinballPct: number | null;
+  readonly exceedanceCount: number;
+}
+
+export interface AggregatedModelRow {
+  readonly modelAlias: string;
+  readonly modelName: string;
+  readonly modelVersion: string;
+  readonly modelKind: ModelsKind;
+  readonly normalizedPinballPct: number | null;
+  readonly pinballSkillScore: number | null;
+  readonly coveragePct: number | null;
+  readonly exceedanceCount: number;
+  readonly abstentionRatePct: number | null;
+  readonly fitSeconds: number;
+  readonly predictSeconds: number;
+  readonly runtimeSeconds: number;
+  readonly seriesBreakdown: readonly SeriesStatusSummary[];
+  readonly savedArtifacts: readonly ModelsSavedArtifact[];
+}
+
 export const DEFAULT_SORT_DIR: Readonly<Record<LeaderboardSortKey, SortDirection>> = {
-  meanPinballKw: "asc",
   normalizedPinballPct: "asc",
   pinballSkillScore: "desc",
-  fallbackPinballKw: "asc",
   coveragePct: "desc",
   exceedanceCount: "asc",
-  maxShortfallKw: "asc",
   abstentionRatePct: "asc",
-  maeKw: "asc",
-  rmseKw: "asc",
   runtimeSeconds: "asc",
 };
 
+const KNOWN_SERIES_LABELS: Readonly<Record<string, string>> = {
+  heatpump: "HP",
+  nz_emi: "NZ",
+};
+
 interface FilterableItem {
-  readonly seriesId: string;
   readonly horizonSeconds: number;
   readonly targetQuantile: number;
 }
 
+export function shortSeriesLabel(seriesId: string): string {
+  const head = seriesId.split(/[:/]/)[0] ?? seriesId;
+  const known = KNOWN_SERIES_LABELS[head.toLowerCase()];
+  if (known) return known;
+  const token = head.split("_")[0] ?? head;
+  return token.slice(0, 4).toUpperCase();
+}
+
 export function matchesModelsFilter(item: FilterableItem, filter: ModelsFilter): boolean {
-  if (filter.seriesId !== null && item.seriesId !== filter.seriesId) return false;
   if (filter.horizonSeconds !== null && item.horizonSeconds !== filter.horizonSeconds) return false;
   if (filter.targetQuantile !== null && item.targetQuantile !== filter.targetQuantile) return false;
   return true;
@@ -56,47 +83,124 @@ export function filterBySlice<T extends FilterableItem>(items: readonly T[], fil
   return items.filter((item) => matchesModelsFilter(item, filter));
 }
 
-export function sortValueOf(entry: ModelsLeaderboardEntry, key: LeaderboardSortKey): number | null {
-  if (key === "runtimeSeconds") return entry.fitSeconds + entry.predictSeconds;
-  return entry[key];
+function meanOf(values: readonly (number | null)[]): number | null {
+  const valid = values.filter((v): v is number => v !== null);
+  if (valid.length === 0) return null;
+  return valid.reduce((acc, v) => acc + v, 0) / valid.length;
+}
+
+function groupBySeries(entries: readonly ModelsLeaderboardEntry[]): readonly SeriesStatusSummary[] {
+  const bySeries = new Map<string, ModelsLeaderboardEntry[]>();
+  for (const e of entries) {
+    const list = bySeries.get(e.seriesId) ?? [];
+    list.push(e);
+    bySeries.set(e.seriesId, list);
+  }
+  return [...bySeries.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([seriesId, items]) => ({
+      seriesId,
+      shortLabel: shortSeriesLabel(seriesId),
+      coveragePct: meanOf(items.map((i) => i.coveragePct)),
+      normalizedPinballPct: meanOf(items.map((i) => i.normalizedPinballPct)),
+      exceedanceCount: items.reduce((acc, i) => acc + i.exceedanceCount, 0),
+    }));
+}
+
+function equalWeightedSeriesMean(
+  entries: readonly ModelsLeaderboardEntry[],
+  pick: (entry: ModelsLeaderboardEntry) => number | null,
+): number | null {
+  const bySeries = new Map<string, (number | null)[]>();
+  for (const e of entries) {
+    const list = bySeries.get(e.seriesId) ?? [];
+    list.push(pick(e));
+    bySeries.set(e.seriesId, list);
+  }
+  const perSeriesMeans = [...bySeries.values()].map(meanOf);
+  return meanOf(perSeriesMeans);
+}
+
+function collectUniqueArtifacts(entries: readonly ModelsLeaderboardEntry[]): readonly ModelsSavedArtifact[] {
+  const seen = new Set<string>();
+  const out: ModelsSavedArtifact[] = [];
+  for (const e of entries) {
+    if (!e.savedArtifact || seen.has(e.savedArtifact.artifactId)) continue;
+    seen.add(e.savedArtifact.artifactId);
+    out.push(e.savedArtifact);
+  }
+  return out;
+}
+
+function buildModelRow(entries: readonly ModelsLeaderboardEntry[]): AggregatedModelRow {
+  const first = entries[0];
+  const fitSeconds = entries.reduce((acc, e) => acc + e.fitSeconds, 0);
+  const predictSeconds = entries.reduce((acc, e) => acc + e.predictSeconds, 0);
+  return {
+    modelAlias: first.modelAlias,
+    modelName: first.modelName,
+    modelVersion: first.modelVersion,
+    modelKind: first.modelKind,
+    normalizedPinballPct: equalWeightedSeriesMean(entries, (e) => e.normalizedPinballPct),
+    pinballSkillScore: equalWeightedSeriesMean(entries, (e) => e.pinballSkillScore),
+    coveragePct: equalWeightedSeriesMean(entries, (e) => e.coveragePct),
+    exceedanceCount: entries.reduce((acc, e) => acc + e.exceedanceCount, 0),
+    abstentionRatePct: equalWeightedSeriesMean(entries, (e) => e.abstentionRatePct),
+    fitSeconds,
+    predictSeconds,
+    runtimeSeconds: fitSeconds + predictSeconds,
+    seriesBreakdown: groupBySeries(entries),
+    savedArtifacts: collectUniqueArtifacts(entries),
+  };
+}
+
+export function aggregateLeaderboardByModel(
+  entries: readonly ModelsLeaderboardEntry[],
+): readonly AggregatedModelRow[] {
+  const byModel = new Map<string, ModelsLeaderboardEntry[]>();
+  for (const entry of entries) {
+    const list = byModel.get(entry.modelAlias) ?? [];
+    list.push(entry);
+    byModel.set(entry.modelAlias, list);
+  }
+  return [...byModel.values()].map(buildModelRow);
 }
 
 export function sortLeaderboard(
-  entries: readonly ModelsLeaderboardEntry[],
+  rows: readonly AggregatedModelRow[],
   key: LeaderboardSortKey,
   direction: SortDirection,
-): readonly ModelsLeaderboardEntry[] {
+): readonly AggregatedModelRow[] {
   const factor = direction === "asc" ? 1 : -1;
-  return [...entries].sort((a, b) => {
-    const va = sortValueOf(a, key);
-    const vb = sortValueOf(b, key);
+  return [...rows].sort((a, b) => {
+    const va = a[key];
+    const vb = b[key];
     if (va === null && vb === null) return a.modelAlias.localeCompare(b.modelAlias);
     if (va === null) return 1;
     if (vb === null) return -1;
     if (va !== vb) return (va - vb) * factor;
-    return a.modelAlias.localeCompare(b.modelAlias) || a.seriesId.localeCompare(b.seriesId);
+    return a.modelAlias.localeCompare(b.modelAlias);
   });
 }
 
-export function traceKeyOf(item: {
-  readonly seriesId: string;
-  readonly modelAlias: string;
-  readonly horizonSeconds: number;
-  readonly targetQuantile: number;
-}): string {
-  return `${item.seriesId}|${item.modelAlias}|${item.horizonSeconds}|${item.targetQuantile}`;
+export function findTracesForModel(
+  traces: readonly ModelsTrace[],
+  modelAlias: string | null,
+): readonly ModelsTrace[] {
+  if (!modelAlias) return [];
+  return traces.filter((t) => t.modelAlias === modelAlias);
 }
 
-export function findMatchingTrace(
+export function resolveSelectedModelAlias(
+  rows: readonly AggregatedModelRow[],
   traces: readonly ModelsTrace[],
-  selectedKey: string | null,
-): ModelsTrace | null {
-  if (traces.length === 0) return null;
-  if (selectedKey !== null) {
-    const exact = traces.find((t) => traceKeyOf(t) === selectedKey);
-    if (exact) return exact;
-  }
-  return traces[0];
+  selectedAlias: string | null,
+): string | null {
+  const tracedModels = new Set(traces.map((t) => t.modelAlias));
+  if (selectedAlias !== null && tracedModels.has(selectedAlias)) return selectedAlias;
+  const firstTracedRow = rows.find((r) => tracedModels.has(r.modelAlias));
+  if (firstTracedRow) return firstTracedRow.modelAlias;
+  return traces.length > 0 ? traces[0].modelAlias : null;
 }
 
 export function formatHorizonLabel(horizonSeconds: number): string {
