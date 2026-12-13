@@ -165,3 +165,197 @@ def _project_grid_time(
     return None, local_day, day_type, tod_i16
 
 
+def _reshape_const_offset_grid(
+    values: NDArray[np.float64],
+    ts_start: int,
+    const_off: int,
+    day_origin: int,
+    n_days: int,
+    base_ts_grid: NDArray[np.int64] | None = None,
+) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
+    total = n_days * _SLOTS_PER_DAY
+    lead = ((ts_start + const_off) - day_origin * _SECONDS_PER_DAY) // INTERVAL_SECONDS
+    if lead == 0 and values.size == total:
+        grid_v = np.ascontiguousarray(values.reshape(n_days, _SLOTS_PER_DAY).T)
+    else:
+        buf = np.full(total, np.nan, dtype=np.float64)
+        end = min(total, lead + values.size)
+        src_lo, dst_lo = max(0, -lead), max(0, lead)
+        buf[dst_lo:end] = values[src_lo : src_lo + (end - dst_lo)]
+        grid_v = np.ascontiguousarray(buf.reshape(n_days, _SLOTS_PER_DAY).T)
+    if base_ts_grid is None:
+        base_ts = day_origin * _SECONDS_PER_DAY - const_off
+        slot_idx = np.arange(n_days, dtype=np.int64)[None, :] * _SLOTS_PER_DAY + np.arange(_SLOTS_PER_DAY, dtype=np.int64)[:, None]
+        base_ts_grid = base_ts + slot_idx * INTERVAL_SECONDS
+    grid_ts = base_ts_grid if not bool(np.isnan(grid_v).any()) else np.where(np.isfinite(grid_v), base_ts_grid, -1)
+    return grid_v, grid_ts
+
+
+def _build_day_grids(
+    ts_start: int,
+    const_off: int | None,
+    local_day: NDArray[np.int64],
+    tod_slot: NDArray[np.int16],
+    dense_z: NDArray[np.float64],
+) -> tuple[int, int, NDArray[np.float64], NDArray[np.int64], NDArray[np.bool_], bool]:
+    if const_off is not None:
+        day_origin = int(local_day[0])
+        n_days = int(local_day[-1]) - day_origin + 1
+        is_weekend = ((np.arange(day_origin, day_origin + n_days) + 3) % 7) >= 5
+        grid_z, grid_ts = _reshape_const_offset_grid(dense_z, ts_start, const_off, day_origin, n_days)
+        return day_origin, n_days, grid_z, grid_ts, is_weekend, bool(np.isnan(grid_z).any())
+    valid_idx = np.flatnonzero(np.isfinite(dense_z))
+    day_origin = int(local_day[valid_idx[0]])
+    n_days = int(local_day[valid_idx[-1]]) - day_origin + 1
+    is_weekend = ((np.arange(day_origin, day_origin + n_days) + 3) % 7) >= 5
+    flat = tod_slot[valid_idx].astype(np.int64) * n_days + (local_day[valid_idx] - day_origin)
+    total = _SLOTS_PER_DAY * n_days
+    counts = np.bincount(flat, minlength=total).reshape(_SLOTS_PER_DAY, n_days)
+    sums = np.bincount(flat, weights=dense_z[valid_idx], minlength=total).reshape(_SLOTS_PER_DAY, n_days)
+    has_nan = bool((counts == 0).any())
+    grid_z = np.where(counts > 0, sums / np.maximum(counts, 1), np.nan) if has_nan else sums / counts
+    grid_ts_flat = np.full(total, -1, dtype=np.int64)
+    grid_ts_flat[flat] = ts_start + valid_idx.astype(np.int64) * INTERVAL_SECONDS
+    return day_origin, n_days, grid_z, grid_ts_flat.reshape(_SLOTS_PER_DAY, n_days), is_weekend, has_nan
+
+
+def build_shared_history(context: ForecastContext) -> SharedHistory | None:
+    if not context.target.points or context.target.latest_valid is None:
+        return None
+    tz = ZoneInfo(context.timezone)
+    ts_start, loads, ents = _extract_dense_arrays(context.target)
+    all_valid = bool((ents > 0.0).all()) and not bool(np.isnan(loads).any())
+    dense_z = loads / ents if all_valid else np.where(ents > 0.0, loads / np.where(ents > 0.0, ents, 1.0), np.nan)
+    if not all_valid and not bool(np.isfinite(dense_z).any()):
+        return None
+    const_off, local_day, day_type, tod_slot = _project_grid_time(ts_start, loads.size, tz)
+    idx_range = np.arange(loads.size, dtype=np.int32)
+    last_valid = idx_range if all_valid else np.maximum.accumulate(np.where(np.isfinite(loads), idx_range, -1))
+    day_origin, n_days, grid_z, grid_ts, is_wkend, has_nan = _build_day_grids(
+        ts_start, const_off, local_day, tod_slot, dense_z
+    )
+    return SharedHistory(
+        ts_start, context.as_of_utc, tz, context.series.level == "per_active_mean", const_off,
+        loads, ents, dense_z, local_day, day_type, tod_slot, last_valid,
+        day_origin, n_days, grid_z, grid_ts, is_wkend, has_nan,
+    )
+
+
+def _prefix_sigma_from_abs(
+    abs_mat: NDArray[np.float64],
+    *,
+    use_neighbors: bool,
+    fallback: NDArray[np.float64] | None = None,
+) -> NDArray[np.float64]:
+    n_days = abs_mat.shape[1]
+    fin = np.isfinite(abs_mat)
+    csum = np.zeros((_SLOTS_PER_DAY, n_days + 1), dtype=np.float64)
+    ccnt = np.zeros((_SLOTS_PER_DAY, n_days + 1), dtype=np.int32)
+    np.cumsum(np.where(fin, abs_mat, 0.0), axis=1, out=csum[:, 1:])
+    np.cumsum(fin.astype(np.int32), axis=1, out=ccnt[:, 1:])
+    if use_neighbors:
+        csum = np.roll(csum, 1, axis=0) + csum + np.roll(csum, -1, axis=0)
+        ccnt = np.roll(ccnt, 1, axis=0) + ccnt + np.roll(ccnt, -1, axis=0)
+    raw = np.where(ccnt >= 3, _MAD_MEAN_TO_SIGMA * (csum / np.maximum(ccnt, 1)), np.nan)
+    gc_sum = np.concatenate(([0.0], np.cumsum(np.sum(np.where(fin, abs_mat, 0.0), axis=0))))
+    gc_cnt = np.concatenate(([0], np.cumsum(np.sum(fin, axis=0))))
+    glob_sig = np.where(gc_cnt > 0, _MAD_MEAN_TO_SIGMA * (gc_sum / np.maximum(gc_cnt, 1)), 0.0)
+    base_fb = fallback.T if fallback is not None else np.ones((_SLOTS_PER_DAY, n_days + 1), dtype=np.float64)
+    floor = np.where(glob_sig[None, :] > 0.0, 0.25 * glob_sig[None, :], base_fb)
+    filled = np.where(np.isfinite(raw), raw, np.where(glob_sig[None, :] > 0.0, glob_sig[None, :], base_fb))
+    return np.maximum(filled, floor).T
+
+
+def _causal_day_checkpoints(day_origin: int, n_days: int) -> tuple[set[int], NDArray[np.int32]]:
+    day_ckpt = np.zeros(n_days + 1, dtype=np.int32)
+    ckpts: set[int] = set()
+    last = 0
+    for k in range(1, n_days + 1):
+        if k == 1 or k == n_days or ((day_origin + k) % 7 == 0):
+            last = k
+            ckpts.add(k)
+        day_ckpt[k] = last
+    return ckpts, day_ckpt
+
+
+def build_causal_profiles(hist: SharedHistory) -> CausalProfiles:
+    ckpts, day_ckpt = _causal_day_checkpoints(hist.day_origin, hist.n_days)
+    prof_stack, has_prof = _build_causal_profiles(hist.day_grid_z, hist.day_is_weekend, ckpts, hist.grid_has_nan)
+    abs_dev = np.full((_SLOTS_PER_DAY, hist.n_days), np.nan, dtype=np.float64)
+    if hist.n_days > 1:
+        cks = day_ckpt[1 : hist.n_days]
+        wk = hist.day_is_weekend[1:].astype(np.int8)
+        abs_dev[:, 1:] = np.where(has_prof[cks][None, :], np.abs(hist.day_grid_z[:, 1:] - prof_stack[cks, wk].T), np.nan)
+    abs_diff = np.empty_like(hist.day_grid_z)
+    abs_diff[1:, :] = np.abs(hist.day_grid_z[1:, :] - hist.day_grid_z[:-1, :])
+    abs_diff[0, 0] = np.nan
+    if hist.n_days > 1:
+        abs_diff[0, 1:] = np.abs(hist.day_grid_z[0, 1:] - hist.day_grid_z[-1, :-1])
+    sigma_diff = _prefix_sigma_from_abs(abs_diff, use_neighbors=False)
+    sigma_dev = _prefix_sigma_from_abs(abs_dev, use_neighbors=True, fallback=sigma_diff)
+    eps_by_day = np.full(hist.n_days + 1, 1e-12, dtype=np.float64)
+    for k in ckpts:
+        if has_prof[k]:
+            eps_by_day[k] = max(1e-12, 0.05 * float(np.nanmean(np.abs(prof_stack[k]))))
+    return CausalProfiles(prof_stack, has_prof, day_ckpt, sigma_dev, sigma_diff, eps_by_day)
+
+
+def _scan_chunks_quantile(
+    order: NDArray[np.intp],
+    u_s: NDArray[np.float64],
+    v_s: NDArray[np.float64],
+    left: NDArray[np.int32],
+    right: NDArray[np.int32],
+    thresh: NDArray[np.float64],
+    *,
+    reverse: bool,
+) -> NDArray[np.float64]:
+    n, m = u_s.size, left.size
+    out = np.full(m, np.nan, dtype=np.float64)
+    acc = np.zeros(m, dtype=np.float64)
+    found = np.zeros(m, dtype=np.bool_)
+    pos, chunk = (n if reverse else 0), 32
+    while ((pos > 0) if reverse else (pos < n)) and not bool(found.all()):
+        lo, hi = (max(0, pos - chunk), pos) if reverse else (pos, min(n, pos + chunk))
+        sl = slice(hi - 1, lo - 1 if lo > 0 else None, -1) if reverse else slice(lo, hi)
+        ord_c, v_c, u_c = order[sl], v_s[sl], u_s[sl]
+        undone = np.flatnonzero(~found)
+        in_c = (ord_c[None, :] >= left[undone, None]) & (ord_c[None, :] < right[undone, None])
+        cum = acc[undone, None] + np.cumsum(np.where(in_c, v_c[None, :], 0.0), axis=1)
+        hit = (cum > thresh[undone, None]) & in_c if reverse else (cum >= thresh[undone, None]) & in_c
+        any_hit = hit.any(axis=1)
+        if bool(any_hit.any()):
+            out[undone[any_hit]] = u_c[np.argmax(hit[any_hit], axis=1)]
+            found[undone[any_hit]] = True
+        acc[undone] = cum[:, -1]
+        pos, chunk = (lo if reverse else hi), min(256, chunk * 2)
+    return out
+
+
+def _sliding_weighted_quantile(
+    u: NDArray[np.float64],
+    v: NDArray[np.float64],
+    left: NDArray[np.int32],
+    right: NDArray[np.int32],
+    target_quantile: float,
+) -> NDArray[np.float64]:
+    out = np.full(left.size, np.nan, dtype=np.float64)
+    active = right > left
+    if u.size == 0 or not bool(active.any()):
+        return out
+    pref_v = np.empty(u.size + 1, dtype=np.float64)
+    pref_v2 = np.empty(u.size + 1, dtype=np.float64)
+    pref_v[0] = pref_v2[0] = 0.0
+    np.cumsum(v, out=pref_v[1:])
+    np.cumsum(v * v, out=pref_v2[1:])
+    la, ra = left[active], right[active]
+    sum_w = pref_v[ra] - pref_v[la]
+    n_eff = (sum_w * sum_w) / np.maximum(pref_v2[ra] - pref_v2[la], 1e-300)
+    q_adj = np.minimum(1.0, target_quantile * (1.0 + 1.0 / n_eff))
+    order = np.argsort(u, kind="mergesort")
+    reverse = target_quantile >= 0.5
+    thresh = (1.0 - q_adj) * sum_w if reverse else q_adj * sum_w
+    out[active] = _scan_chunks_quantile(order, u[order], v[order], la, ra, thresh, reverse=reverse)
+    return out
+
+
