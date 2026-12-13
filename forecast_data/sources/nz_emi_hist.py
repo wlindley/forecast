@@ -6,13 +6,13 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 
 from forecast_data.boundaries.http import HttpClient
-from forecast_data.models import Quality, to_epoch_utc, utc_grid_5m, validate_5m_timestamp
+from forecast_data.models import Quality, to_epoch_utc, validate_5m_timestamp
 from forecast_data.sources.nz_emi_common import (
     NZ_TZ, Island, NzDispatchBatch, NzHierarchyRow, NzRtdAccumulator,
-    ReconciliationType, decode_utf8_text,
+    ReconciliationType, decode_utf8_text, nz_trading_day_grid_utc,
 )
 
 EARLIEST_DISPATCH_DATE = date(2020, 9, 10)
@@ -34,13 +34,6 @@ _REQUIRED_NSP_COLUMNS = (
 )
 _NSP_MAX_SKIP_FLOOR = 5
 _NSP_MAX_SKIP_FRACTION = 0.05
-
-
-def nz_trading_day_grid_utc(trading_date: date) -> tuple[int, ...]:
-    next_day = trading_date + timedelta(days=1)
-    start_nz = datetime(trading_date.year, trading_date.month, trading_date.day, tzinfo=NZ_TZ)
-    end_nz = datetime(next_day.year, next_day.month, next_day.day, tzinfo=NZ_TZ)
-    return utc_grid_5m(to_epoch_utc(start_nz), to_epoch_utc(end_nz))
 
 
 def dispatch_csv_url(trading_date: date, base_url: str = DEFAULT_DISPATCH_BASE_URL) -> str:
