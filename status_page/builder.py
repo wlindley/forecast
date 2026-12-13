@@ -63,9 +63,12 @@ class SiteBuilder:
     def __init__(
         self, registry: CollectorRegistry, history_store: HistoryStore,
         clock: Clock, git_reader: GitReader,
+        *,
+        write_history_store: HistoryStore | None = None,
     ) -> None:
         self._registry = registry
         self._history_store = history_store
+        self._write_history_store = write_history_store if write_history_store is not None else history_store
         self._clock = clock
         self._git_reader = git_reader
 
@@ -83,7 +86,7 @@ class SiteBuilder:
         )
         snapshots, collector_errors = self._collect_all(context, config)
         if config.write_history:
-            self._history_store.write_meta(generated_at)
+            self._write_history_store.write_meta(generated_at)
         manifest = SiteManifest(
             app_version=config.app_version,
             generated_at=generated_at,
@@ -124,13 +127,20 @@ class SiteBuilder:
         snapshot = result.snapshot
         if result.history_point is not None:
             if write_history:
-                self._history_store.append_history(section_id, result.history_point)
-                history = self._history_store.load_history(section_id)
+                self._write_history_store.append_history(section_id, result.history_point)
+                if self._write_history_store is self._history_store:
+                    history = self._history_store.load_history(section_id)
+                else:
+                    history = merge_history_points(
+                        self._history_store.load_history(section_id),
+                        self._write_history_store.load_history(section_id),
+                        prefer_incoming=True,
+                    )
             else:
                 history = merge_history_points(snapshot.history, (result.history_point,))
             snapshot = replace(snapshot, history=history)
         if write_history and result.persist_latest:
-            self._history_store.save_latest(snapshot)
+            self._write_history_store.save_latest(snapshot)
         return snapshot
 
 

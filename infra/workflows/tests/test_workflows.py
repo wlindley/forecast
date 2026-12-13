@@ -156,6 +156,35 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             v3 = _source_run(STATUS_PAGE_SH, f'compute_app_version "{dist}"')
             self.assertNotEqual(v1.stdout.strip(), v3.stdout.strip())
 
+    def test_status_page_workflow_pushes_separate_write_history_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / "work"
+            work.mkdir()
+            log_file = root / "calls.log"
+            harness = (
+                f'cd "{work}" && '
+                'pip() { :; }; '
+                'npm() { mkdir -p site/dist && printf "<html>ok</html>" > site/dist/index.html; }; '
+                f'fetch_status_data() {{ mkdir -p "$1"; echo "fetch:$1" >> "{log_file}"; }}; '
+                f'python3() {{ echo "python3:$*" >> "{log_file}"; }}; '
+                f'push_status_data() {{ echo "push:$1:$2" >> "{log_file}"; }}; '
+                'main'
+            )
+            res = _source_run(
+                STATUS_PAGE_SH,
+                harness,
+                env={"RUNNER_TEMP": str(root), "TRIGGER_NAME": "push", "GIT_SHA": "abc1234"},
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            calls = log_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(calls[0], f"fetch:{root}/status-data")
+            self.assertIn(f"--history-dir {root}/status-data", calls[1])
+            self.assertIn(f"--write-history-dir {root}/status-data-write", calls[1])
+            self.assertEqual(calls[2], "python3:-m status_page validate --out-dir site/dist")
+            self.assertEqual(calls[3], f"push:{root}/status-data-write:Update status-page history (push: abc1234)")
+            self.assertTrue((work / "site" / "dist" / ".nojekyll").is_file())
+
     def test_backtest_resolve_push_diff_range_and_usage(self) -> None:
         zero = "0" * 40
         r_default = _source_run(BACKTEST_SH, "resolve_push_diff_range", env={"BT_PUSH_BEFORE": "", "GITHUB_SHA": "abc"})

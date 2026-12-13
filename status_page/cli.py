@@ -50,6 +50,12 @@ def _add_build_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser
     p.add_argument("--repo-dir", type=Path, default=Path("."), help="Repository checkout directory.")
     p.add_argument("--out-dir", type=Path, required=True, help="Site output root directory.")
     p.add_argument("--history-dir", type=Path, required=True, help="History store directory.")
+    p.add_argument(
+        "--write-history-dir",
+        type=Path,
+        default=None,
+        help="Optional history directory for newly written sections (defaults to --history-dir).",
+    )
     p.add_argument("--trigger", default="manual", help="Build trigger label (push, schedule, manual).")
     p.add_argument("--app-version", default="dev", help="Published SPA bundle version identifier.")
     p.add_argument("--strict", action="store_true", help="Fail build if any collector raises.")
@@ -101,7 +107,8 @@ def _run_build(
     out: TextIO,
 ) -> int:
     store = FileSystemHistoryStore(args.history_dir)
-    builder = SiteBuilder(registry, store, clock, git_reader)
+    write_store = FileSystemHistoryStore(args.write_history_dir) if args.write_history_dir is not None else None
+    builder = SiteBuilder(registry, store, clock, git_reader, write_history_store=write_store)
     config = BuildConfig(
         repo_dir=args.repo_dir,
         out_dir=args.out_dir,

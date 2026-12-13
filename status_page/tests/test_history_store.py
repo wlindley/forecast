@@ -26,14 +26,19 @@ T1 = datetime(2026, 12, 8, 11, 0, 0, tzinfo=timezone.utc)
 T2 = datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc)
 
 
-def _snapshot(section_id: str = "overview") -> SectionSnapshot:
+def _snapshot(
+    section_id: str = "overview",
+    *,
+    generated_at: datetime = T1,
+    summary: str = "healthy",
+) -> SectionSnapshot:
     return SectionSnapshot(
         section_id=section_id,
         category=SectionCategory.OVERVIEW,
         title="Overview",
-        generated_at=T1,
+        generated_at=generated_at,
         status=SectionStatus.OK,
-        summary="healthy",
+        summary=summary,
         payload={"builds": 3},
     )
 
@@ -179,6 +184,85 @@ class MergeAndSyncHistoryTest(unittest.TestCase):
 
             with self.assertRaises(HistoryStoreError):
                 sync_history_dir(Path(tmp) / "missing", dst)
+
+    def test_sync_history_dir_preserves_newer_latest_and_meta_while_merging_jsonl(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp) / "src", Path(tmp) / "dst"
+            src_store, dst_store = FileSystemHistoryStore(src), FileSystemHistoryStore(dst)
+            p1 = HistoryPoint("p1", T0, {"n": 1})
+            p2 = HistoryPoint("p2", T1, {"n": 2})
+            p3 = HistoryPoint("p3", T2, {"n": 3})
+
+            dst_store.save_latest(_snapshot("pipeline_health", generated_at=T2, summary="fresh"))
+            dst_store.append_history("pipeline_health", p1)
+            dst_store.append_history("pipeline_health", p2)
+            dst_store.write_meta(T2)
+
+            src_store.save_latest(_snapshot("pipeline_health", generated_at=T1, summary="stale"))
+            src_store.append_history("pipeline_health", p1)
+            src_store.append_history("pipeline_health", p3)
+            src_store.write_meta(T1)
+
+            count = sync_history_dir(src, dst)
+            self.assertEqual(count, 1)
+            latest = dst_store.load_latest("pipeline_health")
+            self.assertIsNotNone(latest)
+            assert latest is not None
+            self.assertEqual(latest.generated_at, T2)
+            self.assertEqual(latest.summary, "fresh")
+            self.assertEqual(dst_store.load_history("pipeline_health"), (p1, p2, p3))
+            meta = json.loads((dst / "meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["updatedAt"], "2026-12-08T12:00:00Z")
+
+    def test_sync_history_dir_updates_latest_and_meta_when_incoming_is_newer_or_equal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp) / "src", Path(tmp) / "dst"
+            src_store, dst_store = FileSystemHistoryStore(src), FileSystemHistoryStore(dst)
+
+            dst_store.save_latest(_snapshot("overview", generated_at=T1, summary="old"))
+            dst_store.write_meta(T1)
+            src_store.save_latest(_snapshot("overview", generated_at=T1, summary="equal-ts-updated"))
+            src_store.write_meta(T1)
+
+            self.assertEqual(sync_history_dir(src, dst), 2)
+            equal_latest = dst_store.load_latest("overview")
+            self.assertIsNotNone(equal_latest)
+            assert equal_latest is not None
+            self.assertEqual(equal_latest.summary, "equal-ts-updated")
+
+            src_store.save_latest(_snapshot("overview", generated_at=T2, summary="newer"))
+            src_store.write_meta(T2)
+            self.assertEqual(sync_history_dir(src, dst), 2)
+            newer_latest = dst_store.load_latest("overview")
+            self.assertIsNotNone(newer_latest)
+            assert newer_latest is not None
+            self.assertEqual(newer_latest.generated_at, T2)
+            self.assertEqual(newer_latest.summary, "newer")
+            meta = json.loads((dst / "meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["updatedAt"], "2026-12-08T12:00:00Z")
+
+    def test_sync_history_dir_handles_fractional_seconds_and_malformed_dst_timestamps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp) / "src", Path(tmp) / "dst"
+            src_store, dst_store = FileSystemHistoryStore(src), FileSystemHistoryStore(dst)
+            t_frac = datetime(2026, 12, 8, 11, 0, 0, 500000, tzinfo=timezone.utc)
+
+            dst_store.save_latest(_snapshot("pipeline_health", generated_at=t_frac, summary="frac-newer"))
+            src_store.save_latest(_snapshot("pipeline_health", generated_at=T1, summary="whole-older"))
+            self.assertEqual(sync_history_dir(src, dst), 0)
+            kept = dst_store.load_latest("pipeline_health")
+            self.assertIsNotNone(kept)
+            assert kept is not None
+            self.assertEqual(kept.summary, "frac-newer")
+
+            (dst / "snapshots" / "overview").mkdir(parents=True, exist_ok=True)
+            (dst / "snapshots" / "overview" / "latest.json").write_text('{"sectionId":"overview"}\n', encoding="utf-8")
+            src_store.save_latest(_snapshot("overview", generated_at=T1, summary="valid"))
+            self.assertEqual(sync_history_dir(src, dst), 1)
+            repaired = dst_store.load_latest("overview")
+            self.assertIsNotNone(repaired)
+            assert repaired is not None
+            self.assertEqual(repaired.summary, "valid")
 
 
 if __name__ == "__main__":

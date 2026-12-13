@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 
-from forecast_common.clock import format_iso_utc
+from forecast_common.clock import format_iso_utc, parse_iso_utc
 from forecast_common.files import atomic_write_text
 from status_page.boundaries.history import HistoryStore, HistoryStoreError
 from status_page.codecs import canonical_json, read_json_object, validate_section_id
@@ -103,6 +103,32 @@ def merge_history_points(
     return tuple(sorted(merged.values(), key=lambda pt: (pt.timestamp, pt.point_id)))
 
 
+_MONOTONIC_TIMESTAMP_FIELDS: dict[str, str] = {
+    "latest.json": "generatedAt",
+    "meta.json": "updatedAt",
+}
+
+
+def _read_json_timestamp(path: Path, field: str) -> datetime | None:
+    try:
+        raw = read_json_object(path, field)
+        value = raw.get(field)
+        if not isinstance(value, str):
+            return None
+        return parse_iso_utc(value, field)
+    except ValueError:
+        return None
+
+
+def _is_older_than_existing(src: Path, dst: Path) -> bool:
+    field = _MONOTONIC_TIMESTAMP_FIELDS.get(src.name)
+    if field is None or not dst.is_file():
+        return False
+    src_ts = _read_json_timestamp(src, field)
+    dst_ts = _read_json_timestamp(dst, field)
+    return src_ts is not None and dst_ts is not None and dst_ts > src_ts
+
+
 def sync_history_dir(src_dir: Path, dst_dir: Path) -> int:
     src_root = Path(src_dir).resolve()
     dst_root = Path(dst_dir).resolve()
@@ -118,8 +144,9 @@ def sync_history_dir(src_dir: Path, dst_dir: Path) -> int:
             dst_points = _read_jsonl_points(dst) if dst.is_file() else []
             merged = merge_history_points(dst_points, _read_jsonl_points(src), prefer_incoming=True)
             _write_jsonl_points(dst, merged)
-        else:
+            synced += 1
+        elif not _is_older_than_existing(src, dst):
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
-        synced += 1
+            synced += 1
     return synced
