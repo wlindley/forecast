@@ -25,7 +25,11 @@ from forecast_data.models import (
     to_epoch_utc,
 )
 from forecast_data.state import StateDb
-from forecast_data.storage.duckdb_store import DuckDbParquetStore, ScopedDuckDbConnection
+from forecast_data.storage.duckdb_store import (
+    DuckDbParquetStore,
+    ScopedDuckDbConnection,
+    _table_live_ranges,
+)
 
 
 def _one(con: ScopedDuckDbConnection, sql: str) -> tuple[Any, ...]:
@@ -433,6 +437,49 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             fp_wal = self.store.fingerprint_observation_store()
             self.assertNotEqual(fp_wal, fp_idle)
         self.assertNotEqual(self.store.fingerprint_observation_store(), fp_wal)
+
+    def test_table_live_ranges_index_seeks_gaps_boundaries_and_scoping(self) -> None:
+        ts_2025_jan = to_epoch_utc(datetime(2025, 1, 15, 0, 0, tzinfo=timezone.utc))
+        ts_nov_end = to_epoch_utc(datetime(2026, 11, 30, 23, 55, tzinfo=timezone.utc))
+        ts_dec_start = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))
+        ts_dec_end = to_epoch_utc(datetime(2026, 12, 31, 23, 55, tzinfo=timezone.utc))
+        with StateDb(self.store.state_db_path) as db:
+            with sqlite3.connect(self.store.state_db_path) as con:
+                self.assertEqual(_table_live_ranges(con, "live_observations"), {})
+            db.upsert_observations([
+                Observation(ts_2025_jan, "nz_emi", "OTA", 10.0, False, Quality.LIVE),
+                Observation(TS_NOV, "nz_emi", "OTA", 20.0, False, Quality.LIVE),
+                Observation(ts_nov_end, "nz_emi", "OTA", 30.0, False, Quality.LIVE),
+                Observation(ts_dec_start, "nz_emi", "OTA", 40.0, False, Quality.LIVE),
+                Observation(ts_dec_end, "nz_emi", "OTA", 50.0, False, Quality.LIVE),
+                Observation(TS_DEC, "heatpump", "1", 5.0, False, Quality.LIVE),
+            ])
+            db.upsert_covariates([Covariate(ts_nov_end, "nz_emi", "OTA", "generation_kw", 1.0, Quality.LIVE)])
+        executed: list[str] = []
+        with sqlite3.connect(self.store.state_db_path) as con:
+            con.set_trace_callback(executed.append)
+            full = _table_live_ranges(con, "live_observations")
+            scoped = _table_live_ranges(con, "live_observations", source="nz_emi", start_utc=ts_nov_end, end_utc=ts_dec_end)
+            empty_win = _table_live_ranges(con, "live_observations", source="nz_emi", start_utc=TS_DEC, end_utc=TS_DEC)
+            cov = _table_live_ranges(con, "live_covariates")
+            con.set_trace_callback(None)
+            self.assertEqual(full, {
+                ("heatpump", 2026, 12): (TS_DEC, TS_DEC),
+                ("nz_emi", 2025, 1): (ts_2025_jan, ts_2025_jan),
+                ("nz_emi", 2026, 11): (TS_NOV, ts_nov_end),
+                ("nz_emi", 2026, 12): (ts_dec_start, ts_dec_end),
+            })
+            self.assertEqual(scoped, {
+                ("nz_emi", 2026, 11): (ts_nov_end, ts_nov_end),
+                ("nz_emi", 2026, 12): (ts_dec_start, ts_dec_start),
+            })
+            self.assertEqual(empty_win, {})
+            self.assertEqual(cov, {("nz_emi", 2026, 11): (ts_nov_end, ts_nov_end)})
+            self.assertTrue(executed)
+            for sql in executed:
+                self.assertNotIn("strftime", sql.lower())
+                plan = " ".join(str(r[3]) for r in con.execute(f"EXPLAIN QUERY PLAN {sql}").fetchall())
+                self.assertIn("COVERING INDEX", plan, f"expected covering index seek for: {sql} -> {plan}")
 
     def test_inspect_source_freshness_matches_exact_counts_across_parquet_missing_and_overlap(self) -> None:
         self.assertEqual(self.store.inspect_source_freshness(), {})

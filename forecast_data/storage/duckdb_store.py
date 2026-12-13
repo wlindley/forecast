@@ -562,15 +562,57 @@ def _sqlite_scope_predicates(
     return ("WHERE " + " AND ".join(clauses)) if clauses else "", params
 
 
+def _list_distinct_sqlite_sources(con: sqlite3.Connection, table: str) -> list[str]:
+    # Recursive skip-scan walks distinct leading `source` keys via covering index in O(S * log N).
+    rows = con.execute(
+        f"WITH RECURSIVE srcs(s) AS ("
+        f"SELECT MIN(source) FROM {table} "
+        f"UNION ALL "
+        f"SELECT (SELECT MIN(source) FROM {table} WHERE source > srcs.s) "
+        f"FROM srcs WHERE srcs.s IS NOT NULL"
+        f") SELECT s FROM srcs WHERE s IS NOT NULL"
+    ).fetchall()
+    return [str(r[0]) for r in rows]
+
+
+def _seek_ts_bound(
+    con: sqlite3.Connection, table: str, source: str, *,
+    lower_inc: int | None, upper_exc: int | None, descending: bool,
+) -> int | None:
+    where_sql, params = _sqlite_scope_predicates(source, lower_inc, upper_exc)
+    direction = "DESC" if descending else "ASC"
+    row = con.execute(
+        f"SELECT timestamp_utc FROM {table} {where_sql} ORDER BY timestamp_utc {direction} LIMIT 1",
+        params,
+    ).fetchone()
+    return None if row is None else int(row[0])
+
+
 def _table_live_ranges(
     con: sqlite3.Connection, table: str, *,
     source: str | None = None, start_utc: int | None = None, end_utc: int | None = None,
 ) -> dict[tuple[str, int, int], tuple[int, int]]:
+    """Return `(source, year, month) -> (min_ts, max_ts)` using O(log N) covering-index seeks."""
     if start_utc is not None and end_utc is not None and start_utc >= end_utc:
         return {}
-    where_sql, params = _sqlite_scope_predicates(source, start_utc, end_utc)
-    rows = _group_sqlite_by_month(con, table, "MIN(timestamp_utc), MAX(timestamp_utc)", where_sql, params)
-    return {(validate_source_id(str(r[0])), int(r[1]), int(r[2])): (int(r[3]), int(r[4])) for r in rows}
+    sources = [source] if source is not None else _list_distinct_sqlite_sources(con, table)
+    ranges: dict[tuple[str, int, int], tuple[int, int]] = {}
+    for src in sources:
+        cursor = start_utc
+        while True:
+            first_ts = _seek_ts_bound(con, table, src, lower_inc=cursor, upper_exc=end_utc, descending=False)
+            if first_ts is None:
+                break
+            dt = datetime.fromtimestamp(first_ts, tz=timezone.utc)
+            _, m_end = _month_bounds_utc(dt.year, dt.month)
+            upper = m_end if end_utc is None else min(m_end, end_utc)
+            last_ts = _seek_ts_bound(con, table, src, lower_inc=first_ts, upper_exc=upper, descending=True)
+            assert last_ts is not None
+            ranges[(validate_source_id(src), dt.year, dt.month)] = (first_ts, last_ts)
+            if end_utc is not None and upper >= end_utc:
+                break
+            cursor = upper
+    return ranges
 
 
 def _partition_overlaps_window(
