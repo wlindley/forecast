@@ -445,6 +445,16 @@ class CliRunEndToEndTest(unittest.TestCase):
                     ecode, _, eerr = _invoke(argv)
                     self.assertNotEqual(ecode, 0)
                     self.assertIn("Error:", eerr)
+            if not default_registry().is_available("toto_2_22m"):
+                tcode, _, terr = _invoke([
+                    "run", "--mode", "verify", "--models", "toto_2_22m",
+                    "--series", "heatpump/fleet_total", "--start-date", "2025-12-01", "--end-date", "2025-12-03",
+                    "--initial-train-days", "1", "--stride-seconds", "3600",
+                    "--data-dir", str(self.data_dir), "--out-dir", str(root / "e_toto"),
+                ])
+                self.assertEqual(tcode, 1)
+                self.assertIn("Error:", terr)
+                self.assertIn("toto-models", terr)
 
     def test_run_incremental_changed_pins_window_merges_leaderboard_and_skips_noops(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
