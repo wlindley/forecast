@@ -121,6 +121,182 @@ class FixedKalmanSeasonalConfig:
 _CONFIG_KEYS: frozenset[str] = frozenset(f.name for f in fields(FixedKalmanSeasonalConfig))
 
 
+@dataclass(frozen=True, slots=True)
+class _BucketStats:
+
+    counts: NDArray[np.intp]
+    lo_val: NDArray[np.float64]
+    hi_val: NDArray[np.float64]
+    prev_val: NDArray[np.float64]
+    next_val: NDArray[np.float64]
+    medians: NDArray[np.float64]
+
+
+@dataclass(frozen=True, slots=True)
+class _SeasonalProfile:
+
+    profile: NDArray[np.float64]
+    bucket_stats: _BucketStats
+    tod_stats: _BucketStats | None
+    global_median: float
+
+
+def _utc_offset_seconds(ts: int, tz: ZoneInfo) -> int:
+    offset = datetime.fromtimestamp(ts, tz=tz).utcoffset()
+    return 0 if offset is None else int(offset.total_seconds())
+
+
+def _local_slot_for_ts(ts: int, tz: ZoneInfo) -> tuple[int, int]:
+    local_sec = ts + _utc_offset_seconds(ts, tz)
+    tod_slot = (local_sec % _SECONDS_PER_DAY) // INTERVAL_SECONDS
+    day_type = 1 if ((local_sec // _SECONDS_PER_DAY) + 3) % 7 >= 5 else 0
+    return day_type * _SLOTS_PER_DAY + tod_slot, tod_slot
+
+
+def _local_slots_grid(start_utc: int, n_steps: int, tz: ZoneInfo) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
+    offsets = np.empty(n_steps, dtype=np.int64)
+    anchor_step = _DST_ANCHOR_SECONDS // INTERVAL_SECONDS
+    pos, prev_off = 0, _utc_offset_seconds(start_utc, tz)
+    while pos < n_steps:
+        nxt = min(pos + anchor_step, n_steps - 1)
+        nxt_off = prev_off if nxt == pos else _utc_offset_seconds(start_utc + nxt * INTERVAL_SECONDS, tz)
+        if nxt_off == prev_off:
+            offsets[pos : nxt + 1] = prev_off
+        else:
+            lo, hi = pos, nxt
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                if _utc_offset_seconds(start_utc + mid * INTERVAL_SECONDS, tz) == prev_off:
+                    lo = mid
+                else:
+                    hi = mid
+            offsets[pos:hi], offsets[hi : nxt + 1] = prev_off, nxt_off
+        pos = nxt + 1 if nxt == n_steps - 1 else nxt
+        prev_off = nxt_off
+    local_sec = start_utc + np.arange(n_steps, dtype=np.int64) * INTERVAL_SECONDS + offsets
+    local_day = local_sec // _SECONDS_PER_DAY
+    tod_slots = ((local_sec - local_day * _SECONDS_PER_DAY) // INTERVAL_SECONDS).astype(np.intp)
+    day_types = ((local_day + 3) % 7 >= 5).astype(np.intp)
+    return day_types * _SLOTS_PER_DAY + tod_slots, tod_slots
+
+
+def _extract_dense_window(
+    history: SeriesHistory, as_of_utc: int, lookback_seconds: int, normalize: bool
+) -> tuple[int, NDArray[np.float64]]:
+    win_start = max(history.start_utc, as_of_utc + INTERVAL_SECONDS - lookback_seconds)
+    n_steps = (as_of_utc - win_start) // INTERVAL_SECONDS + 1
+    pts = history.points
+    if (
+        len(pts) >= n_steps
+        and pts[0].timestamp_utc <= win_start
+        and (pts[-1].timestamp_utc - pts[0].timestamp_utc) == (len(pts) - 1) * INTERVAL_SECONDS
+    ):
+        lo = (win_start - pts[0].timestamp_utc) // INTERVAL_SECONDS
+        if 0 <= lo and lo + n_steps <= len(pts):
+            sub = pts[lo : lo + n_steps]
+            gen = (
+                (math.nan if p.load_kw is None else p.load_kw / p.active_entities for p in sub)
+                if normalize
+                else (math.nan if p.load_kw is None else p.load_kw for p in sub)
+            )
+            return win_start, np.fromiter(gen, dtype=np.float64, count=n_steps)
+    values = np.full(n_steps, np.nan, dtype=np.float64)
+    for pt in pts:
+        if pt.load_kw is not None and win_start <= pt.timestamp_utc <= as_of_utc:
+            values[(pt.timestamp_utc - win_start) // INTERVAL_SECONDS] = (
+                pt.load_kw / pt.active_entities if normalize else pt.load_kw
+            )
+    return win_start, values
+
+
+def _compute_bucket_stats(keys: NDArray[np.intp], values: NDArray[np.float64], n_buckets: int) -> _BucketStats:
+    valid = np.isfinite(values)
+    k, v = (keys, values) if bool(np.all(valid)) else (keys[valid], values[valid])
+    counts = np.bincount(k, minlength=n_buckets).astype(np.intp, copy=False)
+    lo_val = np.full(n_buckets, np.nan, dtype=np.float64)
+    hi_val = np.full(n_buckets, np.nan, dtype=np.float64)
+    prev_val = np.full(n_buckets, np.nan, dtype=np.float64)
+    next_val = np.full(n_buckets, np.nan, dtype=np.float64)
+    if k.size > 0:
+        order = np.argsort(k.astype(np.uint16), kind="stable")
+        ks, vs = k[order], v[order]
+        starts = np.empty(n_buckets, dtype=np.intp)
+        starts[0] = 0
+        np.cumsum(counts[:-1], out=starts[1:])
+        max_c = int(counts.max())
+        grid = np.full(n_buckets * max_c, np.inf, dtype=np.float64)
+        grid[ks * max_c + (np.arange(k.size, dtype=np.intp) - starts[ks])] = vs
+        g2 = grid.reshape(n_buckets, max_c)
+        g2.sort(axis=1)
+        rows = np.flatnonzero(counts > 0)
+        c_nz = counts[rows]
+        mid = c_nz // 2
+        lo_val[rows], hi_val[rows] = g2[rows, (c_nz - 1) // 2], g2[rows, mid]
+        prev_val[rows], next_val[rows] = g2[rows, np.maximum(0, mid - 1)], g2[rows, np.minimum(c_nz - 1, mid + 1)]
+    return _BucketStats(counts, lo_val, hi_val, prev_val, next_val, 0.5 * (lo_val + hi_val))
+
+
+def _build_seasonal_profile(
+    buckets: NDArray[np.intp], tod_slots: NDArray[np.intp], values: NDArray[np.float64]
+) -> _SeasonalProfile:
+    bucket_stats = _compute_bucket_stats(buckets, values, _TOTAL_BUCKETS)
+    if bool(np.all(bucket_stats.counts >= _MIN_BUCKET_SAMPLES)):
+        return _SeasonalProfile(bucket_stats.medians, bucket_stats, None, 0.0)
+    global_med = float(np.nanmedian(values))
+    tod_stats = _compute_bucket_stats(tod_slots, values, _SLOTS_PER_DAY)
+    tod_filled = np.where(tod_stats.counts >= _MIN_BUCKET_SAMPLES, tod_stats.medians, global_med)
+    profile = np.where(
+        bucket_stats.counts >= _MIN_BUCKET_SAMPLES,
+        bucket_stats.medians,
+        np.concatenate((tod_filled, tod_filled)),
+    )
+    return _SeasonalProfile(profile, bucket_stats, tod_stats, global_med)
+
+
+def _loo_medians(stats: _BucketStats, keys: NDArray[np.intp], vals: NDArray[np.float64]) -> NDArray[np.float64]:
+    cnt = stats.counts[keys]
+    lo, hi = stats.lo_val[keys], stats.hi_val[keys]
+    prev_v, next_v = stats.prev_val[keys], stats.next_val[keys]
+    even_out = np.where(vals <= lo, hi, lo)
+    odd_out = np.where(
+        vals < lo, 0.5 * (lo + next_v), np.where(vals > lo, 0.5 * (prev_v + lo), 0.5 * (prev_v + next_v))
+    )
+    return np.where(cnt >= _MIN_BUCKET_SAMPLES, np.where((cnt % 2) == 0, even_out, odd_out), np.nan)
+
+
+def _loo_target_seasonal(
+    seasonal: _SeasonalProfile,
+    target_buckets: NDArray[np.intp],
+    target_tods: NDArray[np.intp],
+    target_vals: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    s_targ = _loo_medians(seasonal.bucket_stats, target_buckets, target_vals)
+    if seasonal.tod_stats is None:
+        return s_targ
+    loo_t = _loo_medians(seasonal.tod_stats, target_tods, target_vals)
+    return np.where(np.isfinite(s_targ), s_targ, np.where(np.isfinite(loo_t), loo_t, seasonal.global_median))
+
+
+def _estimate_obs_sigma(residuals: NDArray[np.float64]) -> float:
+    if residuals.size >= 2:
+        diffs = residuals[1:] - residuals[:-1]
+        finite_d = diffs[np.isfinite(diffs)]
+        if finite_d.size >= 2:
+            med_d = float(np.median(finite_d))
+            sigma = _MAD_SCALE * _INV_SQRT2 * float(np.median(np.abs(finite_d - med_d)))
+            if sigma > _SIGMA_EPS:
+                return sigma
+    finite_r = residuals[np.isfinite(residuals)]
+    if finite_r.size < 2:
+        return 0.0
+    med_r = float(np.median(finite_r))
+    sigma_r = _MAD_SCALE * float(np.median(np.abs(finite_r - med_r)))
+    if sigma_r > _SIGMA_EPS:
+        return sigma_r
+    std_r = float(np.std(finite_r))
+    return std_r if std_r > _SIGMA_EPS else 0.0
+
+
 def _resolve_config(
     config: FixedKalmanSeasonalConfig | None, overrides: Mapping[str, object]
 ) -> FixedKalmanSeasonalConfig:
