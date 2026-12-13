@@ -477,7 +477,7 @@ class CliRunEndToEndTest(unittest.TestCase):
                 env=env, object_store=obj_store,
             )
             self.assertEqual(c1, 0, err1)
-            self.assertEqual(json.loads(out1)["candidate_publish"]["registry_size"], 2)
+            self.assertEqual(json.loads(out1)["candidate_publish"]["registry_size"], 3)
             self.assertIn("Backtest Summary", summary_md.read_text(encoding="utf-8"))
 
             # 2. Incremental run with only docs changed -> 0 models, 0 compute, no snapshot written.
@@ -527,8 +527,8 @@ class CliRunEndToEndTest(unittest.TestCase):
             self.assertEqual(p2["incremental"]["pinned_start_utc"], T0)
             self.assertEqual(p2["incremental"]["pinned_end_utc"], T0 + 6 * 86400)
             parsed_snap2 = SectionSnapshot.from_dict(json.loads(snap2.read_text(encoding="utf-8")))
-            self.assertEqual({r["modelAlias"] for r in parsed_snap2.payload["leaderboard"]}, {"persistence", "seasonal_quantile"})
-            self.assertEqual({t["modelAlias"] for t in parsed_snap2.payload["traces"]}, {"persistence", "seasonal_quantile"})
+            self.assertEqual({r["modelAlias"] for r in parsed_snap2.payload["leaderboard"]}, {"persistence", "persistence_residual_quantile", "seasonal_quantile"})
+            self.assertEqual({t["modelAlias"] for t in parsed_snap2.payload["traces"]}, {"persistence", "persistence_residual_quantile", "seasonal_quantile"})
 
             # 4. Trainable incremental pass: empty default registry skips cleanly; test registry runs quantile_margin & merges.
             c_empty, out_empty, err_empty = _invoke(
@@ -558,7 +558,7 @@ class CliRunEndToEndTest(unittest.TestCase):
             parsed_snap3 = SectionSnapshot.from_dict(json.loads(snap3.read_text(encoding="utf-8")))
             self.assertEqual(
                 {r["modelAlias"] for r in parsed_snap3.payload["leaderboard"]},
-                {"persistence", "seasonal_quantile", "quantile_margin"},
+                {"persistence", "persistence_residual_quantile", "seasonal_quantile", "quantile_margin"},
             )
 
             # 5. Failed git diff fails closed with non-zero exit.
