@@ -1,34 +1,49 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 import math
+from types import SimpleNamespace
 import unittest
 from zoneinfo import ZoneInfo
 
 import numpy as np
+from scipy.stats import t as student_t
 
 from forecast_data import INTERVAL_SECONDS
+from forecasting.artifact_store import InMemoryForecasterStore
 from forecasting.baselines.timestral import (
     DEFAULT_LOOKBACK_SECONDS,
     DEFAULT_MODEL_ID,
     MAX_CONTEXT_STEPS,
     TIMESTRAL_5M_MODEL_ID,
+    TIMESTRAL_FORMAT_VERSION,
     TIMESTRAL_MODEL_NAME,
     TIMESTRAL_MODEL_VERSION,
     TIMESTRAL_QUANTILE_LEVELS,
+    LazyTimestralBackend,
+    TimestralCodec,
     TimestralConfig,
     TimestralForecaster,
     TimestralInferenceInput,
     TimestralQuantileForecast,
+    extract_horizon_quantiles,
+    extract_target_quantile,
+    timestral_dependencies_available,
 )
+from forecasting.baselines.persistence import PersistenceForecaster
 from forecasting.models import (
+    ArtifactManifest,
+    ArtifactProvenance,
     CovariatePoint,
     ForecastContext,
     ForecastRequest,
     HistoryPoint,
+    HistorySpec,
     SeriesHistory,
     SeriesRef,
 )
+from forecasting.registry import default_registry
 from forecasting.tests.fakes import FakeTimestralBackend
 
 HP_REF = SeriesRef("heatpump", "fleet_total")
@@ -197,3 +212,143 @@ class TimestralPreprocessingAndConfigTest(unittest.TestCase):
         )
         fc_nocov.predict(ctx, ForecastRequest(dst_origin, 3600, 0.50))
         self.assertIsNone(backend_nocov.calls[0].known_covariates)
+
+
+class TimestralQuantileAbstentionAndCodecTest(unittest.TestCase):
+    def test_linear_interpolation_student_t_and_pareto_extrapolation(self) -> None:
+        df = 4.5
+        t_vals = tuple(100.0 + 10.0 * float(student_t.ppf(q, df)) for q in TIMESTRAL_QUANTILE_LEVELS)
+        t_fc = TimestralQuantileForecast(TIMESTRAL_QUANTILE_LEVELS, t_vals)
+
+        v50, ext50, _, _, _ = extract_target_quantile(t_fc, 0.50, tail_method="student_t", student_t_df=df)
+        self.assertFalse(ext50)
+        self.assertAlmostEqual(v50, 100.0, places=6)
+
+        v97, ext97, _, _, _ = extract_target_quantile(t_fc, 0.97, tail_method="student_t", student_t_df=df)
+        self.assertFalse(ext97)
+        expected_v97 = 0.5 * (t_vals[-2] + t_vals[-1])
+        self.assertAlmostEqual(v97, expected_v97, places=6)
+
+        v999_t, ext_t, _, _, q99_t = extract_target_quantile(t_fc, 0.999, tail_method="student_t", student_t_df=df)
+        self.assertTrue(ext_t)
+        self.assertAlmostEqual(v999_t, 100.0 + 10.0 * float(student_t.ppf(0.999, df)), places=5)
+        v995_t, _, _, _, _ = extract_target_quantile(t_fc, 0.995, tail_method="student_t", student_t_df=df)
+        self.assertLess(q99_t, v995_t)
+        self.assertLess(v995_t, v999_t)
+
+        v001_t, ext_lo, _, _, _ = extract_target_quantile(t_fc, 0.001, tail_method="student_t", student_t_df=df)
+        self.assertTrue(ext_lo)
+        self.assertAlmostEqual(v001_t, 100.0 + 10.0 * float(student_t.ppf(0.001, df)), places=5)
+
+        alpha = 4.0
+        p_vals = tuple(
+            50.0 + 5.0 * (math.pow(0.5 / (1.0 - q), 1.0 / alpha) - 1.0) if q >= 0.5 else 50.0 - 5.0 * (0.5 - q)
+            for q in TIMESTRAL_QUANTILE_LEVELS
+        )
+        p_fc = TimestralQuantileForecast(TIMESTRAL_QUANTILE_LEVELS, p_vals)
+        v999_p, ext_p, _, _, _ = extract_target_quantile(p_fc, 0.999, tail_method="pareto", student_t_df=df)
+        self.assertTrue(ext_p)
+        self.assertGreater(v999_p, p_vals[-1])
+
+        flat_fc = TimestralQuantileForecast(TIMESTRAL_QUANTILE_LEVELS, (42.0,) * len(TIMESTRAL_QUANTILE_LEVELS))
+        for method in ("student_t", "pareto"):
+            v_flat, _, _, _, _ = extract_target_quantile(flat_fc, 0.999, tail_method=method, student_t_df=df)
+            self.assertEqual(v_flat, 42.0)
+
+        crossing = TimestralQuantileForecast((0.01, 0.50, 0.95, 0.99), (10.0, 20.0, 25.0, 22.0))
+        v_cross, _, _, _, q99_c = extract_target_quantile(crossing, 0.99, tail_method="student_t", student_t_df=df)
+        self.assertEqual(v_cross, 25.0)
+        self.assertEqual(q99_c, 25.0)
+
+    def test_abstention_on_staleness_and_insufficient_valid_points(self) -> None:
+        backend = FakeTimestralBackend()
+        fc = TimestralForecaster(
+            lookback_seconds=40 * INTERVAL_SECONDS, max_staleness_seconds=900, min_valid_points=10, backend=backend
+        )
+        empty_ctx = _build_context(HP_REF, T0, ())
+        self.assertIsNone(fc.predict(empty_ctx, ForecastRequest(T0, 3600, 0.999)))
+
+        all_none = tuple(HistoryPoint(T0 - i * INTERVAL_SECONDS, None, 0) for i in range(19, -1, -1))
+        self.assertIsNone(fc.predict(_build_context(HP_REF, T0, all_none), ForecastRequest(T0, 3600, 0.999)))
+
+        stale_pts = _uniform_points(T0 - 1200, 20, value=100.0)
+        self.assertIsNone(
+            fc.predict(_build_context(HP_REF, T0, stale_pts, target_as_of_utc=T0 - 1200), ForecastRequest(T0, 3600, 0.999))
+        )
+
+        sparse_pts = _uniform_points(T0, 20, value=100.0, skip_offsets=frozenset(range(12)))
+        self.assertIsNone(fc.predict(_build_context(HP_REF, T0, sparse_pts), ForecastRequest(T0, 3600, 0.999)))
+        self.assertEqual(len(backend.calls), 0)
+
+        boundary_pts = _uniform_points(T0 - 900, 12, value=100.0)
+        ok_fc = fc.predict(
+            _build_context(HP_REF, T0, boundary_pts, target_as_of_utc=T0 - 900), ForecastRequest(T0, 3600, 0.999)
+        )
+        self.assertIsNotNone(ok_fc)
+        self.assertEqual(len(backend.calls), 1)
+
+    def test_lazy_backend_import_error_and_horizon_extraction(self) -> None:
+        arr = np.zeros((1, 1, 12, len(TIMESTRAL_QUANTILE_LEVELS)), dtype=np.float32)
+        arr[0, 0, 11, :] = np.linspace(10.0, 30.0, len(TIMESTRAL_QUANTILE_LEVELS))
+        extracted = extract_horizon_quantiles(SimpleNamespace(quantiles=arr, quantile_levels=TIMESTRAL_QUANTILE_LEVELS), 12)
+        self.assertEqual(extracted.quantile_levels, TIMESTRAL_QUANTILE_LEVELS)
+        self.assertAlmostEqual(extracted.values[0], 10.0, places=5)
+        self.assertAlmostEqual(extracted.values[-1], 30.0, places=5)
+
+        with self.assertRaises(ValueError):
+            extract_horizon_quantiles(np.zeros((1, 12, 21)), 12)
+        with self.assertRaises(ValueError):
+            extract_horizon_quantiles(np.zeros((1, 1, 4, 21)), 12)
+
+        if not timestral_dependencies_available():
+            lazy = LazyTimestralBackend()
+            inp = TimestralInferenceInput(DEFAULT_MODEL_ID, np.ones(32, dtype=np.float32), 12)
+            with self.assertRaises(ImportError) as ctx_err:
+                lazy.predict_quantiles(inp)
+            self.assertIn("torch", str(ctx_err.exception))
+            self.assertIn("timestral", str(ctx_err.exception))
+
+    def test_codec_roundtrip_errors_and_registry_integration(self) -> None:
+        reg = default_registry()
+        self.assertIn(TIMESTRAL_MODEL_NAME, reg.names)
+        self.assertEqual(reg.is_available(TIMESTRAL_MODEL_NAME), timestral_dependencies_available())
+
+        created = reg.create(TIMESTRAL_MODEL_NAME, {"model_id": TIMESTRAL_5M_MODEL_ID, "tail_method": "pareto"})
+        assert isinstance(created, TimestralForecaster)
+        self.assertEqual(created.config.model_id, TIMESTRAL_5M_MODEL_ID)
+        self.assertEqual(created.config.tail_method, "pareto")
+
+        store = InMemoryForecasterStore(reg)
+        prov = ArtifactProvenance("ts-5m-1", (HP_REF,), T0, 3600, 0.999, T0 + 10)
+        store.save(created, prov)
+        reloaded = store.load("ts-5m-1").forecaster
+        assert isinstance(reloaded, TimestralForecaster)
+        self.assertEqual(reloaded.config, created.config)
+
+        codec = TimestralCodec()
+        self.assertEqual(
+            (codec.model_name, codec.model_version, codec.format_version),
+            (TIMESTRAL_MODEL_NAME, TIMESTRAL_MODEL_VERSION, TIMESTRAL_FORMAT_VERSION),
+        )
+        with self.assertRaises(TypeError):
+            codec.serialize(PersistenceForecaster())
+
+        valid_payload = codec.serialize(created)
+        manifest = ArtifactManifest(
+            "ts-m", TIMESTRAL_MODEL_NAME, TIMESTRAL_MODEL_VERSION, TIMESTRAL_FORMAT_VERSION,
+            (HP_REF,), T0, 3600, 0.999, HistorySpec(3600), T0, "0" * 64, len(valid_payload),
+        )
+        bad_manifest = ArtifactManifest(
+            "ts-m", TIMESTRAL_MODEL_NAME, TIMESTRAL_MODEL_VERSION, "2",
+            (HP_REF,), T0, 3600, 0.999, HistorySpec(3600), T0, "0" * 64, len(valid_payload),
+        )
+        with self.assertRaises(ValueError):
+            codec.deserialize(valid_payload, bad_manifest)
+        with self.assertRaises(ValueError):
+            codec.deserialize(json.dumps({"format_version": "99", "config": {}}).encode("utf-8"), manifest)
+        with self.assertRaises(ValueError):
+            codec.deserialize(json.dumps({"format_version": "1", "config": {"model_id": "x"}}).encode("utf-8"), manifest)
+
+
+if __name__ == "__main__":
+    unittest.main()
