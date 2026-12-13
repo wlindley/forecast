@@ -14,7 +14,8 @@ Maintainer docs:
     `/static/*`, sets `nosniff` and `no-store` headers on API responses,
     sanitizes non-finite floats before JSON serialization, maps `ValueError`
     to HTTP 400 and unexpected errors to HTTP 500 JSON (never dropping the
-    TCP socket), and supports `/api/stats?windows=default|all|<list>`.
+    TCP socket), supports `/api/health?mode=liveness|full` (default `full`),
+    and supports `/api/stats?windows=default|all|<list>`.
 """
 from __future__ import annotations
 
@@ -181,6 +182,15 @@ def _resolve_snapshot_api(
     return None
 
 
+def _dispatch_health(params: dict[str, list[str]], analytics: AnalyticsService) -> dict[str, object]:
+    mode = _first(params, "mode", "full") or "full"
+    if mode == "liveness":
+        return asdict(analytics.get_liveness())
+    if mode == "full":
+        return asdict(analytics.get_health())
+    raise ValueError(f"Unsupported health mode: {mode!r}")
+
+
 def _dispatch_api(
     path: str,
     params: dict[str, list[str]],
@@ -193,7 +203,7 @@ def _dispatch_api(
     if path == "/api/sources":
         return {"sources": [asdict(s) for s in analytics.list_sources()]}
     if path == "/api/health":
-        return asdict(analytics.get_health())
+        return _dispatch_health(params, analytics)
     if path == "/api/entities":
         return asdict(analytics.list_entities(_resolve_source_id(params, analytics)))
     if path == "/api/series":
