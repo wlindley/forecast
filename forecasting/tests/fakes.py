@@ -34,6 +34,26 @@ class DummyForecaster(Forecaster):
         return None
 
 
+class StubConstantForecaster(Forecaster):
+
+    def __init__(self, value_kw: float = 50.0, *, lookback_seconds: int = 3600, name: str = "stub_const") -> None:
+        self._value_kw = value_kw
+        self._spec = ForecasterSpec(name, "1", HistorySpec(lookback_seconds))
+        self.seen_as_of: list[int] = []
+
+    @property
+    def spec(self) -> ForecasterSpec:
+        return self._spec
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        validate_predict_inputs(context, request)
+        self.seen_as_of.append(context.as_of_utc)
+        return Forecast(
+            context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
+            self._value_kw, self._spec.name, self._spec.version,
+        )
+
+
 class StubOffsetForecaster(Forecaster):
 
     def __init__(
