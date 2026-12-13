@@ -156,6 +156,131 @@ class FixedKalmanSeasonalBehaviorTest(unittest.TestCase):
             places=5,
         )
 
+    def test_dst_spring_forward_and_fall_back_preserve_local_tod(self) -> None:
+        cases = (
+            ("America/Los_Angeles", datetime(2026, 3, 8, 17, 0, tzinfo=ZoneInfo("America/Los_Angeles"))),
+            ("Pacific/Auckland", datetime(2026, 4, 5, 17, 0, tzinfo=ZoneInfo("Pacific/Auckland"))),
+        )
+        for tz_name, origin_local in cases:
+            with self.subTest(tz=tz_name):
+                tz = ZoneInfo(tz_name)
+                origin = int(origin_local.astimezone(timezone.utc).timestamp())
+                start = origin - 21 * 86_400
+                pts: list[HistoryPoint] = []
+                for ts in range(start, origin + INTERVAL_SECONDS, INTERVAL_SECONDS):
+                    dt = datetime.fromtimestamp(ts, tz=tz)
+                    val = 190.0 if (dt.hour == 18 and dt.minute == 0) else 100.0
+                    pts.append(HistoryPoint(ts, val, 1))
+                ctx = _make_context(tuple(pts), start_utc=start, as_of_utc=origin, tz=tz_name)
+                model = FixedKalmanSeasonalForecaster(lookback_seconds=21 * 86_400)
+                fc = model.predict(ctx, ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.5))
+                assert fc is not None
+                self.assertAlmostEqual(fc.predicted_kw, 190.0, delta=2.0)
+
+    def test_active_entities_scaling_invariance_and_opt_out(self) -> None:
+        tz = ZoneInfo("UTC")
+        n_steps = 14 * 288
+        origin = T0 + (n_steps - 1) * INTERVAL_SECONDS
+        pts_1x: list[HistoryPoint] = []
+        pts_2x: list[HistoryPoint] = []
+        pts_step: list[HistoryPoint] = []
+        for i in range(n_steps):
+            ts = T0 + i * INTERVAL_SECONDS
+            per_unit = _local_diurnal(ts, tz) / 10.0 + 0.5 * math.sin(i / 7.0)
+            pts_1x.append(HistoryPoint(ts, per_unit * 10, 10))
+            pts_2x.append(HistoryPoint(ts, per_unit * 20, 20))
+            n_ent = 20 if i >= n_steps - 6 else 10
+            pts_step.append(HistoryPoint(ts, per_unit * n_ent, n_ent))
+
+        req = ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.999)
+        norm_model = FixedKalmanSeasonalForecaster(lookback_seconds=14 * 86_400, normalize_by_active_entities=True)
+        raw_model = FixedKalmanSeasonalForecaster(lookback_seconds=14 * 86_400, normalize_by_active_entities=False)
+
+        fc_1x = norm_model.predict(_make_context(tuple(pts_1x), start_utc=T0, as_of_utc=origin), req)
+        fc_2x = norm_model.predict(_make_context(tuple(pts_2x), start_utc=T0, as_of_utc=origin), req)
+        fc_step_norm = norm_model.predict(_make_context(tuple(pts_step), start_utc=T0, as_of_utc=origin), req)
+        fc_step_raw = raw_model.predict(_make_context(tuple(pts_step), start_utc=T0, as_of_utc=origin), req)
+        assert fc_1x is not None and fc_2x is not None and fc_step_norm is not None and fc_step_raw is not None
+
+        self.assertAlmostEqual(fc_2x.predicted_kw, 2.0 * fc_1x.predicted_kw, places=6)
+        self.assertAlmostEqual(fc_step_norm.predicted_kw, fc_2x.predicted_kw, places=6)
+        self.assertNotAlmostEqual(fc_step_raw.predicted_kw, fc_2x.predicted_kw, places=1)
+
+        per_mean_ref = SeriesRef("heatpump", "per_active_mean")
+        fc_mean = norm_model.predict(
+            _make_context(tuple(pts_1x), start_utc=T0, as_of_utc=origin, series=per_mean_ref), req
+        )
+        fc_mean_raw = raw_model.predict(
+            _make_context(tuple(pts_1x), start_utc=T0, as_of_utc=origin, series=per_mean_ref), req
+        )
+        assert fc_mean is not None and fc_mean_raw is not None
+        self.assertAlmostEqual(fc_mean.predicted_kw, fc_mean_raw.predicted_kw, places=6)
+
+    def test_staleness_insufficient_history_negative_load_and_validation(self) -> None:
+        model = FixedKalmanSeasonalForecaster(max_staleness_seconds=14_400, lookback_seconds=7 * 86_400)
+        n_steps = 2 * 288
+        origin = T0 + (n_steps - 1) * INTERVAL_SECONDS
+        neg_pts = tuple(
+            HistoryPoint(T0 + i * INTERVAL_SECONDS, -40.0 + 5.0 * math.sin(i / 15.0), 2)
+            for i in range(n_steps)
+        )
+        req = ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.999)
+        fc_neg = model.predict(_make_context(neg_pts, start_utc=T0, as_of_utc=origin), req)
+        assert fc_neg is not None
+        self.assertLess(fc_neg.predicted_kw, 0.0)
+
+        stale_cut = n_steps - (14_400 // INTERVAL_SECONDS) - 1
+        stale_pts = tuple(
+            HistoryPoint(T0 + i * INTERVAL_SECONDS, None if i >= stale_cut else -40.0, 0 if i >= stale_cut else 2)
+            for i in range(n_steps)
+        )
+        self.assertIsNone(model.predict(_make_context(stale_pts, start_utc=T0, as_of_utc=origin), req))
+
+        boundary_cut = n_steps - (14_400 // INTERVAL_SECONDS)
+        boundary_pts = tuple(
+            HistoryPoint(T0 + i * INTERVAL_SECONDS, None if i >= boundary_cut else -40.0, 0 if i >= boundary_cut else 2)
+            for i in range(n_steps)
+        )
+        self.assertIsNotNone(model.predict(_make_context(boundary_pts, start_utc=T0, as_of_utc=origin), req))
+
+        empty_ctx = _make_context((), start_utc=T0 + 300, as_of_utc=T0)
+        self.assertIsNone(model.predict(empty_ctx, ForecastRequest(origin_utc=T0, horizon_seconds=3600)))
+        short_pts = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, 50.0, 1) for i in range(20))
+        self.assertIsNone(
+            model.predict(
+                _make_context(short_pts, start_utc=T0, as_of_utc=T0 + 19 * INTERVAL_SECONDS),
+                ForecastRequest(origin_utc=T0 + 19 * INTERVAL_SECONDS, horizon_seconds=3600),
+            )
+        )
+
+        future_ctx = _make_context((HistoryPoint(T0 + 300, 10.0, 1),), start_utc=T0 + 300, as_of_utc=T0 + 300)
+        with self.assertRaises(ValueError):
+            model.predict(future_ctx, ForecastRequest(origin_utc=T0, horizon_seconds=3600))
+
+        bad_kwargs: tuple[dict[str, object], ...] = (
+            {"lookback_seconds": 0},
+            {"lookback_seconds": 150},
+            {"max_staleness_seconds": -300},
+            {"max_staleness_seconds": 150},
+            {"lookback_seconds": 3600, "max_staleness_seconds": 7200},
+            {"phi": -0.1},
+            {"phi": 1.0},
+            {"phi": float("nan")},
+            {"level_snr": 0.0},
+            {"slope_snr": -0.01},
+            {"burn_in_seconds": -300},
+            {"lookback_seconds": 3600, "burn_in_seconds": 3600},
+            {"innovation_stride_seconds": 0},
+            {"min_calibration_samples": 2},
+            {"tail_threshold_quantile": 0.5},
+            {"tail_threshold_quantile": 0.99},
+            {"normalize_by_active_entities": 1},
+        )
+        for kwargs in bad_kwargs:
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    FixedKalmanSeasonalForecaster(None, **kwargs)
+
 
 if __name__ == "__main__":
     unittest.main()
