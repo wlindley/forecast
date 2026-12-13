@@ -184,3 +184,177 @@ def _extract_window(
     return _interpolate_window(raw, win_start, eff_weeks, anchor_idx, float(latest.active_entities) if use_norm else 1.0, cfg)
 
 
+def _interpolate_window(
+    raw: NDArray[np.float64],
+    win_start: int,
+    eff_weeks: int,
+    anchor_idx: int,
+    scale: float,
+    cfg: FourierHarmonicConfig,
+) -> _WindowData | None:
+    n = raw.size
+    missing = ~np.isfinite(raw)
+    missing_count = int(np.count_nonzero(missing))
+    missing_frac = missing_count / float(n)
+    if missing_frac > cfg.max_missing_fraction or not math.isfinite(float(raw[anchor_idx])):
+        return None
+    if missing_count == 0:
+        return _WindowData(raw, raw, win_start, eff_weeks, anchor_idx, 0.0, scale)
+    valid_idx = np.flatnonzero(~missing)
+    if valid_idx.size < 2:
+        return None
+    filled = raw.copy()
+    missing_idx = np.flatnonzero(missing)
+    filled[missing_idx] = np.interp(missing_idx, valid_idx, raw[valid_idx])
+    return _WindowData(raw, filled, win_start, eff_weeks, anchor_idx, missing_frac, scale)
+
+
+def _utc_offset_seconds(ts: int, tz: ZoneInfo) -> int:
+    offset = datetime.fromtimestamp(ts, tz=tz).utcoffset()
+    return 0 if offset is None else int(offset.total_seconds())
+
+
+def _constant_window_offset(win_start: int, as_of_utc: int, tz: ZoneInfo) -> int | None:
+    first_off = _utc_offset_seconds(win_start, tz)
+    probe = win_start + _SECONDS_PER_WEEK
+    while probe < as_of_utc:
+        if _utc_offset_seconds(probe, tz) != first_off:
+            return None
+        probe += _SECONDS_PER_WEEK
+    return first_off if _utc_offset_seconds(as_of_utc, tz) == first_off else None
+
+
+def _utc_offset_array(win_start: int, n: int, tz: ZoneInfo) -> NDArray[np.int64]:
+    offsets = np.empty(n, dtype=np.int64)
+    anchor_step = _DST_ANCHOR_SECONDS // INTERVAL_SECONDS
+    pos, prev_off = 0, _utc_offset_seconds(win_start, tz)
+    while pos < n:
+        nxt = min(pos + anchor_step, n - 1)
+        nxt_off = prev_off if nxt == pos else _utc_offset_seconds(win_start + nxt * INTERVAL_SECONDS, tz)
+        if nxt_off == prev_off:
+            offsets[pos : nxt + 1] = prev_off
+        else:
+            lo, hi = pos, nxt
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                if _utc_offset_seconds(win_start + mid * INTERVAL_SECONDS, tz) == prev_off:
+                    lo = mid
+                else:
+                    hi = mid
+            offsets[pos:hi] = prev_off
+            offsets[hi : nxt + 1] = nxt_off
+        pos = nxt + 1 if nxt == n - 1 else nxt
+        prev_off = nxt_off
+    return offsets
+
+
+def _harmonic_bins(eff_weeks: int, diurnal_harmonics: int, weekly_harmonics: int) -> NDArray[np.intp]:
+    parts: list[NDArray[np.intp]] = [np.array([0], dtype=np.intp)]
+    if weekly_harmonics > 0:
+        parts.append(np.arange(1, weekly_harmonics + 1, dtype=np.intp) * eff_weeks)
+    if diurnal_harmonics > 0:
+        parts.append(np.arange(1, diurnal_harmonics + 1, dtype=np.intp) * (7 * eff_weeks))
+    return np.unique(np.concatenate(parts))
+
+
+def _eval_harmonics_at(
+    bins: NDArray[np.intp], coeffs: NDArray[np.complex128], n: int, u: float
+) -> float:
+    angles = (2.0 * math.pi / float(n)) * bins * u
+    scale = np.where((bins == 0) | (bins * 2 == n), 1.0, 2.0)
+    return float(np.sum(scale * (coeffs.real * np.cos(angles) - coeffs.imag * np.sin(angles))) / float(n))
+
+
+def _truncated_fft(
+    series: NDArray[np.float64], bins: NDArray[np.intp]
+) -> tuple[NDArray[np.float64], NDArray[np.complex128]]:
+    spectrum = np.fft.rfft(series)
+    truncated = np.zeros_like(spectrum)
+    kept = spectrum[bins]
+    truncated[bins] = kept
+    return np.fft.irfft(truncated, n=series.size), kept
+
+
+def _build_local_grid(
+    raw: NDArray[np.float64], local_slot: NDArray[np.int64], n: int
+) -> NDArray[np.float64] | None:
+    valid = np.isfinite(raw) & (local_slot >= 0) & (local_slot < n)
+    if not bool(np.any(valid)):
+        return None
+    slots = local_slot[valid].astype(np.intp)
+    counts = np.bincount(slots, minlength=n)
+    present = counts > 0
+    if int(np.count_nonzero(present)) < 2:
+        return None
+    sums = np.bincount(slots, weights=raw[valid], minlength=n)
+    grid = np.empty(n, dtype=np.float64)
+    grid[present] = sums[present] / counts[present]
+    if not bool(np.all(present)):
+        missing_idx = np.flatnonzero(~present)
+        present_idx = np.flatnonzero(present)
+        grid[missing_idx] = np.interp(missing_idx, present_idx, grid[present_idx])
+    return grid
+
+
+def _eval_target_seasonal(
+    seasonal_grid: NDArray[np.float64],
+    bins: NDArray[np.intp],
+    kept_coeffs: NDArray[np.complex128],
+    delta_sec: int,
+) -> float:
+    n = seasonal_grid.size
+    if delta_sec % INTERVAL_SECONDS == 0:
+        return float(seasonal_grid[(delta_sec // INTERVAL_SECONDS) % n])
+    return _eval_harmonics_at(bins, kept_coeffs, n, delta_sec / float(INTERVAL_SECONDS))
+
+
+def _compute_seasonal(
+    win: _WindowData, as_of_utc: int, target_utc: int, tz: ZoneInfo, cfg: FourierHarmonicConfig
+) -> tuple[NDArray[np.float64], float] | None:
+    n = win.filled.size
+    bins = _harmonic_bins(win.eff_weeks, cfg.diurnal_harmonics, cfg.weekly_harmonics)
+    target_off = _utc_offset_seconds(target_utc, tz)
+    const_off = _constant_window_offset(win.win_start, as_of_utc, tz)
+    if const_off is not None:
+        seasonal_utc, kept = _truncated_fft(win.filled, bins)
+        delta_sec = (target_utc - win.win_start) + (target_off - const_off)
+        return seasonal_utc, _eval_target_seasonal(seasonal_utc, bins, kept, delta_sec)
+    offsets = _utc_offset_array(win.win_start, n, tz)
+    ref_off = int(offsets[-1])
+    local_start = (as_of_utc + ref_off) - (n - 1) * INTERVAL_SECONDS
+    local_sec = win.win_start + np.arange(n, dtype=np.int64) * INTERVAL_SECONDS + offsets
+    local_slot = (local_sec - local_start) // INTERVAL_SECONDS
+    local_grid = _build_local_grid(win.raw, local_slot, n)
+    if local_grid is None:
+        return None
+    seasonal_local, kept = _truncated_fft(local_grid, bins)
+    seasonal_utc = seasonal_local[local_slot % n]
+    delta_sec = (target_utc + target_off) - local_start
+    return seasonal_utc, _eval_target_seasonal(seasonal_local, bins, kept, delta_sec)
+
+
+def _fit_gpd_quantile(
+    r_sorted: NDArray[np.float64], w_norm: NDArray[np.float64], cdf: NDArray[np.float64], target_q: float, q0: float
+) -> float | None:
+    u_idx = min(int(np.searchsorted(cdf, q0, side="left")), r_sorted.size - 1)
+    u, p_u = float(r_sorted[u_idx]), float(cdf[u_idx])
+    exc_mask = r_sorted > u
+    if int(np.count_nonzero(exc_mask)) < _GPD_MIN_EXCEEDANCES or p_u >= 1.0 - 1e-9:
+        return None
+    exceedances, v = r_sorted[exc_mask] - u, w_norm[exc_mask]
+    v_sum = float(np.sum(v))
+    if v_sum <= 0.0:
+        return None
+    v = v / v_sum
+    f_mid = np.cumsum(v) - 0.5 * v
+    a0 = float(np.sum(v * exceedances))
+    a1 = float(np.sum(v * (1.0 - f_mid) * exceedances))
+    denom = a0 - 2.0 * a1
+    if a0 <= _GPD_EPS or denom <= _GPD_EPS:
+        return None
+    xi = min(max(2.0 - a0 / denom, _GPD_XI_MIN), _GPD_XI_MAX)
+    sigma = a0 * (1.0 - xi)
+    tail_ratio = max(1.0, (1.0 - p_u) / (1.0 - target_q))
+    return u + sigma * math.log(tail_ratio) if abs(xi) < 1e-6 else u + (sigma / xi) * (tail_ratio**xi - 1.0)
+
+
