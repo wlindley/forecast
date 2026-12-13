@@ -148,6 +148,161 @@ class FixedDshwCoreSignalTest(unittest.TestCase):
 
 
 class FixedDshwScalingAndAbstentionTest(unittest.TestCase):
+    def test_active_entities_normalization_and_per_active_mean_passthrough(self) -> None:
+        n_steps = 21 * SLOTS_PER_DAY
+        as_of = T0 + (n_steps - 1) * INTERVAL_SECONDS
+        grow_ts = T0 + 15 * DAY_SEC
+
+        def ent_fn(ts: int) -> int:
+            return 20 if ts >= grow_ts else 10
+
+        ctx_const = _make_context(T0, n_steps, lambda _ts, dt: 10.0 * _double_seasonal_signal(dt, base=50.0), entities_fn=lambda _ts: 10)
+        ctx_grow = _make_context(T0, n_steps, lambda ts, dt: ent_fn(ts) * _double_seasonal_signal(dt, base=50.0), entities_fn=ent_fn)
+        req = ForecastRequest(origin_utc=as_of, horizon_seconds=3600, target_quantile=0.999)
+        model_norm = FixedDshwForecaster(lookback_seconds=21 * DAY_SEC, normalize_by_active_entities=True)
+        model_raw = FixedDshwForecaster(lookback_seconds=21 * DAY_SEC, normalize_by_active_entities=False)
+        fc_const = model_norm.predict(ctx_const, req)
+        fc_grow = model_norm.predict(ctx_grow, req)
+        fc_raw = model_raw.predict(ctx_grow, req)
+        assert fc_const is not None and fc_grow is not None and fc_raw is not None
+        self.assertAlmostEqual(fc_grow.predicted_kw, 2.0 * fc_const.predicted_kw, delta=1e-6)
+        self.assertGreater(abs(fc_raw.predicted_kw - 2.0 * fc_const.predicted_kw), 5.0)
+
+        mean_ref = SeriesRef("heatpump", "per_active_mean")
+        ctx_mean = _make_context(T0, n_steps, lambda _ts, dt: _double_seasonal_signal(dt, base=50.0), entities_fn=ent_fn, ref=mean_ref)
+        fc_mean = model_norm.predict(ctx_mean, req)
+        assert fc_mean is not None
+        expected = _double_seasonal_signal(datetime.fromtimestamp(req.target_utc, timezone.utc), base=50.0)
+        self.assertAlmostEqual(fc_mean.predicted_kw, expected, delta=0.5)
+
+    def test_abstains_on_staleness_short_history_empty_and_too_few_residuals(self) -> None:
+        model = FixedDshwForecaster()
+        n_14d = 14 * SLOTS_PER_DAY
+        as_of_14d = T0 + (n_14d - 1) * INTERVAL_SECONDS
+        ctx_short = _make_context(T0, n_14d - 1, lambda _ts, dt: _double_seasonal_signal(dt))
+        self.assertIsNone(model.predict(ctx_short, ForecastRequest(origin_utc=ctx_short.as_of_utc, horizon_seconds=3600)))
+
+        ctx_exact = _make_context(T0, n_14d, lambda _ts, dt: _double_seasonal_signal(dt))
+        self.assertIsNotNone(model.predict(ctx_exact, ForecastRequest(origin_utc=as_of_14d, horizon_seconds=3600)))
+
+        ctx_empty = _make_context(T0, n_14d, lambda _ts, _dt: None)
+        self.assertIsNone(model.predict(ctx_empty, ForecastRequest(origin_utc=as_of_14d, horizon_seconds=3600)))
+
+        ctx_stale = _make_context(
+            T0, n_14d, lambda ts, dt: None if ts > as_of_14d - 3900 else _double_seasonal_signal(dt),
+        )
+        self.assertIsNone(model.predict(ctx_stale, ForecastRequest(origin_utc=as_of_14d, horizon_seconds=3600)))
+
+        ctx_edge_stale = _make_context(
+            T0, n_14d, lambda ts, dt: None if ts > as_of_14d - 3600 else _double_seasonal_signal(dt),
+        )
+        self.assertIsNotNone(model.predict(ctx_edge_stale, ForecastRequest(origin_utc=as_of_14d, horizon_seconds=3600)))
+        self.assertIsNone(model.predict(ctx_exact, ForecastRequest(origin_utc=as_of_14d, horizon_seconds=7 * DAY_SEC)))
+
+    def test_zero_lookahead_and_input_validation(self) -> None:
+        n_steps = 21 * SLOTS_PER_DAY
+        as_of = T0 + (n_steps - 1) * INTERVAL_SECONDS
+        ctx = _make_context(T0, n_steps, lambda _ts, dt: _double_seasonal_signal(dt))
+        model = FixedDshwForecaster(lookback_seconds=21 * DAY_SEC)
+        with self.assertRaises(ValueError):
+            model.predict(ctx, ForecastRequest(origin_utc=as_of - INTERVAL_SECONDS, horizon_seconds=3600))
+        with self.assertRaises(TypeError):
+            model.predict("bad", ForecastRequest(origin_utc=as_of, horizon_seconds=3600))  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            model.predict(ctx, "bad")  # type: ignore[arg-type]
+
+        fc_shifted_origin = model.predict(ctx, ForecastRequest(origin_utc=as_of + 1800, horizon_seconds=1800, target_quantile=0.5))
+        assert fc_shifted_origin is not None
+        expected = _double_seasonal_signal(datetime.fromtimestamp(as_of + 3600, timezone.utc))
+        self.assertAlmostEqual(fc_shifted_origin.predicted_kw, expected, delta=0.5)
+
+
+class FixedDshwTailCalibrationTest(unittest.TestCase):
+    def _build_noisy_series(self, n_days: int, seed: int) -> tuple[np.ndarray, int]:
+        rng = np.random.default_rng(seed)
+        n = n_days * SLOTS_PER_DAY
+        vals = np.empty(n, dtype=np.float64)
+        ar = 0.0
+        for i in range(n):
+            ts = T0 + i * INTERVAL_SECONDS
+            dt = datetime.fromtimestamp(ts, timezone.utc)
+            tod_vol = 2.5 if 7 <= dt.hour <= 19 else 0.5
+            ar = 0.65 * ar + float(rng.standard_t(5)) * tod_vol
+            vals[i] = _double_seasonal_signal(dt) + ar
+        return vals, T0
+
+    def test_quantile_monotonicity_tod_heteroscedasticity_and_tail_methods(self) -> None:
+        vals, start_ts = self._build_noisy_series(35, seed=101)
+        n = vals.size
+        as_of = start_ts + (n - 1) * INTERVAL_SECONDS
+        ctx = _make_context(start_ts, n, lambda ts, _dt: float(vals[(ts - start_ts) // INTERVAL_SECONDS]))
+        for method in ("pwm_gpd", "conformal"):
+            model = FixedDshwForecaster(tail_method=method)
+            preds = [
+                model.predict(ctx, ForecastRequest(origin_utc=as_of, horizon_seconds=3600, target_quantile=q))
+                for q in (0.5, 0.9, 0.99, 0.999)
+            ]
+            assert all(p is not None for p in preds)
+            kw = [p.predicted_kw for p in preds if p is not None]
+            self.assertLess(kw[0], kw[1])
+            self.assertLess(kw[1], kw[2])
+            self.assertLessEqual(kw[2], kw[3])
+
+        model_gpd = FixedDshwForecaster(tail_method="pwm_gpd")
+        day_origin = as_of - 12 * 3600
+        day_n = (day_origin - start_ts) // INTERVAL_SECONDS + 1
+        ctx_day = _make_context(start_ts, day_n, lambda ts, _dt: float(vals[(ts - start_ts) // INTERVAL_SECONDS]))
+        fc_night = model_gpd.predict(ctx, ForecastRequest(origin_utc=as_of, horizon_seconds=3600, target_quantile=0.999))
+        fc_day = model_gpd.predict(ctx_day, ForecastRequest(origin_utc=day_origin, horizon_seconds=3600, target_quantile=0.999))
+        assert fc_night is not None and fc_day is not None
+        self.assertGreater(float(fc_day.metadata_dict["tail_margin_kw"]), float(fc_night.metadata_dict["tail_margin_kw"]))
+
+    def test_q999_coverage_and_pinball_beats_persistence(self) -> None:
+        vals, start_ts = self._build_noisy_series(42, seed=202)
+        dshw = FixedDshwForecaster()
+        pers = PersistenceForecaster()
+        h_steps = 12
+        dshw_losses: list[float] = []
+        pers_losses: list[float] = []
+        hits = 0
+        n_eval = 96
+        base_orig_idx = 35 * SLOTS_PER_DAY
+        for k in range(n_eval):
+            idx = base_orig_idx + k * 12
+            win_start_idx = idx - 35 * SLOTS_PER_DAY + 1
+            win_start_ts = start_ts + win_start_idx * INTERVAL_SECONDS
+            orig_ts = start_ts + idx * INTERVAL_SECONDS
+            pts = tuple(
+                HistoryPoint(start_ts + j * INTERVAL_SECONDS, float(vals[j]), 10)
+                for j in range(win_start_idx, idx + 1)
+            )
+            ctx = ForecastContext(REF_HP, orig_ts, "UTC", SeriesHistory(REF_HP, win_start_ts, orig_ts, pts))
+            req = ForecastRequest(origin_utc=orig_ts, horizon_seconds=3600, target_quantile=0.999)
+            fc_d = dshw.predict(ctx, req)
+            fc_p = pers.predict(ctx, req)
+            assert fc_d is not None and fc_p is not None
+            actual = float(vals[idx + h_steps])
+            dshw_losses.append(pinball_loss(fc_d.predicted_kw, actual, quantile=0.999))
+            pers_losses.append(pinball_loss(fc_p.predicted_kw, actual, quantile=0.999))
+            if fc_d.predicted_kw >= actual:
+                hits += 1
+        self.assertLess(sum(dshw_losses) / n_eval, 0.25 * (sum(pers_losses) / n_eval))
+        self.assertGreaterEqual(hits / n_eval, 0.95)
+
+    def test_predict_latency_is_fast_on_cpu(self) -> None:
+        vals, start_ts = self._build_noisy_series(35, seed=303)
+        n = vals.size
+        as_of = start_ts + (n - 1) * INTERVAL_SECONDS
+        ctx = _make_context(start_ts, n, lambda ts, _dt: float(vals[(ts - start_ts) // INTERVAL_SECONDS]))
+        model = FixedDshwForecaster()
+        req = ForecastRequest(origin_utc=as_of, horizon_seconds=3600, target_quantile=0.999)
+        t0 = time.perf_counter()
+        fc = model.predict(ctx, req)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert fc is not None
+        self.assertLess(elapsed_ms, 250.0)
+
+
 
 
 if __name__ == "__main__":
