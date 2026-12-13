@@ -32,6 +32,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from forecast_data.analytics import EXTENDED_STATS_WINDOWS, AnalyticsService, SeriesQuery, StatsResponse
 from forecast_data.models import INTERVAL_SECONDS, align_5m_ceil, align_5m_floor, to_epoch_utc
+from forecast_data.pipeline_health import PIPELINE_HEALTH_SECTION_ID, build_pipeline_health_snapshot
 
 DEFAULT_STATIC_DIR = pathlib.Path(__file__).resolve().parent / "static"
 RANGE_PRESETS: dict[str, int] = dict(EXTENDED_STATS_WINDOWS)
@@ -166,14 +167,29 @@ def _parse_bins(params: dict[str, list[str]]) -> int:
         raise ValueError(f"Invalid bins integer: {bins_raw!r}") from exc
 
 
+def _resolve_snapshot_api(
+    raw_slug: str,
+    analytics: AnalyticsService,
+    snapshots_dir: pathlib.Path | None,
+    live_enabled_sources: frozenset[str] | None,
+) -> dict[str, object] | None:
+    static_payload = _load_snapshot_payload(snapshots_dir, raw_slug)
+    if static_payload is not None:
+        return static_payload
+    if unquote(raw_slug) == PIPELINE_HEALTH_SECTION_ID:
+        return build_pipeline_health_snapshot(analytics, live_enabled_sources=live_enabled_sources)
+    return None
+
+
 def _dispatch_api(
     path: str,
     params: dict[str, list[str]],
     analytics: AnalyticsService,
     snapshots_dir: pathlib.Path | None = None,
+    live_enabled_sources: frozenset[str] | None = None,
 ) -> dict[str, object] | None:
     if path.startswith(_SNAPSHOT_PREFIX):
-        return _load_snapshot_payload(snapshots_dir, path[len(_SNAPSHOT_PREFIX):])
+        return _resolve_snapshot_api(path[len(_SNAPSHOT_PREFIX):], analytics, snapshots_dir, live_enabled_sources)
     if path == "/api/sources":
         return {"sources": [asdict(s) for s in analytics.list_sources()]}
     if path == "/api/health":
@@ -203,11 +219,13 @@ class ForecastHttpServer(ThreadingHTTPServer):
         static_dir: pathlib.Path,
         *,
         snapshots_dir: pathlib.Path | None = None,
+        live_enabled_sources: frozenset[str] | None = None,
         quiet: bool = False,
     ) -> None:
         self.analytics = analytics
         self.static_dir = static_dir.resolve()
         self.snapshots_dir = snapshots_dir.resolve() if snapshots_dir is not None else None
+        self.live_enabled_sources = live_enabled_sources
         self.quiet = quiet
         super().__init__(server_address, ForecastRequestHandler)
 
@@ -265,6 +283,7 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
                 parse_qs(parsed.query, keep_blank_values=False),
                 self.server.analytics,
                 self.server.snapshots_dir,
+                self.server.live_enabled_sources,
             )
             if payload is None:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
@@ -285,6 +304,7 @@ def create_server(
     port: int = 8080,
     static_dir: pathlib.Path | None = None,
     snapshots_dir: pathlib.Path | None = None,
+    live_enabled_sources: frozenset[str] | None = None,
     quiet: bool = False,
 ) -> ForecastHttpServer:
     """Create a configured `ForecastHttpServer` bound to `host:port`."""
@@ -297,5 +317,6 @@ def create_server(
         analytics,
         static_dir or DEFAULT_STATIC_DIR,
         snapshots_dir=snapshots_dir,
+        live_enabled_sources=live_enabled_sources,
         quiet=quiet,
     )

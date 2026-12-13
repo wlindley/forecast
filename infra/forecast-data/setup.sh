@@ -115,7 +115,8 @@ install_systemd() {
   done
   systemctl daemon-reload
   for unit in forecast-data-poll-nz.timer forecast-data-poll-heatpump.timer \
-              forecast-data-forecast.timer forecast-data-reconcile.timer forecast-data-backup.timer; do
+              forecast-data-forecast.timer forecast-data-promote.timer \
+              forecast-data-reconcile.timer forecast-data-backup.timer; do
     systemctl enable --now "${unit}"
   done
   if [[ -f ${CURRENT_LINK}/forecast_data/web/app.py ]]; then

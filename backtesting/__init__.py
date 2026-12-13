@@ -16,7 +16,9 @@ User docs:
     `default_generator_registry`), scoring (`BacktestEvaluationSummary`,
     `MetricRegistry`, `default_metric_registry`, `summarize_backtest_slots`,
     `aggregate_trial_summaries`), execution (`BacktestRunner`,
-    `BacktestRunResult`, `compute_spec_sha256`), and status-page snapshots
+    `BacktestRunResult`, `compute_spec_sha256`), canonical candidate extraction
+    and publishing (`CandidatePublishSummary`, `extract_canonical_candidates`,
+    `publish_candidates`), and status-page snapshots
     (`build_models_snapshot`, `write_models_snapshot`) directly from
     `backtesting`.
 
@@ -32,6 +34,11 @@ Maintainer docs:
 """
 from __future__ import annotations
 
+from backtesting.candidates import (
+    CandidatePublishSummary,
+    extract_canonical_candidates,
+    publish_candidates,
+)
 from backtesting.checkpoint import (
     CHECKPOINT_SCHEMA_VERSION,
     BacktestLockError,
@@ -153,6 +160,7 @@ __all__ = [
     "BacktestRunResult",
     "BacktestRunner",
     "CalendarFilter",
+    "CandidatePublishSummary",
     "CheckpointMismatchError",
     "CheckpointStore",
     "CompletedWorkUnit",
@@ -199,12 +207,14 @@ __all__ = [
     "compute_top_peak_days_pacific",
     "default_generator_registry",
     "default_metric_registry",
+    "extract_canonical_candidates",
     "fit_and_save_final_model",
     "fit_calibration_distribution",
     "iter_staged_chunks",
     "load_experiment_spec",
     "merge_evaluation_summaries",
     "open_bounded_duckdb_loader",
+    "publish_candidates",
     "run_monte_carlo_candidate",
     "run_walk_forward_candidate",
     "run_walk_forward_joint_trainable",
