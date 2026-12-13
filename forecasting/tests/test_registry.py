@@ -8,8 +8,10 @@ import unittest
 import forecasting
 from forecasting.artifact_store import InMemoryForecasterStore, LocalForecasterStore
 from forecasting.base import CodecLookup, Forecaster, TrainableForecaster
+from forecasting.baselines.diurnal_ratio import DiurnalRatioForecaster
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
 from forecasting.baselines.persistence_residual_quantile import PersistenceResidualQuantileForecaster
+from forecasting.baselines.ramp_blended_seasonal import RampBlendedSeasonalForecaster
 from forecasting.baselines.seasonal_quantile import SeasonalQuantileForecaster
 from forecasting.models import ArtifactProvenance, ForecasterSpec, HistorySpec, SeriesRef
 from forecasting.registry import ForecasterRegistry, default_registry
@@ -30,12 +32,32 @@ class ForecasterRegistryTest(unittest.TestCase):
     def test_default_registry_creates_persistence_and_resolves_codec(self) -> None:
         reg = default_registry()
         self.assertIsInstance(reg, CodecLookup)
-        self.assertEqual(reg.names, ("persistence", "persistence_residual_quantile", "seasonal_quantile"))
+        self.assertEqual(
+            reg.names,
+            (
+                "persistence",
+                "persistence_residual_quantile",
+                "seasonal_quantile",
+                "ramp_blended_seasonal",
+                "diurnal_ratio",
+            ),
+        )
         self.assertEqual(reg.trainable_names, ())
-        self.assertEqual(reg.codec_keys, (("persistence", "1"), ("persistence_residual_quantile", "1"), ("seasonal_quantile", "1")))
+        self.assertEqual(
+            reg.codec_keys,
+            (
+                ("persistence", "1"),
+                ("persistence_residual_quantile", "1"),
+                ("seasonal_quantile", "1"),
+                ("ramp_blended_seasonal", "1"),
+                ("diurnal_ratio", "1"),
+            ),
+        )
         self.assertEqual(reg.get_spec("persistence").name, "persistence")
         self.assertEqual(reg.get_spec("persistence_residual_quantile").name, "persistence_residual_quantile")
         self.assertEqual(reg.get_spec("seasonal_quantile").name, "seasonal_quantile")
+        self.assertEqual(reg.get_spec("ramp_blended_seasonal").name, "ramp_blended_seasonal")
+        self.assertEqual(reg.get_spec("diurnal_ratio").name, "diurnal_ratio")
 
         model = reg.create("persistence", {"max_staleness_seconds": 600})
         self.assertIsInstance(model, PersistenceForecaster)
@@ -60,6 +82,21 @@ class ForecasterRegistryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             reg.create("seasonal_quantile", {"unknown_param": 1})
 
+        ramp = reg.create("ramp_blended_seasonal", {"phi": 0.75, "max_staleness_seconds": 900})
+        self.assertIsInstance(ramp, RampBlendedSeasonalForecaster)
+        assert isinstance(ramp, RampBlendedSeasonalForecaster)
+        self.assertEqual(ramp.params_dict()["phi"], 0.75)
+        with self.assertRaises(ValueError):
+            reg.create("ramp_blended_seasonal", {"unknown_param": 1})
+
+        diurnal = reg.create("diurnal_ratio", {"max_staleness_seconds": 900, "normalize_by_active_entities": False})
+        self.assertIsInstance(diurnal, DiurnalRatioForecaster)
+        assert isinstance(diurnal, DiurnalRatioForecaster)
+        self.assertEqual(diurnal.config.max_staleness_seconds, 900)
+        self.assertFalse(diurnal.config.normalize_by_active_entities)
+        with self.assertRaises(ValueError):
+            reg.create("diurnal_ratio", {"unknown_param": 1})
+
         # Registry directly satisfies CodecLookup for ForecasterStore!
         store = InMemoryForecasterStore(reg)
         ref = SeriesRef("nz_emi", "network", "VECTOR")
@@ -76,6 +113,15 @@ class ForecasterRegistryTest(unittest.TestCase):
         assert isinstance(reloaded_sq, SeasonalQuantileForecaster)
         self.assertEqual(reloaded_sq.slot_window, 2)
         self.assertIsNone(reloaded_sq.half_life_days)
+        store.save(diurnal, ArtifactProvenance("reg-dr-1", (ref,), T0, 3600, 0.999, T0))
+        reloaded_dr = store.load("reg-dr-1").forecaster
+        assert isinstance(reloaded_dr, DiurnalRatioForecaster)
+        self.assertEqual(reloaded_dr.config, diurnal.config)
+
+        store.save(ramp, ArtifactProvenance("reg-ramp-1", (ref,), T0, 3600, 0.999, T0))
+        reloaded_ramp = store.load("reg-ramp-1").forecaster
+        assert isinstance(reloaded_ramp, RampBlendedSeasonalForecaster)
+        self.assertEqual(reloaded_ramp.params_dict(), ramp.params_dict())
 
     def test_separate_direct_and_trainable_namespaces_and_strict_return_checks(self) -> None:
         reg = ForecasterRegistry()

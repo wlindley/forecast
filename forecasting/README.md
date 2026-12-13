@@ -19,7 +19,7 @@ from forecasting import (
 ### Quick Start
 
 1. Load a point-in-time `ForecastContext` via `DuckDbContextLoader(store, default_source_specs())` (backed by `forecast_data`) or `InMemoryContextLoader(records)` (for unit tests and sliding backtests).
-2. Instantiate a model from `default_registry().create("persistence", {"max_staleness_seconds": 3600})`, `default_registry().create("persistence_residual_quantile")`, or `default_registry().create("seasonal_quantile", {"half_life_days": 14.0})` (or a trainable blueprint via `create_trainable(...)`).
+2. Instantiate a model from `default_registry().create("persistence", {"max_staleness_seconds": 3600})`, `default_registry().create("persistence_residual_quantile")`, `default_registry().create("seasonal_quantile", {"half_life_days": 14.0})`, `default_registry().create("ramp_blended_seasonal", {"phi": 0.85})`, or `default_registry().create("diurnal_ratio")` (or a trainable blueprint via `create_trainable(...)`).
 3. Call `forecaster.predict(context, ForecastRequest(origin_utc=..., horizon_seconds=3600, target_quantile=0.999))`.
 4. Score realized predictions against actuals with `pinball_loss`, `evaluate_slots`, `summarize_window`, and `compute_trailing_windows` (canonical `tau = 0.999` asymmetric pinball loss, 999:1 shortfall-to-excess ratio, across `CANONICAL_BENCHMARK_TARGETS`).
 5. Record Pacific-weekend active-forecaster transitions via `SqliteForecasterScheduleStore` / `InMemoryForecasterScheduleStore` and write-once issued forecasts via `SqliteForecastLogStore` / `InMemoryForecastLogStore`.
@@ -61,7 +61,8 @@ forecast_common.{clock,files,validation}  forecast_data (public facade)
       /    |    \             |               /        \
      v     v     v            v              v          v
 in_memory artifact baselines/* boundaries.{stores,candidates} (shared WAL DB)
-_loader   _store       |       /      |      \       \
+_loader   _store   (persistence, persistence_residual_quantile, seasonal_quantile, ramp_blended_seasonal, diurnal_ratio)
+                       |       /      |      \       \
                        v      v       v       v       v
                   registry scoring schedule_store forecast_log candidate_store
                        \     /   \     |        /            /
