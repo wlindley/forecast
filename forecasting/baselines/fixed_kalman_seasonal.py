@@ -141,6 +141,79 @@ class _SeasonalProfile:
     global_median: float
 
 
+@dataclass(frozen=True, slots=True)
+class _KalmanKernel:
+
+    phi: float
+    phi2: float
+    level_snr: float
+    slope_snr: float
+    p00_ss: float
+    p01_ss: float
+    p11_ss: float
+    w_l_t: NDArray[np.float64]
+    w_b_t: NDArray[np.float64]
+    p_l0: NDArray[np.float64]
+    p_l1: NDArray[np.float64]
+    p_b0: NDArray[np.float64]
+    p_b1: NDArray[np.float64]
+    a00: float
+    a01: float
+    a10: float
+    a11: float
+
+
+@dataclass(frozen=True, slots=True)
+class _KalmanTrace:
+
+    first_valid: int
+    levels: NDArray[np.float64]
+    slopes: NDArray[np.float64]
+    p00: NDArray[np.float64]
+    p01: NDArray[np.float64]
+    p11: NDArray[np.float64]
+
+
+def _solve_steady_state(phi: float, level_snr: float, slope_snr: float) -> tuple[float, float, float, float, float]:
+    phi2 = phi * phi
+    p00, p01, p11 = 1.0, 0.0, slope_snr / (1.0 - phi2)
+    k0 = k1 = 0.0
+    for _ in range(512):
+        p00_p = p00 + 2.0 * phi * p01 + phi2 * p11 + level_snr
+        p01_p = phi * (p01 + phi * p11)
+        p11_p = phi2 * p11 + slope_snr
+        inv_s = 1.0 / (p00_p + 1.0)
+        k0, k1 = p00_p * inv_s, p01_p * inv_s
+        n00, n01, n11 = p00_p * inv_s, p01_p * inv_s, max(0.0, p11_p - k1 * p01_p)
+        if abs(n00 - p00) + abs(n01 - p01) + abs(n11 - p11) < 1e-14:
+            return n00, n01, n11, k0, k1
+        p00, p01, p11 = n00, n01, n11
+    return p00, p01, p11, k0, k1
+
+
+def _build_kalman_kernel(phi: float, level_snr: float, slope_snr: float) -> _KalmanKernel:
+    p00_ss, p01_ss, p11_ss, k0, k1 = _solve_steady_state(phi, level_snr, slope_snr)
+    a_mat = np.array([[1.0 - k0, (1.0 - k0) * phi], [-k1, phi * (1.0 - k1)]], dtype=np.float64)
+    powers = np.empty((_BLOCK_SIZE + 1, 2, 2), dtype=np.float64)
+    powers[0] = np.eye(2, dtype=np.float64)
+    for j in range(1, _BLOCK_SIZE + 1):
+        powers[j] = powers[j - 1] @ a_mat
+    ak = powers[:_BLOCK_SIZE] @ np.array([k0, k1], dtype=np.float64)
+    idx = np.arange(_BLOCK_SIZE, dtype=np.intp)
+    diff = idx[:, None] - idx[None, :]
+    mask = diff >= 0
+    safe_diff = np.maximum(diff, 0)
+    w_l_t = np.ascontiguousarray(np.where(mask, ak[safe_diff, 0], 0.0).T)
+    w_b_t = np.ascontiguousarray(np.where(mask, ak[safe_diff, 1], 0.0).T)
+    ab = powers[_BLOCK_SIZE]
+    return _KalmanKernel(
+        phi, phi * phi, level_snr, slope_snr, p00_ss, p01_ss, p11_ss,
+        w_l_t, w_b_t,
+        powers[1:, 0, 0].copy(), powers[1:, 0, 1].copy(), powers[1:, 1, 0].copy(), powers[1:, 1, 1].copy(),
+        float(ab[0, 0]), float(ab[0, 1]), float(ab[1, 0]), float(ab[1, 1]),
+    )
+
+
 def _utc_offset_seconds(ts: int, tz: ZoneInfo) -> int:
     offset = datetime.fromtimestamp(ts, tz=tz).utcoffset()
     return 0 if offset is None else int(offset.total_seconds())
@@ -295,6 +368,93 @@ def _estimate_obs_sigma(residuals: NDArray[np.float64]) -> float:
         return sigma_r
     std_r = float(np.std(finite_r))
     return std_r if std_r > _SIGMA_EPS else 0.0
+
+
+def _lti_block_scan(
+    r_seg: NDArray[np.float64], l0: float, b0: float, kernel: _KalmanKernel
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    m = r_seg.size
+    n_blocks = (m + _BLOCK_SIZE - 1) // _BLOCK_SIZE
+    pad = n_blocks * _BLOCK_SIZE - m
+    r_mat = (np.pad(r_seg, (0, pad)) if pad else r_seg).reshape(n_blocks, _BLOCK_SIZE)
+    fl = r_mat @ kernel.w_l_t
+    fb = r_mat @ kernel.w_b_t
+    fl_end, fb_end = fl[:, -1].tolist(), fb[:, -1].tolist()
+    init_l, init_b = [0.0] * n_blocks, [0.0] * n_blocks
+    cl, cb = l0, b0
+    a00, a01, a10, a11 = kernel.a00, kernel.a01, kernel.a10, kernel.a11
+    for bi in range(n_blocks):
+        init_l[bi], init_b[bi] = cl, cb
+        cl, cb = a00 * cl + a01 * cb + fl_end[bi], a10 * cl + a11 * cb + fb_end[bi]
+    il = np.asarray(init_l, dtype=np.float64)[:, None]
+    ib = np.asarray(init_b, dtype=np.float64)[:, None]
+    out_l = (fl + il * kernel.p_l0[None, :] + ib * kernel.p_l1[None, :]).ravel()[:m]
+    out_b = (fb + il * kernel.p_b0[None, :] + ib * kernel.p_b1[None, :]).ravel()[:m]
+    return out_l, out_b
+
+
+def _kalman_scalar_step(
+    obs: float,
+    l_val: float,
+    b_val: float,
+    p00: float,
+    p01: float,
+    p11: float,
+    kernel: _KalmanKernel,
+) -> tuple[float, float, float, float, float]:
+    phi, phi2 = kernel.phi, kernel.phi2
+    l_p = l_val + phi * b_val
+    b_p = phi * b_val
+    p00_p = p00 + 2.0 * phi * p01 + phi2 * p11 + kernel.level_snr
+    p01_p = phi * (p01 + phi * p11)
+    p11_p = phi2 * p11 + kernel.slope_snr
+    if obs != obs:
+        return l_p, b_p, p00_p, p01_p, p11_p
+    inv_s = 1.0 / (p00_p + 1.0)
+    k0, k1 = p00_p * inv_s, p01_p * inv_s
+    err = obs - l_p
+    n11 = p11_p - k1 * p01_p
+    return l_p + k0 * err, b_p + k1 * err, p00_p * inv_s, p01_p * inv_s, n11 if n11 > 0.0 else 0.0
+
+
+def _run_kalman_filter(residuals: NDArray[np.float64], kernel: _KalmanKernel) -> _KalmanTrace:
+    n = residuals.size
+    finite = np.isfinite(residuals)
+    i0 = int(np.argmax(finite))
+    buf = np.full((5, n), np.nan, dtype=np.float64)
+    levels, slopes, p00_arr, p01_arr, p11_arr = buf[0], buf[1], buf[2], buf[3], buf[4]
+    l_val, b_val, p00, p01, p11 = float(residuals[i0]), 0.0, 1.0, 0.0, kernel.slope_snr / (1.0 - kernel.phi2)
+    levels[i0], slopes[i0], p00_arr[i0], p01_arr[i0], p11_arr[i0] = l_val, b_val, p00, p01, p11
+    nan_pos = np.flatnonzero(~finite)
+    nan_ptr = int(np.searchsorted(nan_pos, i0 + 1, side="left"))
+    i = i0 + 1
+    while i < n:
+        next_nan = int(nan_pos[nan_ptr]) if nan_ptr < nan_pos.size else n
+        at_ss = abs(p00 - kernel.p00_ss) + abs(p01 - kernel.p01_ss) + abs(p11 - kernel.p11_ss) < _SS_TOL
+        if at_ss and next_nan - i >= _BLOCK_SIZE:
+            ol, ob = _lti_block_scan(residuals[i:next_nan], l_val, b_val, kernel)
+            levels[i:next_nan], slopes[i:next_nan] = ol, ob
+            p00_arr[i:next_nan], p01_arr[i:next_nan], p11_arr[i:next_nan] = kernel.p00_ss, kernel.p01_ss, kernel.p11_ss
+            l_val, b_val, p00, p01, p11 = float(ol[-1]), float(ob[-1]), kernel.p00_ss, kernel.p01_ss, kernel.p11_ss
+            i = next_nan
+            continue
+        if i == next_nan:
+            nan_ptr += 1
+        l_val, b_val, p00, p01, p11 = _kalman_scalar_step(float(residuals[i]), l_val, b_val, p00, p01, p11, kernel)
+        levels[i], slopes[i], p00_arr[i], p01_arr[i], p11_arr[i] = l_val, b_val, p00, p01, p11
+        i += 1
+    return _KalmanTrace(i0, levels, slopes, p00_arr, p01_arr, p11_arr)
+
+
+def _horizon_constants(phi: float, level_snr: float, slope_snr: float, h_steps: int) -> tuple[float, float]:
+    if phi == 0.0:
+        return 0.0, float(h_steps) * level_snr + 1.0
+    inv_one_minus = 1.0 / (1.0 - phi)
+    a_h = phi * (1.0 - phi**h_steps) * inv_one_minus
+    js = np.arange(1, h_steps, dtype=np.float64)
+    a_j = phi * (1.0 - np.power(phi, js)) * inv_one_minus
+    c_h = float(h_steps) * level_snr + slope_snr * float(np.sum(a_j * a_j)) + 1.0
+    return a_h, c_h
 
 
 def _resolve_config(
