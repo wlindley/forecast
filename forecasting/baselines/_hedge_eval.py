@@ -654,3 +654,186 @@ def _finalize_ramp_queries(
     return preds[:-1], (float(preds[-1]) if np.isfinite(preds[-1]) else None)
 
 
+def _day_non_overlap_counts(mask_3d: NDArray[np.bool_], h_steps: int) -> NDArray[np.int32]:
+    if h_steps >= 2 * _PRQ_HALF_SLOTS:
+        any_d = mask_3d.any(axis=1)
+        both = mask_3d[:, 0, :] & mask_3d[:, -1, :] if h_steps == 2 * _PRQ_HALF_SLOTS else np.zeros_like(any_d)
+        return any_d.astype(np.int32) + both.astype(np.int32)
+    n_u, n_w, n_d = mask_3d.shape
+    counts = np.zeros((n_u, n_d), dtype=np.int32)
+    next_free = np.zeros((n_u, n_d), dtype=np.int32)
+    for w in range(n_w):
+        take = mask_3d[:, w, :] & (w >= next_free)
+        counts += take.astype(np.int32)
+        next_free = np.where(take, w + h_steps, next_free)
+    return counts
+
+
+def _build_delta_day_grid(
+    hist: SharedHistory, deltas: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
+    if hist.const_offset is not None:
+        base_ts = hist.day_grid_ts if not hist.grid_has_nan else None
+        return _reshape_const_offset_grid(deltas, hist.ts_start, hist.const_offset, hist.day_origin, hist.n_days, base_ts)
+    valid = np.flatnonzero(np.isfinite(deltas))
+    total = _SLOTS_PER_DAY * hist.n_days
+    flat = hist.tod_slot[valid].astype(np.int64) * hist.n_days + (hist.local_day[valid] - hist.day_origin)
+    d_grid = np.full(total, np.nan, dtype=np.float64)
+    ts_grid = np.full(total, -1, dtype=np.int64)
+    d_grid[flat] = deltas[valid]
+    ts_grid[flat] = hist.ts_start + valid.astype(np.int64) * INTERVAL_SECONDS
+    return d_grid.reshape(_SLOTS_PER_DAY, hist.n_days), ts_grid.reshape(_SLOTS_PER_DAY, hist.n_days)
+
+
+def _apply_partial_day_bounds(
+    vals_u: NDArray[np.float64],
+    ts_u: NDArray[np.int64],
+    fin_u: NDArray[np.bool_],
+    inv_u: NDArray[np.intp],
+    lo_s: NDArray[np.int64],
+    hi_s: NDArray[np.int64],
+    partial: NDArray[np.bool_],
+    eff_max: NDArray[np.float64],
+    eff_cnt: NDArray[np.int32],
+    h_steps_non_overlap: int | None,
+) -> None:
+    if not bool(partial.any()):
+        return
+    pr, pd = np.nonzero(partial)
+    pu = inv_u[pr]
+    pm = (ts_u[pu, :, pd] >= lo_s[pr, 0][:, None]) & (ts_u[pu, :, pd] <= hi_s[pr, 0][:, None]) & fin_u[pu, :, pd]
+    eff_max[pr, pd] = np.max(np.where(pm, vals_u[pu, :, pd], -np.inf), axis=1)
+    eff_cnt[pr, pd] = (
+        _day_non_overlap_counts(pm[:, :, None], h_steps_non_overlap)[:, 0]
+        if h_steps_non_overlap is not None
+        else np.sum(pm, axis=1, dtype=np.int32)
+    )
+
+
+def _daily_window_max_and_count(
+    vals_u: NDArray[np.float64],
+    ts_u: NDArray[np.int64],
+    inv_u: NDArray[np.intp],
+    lo_s: NDArray[np.int64],
+    hi_s: NDArray[np.int64],
+    *,
+    h_steps_non_overlap: int | None,
+) -> tuple[NDArray[np.float64], NDArray[np.int32]]:
+    fin_u = np.isfinite(vals_u)
+    day_max_u = np.max(np.where(fin_u, vals_u, -np.inf), axis=1)
+    day_cnt_u = (
+        _day_non_overlap_counts(fin_u, h_steps_non_overlap)
+        if h_steps_non_overlap is not None
+        else np.sum(fin_u, axis=1, dtype=np.int32)
+    )
+    min_q = np.min(np.where(fin_u, ts_u, np.iinfo(np.int64).max), axis=1)[inv_u]
+    max_q = np.max(np.where(fin_u, ts_u, -1), axis=1)[inv_u]
+    full_in = (min_q >= lo_s) & (max_q <= hi_s) & (max_q >= 0)
+    partial = (~full_in) & (max_q >= lo_s) & (min_q <= hi_s) & (max_q >= 0)
+    eff_max = np.where(full_in, day_max_u[inv_u], -np.inf)
+    eff_cnt = np.where(full_in, day_cnt_u[inv_u], 0)
+    _apply_partial_day_bounds(vals_u, ts_u, fin_u, inv_u, lo_s, hi_s, partial, eff_max, eff_cnt, h_steps_non_overlap)
+    return eff_max, eff_cnt
+
+
+def _select_stratified_max(
+    eff_max: NDArray[np.float64],
+    eff_cnt: NDArray[np.int32],
+    query_wknd: NDArray[np.bool_],
+    day_is_weekend: NDArray[np.bool_],
+    min_samples: int,
+) -> NDArray[np.float64]:
+    same_dt = day_is_weekend[None, :] == query_wknd[:, None]
+    typed_cnt = np.sum(np.where(same_dt, eff_cnt, 0), axis=1)
+    use_typed = typed_cnt >= min_samples
+    tot_cnt = np.where(use_typed, typed_cnt, np.sum(eff_cnt, axis=1))
+    chosen_max = np.max(np.where(use_typed[:, None] & ~same_dt, -np.inf, eff_max), axis=1)
+    return np.where((tot_cnt >= min_samples) & np.isfinite(chosen_max), chosen_max, np.nan)
+
+
+def _prq_general_quantiles(
+    d_u: NDArray[np.float64],
+    ts_u: NDArray[np.int64],
+    inv_u: NDArray[np.intp],
+    q_asof: NDArray[np.int64],
+    orig_wknd: NDArray[np.bool_],
+    day_is_weekend: NDArray[np.bool_],
+    h_steps: int,
+    h_sec: int,
+    target_quantile: float,
+) -> NDArray[np.float64]:
+    out = np.full(q_asof.size, np.nan, dtype=np.float64)
+    for i in range(q_asof.size):
+        u = int(inv_u[i])
+        lo_s, hi_s = int(q_asof[i]) + INTERVAL_SECONDS - _PRQ_LOOKBACK, int(q_asof[i]) - h_sec
+        all_m = (ts_u[u] >= lo_s) & (ts_u[u] <= hi_s) & np.isfinite(d_u[u])
+        typed_m = all_m & (day_is_weekend[None, :] == bool(orig_wknd[i]))
+        t_neff = int(_day_non_overlap_counts(typed_m[None, :, :], h_steps).sum())
+        if t_neff >= _PRQ_MIN_SAMPLES:
+            chosen_m, n_eff = typed_m, t_neff
+        else:
+            a_neff = int(_day_non_overlap_counts(all_m[None, :, :], h_steps).sum())
+            if a_neff < _PRQ_MIN_SAMPLES:
+                continue
+            chosen_m, n_eff = all_m, a_neff
+        out[i] = float(np.quantile(d_u[u][chosen_m], min(1.0, target_quantile * (1.0 + 1.0 / n_eff))))
+    return out
+
+
+def _gather_unique_slot_slices(
+    grid: NDArray[np.float64], ts_grid: NDArray[np.int64], slots: NDArray[np.int16], half_window: int
+) -> tuple[NDArray[np.float64], NDArray[np.int64], NDArray[np.intp]]:
+    uniq, inv = np.unique(slots, return_inverse=True)
+    rows = (uniq[:, None].astype(np.int32) + np.arange(-half_window, half_window + 1, dtype=np.int32)[None, :]) % _SLOTS_PER_DAY
+    return grid[rows, :], ts_grid[rows, :], inv
+
+
+def _compute_prq_deltas(
+    hist: SharedHistory,
+    d_grid: NDArray[np.float64],
+    ts_grid: NDArray[np.int64],
+    eval_idx: NDArray[np.int32],
+    q_asof: NDArray[np.int64],
+    request: ForecastRequest,
+) -> NDArray[np.float64]:
+    h_steps, h_sec = request.horizon_steps, request.horizon_seconds
+    cur_dt, cur_slot = _local_slot_for_ts(request.origin_utc, hist.tz)
+    d_u, ts_u, inv_u = _gather_unique_slot_slices(
+        d_grid, ts_grid, np.append(hist.tod_slot[eval_idx], np.int16(cur_slot)), _PRQ_HALF_SLOTS
+    )
+    orig_wknd = np.append(hist.day_type[eval_idx] == 1, cur_dt == 1)
+    max_neff = min(hist.n_days, 36) * ((2 * _PRQ_HALF_SLOTS) // max(1, h_steps) + 1)
+    if request.target_quantile * (1.0 + 1.0 / max_neff) >= 1.0:
+        eff_max, eff_cnt = _daily_window_max_and_count(
+            d_u, ts_u, inv_u, (q_asof + INTERVAL_SECONDS - _PRQ_LOOKBACK)[:, None], (q_asof - h_sec)[:, None],
+            h_steps_non_overlap=h_steps,
+        )
+        return _select_stratified_max(eff_max, eff_cnt, orig_wknd, hist.day_is_weekend, _PRQ_MIN_SAMPLES)
+    return _prq_general_quantiles(d_u, ts_u, inv_u, q_asof, orig_wknd, hist.day_is_weekend, h_steps, h_sec, request.target_quantile)
+
+
+def eval_persistence_residual_quantile(
+    hist: SharedHistory, eval_idx: NDArray[np.int32], request: ForecastRequest
+) -> tuple[NDArray[np.float64], float | None]:
+    h_steps = request.horizon_steps
+    use_norm = not hist.per_active_mean
+    series = hist.dense_z if use_norm else hist.dense_load
+    if series.size <= h_steps:
+        return np.full(eval_idx.size, np.nan, dtype=np.float64), None
+    deltas = series[h_steps:] - series[:-h_steps]
+    if not bool(np.isfinite(deltas).any()):
+        return np.full(eval_idx.size, np.nan, dtype=np.float64), None
+    d_grid, ts_grid = _build_delta_day_grid(hist, deltas)
+    q_idx = np.append(eval_idx, np.int32(hist.dense_z.size - 1))
+    lv = hist.last_valid[q_idx]
+    q_asof = hist.ts_start + q_idx.astype(np.int64) * INTERVAL_SECONDS
+    q_orig = q_asof.copy()
+    q_orig[-1] = request.origin_utc
+    stale = q_orig - (hist.ts_start + np.maximum(lv, 0).astype(np.int64) * INTERVAL_SECONDS)
+    q_delta = _compute_prq_deltas(hist, d_grid, ts_grid, eval_idx, q_asof, request)
+    ok = (lv >= 0) & (stale <= _PERSISTENCE_MAX_STALENESS) & np.isfinite(q_delta)
+    scale = hist.dense_entities[np.maximum(lv, 0)] if use_norm else np.ones(q_idx.size, dtype=np.float64)
+    preds = np.where(ok, hist.dense_load[np.maximum(lv, 0)] + q_delta * scale, np.nan)
+    return preds[:-1], (float(preds[-1]) if np.isfinite(preds[-1]) else None)
+
+
