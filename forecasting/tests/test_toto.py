@@ -328,6 +328,135 @@ class TotoExtrapolationAndForecastTest(unittest.TestCase):
             bad_shape_model.predict(valid_ctx, ForecastRequest(valid_ctx.as_of_utc))
 
 
+class LazyTotoBackendAndRegistryTest(unittest.TestCase):
+    def test_missing_optional_dependency_raises_clear_import_error_and_registry_contract(self) -> None:
+        reg = default_registry()
+        self.assertIn(TOTO_MODEL_NAME, reg.names)
+        created = reg.create(TOTO_MODEL_NAME, {"checkpoint_id": "Datadog/Toto-2.0-4m"})
+        assert isinstance(created, TotoForecaster)
+        self.assertEqual(created.config.checkpoint_id, "Datadog/Toto-2.0-4m")
+
+        if not is_toto_available():
+            self.assertFalse(reg.is_available(TOTO_MODEL_NAME))
+            self.assertNotIn(TOTO_MODEL_NAME, reg.available_names)
+            ctx = _build_context(REF_HP, T0, [10.0 + i for i in range(15)])
+            with self.assertRaises(ImportError) as err:
+                created.predict(ctx, ForecastRequest(ctx.as_of_utc))
+            self.assertIn("torch", str(err.exception))
+            self.assertIn("toto-models", str(err.exception))
+
+        with self.assertRaises(TypeError):
+            LazyTotoBackend(import_fn="bad")  # type: ignore[arg-type]
+
+        def fail_import(name: str) -> object:
+            raise ModuleNotFoundError(f"No module named {name!r}")
+
+        with self.assertRaises(ImportError) as exc_ctx:
+            LazyTotoBackend(import_fn=fail_import).predict_quantiles(
+                np.ones(12, dtype=np.float32),
+                np.ones(12, dtype=np.bool_),
+                horizon_steps=12,
+                checkpoint_id=DEFAULT_CHECKPOINT_ID,
+                device="cpu",
+                decode_block_size=None,
+            )
+        self.assertIn("toto-models", str(exc_ctx.exception))
+
+    def test_lazy_backend_tensor_wiring_caching_and_shape_handling(self) -> None:
+        load_calls: list[str] = []
+        forecast_calls: list[tuple[dict[str, np.ndarray], dict[str, object]]] = []
+        next_output: list[np.ndarray] = [
+            np.broadcast_to(np.arange(9, dtype=np.float64)[:, None, None, None], (9, 1, 1, 6)).copy()
+        ]
+
+        class _LoadedModel:
+            def to(self, _dev: object) -> _LoadedModel:
+                return self
+
+            def eval(self) -> _LoadedModel:
+                return self
+
+            def forecast(self, inputs: dict[str, np.ndarray], **kwargs: object) -> SimpleNamespace:
+                forecast_calls.append((inputs, kwargs))
+                arr = next_output[0]
+                return SimpleNamespace(detach=lambda: SimpleNamespace(cpu=lambda: SimpleNamespace(numpy=lambda: arr)))
+
+        torch_mod = SimpleNamespace(
+            float32=np.float32,
+            bool=np.bool_,
+            long=np.int64,
+            device=lambda d: d,
+            as_tensor=lambda data, dtype=None, device=None: np.asarray(data, dtype=dtype),
+            zeros=lambda shape, dtype=None, device=None: np.zeros(shape, dtype=dtype),
+            inference_mode=nullcontext,
+        )
+        toto2_mod = SimpleNamespace(
+            Toto2Model=SimpleNamespace(from_pretrained=lambda cid: (load_calls.append(cid), _LoadedModel())[1])
+        )
+        modules = {"torch": torch_mod, "toto2": toto2_mod}
+        backend = LazyTotoBackend(import_fn=modules.__getitem__)
+
+        vals = np.array([1.0, math.nan, 3.0, 4.0], dtype=np.float32)
+        mask = np.array([True, False, True, True], dtype=np.bool_)
+        out1 = backend.predict_quantiles(
+            vals, mask, horizon_steps=6, checkpoint_id=DEFAULT_CHECKPOINT_ID, device="cpu", decode_block_size=512
+        )
+        self.assertEqual(out1.shape, (9, 6))
+        self.assertEqual(load_calls, [DEFAULT_CHECKPOINT_ID])
+        inputs1, kwargs1 = forecast_calls[0]
+        self.assertEqual(inputs1["target"].shape, (1, 1, 4))
+        self.assertEqual(float(inputs1["target"][0, 0, 1]), 0.0)
+        self.assertTrue(kwargs1["has_missing_values"])
+        self.assertEqual(kwargs1["decode_block_size"], 512)
+
+        next_output[0] = np.ones((9, 1, 4), dtype=np.float64)
+        out2 = backend.predict_quantiles(
+            np.ones(4, dtype=np.float32),
+            np.ones(4, dtype=np.bool_),
+            horizon_steps=4,
+            checkpoint_id=DEFAULT_CHECKPOINT_ID,
+            device="cpu",
+            decode_block_size=None,
+        )
+        self.assertEqual(out2.shape, (9, 4))
+        self.assertEqual(load_calls, [DEFAULT_CHECKPOINT_ID])
+        self.assertFalse(forecast_calls[1][1]["has_missing_values"])
+        self.assertNotIn("decode_block_size", forecast_calls[1][1])
+
+        next_output[0] = np.ones((9, 3), dtype=np.float64)
+        self.assertEqual(
+            backend.predict_quantiles(
+                np.ones(4, dtype=np.float32),
+                np.ones(4, dtype=np.bool_),
+                horizon_steps=3,
+                checkpoint_id=DEFAULT_CHECKPOINT_ID,
+                device="cpu",
+                decode_block_size=None,
+            ).shape,
+            (9, 3),
+        )
+
+        next_output[0] = np.ones((9,), dtype=np.float64)
+        with self.assertRaises(RuntimeError):
+            backend.predict_quantiles(
+                np.ones(4, dtype=np.float32), np.ones(4, dtype=np.bool_),
+                horizon_steps=3, checkpoint_id=DEFAULT_CHECKPOINT_ID, device="cpu", decode_block_size=None,
+            )
+
+        next_output[0] = np.ones((9, 2), dtype=np.float64)
+        with self.assertRaises(RuntimeError):
+            backend.predict_quantiles(
+                np.ones(4, dtype=np.float32), np.ones(4, dtype=np.bool_),
+                horizon_steps=3, checkpoint_id=DEFAULT_CHECKPOINT_ID, device="cpu", decode_block_size=None,
+            )
+
+        bad_mods = {"torch": torch_mod, "toto2": SimpleNamespace()}
+        with self.assertRaises(ImportError):
+            LazyTotoBackend(import_fn=bad_mods.__getitem__).predict_quantiles(
+                np.ones(4, dtype=np.float32), np.ones(4, dtype=np.bool_),
+                horizon_steps=3, checkpoint_id=DEFAULT_CHECKPOINT_ID, device="cpu", decode_block_size=None,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
