@@ -3,8 +3,9 @@
 User docs:
     Construct `AnalyticsService(store, clock, specs, max_concurrent_queries=None)`
     with the active `SourceSpec` definitions (e.g. from `default_source_specs()`)
-    to list source metadata (`list_sources`), query fingerprint-cached data
-    freshness (`get_health`, `get_source_bounds`), entity/hierarchy catalogs
+    to list source metadata (`list_sources`), query lightweight process
+    liveness (`get_liveness`) or fingerprint-cached data freshness
+    (`get_health`, `get_source_bounds`), entity/hierarchy catalogs
     (`list_entities`), native or downsampled time series with optional
     covariates (`get_series`, `explain_series`), single-pass native 5-minute summary statistics
     (`get_stats`, defaulting to `24h`/`7d`/`selected` with `windows="all"` for
@@ -207,6 +208,12 @@ class SourceFreshness:
     lag_seconds: int | None
     observation_count: int
     entity_count: int
+
+
+@dataclass(frozen=True)
+class LivenessSummary:
+    status: str
+    now_utc: int
 
 
 @dataclass(frozen=True)
@@ -617,6 +624,10 @@ class AnalyticsService:
         if stats is None:
             return None, None, now_utc
         return stats.earliest_utc, stats.latest_utc, now_utc
+
+    def get_liveness(self) -> LivenessSummary:
+        """Return lightweight process liveness without touching DuckDB, Parquet, or SQLite."""
+        return LivenessSummary(status="ok", now_utc=to_epoch_utc(self._clock.now_utc()))
 
     def get_health(self) -> HealthSummary:
         """Return per-source data freshness, row counts, and entity counts."""

@@ -90,7 +90,10 @@ class DeployCliTest(unittest.TestCase):
             http = FakeHttpClient([HttpResponse(200, '{"status":"ok"}')])
             clock = FakeClock()
 
+            seen_hcfgs: list[HealthConfig] = []
+
             def _factory(p: DeployPaths, hcfg: HealthConfig, keep: int) -> Deployer:
+                seen_hcfgs.append(hcfg)
                 return Deployer(p, runner, http, clock, health_cfg=hcfg, keep_releases=keep)
 
             buf = io.StringIO()
@@ -100,6 +103,9 @@ class DeployCliTest(unittest.TestCase):
             )
             self.assertEqual(rc, 0, buf.getvalue())
             self.assertTrue(json.loads(buf.getvalue())["ok"])
+            self.assertEqual(seen_hcfgs[0].url, "http://127.0.0.1:8080/api/health?mode=liveness")
+            self.assertEqual(seen_hcfgs[0].request_timeout_seconds, 15.0)
+            self.assertEqual(http.urls[-1], "http://127.0.0.1:8080/api/health?mode=liveness")
 
             buf_list = io.StringIO()
             rc_list = cli.main(["list-releases", "--root", str(paths.root)], deployer_factory=_factory, stream=buf_list)
