@@ -210,6 +210,18 @@ class RequestForecastAndSpecTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             ForecasterSpec("ok", "1", "not_a_spec")  # type: ignore[arg-type]
 
+        spec_avail = ForecasterSpec("opt_ok", "1", HistorySpec(), optional_dependencies=("json",))
+        self.assertEqual(spec_avail.missing_optional_dependencies, ())
+        self.assertTrue(spec_avail.is_available)
+
+        spec_missing = ForecasterSpec("opt_miss", "1", HistorySpec(), optional_dependencies=("json", "_nonexistent_pkg_xyz"))
+        self.assertEqual(spec_missing.missing_optional_dependencies, ("_nonexistent_pkg_xyz",))
+        self.assertFalse(spec_missing.is_available)
+
+        for bad_opt in ("torch", ("",), (" torch",), ("a", "a")):
+            with self.subTest(optional_dependencies=bad_opt), self.assertRaises(ValueError):
+                ForecasterSpec("ok", "1", HistorySpec(), optional_dependencies=bad_opt)  # type: ignore[arg-type]
+
 
 class ArtifactModelsTest(unittest.TestCase):
     def test_validate_artifact_id_rejects_traversal_and_bad_chars(self) -> None:

@@ -158,6 +158,27 @@ class ForecasterRegistryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             reg.register_codec(codec)
 
+    def test_available_properties_filter_missing_optional_dependencies(self) -> None:
+        reg = ForecasterRegistry()
+        spec_core = ForecasterSpec("persistence", "1", HistorySpec(300))
+        spec_opt = ForecasterSpec(
+            "opt_model", "1", HistorySpec(300), optional_dependencies=("_nonexistent_opt_dep_xyz",),
+        )
+        spec_tr_core = ForecasterSpec("tr_core", "1", HistorySpec(300))
+        spec_tr_opt = ForecasterSpec(
+            "tr_opt", "1", HistorySpec(300), optional_dependencies=("_nonexistent_opt_dep_xyz",),
+        )
+        reg.register(spec_core, _make_persistence)
+        reg.register(spec_opt, _make_persistence)
+        reg.register_trainable(spec_tr_core, _make_stub_trainable)
+        reg.register_trainable(spec_tr_opt, _make_stub_trainable)
+        self.assertEqual(reg.names, ("persistence", "opt_model"))
+        self.assertEqual(reg.available_names, ("persistence",))
+        self.assertEqual(reg.available_specs, (spec_core,))
+        self.assertEqual(reg.trainable_names, ("tr_core", "tr_opt"))
+        self.assertEqual(reg.available_trainable_names, ("tr_core",))
+        self.assertEqual(reg.available_trainable_specs, (spec_tr_core,))
+
     def test_public_exports_and_end_to_end_loader_predict_persist(self) -> None:
         for symbol in forecasting.__all__:
             self.assertTrue(hasattr(forecasting, symbol), symbol)

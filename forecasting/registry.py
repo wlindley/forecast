@@ -69,6 +69,14 @@ class ForecasterRegistry(CodecLookup):
     def specs(self) -> tuple[ForecasterSpec, ...]:
         return tuple(self._specs.values())
 
+    @property
+    def available_names(self) -> tuple[str, ...]:
+        return tuple(spec.name for spec in self._specs.values() if spec.is_available)
+
+    @property
+    def available_specs(self) -> tuple[ForecasterSpec, ...]:
+        return tuple(spec for spec in self._specs.values() if spec.is_available)
+
     def get_spec(self, name: str) -> ForecasterSpec:
         return self._specs[name]
 
@@ -85,6 +93,14 @@ class ForecasterRegistry(CodecLookup):
     @property
     def trainable_specs(self) -> tuple[ForecasterSpec, ...]:
         return tuple(self._trainable_specs.values())
+
+    @property
+    def available_trainable_names(self) -> tuple[str, ...]:
+        return tuple(spec.name for spec in self._trainable_specs.values() if spec.is_available)
+
+    @property
+    def available_trainable_specs(self) -> tuple[ForecasterSpec, ...]:
+        return tuple(spec for spec in self._trainable_specs.values() if spec.is_available)
 
     def get_trainable_spec(self, name: str) -> ForecasterSpec:
         return self._trainable_specs[name]

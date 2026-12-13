@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -411,6 +412,7 @@ class ForecasterSpec:
     version: str
     history: HistorySpec
     description: str = ""
+    optional_dependencies: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         validate_identifier(self.name, "name")
@@ -419,6 +421,22 @@ class ForecasterSpec:
             raise ValueError(f"history must be HistorySpec, got {self.history!r}")
         if not isinstance(self.description, str):
             raise ValueError(f"description must be str, got {self.description!r}")
+        if not isinstance(self.optional_dependencies, tuple):
+            raise ValueError(f"optional_dependencies must be tuple[str, ...], got {self.optional_dependencies!r}")
+        validated = tuple(
+            require_non_empty_str(dep, "optional_dependency", trimmed=True)
+            for dep in self.optional_dependencies
+        )
+        if len(set(validated)) != len(validated):
+            raise ValueError(f"Duplicate optional_dependencies in ForecasterSpec: {validated!r}")
+
+    @property
+    def missing_optional_dependencies(self) -> tuple[str, ...]:
+        return tuple(dep for dep in self.optional_dependencies if importlib.util.find_spec(dep) is None)
+
+    @property
+    def is_available(self) -> bool:
+        return not self.missing_optional_dependencies
 
 
 def _validate_series_tuple(series: object, name: str = "series") -> tuple[SeriesRef, ...]:
