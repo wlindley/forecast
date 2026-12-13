@@ -142,3 +142,121 @@ def _build_metadata(
         ("q95", f"{q95:.6f}"),
         ("q99", f"{q99:.6f}"),
     )
+
+
+class TimestralForecaster(Forecaster):
+
+    def __init__(
+        self, config: TimestralConfig | None = None, *, backend: TimestralBackend | None = None, **overrides: object
+    ) -> None:
+        self._config = _resolve_config(config, overrides)
+        if backend is not None and not isinstance(backend, TimestralBackend):
+            raise TypeError(f"backend must implement TimestralBackend, got {type(backend).__name__}")
+        self._backend: TimestralBackend = backend if backend is not None else LazyTimestralBackend()
+        self._spec = ForecasterSpec(
+            name=TIMESTRAL_MODEL_NAME,
+            version=TIMESTRAL_MODEL_VERSION,
+            history=HistorySpec(lookback_seconds=self._config.effective_lookback_steps * INTERVAL_SECONDS),
+            description=(
+                "Zero-shot Timestral TSFM probabilistic forecaster with heavy-tailed upper-tail "
+                "extrapolation (code Apache-2.0; Mistral weights under Modified MIT license)."
+            ),
+        )
+
+    @property
+    def spec(self) -> ForecasterSpec:
+        return self._spec
+
+    @property
+    def config(self) -> TimestralConfig:
+        return self._config
+
+    def _build_inference_input(
+        self, context: ForecastContext, request: ForecastRequest
+    ) -> tuple[TimestralInferenceInput, int, int, int] | None:
+        latest = context.target.latest_valid
+        if latest is None or latest.load_kw is None:
+            return None
+        staleness = request.origin_utc - latest.timestamp_utc
+        if staleness > self._config.max_staleness_seconds:
+            return None
+        grid_start, ctx_vals, valid_count = materialize_context_grid(
+            context, self._config.effective_lookback_steps, self._config.normalize_by_active_entities
+        )
+        if ctx_vals.size == 0 or valid_count < self._config.min_valid_points:
+            return None
+        pred_len = (request.target_utc - context.as_of_utc) // INTERVAL_SECONDS
+        known = (
+            build_calendar_covariates(grid_start, ctx_vals.size + pred_len, context.timezone)
+            if self._config.use_calendar_covariates
+            else None
+        )
+        past = build_past_covariates(context, grid_start, ctx_vals.size)
+        inputs = TimestralInferenceInput(
+            self._config.model_id, ctx_vals, pred_len, known, past, self._config.device, self._config.local_files_only
+        )
+        return inputs, valid_count, staleness, latest.active_entities
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        validate_predict_inputs(context, request)
+        prepared = self._build_inference_input(context, request)
+        if prepared is None:
+            return None
+        inputs, valid_count, staleness, latest_entities = prepared
+        q_fc = self._backend.predict_quantiles(inputs)
+        raw_pred, extrap, q50, q95, q99 = extract_target_quantile(
+            q_fc, request.target_quantile, tail_method=self._config.tail_method, student_t_df=self._config.student_t_df
+        )
+        scale = latest_entities if self._config.normalize_by_active_entities else None
+        pred_kw = raw_pred * scale if scale is not None else raw_pred
+        meta = _build_metadata(
+            self._config, inputs.context_values.size, valid_count, staleness, extrap, scale, q50, q95, q99
+        )
+        return Forecast(
+            context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
+            pred_kw, self._spec.name, self._spec.version, metadata=meta,
+        )
+
+
+class TimestralCodec(ForecasterCodec):
+
+    @property
+    def model_name(self) -> str:
+        return TIMESTRAL_MODEL_NAME
+
+    @property
+    def model_version(self) -> str:
+        return TIMESTRAL_MODEL_VERSION
+
+    @property
+    def format_version(self) -> str:
+        return TIMESTRAL_FORMAT_VERSION
+
+    def serialize(self, forecaster: Forecaster) -> bytes:
+        if not isinstance(forecaster, TimestralForecaster):
+            raise TypeError(f"Expected TimestralForecaster, got {type(forecaster).__name__}")
+        payload = {"format_version": TIMESTRAL_FORMAT_VERSION, "config": forecaster.config.to_dict()}
+        return json.dumps(payload, sort_keys=True).encode("utf-8")
+
+    def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> TimestralForecaster:
+        if manifest.format_version != TIMESTRAL_FORMAT_VERSION:
+            raise ValueError(f"Unsupported manifest format_version: {manifest.format_version!r}")
+        data = json.loads(payload.decode("utf-8"))
+        if not isinstance(data, dict) or data.get("format_version") != TIMESTRAL_FORMAT_VERSION:
+            raise ValueError(f"Invalid TimestralForecaster payload: {data!r}")
+        raw_cfg = data.get("config")
+        if not isinstance(raw_cfg, dict) or set(raw_cfg) != _CONFIG_KEYS:
+            raise ValueError(f"Invalid TimestralConfig payload keys: {raw_cfg!r}")
+        return TimestralForecaster(TimestralConfig.from_dict(raw_cfg))
+
+
+def _build_timestral(params: Mapping[str, object]) -> Forecaster:
+    return TimestralForecaster(_resolve_config(None, params)) if params else TimestralForecaster()
+
+
+REGISTRATION = DirectForecasterRegistration(
+    spec=TimestralForecaster().spec,
+    factory=_build_timestral,
+    codecs=(TimestralCodec(),),
+    availability_check=timestral_dependencies_available,
+)
