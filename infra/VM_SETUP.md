@@ -8,10 +8,11 @@ Target the dedicated GCP project (`agents-wlindley`, region `us-west1`, zone `us
 
 ```bash
 PROJECT_ID=agents-wlindley
+PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
 REGION=us-west1
 ZONE=us-west1-c
 SA="agents-vm@${PROJECT_ID}.iam.gserviceaccount.com"
-BUCKET="gs://${PROJECT_ID}-forecast-data"
+BUCKET="gs://${PROJECT_NUMBER}-forecast-data"
 
 gcloud config set project "$PROJECT_ID"
 
@@ -65,9 +66,16 @@ else
   git clone https://github.com/wlindley/forecast.git "$REPO_DIR"
 fi
 
-PROJECT_ID=$(gcloud config get-value project)
-sudo bash "$REPO_DIR/infra/setup-vm.sh" "gs://${PROJECT_ID}-forecast-data"
+BUCKET=$(sudo awk -F= '$1=="FORECAST_BACKUP_BUCKET"{print $2; exit}' /etc/forecast-data/config.env 2>/dev/null || true)
+if [ -z "$BUCKET" ]; then
+  PROJECT_NUMBER=$(curl -fsS -H "Metadata-Flavor: Google" \
+    http://metadata.google.internal/computeMetadata/v1/project/numeric-project-id)
+  BUCKET="gs://${PROJECT_NUMBER}-forecast-data"
+fi
+sudo bash "$REPO_DIR/infra/setup-vm.sh" "$BUCKET"
 ```
+
+One shared bucket (`gs://${PROJECT_NUMBER}-forecast-data`) holds both `forecast-data` backups (`snapshots/...`) and `forecast-backtest` / `forecasting` artifacts (`backtest-artifacts/...`); derive it dynamically rather than hardcoding the project number or bucket URI in the repo.
 
 `infra/setup-vm.sh` runs in order:
 1. `infra/agents-vm/bootstrap.sh` — base packages, unattended security upgrades, Ops Agent.
