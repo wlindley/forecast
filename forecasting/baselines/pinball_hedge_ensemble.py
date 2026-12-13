@@ -345,3 +345,131 @@ def _build_metadata(
     return tuple(items)
 
 
+class PinballHedgeEnsembleForecaster(Forecaster):
+
+    def __init__(
+        self,
+        config: PinballHedgeEnsembleConfig | None = None,
+        *,
+        member_forecasters: Sequence[Forecaster] | None = None,
+        registry: ForecasterRegistry | None = None,
+        **overrides: object,
+    ) -> None:
+        self._config = _resolve_config(config, overrides)
+        self._members, self._fast_names = _resolve_members(self._config, member_forecasters, registry)
+        self._needs_profiles = bool(self._fast_names & {"diurnal_ratio", "ramp_blended_seasonal"})
+        self._spec = ForecasterSpec(
+            name=PINBALL_HEDGE_ENSEMBLE_MODEL_NAME,
+            version=PINBALL_HEDGE_ENSEMBLE_MODEL_VERSION,
+            history=_merge_history_specs(self._members, self._config.eval_window_seconds),
+            description="Online pinball-loss-weighted Hedge ensemble over diverse direct forecasters.",
+        )
+
+    @property
+    def spec(self) -> ForecasterSpec:
+        return self._spec
+
+    @property
+    def config(self) -> PinballHedgeEnsembleConfig:
+        return self._config
+
+    @property
+    def members(self) -> tuple[Forecaster, ...]:
+        return self._members
+
+    def _evaluate_all_members(
+        self,
+        context: ForecastContext,
+        request: ForecastRequest,
+        hist: SharedHistory | None,
+        eval_idx: NDArray[np.int32],
+        eval_origins: NDArray[np.int64],
+    ) -> tuple[list[NDArray[np.float64]], list[float | None]]:
+        profiles: CausalProfiles | None = None
+        if self._needs_profiles and hist is not None:
+            profiles = build_causal_profiles(hist)
+        eval_list: list[NDArray[np.float64]] = []
+        cur_list: list[float | None] = []
+        for member in self._members:
+            name = member.spec.name
+            if hist is not None and name in self._fast_names:
+                ep, cp = _eval_fast_member(name, hist, profiles, eval_idx, request)
+            else:
+                ep, cp = eval_generic_member(member, context, eval_origins, request)
+            eval_list.append(ep)
+            cur_list.append(cp)
+        return eval_list, cur_list
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        validate_predict_inputs(context, request)
+        hist = build_shared_history(context)
+        if hist is not None:
+            eval_idx, eval_origins, actuals = _select_eval_origins(hist, self._config, request.horizon_seconds)
+            pers_preds, _ = eval_persistence(hist, eval_idx, request.origin_utc)
+        else:
+            eval_idx = np.empty(0, dtype=np.int32)
+            eval_origins = np.empty(0, dtype=np.int64)
+            actuals = np.empty(0, dtype=np.float64)
+            pers_preds = np.empty(0, dtype=np.float64)
+        eval_list, cur_list = self._evaluate_all_members(context, request, hist, eval_idx, eval_origins)
+        active_idx = [i for i, pred in enumerate(cur_list) if pred is not None and math.isfinite(pred)]
+        if not active_idx:
+            return None
+        active_eval = np.vstack([eval_list[i] for i in active_idx]) if eval_origins.size else np.empty((len(active_idx), 0), dtype=np.float64)
+        active_cur = np.array([float(cur_list[i]) for i in active_idx], dtype=np.float64)  # type: ignore[arg-type]
+        mean_losses, slot_losses = _score_active_members(
+            active_eval, actuals, pers_preds, eval_origins, context.as_of_utc,
+            request.horizon_seconds, request.target_quantile, self._config.decay_half_life_days,
+        )
+        weights, scale = _compute_hedge_weights(mean_losses, slot_losses, self._config.eta)
+        predicted_kw = float(np.sum(weights * active_cur))
+        meta = _build_metadata(self._config.members, active_idx, weights, mean_losses, int(eval_origins.size), scale)
+        return Forecast(
+            context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
+            predicted_kw, self._spec.name, self._spec.version, metadata=meta,
+        )
+
+
+class PinballHedgeEnsembleCodec(ForecasterCodec):
+
+    @property
+    def model_name(self) -> str:
+        return PINBALL_HEDGE_ENSEMBLE_MODEL_NAME
+
+    @property
+    def model_version(self) -> str:
+        return PINBALL_HEDGE_ENSEMBLE_MODEL_VERSION
+
+    @property
+    def format_version(self) -> str:
+        return PINBALL_HEDGE_ENSEMBLE_FORMAT_VERSION
+
+    def serialize(self, forecaster: Forecaster) -> bytes:
+        if not isinstance(forecaster, PinballHedgeEnsembleForecaster):
+            raise TypeError(f"Expected PinballHedgeEnsembleForecaster, got {type(forecaster).__name__}")
+        payload = {"format_version": PINBALL_HEDGE_ENSEMBLE_FORMAT_VERSION, "config": forecaster.config.to_dict()}
+        return json.dumps(payload, sort_keys=True).encode("utf-8")
+
+    def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> PinballHedgeEnsembleForecaster:
+        if manifest.format_version != PINBALL_HEDGE_ENSEMBLE_FORMAT_VERSION:
+            raise ValueError(f"Unsupported manifest format_version: {manifest.format_version!r}")
+        data = json.loads(payload.decode("utf-8"))
+        if not isinstance(data, dict) or data.get("format_version") != PINBALL_HEDGE_ENSEMBLE_FORMAT_VERSION:
+            raise ValueError(f"Invalid PinballHedgeEnsembleForecaster payload: {data!r}")
+        raw_cfg = data.get("config")
+        if not isinstance(raw_cfg, dict) or set(raw_cfg) != _CONFIG_KEYS:
+            raise ValueError(f"Invalid PinballHedgeEnsembleConfig payload keys: {raw_cfg!r}")
+        return PinballHedgeEnsembleForecaster(PinballHedgeEnsembleConfig.from_dict(raw_cfg))
+
+
+def _build_pinball_hedge_ensemble(params: Mapping[str, object]) -> Forecaster:
+    if not params:
+        return PinballHedgeEnsembleForecaster()
+    return PinballHedgeEnsembleForecaster(_resolve_config(None, params))
+
+
+REGISTRATION = DirectForecasterRegistration(
+    spec=PinballHedgeEnsembleForecaster().spec,
+    factory=_build_pinball_hedge_ensemble,
+    codecs=(PinballHedgeEnsembleCodec(),),
+)
