@@ -16,8 +16,8 @@ Electrical load data ingestion, probabilistic forecasting, architecture conforma
 | `status_page/` | Static JSON bundle builder, schema validator, and append-only history store for the public status site | [`status_page/README.md`](status_page/README.md) |
 | `site/` | TypeScript + React + Vite static SPA published to `https://wlindley.github.io/forecast/` | [`site/README.md`](site/README.md) |
 | `tools/` | Auto-discovering test runner (`tools/run_tests.py`) and issue-agent harness (`tools/issue_agent/`) | [`docs/issue-agent.md`](docs/issue-agent.md) |
-| `infra/` | VM setup (`agents-vm`, `forecast-data`, `deploy`), GitHub ruleset/App docs (`github`), status-page scripts (`status-page`), and Cloud Run Functions (`budget-guard`, `webhook-dispatch`) | [`infra/deploy/README.md`](infra/deploy/README.md), [`infra/status-page/README.md`](infra/status-page/README.md) |
-| `docs/` | Harness overview and issue design records (`docs/design/issue-*.md`) | [`docs/issue-agent.md`](docs/issue-agent.md) |
+| `infra/` | VM setup (`agents-vm`, `forecast-data`, `deploy`), GitHub ruleset/App docs (`github`), thin workflow scripts (`workflows`), status-page scripts (`status-page`), and Cloud Run Functions (`budget-guard`, `webhook-dispatch`) | [`infra/deploy/README.md`](infra/deploy/README.md), [`infra/status-page/README.md`](infra/status-page/README.md), [`infra/workflows/README.md`](infra/workflows/README.md) |
+| `docs/` | Harness overview and issue design records (`docs/design/issue-*.md`); agent rules in [`AGENTS.md`](AGENTS.md) | [`docs/issue-agent.md`](docs/issue-agent.md), [`AGENTS.md`](AGENTS.md) |
 
 ## Quickstart: Running Tests
 
