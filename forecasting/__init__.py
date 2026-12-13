@@ -13,11 +13,22 @@ from forecasting.base import (
     validate_fit_inputs,
     validate_predict_inputs,
 )
+from forecasting.baselines.diurnal_ratio import (
+    DiurnalRatioCodec,
+    DiurnalRatioConfig,
+    DiurnalRatioForecaster,
+)
+from forecasting.baselines.knn_trajectory_analog import (
+    KnnTrajectoryAnalogCodec,
+    KnnTrajectoryAnalogConfig,
+    KnnTrajectoryAnalogForecaster,
+)
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
 from forecasting.baselines.persistence_residual_quantile import (
     PersistenceResidualQuantileCodec,
     PersistenceResidualQuantileForecaster,
 )
+from forecasting.baselines.ramp_blended_seasonal import RampBlendedSeasonalCodec, RampBlendedSeasonalForecaster
 from forecasting.baselines.seasonal_quantile import SeasonalQuantileCodec, SeasonalQuantileForecaster
 from forecasting.boundaries import (
     CANDIDATE_REGISTRY_FILENAME,
@@ -135,6 +146,9 @@ __all__ = [
     "CodecLookup",
     "ContextLoader",
     "CovariatePoint",
+    "DiurnalRatioCodec",
+    "DiurnalRatioConfig",
+    "DiurnalRatioForecaster",
     "DuckDbContextLoader",
     "EvaluatedSlot",
     "Forecast",
@@ -161,6 +175,9 @@ __all__ = [
     "InMemorySeriesData",
     "IssueRunSummary",
     "IssuedForecastRecord",
+    "KnnTrajectoryAnalogCodec",
+    "KnnTrajectoryAnalogConfig",
+    "KnnTrajectoryAnalogForecaster",
     "LoadedForecaster",
     "LocalForecasterStore",
     "ParamValue",
@@ -171,6 +188,8 @@ __all__ = [
     "PromotionDecision",
     "PromotionOutcome",
     "PromotionPolicy",
+    "RampBlendedSeasonalCodec",
+    "RampBlendedSeasonalForecaster",
     "ScheduleRuleError",
     "SeasonalQuantileCodec",
     "SeasonalQuantileForecaster",

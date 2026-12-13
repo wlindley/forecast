@@ -4,11 +4,22 @@ from collections.abc import Callable, Mapping
 from typing import TypeVar
 
 from forecasting.base import CodecLookup, Forecaster, ForecasterCodec, TrainableForecaster
+from forecasting.baselines.diurnal_ratio import DiurnalRatioCodec, DiurnalRatioForecaster
+from forecasting.baselines.knn_trajectory_analog import (
+    KnnTrajectoryAnalogCodec,
+    KnnTrajectoryAnalogConfig,
+    KnnTrajectoryAnalogForecaster,
+)
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
 from forecasting.baselines.persistence_residual_quantile import (
     PARAM_KEYS as _PRQ_PARAM_KEYS,
     PersistenceResidualQuantileCodec,
     PersistenceResidualQuantileForecaster,
+)
+from forecasting.baselines.ramp_blended_seasonal import (
+    RAMP_BLENDED_SEASONAL_PARAM_KEYS,
+    RampBlendedSeasonalCodec,
+    RampBlendedSeasonalForecaster,
 )
 from forecasting.baselines.seasonal_quantile import SeasonalQuantileCodec, SeasonalQuantileForecaster
 from forecasting.models import ForecasterSpec
@@ -135,6 +146,23 @@ def _build_seasonal_quantile(params: Mapping[str, object]) -> Forecaster:
     return SeasonalQuantileForecaster(**params)  # type: ignore[arg-type]
 
 
+def _build_ramp_blended_seasonal(params: Mapping[str, object]) -> Forecaster:
+    unknown = set(params) - RAMP_BLENDED_SEASONAL_PARAM_KEYS
+    if unknown:
+        raise ValueError(f"Unknown parameters for ramp_blended_seasonal forecaster: {sorted(unknown)!r}")
+    return RampBlendedSeasonalForecaster(**params)  # type: ignore[arg-type]
+
+
+def _build_diurnal_ratio(params: Mapping[str, object]) -> Forecaster:
+    if not params:
+        return DiurnalRatioForecaster()
+    return DiurnalRatioForecaster(None, **params)
+
+
+def _build_knn_trajectory_analog(params: Mapping[str, object]) -> Forecaster:
+    return KnnTrajectoryAnalogForecaster(KnnTrajectoryAnalogConfig.from_dict(params))
+
+
 def default_registry() -> ForecasterRegistry:
     registry = ForecasterRegistry()
     registry.register(PersistenceForecaster().spec, _build_persistence)
@@ -143,4 +171,10 @@ def default_registry() -> ForecasterRegistry:
     registry.register_codec(PersistenceResidualQuantileCodec())
     registry.register(SeasonalQuantileForecaster().spec, _build_seasonal_quantile)
     registry.register_codec(SeasonalQuantileCodec())
+    registry.register(RampBlendedSeasonalForecaster().spec, _build_ramp_blended_seasonal)
+    registry.register_codec(RampBlendedSeasonalCodec())
+    registry.register(DiurnalRatioForecaster().spec, _build_diurnal_ratio)
+    registry.register_codec(DiurnalRatioCodec())
+    registry.register(KnnTrajectoryAnalogForecaster().spec, _build_knn_trajectory_analog)
+    registry.register_codec(KnnTrajectoryAnalogCodec())
     return registry

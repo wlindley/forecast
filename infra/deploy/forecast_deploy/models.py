@@ -132,13 +132,19 @@ class ReleaseMetadata:
         )
 
 
+DEFAULT_HEALTH_URL = "http://127.0.0.1:8080/api/health?mode=liveness"
+DEFAULT_HEALTH_TIMEOUT_SECONDS = 30.0
+DEFAULT_HEALTH_INTERVAL_SECONDS = 1.0
+DEFAULT_HEALTH_REQUEST_TIMEOUT_SECONDS = 15.0
+
+
 @dataclass(frozen=True)
 class HealthConfig:
 
-    url: str = "http://127.0.0.1:8080/api/health"
-    timeout_seconds: float = 30.0
-    interval_seconds: float = 1.0
-    request_timeout_seconds: float = 5.0
+    url: str = DEFAULT_HEALTH_URL
+    timeout_seconds: float = DEFAULT_HEALTH_TIMEOUT_SECONDS
+    interval_seconds: float = DEFAULT_HEALTH_INTERVAL_SECONDS
+    request_timeout_seconds: float = DEFAULT_HEALTH_REQUEST_TIMEOUT_SECONDS
 
     def __post_init__(self) -> None:
         if not LOCAL_HEALTH_URL_RE.match(self.url):

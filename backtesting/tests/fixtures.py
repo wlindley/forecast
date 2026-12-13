@@ -188,9 +188,10 @@ def build_test_registry(
 
 class RecordingObjectStore(ObjectStore):
 
-    def __init__(self) -> None:
+    def __init__(self, *, fail_ls: Exception | None = None) -> None:
         self.objects: dict[str, bytes] = {}
         self.calls: list[tuple[str, str, str]] = []
+        self.fail_ls = fail_ls
 
     def rsync(self, src: str | pathlib.Path, dst: str | pathlib.Path, *, delete_unmatched: bool = False) -> None:
         del delete_unmatched
@@ -213,6 +214,8 @@ class RecordingObjectStore(ObjectStore):
 
     def ls(self, remote_prefix: str) -> tuple[str, ...]:
         self.calls.append(("ls", remote_prefix, ""))
+        if self.fail_ls is not None:
+            raise self.fail_ls
         if remote_prefix in self.objects:
             return (remote_prefix,)
         prefix = remote_prefix.rstrip("/") + "/"

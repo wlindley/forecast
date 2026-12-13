@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import pathlib
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -238,6 +239,13 @@ class ForecastingCliTest(unittest.TestCase):
             code, _, err = self._invoke(["promote", "--dry-run"], clock=sun_clock, object_store=obj, env=env)
             self.assertEqual(code, 1)
             self.assertTrue(err.startswith("error:"))
+
+            failing_obj = FakeObjectStore(
+                fail_ls=subprocess.CalledProcessError(1, ["gcloud", "storage", "ls"], stderr="snap-confine denied\n"),
+            )
+            code, _, err = self._invoke(["promote", "--dry-run"], clock=sun_clock, object_store=failing_obj, env=env)
+            self.assertEqual(code, 1)
+            self.assertIn("snap-confine denied", err)
 
 
 if __name__ == "__main__":

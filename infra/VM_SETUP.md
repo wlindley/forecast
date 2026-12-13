@@ -105,7 +105,7 @@ These interactive/secret steps cannot be automated in the repo script:
 4. **Register the 3 self-hosted GitHub Actions runners** (fetch registration tokens from GitHub Repo Settings → Actions → Runners):
    - **`forecast-agent`** (label `forecast-agent`): configure in `~forecast-agent/actions-runner/` as `forecast-agent`, then install its systemd service (`sudo bash -c 'cd ~forecast-agent/actions-runner && ./svc.sh install forecast-agent && ./svc.sh start'`).
    - **`forecast-deploy`** (label `forecast-deploy`): configure in `~forecast-deploy/actions-runner/` as `forecast-deploy`, then install its systemd service (`sudo bash -c 'cd ~forecast-deploy/actions-runner && ./svc.sh install forecast-deploy && ./svc.sh start'`).
-   - **`forecast-backtest`** (label `forecast-backtest`): configure in `~forecast-backtest/actions-runner/` as `forecast-backtest` — do **not** run `./svc.sh install`; instead start the cgroup-bounded unit installed by `setup-vm.sh`:
+   - **`forecast-backtest`** (label `forecast-backtest`): as `forecast-backtest`, run `set -a && source /etc/forecast-backtest/config.env && set +a` before `./config.sh` in `~forecast-backtest/actions-runner/` (or re-run `infra/setup-vm.sh` after registration) so `~/actions-runner/.path` includes classic-snap `gcloud` ahead of `/snap/bin` under `NoNewPrivileges=true`. Do **not** run `./svc.sh install`; instead start the cgroup-bounded unit installed by `setup-vm.sh`:
      ```bash
      sudo systemctl enable --now forecast-backtest-runner.service
      ```

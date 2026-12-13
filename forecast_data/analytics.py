@@ -187,6 +187,12 @@ class SourceFreshness:
 
 
 @dataclass(frozen=True)
+class LivenessSummary:
+    status: str
+    now_utc: int
+
+
+@dataclass(frozen=True)
 class HealthSummary:
     status: str
     now_utc: int
@@ -587,6 +593,9 @@ class AnalyticsService:
         if stats is None:
             return None, None, now_utc
         return stats.earliest_utc, stats.latest_utc, now_utc
+
+    def get_liveness(self) -> LivenessSummary:
+        return LivenessSummary(status="ok", now_utc=to_epoch_utc(self._clock.now_utc()))
 
     def get_health(self) -> HealthSummary:
         now_utc = to_epoch_utc(self._clock.now_utc())

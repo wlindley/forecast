@@ -133,6 +133,18 @@ class SourceResolutionAndWindowPinningTest(unittest.TestCase):
             "forecasting/baselines/seasonal_quantile.py",
         )
         self.assertEqual(
+            resolve_model_source_path(reg, "ramp_blended_seasonal", ModelKind.DIRECT, REPO_ROOT),
+            "forecasting/baselines/ramp_blended_seasonal.py",
+        )
+        self.assertEqual(
+            resolve_model_source_path(reg, "diurnal_ratio", ModelKind.DIRECT, REPO_ROOT),
+            "forecasting/baselines/diurnal_ratio.py",
+        )
+        self.assertEqual(
+            resolve_model_source_path(reg, "knn_trajectory_analog", ModelKind.DIRECT, REPO_ROOT),
+            "forecasting/baselines/knn_trajectory_analog.py",
+        )
+        self.assertEqual(
             resolve_model_source_path(reg, "quantile_margin", ModelKind.TRAINABLE, REPO_ROOT),
             "backtesting/tests/fixtures.py",
         )
@@ -177,12 +189,29 @@ class PlanIncrementalRunTest(unittest.TestCase):
         plan0 = plan_incremental_run(RunMode.VERIFY, reg, None, series_ids=CANONICAL_SERIES, repo_root=REPO_ROOT)
         self.assertFalse(plan0.is_empty)
         self.assertIsNone(plan0.pinned_window)
-        self.assertEqual([s.spec.name for s in plan0.selected], ["persistence", "persistence_residual_quantile", "seasonal_quantile"])
+        self.assertEqual(
+            [s.spec.name for s in plan0.selected],
+            [
+                "persistence",
+                "persistence_residual_quantile",
+                "seasonal_quantile",
+                "ramp_blended_seasonal",
+                "diurnal_ratio",
+                "knn_trajectory_analog",
+            ],
+        )
         self.assertTrue(all(s.reasons == ("missing_from_candidates",) for s in plan0.selected))
 
         covered = CandidateRegistry(
             updated_at_utc=W1_END,
-            candidates=(_make_record("persistence"), _make_record("persistence_residual_quantile"), _make_record("seasonal_quantile")),
+            candidates=(
+                _make_record("persistence"),
+                _make_record("persistence_residual_quantile"),
+                _make_record("seasonal_quantile"),
+                _make_record("ramp_blended_seasonal"),
+                _make_record("diurnal_ratio"),
+                _make_record("knn_trajectory_analog"),
+            ),
         )
         plan_noop = plan_incremental_run(
             RunMode.VERIFY, reg, covered, series_ids=CANONICAL_SERIES,
@@ -190,7 +219,17 @@ class PlanIncrementalRunTest(unittest.TestCase):
             repo_root=REPO_ROOT,
         )
         self.assertTrue(plan_noop.is_empty)
-        self.assertEqual(plan_noop.skipped_models, ("persistence", "persistence_residual_quantile", "seasonal_quantile"))
+        self.assertEqual(
+            plan_noop.skipped_models,
+            (
+                "persistence",
+                "persistence_residual_quantile",
+                "seasonal_quantile",
+                "ramp_blended_seasonal",
+                "diurnal_ratio",
+                "knn_trajectory_analog",
+            ),
+        )
         self.assertEqual(plan_noop.pinned_window, (W1_START, W1_END))
 
         md = format_incremental_skip_markdown(plan_noop)
@@ -202,7 +241,14 @@ class PlanIncrementalRunTest(unittest.TestCase):
         reg = default_registry()
         covered = CandidateRegistry(
             updated_at_utc=W1_END,
-            candidates=(_make_record("persistence"), _make_record("persistence_residual_quantile"), _make_record("seasonal_quantile")),
+            candidates=(
+                _make_record("persistence"),
+                _make_record("persistence_residual_quantile"),
+                _make_record("seasonal_quantile"),
+                _make_record("ramp_blended_seasonal"),
+                _make_record("diurnal_ratio"),
+                _make_record("knn_trajectory_analog"),
+            ),
         )
         plan_mod = plan_incremental_run(
             RunMode.VERIFY, reg, covered, series_ids=CANONICAL_SERIES,
@@ -212,7 +258,16 @@ class PlanIncrementalRunTest(unittest.TestCase):
         self.assertEqual([s.spec.name for s in plan_mod.selected], ["seasonal_quantile"])
         self.assertEqual(plan_mod.selected[0].reasons, ("source_modified",))
         self.assertEqual(plan_mod.selected[0].source_path, "forecasting/baselines/seasonal_quantile.py")
-        self.assertEqual(plan_mod.skipped_models, ("persistence", "persistence_residual_quantile"))
+        self.assertEqual(
+            plan_mod.skipped_models,
+            (
+                "persistence",
+                "persistence_residual_quantile",
+                "ramp_blended_seasonal",
+                "diurnal_ratio",
+                "knn_trajectory_analog",
+            ),
+        )
         self.assertEqual(plan_mod.pinned_window, (W1_START, W1_END))
         self.assertEqual(plan_mod.to_dict()["selected"][0]["name"], "seasonal_quantile")
 
@@ -228,6 +283,9 @@ class PlanIncrementalRunTest(unittest.TestCase):
                 _make_record("persistence", subset_start_utc=W1_START, subset_end_utc=W1_END),
                 _make_record("persistence_residual_quantile", subset_start_utc=W2_START, subset_end_utc=W2_END),
                 _make_record("seasonal_quantile", subset_start_utc=W2_START, subset_end_utc=W2_END),
+                _make_record("ramp_blended_seasonal", subset_start_utc=W2_START, subset_end_utc=W2_END),
+                _make_record("diurnal_ratio", subset_start_utc=W2_START, subset_end_utc=W2_END),
+                _make_record("knn_trajectory_analog", subset_start_utc=W2_START, subset_end_utc=W2_END),
             ),
         )
         plan_win = plan_incremental_run(RunMode.VERIFY, reg, skewed, series_ids=CANONICAL_SERIES, repo_root=REPO_ROOT)

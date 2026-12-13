@@ -10,7 +10,13 @@ from typing import TextIO
 
 from forecast_deploy.boundaries import SubprocessRunner, SystemClock, UrllibHttpClient
 from forecast_deploy.deployer import Deployer
-from forecast_deploy.models import DeployError, DeployPaths, HealthConfig
+from forecast_deploy.models import (
+    DEFAULT_HEALTH_TIMEOUT_SECONDS,
+    DEFAULT_HEALTH_URL,
+    DeployError,
+    DeployPaths,
+    HealthConfig,
+)
 
 DeployerFactory = Callable[[DeployPaths, HealthConfig, int], Deployer]
 
@@ -31,14 +37,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_dep.add_argument("--sha", required=True, help="Full or >=12-char hex git SHA.")
     p_dep.add_argument("--root", type=Path, default=Path("/opt/forecast-data"))
     p_dep.add_argument("--keep", type=int, default=5)
-    p_dep.add_argument("--health-url", default="http://127.0.0.1:8080/api/health")
-    p_dep.add_argument("--health-timeout", type=float, default=30.0)
+    p_dep.add_argument("--health-url", default=DEFAULT_HEALTH_URL)
+    p_dep.add_argument("--health-timeout", type=float, default=DEFAULT_HEALTH_TIMEOUT_SECONDS)
 
     p_rb = sub.add_parser("rollback", help="Activate previous or specified release.")
     p_rb.add_argument("--to", dest="target_id", default=None, help="Optional release ID to restore.")
     p_rb.add_argument("--root", type=Path, default=Path("/opt/forecast-data"))
-    p_rb.add_argument("--health-url", default="http://127.0.0.1:8080/api/health")
-    p_rb.add_argument("--health-timeout", type=float, default=30.0)
+    p_rb.add_argument("--health-url", default=DEFAULT_HEALTH_URL)
+    p_rb.add_argument("--health-timeout", type=float, default=DEFAULT_HEALTH_TIMEOUT_SECONDS)
 
     p_ls = sub.add_parser("list-releases", help="List staged releases newest-first.")
     p_ls.add_argument("--root", type=Path, default=Path("/opt/forecast-data"))
@@ -48,8 +54,8 @@ def _build_parser() -> argparse.ArgumentParser:
 def _dispatch(args: argparse.Namespace, deployer_factory: DeployerFactory, out: TextIO) -> int:
     paths = DeployPaths(args.root)
     hcfg = HealthConfig(
-        url=getattr(args, "health_url", "http://127.0.0.1:8080/api/health"),
-        timeout_seconds=getattr(args, "health_timeout", 30.0),
+        url=getattr(args, "health_url", DEFAULT_HEALTH_URL),
+        timeout_seconds=getattr(args, "health_timeout", DEFAULT_HEALTH_TIMEOUT_SECONDS),
     )
     deployer = deployer_factory(paths, hcfg, getattr(args, "keep", 5))
     if args.command == "list-releases":
