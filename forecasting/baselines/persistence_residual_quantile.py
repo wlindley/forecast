@@ -19,7 +19,7 @@ Maintainer docs:
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 import json
@@ -31,7 +31,13 @@ import numpy as np
 
 from forecast_common.validation import require_pos_int
 from forecast_data import INTERVAL_SECONDS
-from forecasting.base import Forecaster, ForecasterCodec, validate_predict_inputs
+from forecasting.base import (
+    DirectForecasterRegistration,
+    Forecaster,
+    ForecasterCodec,
+    validate_param_keys,
+    validate_predict_inputs,
+)
 from forecasting.models import (
     ArtifactManifest,
     Forecast,
@@ -433,3 +439,15 @@ class PersistenceResidualQuantileCodec(ForecasterCodec):
         if not isinstance(data, dict) or set(data.keys()) != PARAM_KEYS:
             raise ValueError(f"Invalid PersistenceResidualQuantileForecaster payload: {data!r}")
         return PersistenceResidualQuantileForecaster(**data)
+
+
+def _build_persistence_residual_quantile(params: Mapping[str, object]) -> Forecaster:
+    validate_param_keys(params, PARAM_KEYS, MODEL_NAME)
+    return PersistenceResidualQuantileForecaster(**params)  # type: ignore[arg-type]
+
+
+REGISTRATION = DirectForecasterRegistration(
+    spec=PersistenceResidualQuantileForecaster().spec,
+    factory=_build_persistence_residual_quantile,
+    codecs=(PersistenceResidualQuantileCodec(),),
+)

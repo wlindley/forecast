@@ -1,29 +1,16 @@
-"""Baseline forecaster implementations (`PersistenceForecaster`, `PersistenceResidualQuantileForecaster`, `SeasonalQuantileForecaster`, and codecs).
+"""Auto-discovered baseline forecaster implementations and versioned codecs.
 
 User docs:
-    Import `PersistenceForecaster`, `PersistenceCodec`,
-    `PersistenceResidualQuantileForecaster`, `PersistenceResidualQuantileCodec`,
-    `SeasonalQuantileForecaster`, and `SeasonalQuantileCodec` from
-    `forecasting.baselines` (or via `forecasting`) for reference baseline models.
+    Instantiate built-in baselines through `forecasting.default_registry()`
+    (e.g. `default_registry().create("persistence")`), or import a concrete
+    module directly (`forecasting.baselines.<name>`) when needed.
 
 Maintainer docs:
-    Thin facade re-exporting concrete baseline implementations under
-    `forecasting.baselines`.
+    Each non-private submodule in this package exposes a module-level
+    `REGISTRATION` (`DirectForecasterRegistration` or
+    `TrainableForecasterRegistration`) or `REGISTRATIONS` tuple, discovered
+    automatically by `forecasting.registry.default_registry()`. Keep this
+    `__init__.py` free of per-model re-exports so parallel forecaster PRs
+    never conflict here.
 """
 from __future__ import annotations
-
-from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
-from forecasting.baselines.persistence_residual_quantile import (
-    PersistenceResidualQuantileCodec,
-    PersistenceResidualQuantileForecaster,
-)
-from forecasting.baselines.seasonal_quantile import SeasonalQuantileCodec, SeasonalQuantileForecaster
-
-__all__ = [
-    "PersistenceCodec",
-    "PersistenceForecaster",
-    "PersistenceResidualQuantileCodec",
-    "PersistenceResidualQuantileForecaster",
-    "SeasonalQuantileCodec",
-    "SeasonalQuantileForecaster",
-]
