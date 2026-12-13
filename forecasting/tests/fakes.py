@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import pathlib
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+
+import numpy as np
+from numpy.typing import NDArray
 
 from forecast_data import ObjectStore
 from forecasting.base import (
@@ -11,6 +14,7 @@ from forecasting.base import (
     validate_fit_inputs,
     validate_predict_inputs,
 )
+from forecasting.baselines._moirai_backend import DEFAULT_MOIRAI_QUANTILES, MoiraiBackend
 from forecasting.models import (
     Forecast,
     ForecastContext,
@@ -161,3 +165,43 @@ class FakeObjectStore(ObjectStore):
                 rest = key[len(prefix):]
                 found.add(f"{prefix}{rest.split('/', 1)[0]}/" if "/" in rest else key)
         return tuple(sorted(found))
+
+
+class FakeMoiraiBackend(MoiraiBackend):
+
+    def __init__(
+        self,
+        quantiles_fn: Callable[[NDArray[np.float64], int], tuple[tuple[float, ...], NDArray[np.float64]]] | None = None,
+        *,
+        fixed_quantiles: tuple[tuple[float, ...], Sequence[float]] | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self._quantiles_fn = quantiles_fn
+        self._fixed = (
+            (fixed_quantiles[0], np.asarray(fixed_quantiles[1], dtype=np.float64))
+            if fixed_quantiles is not None
+            else None
+        )
+        self._error = error
+        self.calls: list[tuple[NDArray[np.float64], int, str, int]] = []
+
+    def predict_quantiles(
+        self,
+        series: NDArray[np.float64],
+        horizon_steps: int,
+        *,
+        model_id: str,
+        context_length: int,
+    ) -> tuple[tuple[float, ...], NDArray[np.float64]]:
+        self.calls.append((series.copy(), horizon_steps, model_id, context_length))
+        if self._error is not None:
+            raise self._error
+        if self._quantiles_fn is not None:
+            return self._quantiles_fn(series, horizon_steps)
+        if self._fixed is not None:
+            return self._fixed[0], self._fixed[1].copy()
+        valid = series[np.isfinite(series)]
+        center = float(valid[-1]) if valid.size else 0.0
+        spread = max(float(np.std(valid)), 1.0) if valid.size > 1 else 1.0
+        offsets = np.array([-1.28, -0.84, -0.52, -0.25, 0.0, 0.25, 0.52, 0.84, 1.28], dtype=np.float64)
+        return DEFAULT_MOIRAI_QUANTILES, center + spread * offsets
