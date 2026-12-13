@@ -359,3 +359,173 @@ def _sliding_weighted_quantile(
     return out
 
 
+def eval_persistence(
+    hist: SharedHistory, eval_idx: NDArray[np.int32], req_origin_utc: int
+) -> tuple[NDArray[np.float64], float | None]:
+    lv = hist.last_valid[eval_idx]
+    stale = (eval_idx - lv) * INTERVAL_SECONDS
+    ok = (lv >= 0) & (stale <= _PERSISTENCE_MAX_STALENESS)
+    eval_preds = np.where(ok, hist.dense_load[np.maximum(lv, 0)], np.nan)
+    cur_lv = int(hist.last_valid[-1])
+    if cur_lv < 0:
+        return eval_preds, None
+    cur_stale = req_origin_utc - (hist.ts_start + cur_lv * INTERVAL_SECONDS)
+    if cur_stale > _PERSISTENCE_MAX_STALENESS:
+        return eval_preds, None
+    return eval_preds, float(hist.dense_load[cur_lv])
+
+
+def _extract_diurnal_windows(
+    hist: SharedHistory,
+    profiles: CausalProfiles,
+    prof_ck: NDArray[np.int32],
+    win_ends: NDArray[np.int32],
+) -> tuple[NDArray[np.float64], NDArray[np.float64], bool]:
+    win_idx = win_ends[:, None] - np.arange(_DIURNAL_RATIO_STEPS - 1, -1, -1, dtype=np.int32)[None, :]
+    all_in = (int(win_idx.min()) >= 0 and int(win_idx.max()) < hist.dense_z.size) if win_idx.size else True
+    if all_in and not hist.grid_has_nan:
+        z_win = hist.dense_z[win_idx]
+        s_win = profiles.prof_stack[prof_ck[:, None], hist.day_type[win_idx], hist.tod_slot[win_idx]]
+        return z_win, s_win, False
+    in_b = (win_idx >= 0) & (win_idx < hist.dense_z.size)
+    safe = np.clip(win_idx, 0, hist.dense_z.size - 1)
+    z_win = np.where(in_b, hist.dense_z[safe], np.nan)
+    s_win = np.where(
+        in_b & ~np.isnan(z_win),
+        profiles.prof_stack[prof_ck[:, None], hist.day_type[safe], hist.tod_slot[safe]],
+        np.nan,
+    )
+    return z_win, s_win, True
+
+
+def _diurnal_point_batch(
+    hist: SharedHistory,
+    profiles: CausalProfiles,
+    prof_ck: NDArray[np.int32],
+    win_ends: NDArray[np.int32],
+    tgt_dt: NDArray[np.int8],
+    tgt_slot: NDArray[np.int16],
+    gamma: float,
+) -> NDArray[np.float64]:
+    z_win, s_win, need_nan = _extract_diurnal_windows(hist, profiles, prof_ck, win_ends)
+    y_rec, _ = _row_median_and_count(z_win, check_nan=need_nan)
+    s_rec, _ = _row_median_and_count(s_win, check_nan=need_nan)
+    s_tgt = profiles.prof_stack[prof_ck, tgt_dt, tgt_slot]
+    eps = profiles.eps_by_day[prof_ck]
+    mult = (s_rec > eps) & (s_tgt > eps) & (y_rec > 0.0)
+    ratio = np.clip(np.where(mult, y_rec, 1.0) / np.where(mult, s_rec, 1.0), _DIURNAL_MIN_RATIO, _DIURNAL_MAX_RATIO)
+    return np.where(mult, s_tgt * np.power(ratio, gamma), s_tgt + (y_rec - s_rec) * gamma)
+
+
+def _select_diurnal_cal_origins(
+    hist: SharedHistory, profiles: CausalProfiles, eval_idx: NDArray[np.int32], h_steps: int
+) -> tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32], NDArray[np.int32]]:
+    s_max = (hist.dense_z.size - 1) - h_steps
+    if s_max < 0:
+        empty = np.empty(0, dtype=np.int32)
+        return empty, empty, empty, empty
+    stride = _DIURNAL_CAL_STRIDE // INTERVAL_SECONDS
+    min_q = int(eval_idx[0]) if eval_idx.size else (hist.dense_z.size - 1)
+    s_min = max(0, min_q - _DIURNAL_CAL_WINDOW // INTERVAL_SECONDS)
+    start_s = s_min + (s_max - s_min) % stride
+    s_idx = np.arange(start_s, s_max + 1, stride, dtype=np.int32)
+    lv = hist.last_valid[s_idx]
+    day_k = (hist.local_day[s_idx] - hist.day_origin).astype(np.int32)
+    keep = (
+        np.isfinite(hist.dense_z[s_idx + h_steps]) & (lv >= 0)
+        & ((s_idx - lv) * INTERVAL_SECONDS <= _PERSISTENCE_MAX_STALENESS)
+        & (day_k >= 2) & (day_k <= hist.n_days)
+    )
+    s_idx, lv, day_k = s_idx[keep], lv[keep], day_k[keep]
+    prof_ck = profiles.day_ckpt[day_k]
+    has_p = profiles.has_prof[prof_ck]
+    s_idx, lv, day_k, prof_ck = s_idx[has_p], lv[has_p], day_k[has_p], prof_ck[has_p]
+    win_ends = np.where((s_idx - lv) < _DIURNAL_RATIO_STEPS, s_idx, lv).astype(np.int32)
+    return s_idx, win_ends, day_k, prof_ck
+
+
+def _reuse_cached_points(
+    q_idx_vi: NDArray[np.int32], cal_s: NDArray[np.int32], cal_pts: NDArray[np.float64], is_last: NDArray[np.bool_]
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    out = np.full(q_idx_vi.size, np.nan, dtype=np.float64)
+    hit = np.zeros(q_idx_vi.size, dtype=np.bool_)
+    if cal_s.size == 0:
+        return out, hit
+    pos = np.searchsorted(cal_s, q_idx_vi)
+    in_r = (pos < cal_s.size) & (~is_last)
+    safe_p = np.minimum(pos, cal_s.size - 1)
+    hit = in_r & (cal_s[safe_p] == q_idx_vi)
+    out[hit] = cal_pts[safe_p[hit]]
+    return out, hit
+
+
+def eval_diurnal_ratio(
+    hist: SharedHistory,
+    profiles: CausalProfiles,
+    eval_idx: NDArray[np.int32],
+    request: ForecastRequest,
+) -> tuple[NDArray[np.float64], float | None]:
+    h_steps = request.horizon_steps
+    gamma = 0.5 ** (request.horizon_seconds / _DIURNAL_DAMP_HL)
+    cal_s, cal_we, cal_dk, cal_ck = _select_diurnal_cal_origins(hist, profiles, eval_idx, h_steps)
+    if cal_s.size < _DIURNAL_MIN_CAL:
+        return np.full(eval_idx.size, np.nan, dtype=np.float64), None
+    cal_t = cal_s + h_steps
+    cal_zhat = _diurnal_point_batch(hist, profiles, cal_ck, cal_we, hist.day_type[cal_t], hist.tod_slot[cal_t], gamma)
+    u_cal = (hist.dense_z[cal_t] - cal_zhat) / profiles.sigma_dev[cal_dk, hist.tod_slot[cal_t]]
+    v_cal = np.exp(math.log(2.0) * ((cal_t - cal_t[-1]).astype(np.float64) * INTERVAL_SECONDS / _DIURNAL_WEIGHT_HL))
+    q_idx = np.append(eval_idx, np.int32(hist.dense_z.size - 1))
+    left = np.searchsorted(cal_s, q_idx - _DIURNAL_CAL_WINDOW // INTERVAL_SECONDS, side="left").astype(np.int32)
+    right = np.searchsorted(cal_t, q_idx, side="right").astype(np.int32)
+    enough = (right - left) >= _DIURNAL_MIN_CAL
+    q_u = np.full(q_idx.size, np.nan, dtype=np.float64)
+    if bool(enough.any()):
+        q_u[enough] = _sliding_weighted_quantile(u_cal, v_cal, left[enough], right[enough], request.target_quantile)
+    return _finalize_diurnal_queries(hist, profiles, eval_idx, q_u, cal_s, cal_zhat, request, gamma)
+
+
+def _prepare_profile_queries(
+    hist: SharedHistory, profiles: CausalProfiles, eval_idx: NDArray[np.int32], request: ForecastRequest
+) -> tuple[
+    NDArray[np.int32], NDArray[np.int32], NDArray[np.int64], NDArray[np.int32],
+    NDArray[np.int32], NDArray[np.bool_], NDArray[np.int8], NDArray[np.int16],
+]:
+    q_idx = np.append(eval_idx, np.int32(hist.dense_z.size - 1))
+    lv = hist.last_valid[q_idx]
+    cur_ts = hist.ts_start + q_idx.astype(np.int64) * INTERVAL_SECONDS
+    cur_ts[-1] = request.origin_utc
+    stale = cur_ts - (hist.ts_start + np.maximum(lv, 0).astype(np.int64) * INTERVAL_SECONDS)
+    dk = np.clip((hist.local_day[q_idx] - hist.day_origin).astype(np.int32), 0, hist.n_days)
+    dk[-1] = hist.n_days
+    ck = profiles.day_ckpt[dk]
+    valid = (lv >= 0) & (stale <= _PERSISTENCE_MAX_STALENESS) & (dk >= 1) & profiles.has_prof[ck]
+    cur_dt, cur_slot = _local_slot_for_ts(request.target_utc, hist.tz)
+    tgt_dt = np.append(hist.day_type[eval_idx + request.horizon_steps], np.int8(cur_dt))
+    tgt_slot = np.append(hist.tod_slot[eval_idx + request.horizon_steps], np.int16(cur_slot))
+    return q_idx, lv, stale, dk, ck, valid, tgt_dt, tgt_slot
+
+
+def _finalize_diurnal_queries(
+    hist: SharedHistory,
+    profiles: CausalProfiles,
+    eval_idx: NDArray[np.int32],
+    q_u: NDArray[np.float64],
+    cal_s: NDArray[np.int32],
+    cal_zhat: NDArray[np.float64],
+    request: ForecastRequest,
+    gamma: float,
+) -> tuple[NDArray[np.float64], float | None]:
+    q_idx, lv, _stale, dk, ck, base_valid, tgt_dt, tgt_slot = _prepare_profile_queries(hist, profiles, eval_idx, request)
+    valid = base_valid & np.isfinite(q_u)
+    preds = np.full(q_idx.size, np.nan, dtype=np.float64)
+    if bool(valid.any()):
+        vi = np.flatnonzero(valid)
+        z_pt, hit = _reuse_cached_points(q_idx[vi], cal_s, cal_zhat, vi == q_idx.size - 1)
+        if not bool(hit.all()):
+            m = np.flatnonzero(~hit)
+            win_ends = np.where((q_idx[vi[m]] - lv[vi[m]]) < _DIURNAL_RATIO_STEPS, q_idx[vi[m]], lv[vi[m]]).astype(np.int32)
+            z_pt[m] = _diurnal_point_batch(hist, profiles, ck[vi[m]], win_ends, tgt_dt[vi[m]], tgt_slot[vi[m]], gamma)
+        preds[vi] = (z_pt + q_u[vi] * profiles.sigma_dev[dk[vi], tgt_slot[vi]]) * hist.dense_entities[lv[vi]]
+    return preds[:-1], (float(preds[-1]) if np.isfinite(preds[-1]) else None)
+
+
