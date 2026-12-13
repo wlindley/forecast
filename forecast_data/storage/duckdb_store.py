@@ -654,6 +654,196 @@ def _inspect_sqlite_live_ranges(
     return obs_live, cov_live
 
 
+@dataclass(frozen=True)
+class _ParquetFooterStats:
+    non_missing_count: int | None
+    has_missing: bool
+    ts_min: int | None
+    ts_max: int | None
+
+
+@dataclass(frozen=True)
+class _OverlapSlice:
+    source: str
+    path: pathlib.Path
+    ov_lo: int
+    ov_hi: int
+    pq_has_outside: bool
+
+
+def _read_parquet_footer_stats(
+    con: duckdb.DuckDBPyConnection, paths: Sequence[pathlib.Path]
+) -> dict[pathlib.Path, _ParquetFooterStats]:
+    """Read `load_kw` null stats and `timestamp_utc` min/max bounds in one `parquet_metadata()` pass."""
+    if not paths:
+        return {}
+    by_str = {str(p): p for p in paths}
+    rows = con.execute(
+        f"SELECT file_name, path_in_schema, SUM(row_group_num_rows), SUM(stats_null_count), "
+        f"COUNT(*) FILTER (WHERE stats_null_count IS NULL), "
+        f"MIN(CASE WHEN path_in_schema = 'timestamp_utc' THEN TRY_CAST(stats_min_value AS BIGINT) END), "
+        f"MAX(CASE WHEN path_in_schema = 'timestamp_utc' THEN TRY_CAST(stats_max_value AS BIGINT) END), "
+        f"COUNT(*) FILTER (WHERE path_in_schema = 'timestamp_utc' "
+        f"AND (stats_min_value IS NULL OR stats_max_value IS NULL)) "
+        f"FROM parquet_metadata({_parquet_list_sql(paths)}) "
+        f"WHERE path_in_schema IN ('load_kw', 'timestamp_utc') GROUP BY file_name, path_in_schema"
+    ).fetchall()
+    load_meta: dict[pathlib.Path, tuple[int | None, bool]] = {}
+    ts_meta: dict[pathlib.Path, tuple[int | None, int | None]] = {}
+    for fname, col, n_rows, n_null, miss_null, ts_lo, ts_hi, miss_ts in rows:
+        p = by_str.get(str(fname))
+        if p is None:
+            continue
+        if col == "load_kw" and int(miss_null) == 0 and n_rows is not None and n_null is not None:
+            load_meta[p] = (int(n_rows) - int(n_null), int(n_null) > 0)
+        elif col == "timestamp_utc" and int(miss_ts) == 0 and ts_lo is not None and ts_hi is not None:
+            ts_meta[p] = (int(ts_lo), int(ts_hi))
+    return {
+        p: _ParquetFooterStats(*load_meta.get(p, (None, True)), *ts_meta.get(p, (None, None)))
+        for p in paths
+    }
+
+
+def _split_same_month_slice(
+    src: str, key: tuple[str, int, int], path: pathlib.Path,
+    live: tuple[int, int], st: _ParquetFooterStats,
+) -> tuple[bool, list[tuple[int, int]], _OverlapSlice | None]:
+    live_min, live_max = live
+    if st.ts_min is None or st.ts_max is None:
+        m_start, m_end = _month_bounds_utc(key[1], key[2])
+        return False, [], _OverlapSlice(src, path, m_start, m_end - 1, False)
+    if st.ts_max < live_min or st.ts_min > live_max:
+        return True, [(live_min, live_max)], None
+    ov_lo, ov_hi = max(st.ts_min, live_min), min(st.ts_max, live_max)
+    disj: list[tuple[int, int]] = []
+    if live_min < ov_lo:
+        disj.append((live_min, ov_lo - 1))
+    if live_max > ov_hi:
+        disj.append((ov_hi + 1, live_max))
+    return False, disj, _OverlapSlice(src, path, ov_lo, ov_hi, st.ts_min < ov_lo or st.ts_max > ov_hi)
+
+
+def _classify_source_slices(
+    src: str,
+    files: Sequence[tuple[tuple[str, int, int], pathlib.Path]],
+    live_ranges: dict[tuple[str, int, int], tuple[int, int]],
+    footer_stats: dict[pathlib.Path, _ParquetFooterStats],
+) -> tuple[list[pathlib.Path], list[tuple[int, int]], list[_OverlapSlice]]:
+    clean: list[pathlib.Path] = []
+    disjoint_live: list[tuple[int, int]] = []
+    overlaps: list[_OverlapSlice] = []
+    pq_keys: set[tuple[str, int, int]] = set()
+    for key, path in sorted(files):
+        pq_keys.add(key)
+        live = live_ranges.get(key)
+        if live is None:
+            clean.append(path)
+            continue
+        is_clean, disj, ov = _split_same_month_slice(src, key, path, live, footer_stats[path])
+        if is_clean:
+            clean.append(path)
+        disjoint_live.extend(disj)
+        if ov is not None:
+            overlaps.append(ov)
+    disjoint_live.extend(b for k, b in sorted(live_ranges.items()) if k[0] == src and k not in pq_keys)
+    return clean, disjoint_live, overlaps
+
+
+def _accumulate_clean_parquet(
+    con: duckdb.DuckDBPyConnection,
+    clean_files: Sequence[pathlib.Path],
+    footer_stats: dict[pathlib.Path, _ParquetFooterStats],
+) -> tuple[tuple[int | None, int | None], int]:
+    """Sum clean Parquet non-missing counts and compute edge-file bounds, skipping scans when footer is exact."""
+    total = 0
+    non_empty: list[pathlib.Path] = []
+    for path in clean_files:
+        cnt = footer_stats[path].non_missing_count
+        if cnt is None:
+            row = con.execute(f"SELECT COUNT(*) FROM read_parquet('{_qpath(path)}') WHERE NOT is_missing").fetchone()
+            cnt = 0 if row is None else int(row[0])
+        total += cnt
+        if cnt > 0:
+            non_empty.append(path)
+    bounds: tuple[int | None, int | None] = (None, None)
+    for edge in ({non_empty[0], non_empty[-1]} if non_empty else ()):
+        st = footer_stats[edge]
+        # When `load_kw` has zero nulls, every row is non-missing so footer timestamp bounds are exact.
+        if not st.has_missing and st.ts_min is not None and st.ts_max is not None:
+            bounds = _merge_bounds(bounds, st.ts_min, st.ts_max)
+            continue
+        row = con.execute(
+            f"SELECT MIN(timestamp_utc), MAX(timestamp_utc) FROM read_parquet('{_qpath(edge)}') WHERE NOT is_missing"
+        ).fetchone()
+        if row is not None:
+            bounds = _merge_bounds(bounds, None if row[0] is None else int(row[0]), None if row[1] is None else int(row[1]))
+    return bounds, total
+
+
+def _query_sqlite_disjoint_non_missing(
+    db_path: pathlib.Path,
+    disjoint_by_src: dict[str, list[tuple[int, int]]],
+    overlapping_srcs: set[str],
+) -> dict[str, tuple[int, int, int]]:
+    """Query SQLite non-missing bounds/counts for non-overlapping slices via sequential PK scan."""
+    active = {src: ivs for src, ivs in disjoint_by_src.items() if ivs}
+    if not active or not db_path.is_file():
+        return {}
+    out: dict[str, tuple[int, int, int]] = {}
+    with contextlib.closing(sqlite3.connect(db_path, timeout=30.0)) as con:
+        for src, intervals in active.items():
+            # Why `+timestamp_utc`: prevents SQLite from picking `idx_live_obs_source_ts` and doing
+            # slow per-row secondary-index random lookups back into the WITHOUT ROWID primary key.
+            if src not in overlapping_srcs:
+                sql = "SELECT MIN(timestamp_utc), MAX(timestamp_utc), COUNT(*) FROM live_observations WHERE source = ? AND is_missing = 0"
+                params: list[object] = [src]
+            else:
+                iv_sql = " OR ".join("(+timestamp_utc >= ? AND +timestamp_utc <= ?)" for _ in intervals)
+                sql = f"SELECT MIN(timestamp_utc), MAX(timestamp_utc), COUNT(*) FROM live_observations WHERE source = ? AND is_missing = 0 AND ({iv_sql})"
+                params = [src, *(ts for lo, hi in intervals for ts in (lo, hi))]
+            row = con.execute(sql, params).fetchone()
+            if row is not None and int(row[2]) > 0:
+                out[src] = (int(row[0]), int(row[1]), int(row[2]))
+    return out
+
+
+def _merge_agg_row(
+    bounds: tuple[int | None, int | None], total: int, row: tuple[Any, ...] | None
+) -> tuple[tuple[int | None, int | None], int]:
+    if row is None or int(row[2]) <= 0:
+        return bounds, total
+    return _merge_bounds(bounds, int(row[0]), int(row[1])), total + int(row[2])
+
+
+def _accumulate_overlap_slice(
+    con: duckdb.DuckDBPyConnection,
+    sl: _OverlapSlice,
+    bounds: tuple[int | None, int | None],
+    total: int,
+) -> tuple[tuple[int | None, int | None], int]:
+    """Deduplicate one true Parquet+SQLite intersection slice on the shared attached DuckDB connection."""
+    q, src_q = _qpath(sl.path), _qpath(sl.source)
+    if sl.pq_has_outside:
+        out_row = con.execute(
+            f"SELECT MIN(timestamp_utc), MAX(timestamp_utc), COUNT(*) FROM read_parquet('{q}') "
+            f"WHERE NOT is_missing AND (timestamp_utc < {sl.ov_lo} OR timestamp_utc > {sl.ov_hi})"
+        ).fetchone()
+        bounds, total = _merge_agg_row(bounds, total, out_row)
+    ov_row = con.execute(
+        f"SELECT MIN(timestamp_utc), MAX(timestamp_utc), COUNT(*) FROM ("
+        f"SELECT timestamp_utc, is_missing FROM ("
+        f"SELECT timestamp_utc, entity_id, is_missing, quality, 0 AS _layer FROM read_parquet('{q}') "
+        f"WHERE timestamp_utc >= {sl.ov_lo} AND timestamp_utc <= {sl.ov_hi} UNION ALL "
+        f"SELECT timestamp_utc, entity_id, (is_missing != 0) AS is_missing, quality, 1 AS _layer "
+        f"FROM state_db.live_observations WHERE source = '{src_q}' "
+        f"AND timestamp_utc >= {sl.ov_lo} AND timestamp_utc <= {sl.ov_hi}"
+        f") QUALIFY row_number() OVER (PARTITION BY entity_id, timestamp_utc "
+        f"ORDER BY CASE WHEN quality = 'reconciled' THEN 1 ELSE 0 END DESC, _layer DESC) = 1"
+        f") WHERE NOT is_missing"
+    ).fetchone()
+    return _merge_agg_row(bounds, total, ov_row)
+
+
 def _read_sqlite_freshness_inputs(
     db_path: pathlib.Path,
 ) -> tuple[dict[str, int], dict[tuple[str, int, int], tuple[int, int]], dict[tuple[str, int, int], tuple[int, int, int]]]:
