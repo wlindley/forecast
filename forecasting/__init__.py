@@ -14,8 +14,8 @@ User docs:
     model artifact stores (`LocalForecasterStore`, `InMemoryForecasterStore`),
     baseline forecasters (`PersistenceForecaster`,
     `PersistenceResidualQuantileForecaster`, `SeasonalQuantileForecaster`,
-    `DiurnalRatioForecaster`),
-    and `ForecasterRegistry`.
+    `RampBlendedSeasonalForecaster`, `DiurnalRatioForecaster`), and
+    `ForecasterRegistry`.
 
 Maintainer docs:
     Top-level package with strict one-way dependency `forecasting -> forecast_data`.
@@ -48,6 +48,7 @@ from forecasting.baselines.persistence_residual_quantile import (
     PersistenceResidualQuantileCodec,
     PersistenceResidualQuantileForecaster,
 )
+from forecasting.baselines.ramp_blended_seasonal import RampBlendedSeasonalCodec, RampBlendedSeasonalForecaster
 from forecasting.baselines.seasonal_quantile import SeasonalQuantileCodec, SeasonalQuantileForecaster
 from forecasting.boundaries import (
     CANDIDATE_REGISTRY_FILENAME,
@@ -204,6 +205,8 @@ __all__ = [
     "PromotionDecision",
     "PromotionOutcome",
     "PromotionPolicy",
+    "RampBlendedSeasonalCodec",
+    "RampBlendedSeasonalForecaster",
     "ScheduleRuleError",
     "SeasonalQuantileCodec",
     "SeasonalQuantileForecaster",
