@@ -140,7 +140,9 @@ class DeployWorkflowSecurityTest(unittest.TestCase):
             "infra/forecast-data/**",
         ):
             self.assertIn(path_glob, non_comment)
-        self.assertTrue(re.search(r"PYTHONPATH:\s*/usr/local/lib/forecast-deploy", non_comment))
+        self.assertIn("bash infra/workflows/deploy.sh", non_comment)
+        deploy_script = (REPO_ROOT / "infra" / "workflows" / "deploy.sh").read_text(encoding="utf-8")
+        self.assertIn('PYTHONPATH="/usr/local/lib/forecast-deploy"', deploy_script)
 
 
 if __name__ == "__main__":

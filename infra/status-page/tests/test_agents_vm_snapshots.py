@@ -52,26 +52,27 @@ class AgentsVmSnapshotsTemplateTest(unittest.TestCase):
         self.assertIn("timeout-minutes:", self.text)
 
     def test_collects_all_three_sections_via_loopback_and_pushes_history(self) -> None:
+        self.assertIn("bash infra/workflows/agents-vm-snapshots.sh", self.text)
+        script_path = INFRA_DIR.parents[1] / "infra" / "workflows" / "agents-vm-snapshots.sh"
+        script_text = _strip_comments(script_path.read_text(encoding="utf-8"))
         fragments = [
-            "git fetch --depth 1 origin refs/heads/status-data",
+            "fetch_status_data",
             "python3 -m status_page import-external",
             "--section active_model",
             "http://127.0.0.1:8080/api/snapshots/active_model",
             "--section pipeline_health",
             "http://127.0.0.1:8080/api/snapshots/pipeline_health",
             "python3 -m status_page collect-ops-harness",
-            "bash infra/status-page/push_history.sh",
-            "--branch status-data",
+            "push_status_data",
         ]
         positions = {}
         for frag in fragments:
-            idx = self.text.find(frag)
-            self.assertNotEqual(idx, -1, f"Missing expected fragment: {frag!r}")
+            idx = script_text.find(frag)
+            self.assertNotEqual(idx, -1, f"Missing expected script fragment: {frag!r}")
             positions[frag] = idx
-        self.assertLess(positions["git fetch --depth 1 origin refs/heads/status-data"], positions["--section active_model"])
-        self.assertLess(positions["--section active_model"], positions["bash infra/status-page/push_history.sh"])
-        self.assertLess(positions["--section pipeline_health"], positions["bash infra/status-page/push_history.sh"])
-        self.assertLess(positions["python3 -m status_page collect-ops-harness"], positions["bash infra/status-page/push_history.sh"])
+        self.assertLess(positions["--section active_model"], positions["push_status_data"])
+        self.assertLess(positions["--section pipeline_health"], positions["push_status_data"])
+        self.assertLess(positions["python3 -m status_page collect-ops-harness"], positions["push_status_data"])
 
 
 class InstallAgentsVmSnapshotsScriptTest(unittest.TestCase):

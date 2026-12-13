@@ -37,33 +37,8 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Expose agy CLI on PATH
-        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
-      - name: Fetch existing status-data history and cache
-        run: |
-          rm -rf "${RUNNER_TEMP}/status-data"
-          mkdir -p "${RUNNER_TEMP}/status-data"
-          if git ls-remote --exit-code --heads origin status-data >/dev/null 2>&1; then
-            git fetch --depth 1 origin refs/heads/status-data
-            git archive FETCH_HEAD | tar -x -C "${RUNNER_TEMP}/status-data"
-          fi
-
       - name: Run anchored qualitative code review
         env:
           MAX_UNITS: ${{ inputs.max_units || '8' }}
           MAX_CLAUDE_QUOTA_PCT: ${{ inputs.max_claude_quota_pct || '75' }}
-        run: |
-          python3 -m code_review run \
-            --repo-dir . \
-            --history-dir "${RUNNER_TEMP}/status-data" \
-            --max-units "${MAX_UNITS}" \
-            --max-claude-quota-pct "${MAX_CLAUDE_QUOTA_PCT}"
-
-      - name: Push code_review snapshot, history, and cache to status-data
-        run: |
-          bash infra/status-page/push_history.sh \
-            --repo-dir . \
-            --history-dir "${RUNNER_TEMP}/status-data" \
-            --branch status-data \
-            --message "Update qualitative code_review snapshot"
+        run: bash infra/workflows/code-review.sh
