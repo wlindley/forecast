@@ -140,6 +140,152 @@ class FixedDshwConfig:
 _CONFIG_KEYS: frozenset[str] = frozenset(f.name for f in fields(FixedDshwConfig))
 
 
+@dataclass(frozen=True, slots=True)
+class _DshwState:
+    level: float
+    trend: float
+    daily: list[float]
+    weekly: list[float]
+    missing_run: int
+
+
+@dataclass(frozen=True, slots=True)
+class _FilterPlan:
+    alpha: float
+    phi: float
+    ab: float
+    d1_step: float
+    d2_step: float
+    phi_sum: float
+    h_steps: int
+    init_steps: int
+    stride: int
+    max_missing: int
+    max_orig: int
+    first_s: int
+
+
+@dataclass(frozen=True, slots=True)
+class _FilterResult:
+    level: float
+    trend: float
+    daily: list[float]
+    weekly: list[float]
+    errs: NDArray[np.float64]
+    err_tods: NDArray[np.intp]
+    err_ages: NDArray[np.float64]
+
+
+def _utc_offset_seconds(ts_utc: int, tz: ZoneInfo) -> int:
+    offset = datetime.fromtimestamp(ts_utc, tz=tz).utcoffset()
+    return 0 if offset is None else int(offset.total_seconds())
+
+
+def _local_tod_tow_single(ts_utc: int, tz: ZoneInfo) -> tuple[int, int]:
+    local_sec = ts_utc + _utc_offset_seconds(ts_utc, tz)
+    local_day = local_sec // _SECONDS_PER_DAY
+    tod = (local_sec - local_day * _SECONDS_PER_DAY) // INTERVAL_SECONDS
+    return tod, ((local_day + 3) % 7) * _SLOTS_PER_DAY + tod
+
+
+def _utc_offsets_grid(ts_start: int, n_steps: int, tz: ZoneInfo) -> NDArray[np.int64]:
+    offsets = np.empty(n_steps, dtype=np.int64)
+    anchor = _DST_ANCHOR_SECONDS // INTERVAL_SECONDS
+    pos, prev_off = 0, _utc_offset_seconds(ts_start, tz)
+    while pos < n_steps:
+        nxt = min(pos + anchor, n_steps - 1)
+        nxt_off = prev_off if nxt == pos else _utc_offset_seconds(ts_start + nxt * INTERVAL_SECONDS, tz)
+        if nxt_off == prev_off:
+            offsets[pos : nxt + 1] = prev_off
+        else:
+            lo, hi = pos, nxt
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                if _utc_offset_seconds(ts_start + mid * INTERVAL_SECONDS, tz) == prev_off:
+                    lo = mid
+                else:
+                    hi = mid
+            offsets[pos:hi] = prev_off
+            offsets[hi : nxt + 1] = nxt_off
+        pos = nxt + 1 if nxt == n_steps - 1 else nxt
+        prev_off = nxt_off
+    return offsets
+
+
+def _local_tod_tow_grid(ts_start: int, n_steps: int, tz: ZoneInfo) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
+    offsets = _utc_offsets_grid(ts_start, n_steps, tz)
+    local_sec = ts_start + np.arange(n_steps, dtype=np.int64) * INTERVAL_SECONDS + offsets
+    local_day = local_sec // _SECONDS_PER_DAY
+    tod = ((local_sec - local_day * _SECONDS_PER_DAY) // INTERVAL_SECONDS).astype(np.intp)
+    tow = (((local_day + 3) % 7) * _SLOTS_PER_DAY + tod).astype(np.intp)
+    return tod, tow
+
+
+def _first_valid_timestamp(points: tuple[HistoryPoint, ...]) -> int | None:
+    for pt in points:
+        if pt.load_kw is not None:
+            return pt.timestamp_utc
+    return None
+
+
+def _extract_dense_window(
+    context: ForecastContext, cfg: FixedDshwConfig, normalize: bool,
+) -> tuple[int, NDArray[np.float64]] | None:
+    points = context.target.points
+    first_valid_ts = _first_valid_timestamp(points)
+    if first_valid_ts is None:
+        return None
+    if context.as_of_utc - first_valid_ts + INTERVAL_SECONDS < cfg.min_history_seconds:
+        return None
+    ts_start = max(first_valid_ts, context.as_of_utc + INTERVAL_SECONDS - cfg.lookback_seconds)
+    n_steps = (context.as_of_utc - ts_start) // INTERVAL_SECONDS + 1
+    if points and (points[-1].timestamp_utc - points[0].timestamp_utc) == (len(points) - 1) * INTERVAL_SECONDS:
+        lo = (ts_start - points[0].timestamp_utc) // INTERVAL_SECONDS
+        hi = lo + n_steps
+        if 0 <= lo and hi <= len(points):
+            sub = points[lo:hi]
+            if normalize:
+                arr = np.fromiter((math.nan if p.load_kw is None else p.load_kw / p.active_entities for p in sub), dtype=np.float64, count=n_steps)
+            else:
+                arr = np.fromiter((math.nan if p.load_kw is None else p.load_kw for p in sub), dtype=np.float64, count=n_steps)
+            return ts_start, arr
+    buf = [math.nan] * n_steps
+    for pt in points:
+        if pt.load_kw is None or pt.timestamp_utc < ts_start:
+            continue
+        idx = (pt.timestamp_utc - ts_start) // INTERVAL_SECONDS
+        if idx < n_steps:
+            buf[idx] = pt.load_kw / pt.active_entities if normalize else pt.load_kw
+    return ts_start, np.asarray(buf, dtype=np.float64)
+
+
+def _initialize_dshw_state(
+    values: NDArray[np.float64], tod: NDArray[np.intp], tow: NDArray[np.intp], init_steps: int,
+) -> _DshwState | None:
+    yi, todi, towi = values[:init_steps], tod[:init_steps], tow[:init_steps]
+    valid = np.isfinite(yi)
+    if not bool(valid.any()):
+        return None
+    yv, todv, towv = yi[valid], todi[valid], towi[valid]
+    week_level = float(np.mean(yv))
+    d_cnt = np.bincount(todv, minlength=_SLOTS_PER_DAY)
+    d_sum = np.bincount(todv, weights=yv - week_level, minlength=_SLOTS_PER_DAY)
+    d = np.where(d_cnt > 0, d_sum / np.maximum(d_cnt, 1), 0.0)
+    d = d - float(np.mean(d))
+    w_cnt = np.bincount(towv, minlength=_SLOTS_PER_WEEK)
+    w_sum = np.bincount(towv, weights=yv - week_level - d[todv], minlength=_SLOTS_PER_WEEK)
+    w_mat = np.where(w_cnt > 0, w_sum / np.maximum(w_cnt, 1), 0.0).reshape(7, _SLOTS_PER_DAY)
+    w = (w_mat - np.mean(w_mat, axis=0, keepdims=True)).ravel()
+    tail_n = min(_SLOTS_PER_DAY, init_steps)
+    y_tail, v_tail = yi[-tail_n:], valid[-tail_n:]
+    if bool(v_tail.any()):
+        l0 = float(np.mean(y_tail[v_tail] - d[todi[-tail_n:][v_tail]] - w[towi[-tail_n:][v_tail]]))
+    else:
+        l0 = week_level
+    last_valid_pos = int(np.flatnonzero(valid)[-1])
+    return _DshwState(l0, 0.0, d.tolist(), w.tolist(), init_steps - 1 - last_valid_pos)
+
+
 
 
 def _resolve_config(config: FixedDshwConfig | None, overrides: Mapping[str, object]) -> FixedDshwConfig:
