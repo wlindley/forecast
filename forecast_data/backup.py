@@ -1,27 +1,3 @@
-"""Checksumming GCS backup, verified atomic restore, and integrity checks.
-
-User docs:
-    Construct `BackupService(store, object_store, clock)` to:
-    - `backup(bucket_uri, compact=True, buffer_hours=48)`: compacts finalized
-      SQLite rows, snapshots `state.sqlite` (and optional `forecasting.sqlite`
-      when present) via `sqlite3.Connection.backup`, writes a SHA-256
-      `manifest.json` + `latest.json`, syncs Parquet via `ObjectStore.rsync`,
-      and records the run in `backup_history`.
-    - `verify(data_dir=None)`: verifies SQLite integrity (`state.sqlite` and
-      optional `forecasting.sqlite`) and DuckDB/Parquet readability.
-    - `restore(bucket_uri, snapshot_id="latest", catch_up=None)`: downloads
-      into a staging directory, verifies every SHA-256 and DB/Parquet
-      integrity before swapping the live data directory, and invokes the
-      optional `catch_up` hook.
-
-Maintainer docs:
-    Depends only on `forecast_common/{clock,files,validation}`,
-    `boundaries/object_store`, `models`, `state`,
-    `storage/duckdb_store`, `duckdb`, and Python stdlib (never imports
-    `ingest` or `cli`, preserving the strict one-way DAG). Staging happens
-    inside `data_dir` so swaps stay atomic on the same filesystem even when
-    the parent directory (e.g. `/var/lib`) is root-owned.
-"""
 from __future__ import annotations
 
 import contextlib
@@ -58,11 +34,10 @@ _REQUIRED_TABLES = frozenset({
 
 
 class BackupVerificationError(ValueError):
-    """Raised when a backup manifest, checksum, or database integrity check fails."""
+    pass
 
 
 def validate_bucket_uri(bucket_uri: str) -> str:
-    """Validate and normalize a `gs://<bucket>[/prefix]` URI."""
     if not bucket_uri.startswith("gs://") or any(ch.isspace() for ch in bucket_uri):
         raise ValueError(f"bucket_uri must be a valid gs:// URI without whitespace, got {bucket_uri!r}")
     rest = bucket_uri[5:].rstrip("/")
@@ -75,7 +50,6 @@ def validate_bucket_uri(bucket_uri: str) -> str:
 
 
 def validate_snapshot_id(snapshot_id: str) -> str:
-    """Validate `latest` or a safe snapshot identifier without path separators."""
     if snapshot_id == "latest":
         return snapshot_id
     return validate_path_id(snapshot_id, "snapshot_id", max_len=64)
@@ -97,7 +71,6 @@ def _validate_manifest_rel_path(rel_path: str) -> str:
 
 
 def sha256_file(path: pathlib.Path) -> tuple[str, int]:
-    """Return `(sha256_hex, size_bytes)` by streaming `path` in 64 KiB chunks."""
     return _common_sha256_file(path), path.stat().st_size
 
 
@@ -323,8 +296,6 @@ def _rollback_swap(live_dir: pathlib.Path, old_dir: pathlib.Path) -> None:
 def _swap_sqlite_file(
     stage_dir: pathlib.Path, live_dir: pathlib.Path, old_dir: pathlib.Path, filename: str, *, include_staged: bool
 ) -> None:
-    # Stash the existing DB and its WAL/SHM sidecars in `old_dir` so rollback preserves live
-    # uncommitted frames while a successful swap discards stale sidecars cleanly.
     for suffix in ("", "-wal", "-shm"):
         live_path = live_dir / f"{filename}{suffix}"
         if live_path.exists():
@@ -336,7 +307,6 @@ def _swap_sqlite_file(
 def _swap_into_live_dir(
     stage_dir: pathlib.Path, live_dir: pathlib.Path, *, has_parquet: bool, has_forecasting_db: bool = False
 ) -> None:
-    # Coordinate `parquet/`, `state.sqlite`, and optional `forecasting.sqlite` under one rollback dir.
     old_dir = live_dir / f".restore-old-{uuid.uuid4().hex}"
     old_dir.mkdir(parents=True, exist_ok=True)
     try:
@@ -355,7 +325,6 @@ def _swap_into_live_dir(
 
 
 class BackupService:
-    """Orchestrates incremental GCS backups, SHA-256 verification, and atomic restore."""
 
     def __init__(self, store: DuckDbParquetStore, object_store: ObjectStore, clock: Clock) -> None:
         self._store = store
@@ -402,7 +371,6 @@ class BackupService:
         return manifest, hashlib.sha256(manifest_bytes).hexdigest()
 
     def backup(self, bucket_uri: str, *, compact: bool = True, buffer_hours: int = 48) -> BackupResult:
-        """Compact, snapshot SQLite, write SHA-256 manifest, and upload to GCS."""
         base_uri = validate_bucket_uri(bucket_uri)
         require_non_neg_int(buffer_hours, "buffer_hours")
         now = self._clock.now_utc()
@@ -426,7 +394,6 @@ class BackupService:
         )
 
     def verify(self, data_dir: pathlib.Path | None = None) -> VerifyResult:
-        """Verify SQLite integrity, Parquet readability, and unified DuckDB views."""
         target = self._store.data_dir if data_dir is None else pathlib.Path(data_dir)
         _verify_sqlite(target / "state.sqlite")
         _verify_optional_sqlite(target / _FORECASTING_DB_NAME)
@@ -438,8 +405,6 @@ class BackupService:
         )
         try:
             with store.open_query_connection() as con:
-                # Reference NOT NULL columns: DuckDB's sqlite_scanner maps bare COUNT(*) to ROWID,
-                # which fails on SQLite WITHOUT ROWID tables (`entities`, `live_observations`).
                 obs_row = con.execute("SELECT COUNT(timestamp_utc) FROM v_observations").fetchone()
                 con.execute("SELECT COUNT(timestamp_utc) FROM v_covariates").fetchone()
                 ent_row = con.execute("SELECT COUNT(entity_id) FROM v_entities").fetchone()
@@ -490,7 +455,6 @@ class BackupService:
         snapshot_id: str = "latest",
         catch_up: Callable[[], object] | None = None,
     ) -> RestoreResult:
-        """Download, verify SHA-256 + DB integrity in staging, swap atomically, and optionally catch up."""
         base_uri = validate_bucket_uri(bucket_uri)
         validate_snapshot_id(snapshot_id)
         self._store.data_dir.mkdir(parents=True, exist_ok=True)

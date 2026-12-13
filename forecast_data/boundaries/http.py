@@ -1,21 +1,3 @@
-"""HTTP boundary ABC and thread-safe `requests` adapter with built-in retry.
-
-User docs:
-    Construct `RequestsHttpClient()` and call `.get(url, headers=..., timeout_s=...)`
-    to fetch response bytes safely from one or more worker threads. Transient
-    failures (429, 5xx, timeouts, network errors) are retried by
-    `urllib3.util.retry.Retry` with exponential backoff and `Retry-After`
-    support; HTTP and transport failures raise standard `requests.HTTPError` /
-    `requests.RequestException`.
-
-Maintainer docs:
-    Leaf module in `forecast_data.boundaries`. `HttpClient` is a single-method
-    ABC so unit-test fakes stay minimal. `requests.Session` is not
-    documented as thread-safe, so `RequestsHttpClient` lazily creates one
-    `requests.Session` per thread via `threading.local()` with configurable
-    `HTTPAdapter` pool sizing, tracking all sessions so `close()` releases
-    every worker's sockets cleanly.
-"""
 from __future__ import annotations
 
 import threading
@@ -35,7 +17,6 @@ DEFAULT_POOL_MAXSIZE = 16
 
 
 def default_retry() -> Retry:
-    """Default `urllib3.Retry` policy for transient GET failures."""
     return Retry(
         total=3,
         backoff_factor=1.0,
@@ -43,7 +24,6 @@ def default_retry() -> Retry:
         status_forcelist=DEFAULT_RETRY_STATUSES,
         allowed_methods=frozenset({"GET"}),
         respect_retry_after_header=True,
-        # Return exhausted status responses so raise_for_status() raises requests.HTTPError.
         raise_on_status=False,
     )
 
@@ -60,7 +40,6 @@ class HttpClient(ABC):
 
 
 class RequestsHttpClient(HttpClient):
-    """Thread-safe `requests.Session` wrapper implementing `HttpClient`."""
 
     def __init__(
         self,
@@ -94,7 +73,6 @@ class RequestsHttpClient(HttpClient):
 
     @property
     def current_session(self) -> requests.Session:
-        """Return (or lazily construct) the calling thread's `requests.Session`."""
         local = self._local
         session: requests.Session | None = getattr(local, "session", None)
         if session is not None:
@@ -120,7 +98,6 @@ class RequestsHttpClient(HttpClient):
         with self._lock:
             sessions = list(self._sessions)
             self._sessions.clear()
-            # Replace threading.local so closed sessions are never reused on any thread.
             self._local = threading.local()
         for session in sessions:
             session.close()

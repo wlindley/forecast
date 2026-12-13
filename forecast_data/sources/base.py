@@ -1,17 +1,3 @@
-"""Pluggable `DataSource` ABC and ingestion work-unit types.
-
-User docs:
-    Subclass `DataSource` when adding a new electrical load dataset. Each
-    adapter declares a frozen `SourceSpec` and returns uniform `CatalogBatch`,
-    `BackfillPlan`, `SourceBatch`, and `PollBatch` values so `IngestService`,
-    `StateDb`, `DuckDbParquetStore`, `AnalyticsService`, CLI, and web UI need
-    zero source-specific code.
-
-Maintainer docs:
-    Depends only on `forecast_data.models` and the Python standard library.
-    Keep abstract methods minimal and pure of storage/checkpoint concerns:
-    `IngestService` owns checkpoints, retries, worker pools, and persistence.
-"""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -23,12 +9,11 @@ from forecast_data.models import CatalogBatch, Entity, SourceBatch, SourceSpec
 
 
 class SourceAuthError(RuntimeError):
-    """Raised when a data source requires credentials that are missing or rejected."""
+    pass
 
 
 @dataclass(frozen=True)
 class BackfillUnit:
-    """One checkpointable unit of backfill work (e.g. a trading day or 30d chunk)."""
     cursor_key: str
     payload: object = None
 
@@ -39,7 +24,6 @@ class BackfillUnit:
 
 @dataclass(frozen=True)
 class BackfillPlan:
-    """Planned backfill units, checkpoint scope, and any entity updates discovered."""
     checkpoint_scope: str
     units: tuple[BackfillUnit, ...]
     entities: tuple[Entity, ...] = ()
@@ -54,7 +38,6 @@ class BackfillPlan:
 
 @dataclass(frozen=True)
 class PollContext:
-    """Inputs supplied by `IngestService` to `DataSource.fetch_live`."""
     now_utc: int
     cursor: str | None = None
     known_entities: tuple[Entity, ...] = ()
@@ -67,7 +50,6 @@ class PollContext:
 
 @dataclass(frozen=True)
 class PollBatch:
-    """Result returned by `DataSource.fetch_live`."""
     batch: SourceBatch
     succeeded_items: int = 1
     failed_items: int = 0
@@ -76,7 +58,6 @@ class PollBatch:
 
 @dataclass(frozen=True)
 class ReconcileUnit:
-    """One reconcileable trading-day window used for parity auditing."""
     cursor_key: str
     trading_date: date
     start_utc: int
@@ -92,7 +73,6 @@ class ReconcileUnit:
 
 
 class DataSource(ABC):
-    """Common interface implemented by every pluggable electrical load data source."""
 
     @property
     @abstractmethod

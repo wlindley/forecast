@@ -1,16 +1,3 @@
-"""Versioned BARS rubric loader with semver and SHA-256 content-hash verification.
-
-User docs:
-    Call `load_default_rubric()` to load the pinned in-repo BARS rubric
-    (`code_review/rubrics/rubric_v1.json`) or `load_rubric(path)` to validate a
-    custom rubric file.
-
-Maintainer docs:
-    Depends on `code_review.models`, `forecast_common.validation`, and
-    `status_page.canonical_json`. Any wording edit to `rubric_v1.json` changes
-    its canonical SHA-256 digest and fails `test_rubrics.py` until
-    `rubricVersion` and `PINNED_RUBRIC_SHA256` are bumped intentionally.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -36,7 +23,6 @@ PINNED_RUBRIC_SHA256: str = "05552d03cb22ca9219c6ae6aec15375319d945f28c3a21b946f
 
 @dataclass(frozen=True)
 class DimensionRubric:
-    """BARS behavioral anchors and ordinal cell labels for one review dimension."""
 
     id: str
     short_label: str
@@ -56,7 +42,6 @@ class DimensionRubric:
         object.__setattr__(self, "anchor_descriptions", MappingProxyType(descs))
 
     def label_for(self, level: int | None) -> str:
-        """Return the ordinal anchor label for `level` (or `'Untested'` for `None`)."""
         if level is None:
             return "Untested"
         key = str(level)
@@ -73,7 +58,6 @@ class DimensionRubric:
 
 @dataclass(frozen=True)
 class Rubric:
-    """Immutable, version-pinned BARS rubric across all 4 qualitative dimensions."""
 
     version: str
     sha256: str
@@ -105,7 +89,6 @@ class Rubric:
 
 
 def load_rubric(path: Path) -> Rubric:
-    """Load, validate, and hash a JSON BARS rubric file from disk."""
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError("Rubric JSON must be an object")
@@ -127,7 +110,6 @@ def load_rubric(path: Path) -> Rubric:
 
 
 def load_default_rubric(*, verify_pin: bool = True) -> Rubric:
-    """Load the in-repo `rubric_v1.json` and optionally verify its pinned SHA-256."""
     rubric = load_rubric(DEFAULT_RUBRIC_PATH)
     if verify_pin:
         if rubric.version != PINNED_RUBRIC_VERSION or rubric.sha256 != PINNED_RUBRIC_SHA256:

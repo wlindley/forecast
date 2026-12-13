@@ -1,13 +1,3 @@
-"""Boundary tests for `quality.analyzers.tests_hygiene` rules and pincers.
-
-User docs:
-    Run with `python3 -m unittest discover -v -s quality/tests -t .`.
-
-Maintainer docs:
-    Tests mock-import/symbol/patch bans, stray fakes outside `fakes.py`,
-    `boundaries/` inheritance inside `fakes.py` (direct & aliased), and the
-    zero-assertion & `obj._private` Goodhart pincers.
-"""
 from __future__ import annotations
 
 import tempfile

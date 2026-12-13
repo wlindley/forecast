@@ -1,4 +1,3 @@
-"""Boundary, reproducibility, and statistical-fidelity tests for `backtesting.monte_carlo`."""
 from __future__ import annotations
 
 import unittest
@@ -28,7 +27,7 @@ from forecasting import (
     SeriesRef,
 )
 
-T0 = int(datetime(2025, 1, 6, 0, 0, tzinfo=timezone.utc).timestamp())  # Monday 00:00Z
+T0 = int(datetime(2025, 1, 6, 0, 0, tzinfo=timezone.utc).timestamp())
 DAY = 86_400
 SERIES = SeriesRef("nz_emi", "network", "VECTOR")
 
@@ -308,7 +307,6 @@ class EmpiricalCopulaGeneratorTest(unittest.TestCase):
         self.assertAlmostEqual(float(np.quantile(syn_vals, 0.95)), float(np.quantile(real_vals, 0.95)), delta=8.0)
         self.assertAlmostEqual(float(np.quantile(syn_vals, 0.99)), float(np.quantile(real_vals, 0.99)), delta=10.0)
 
-        # Verify weekend shift (-10 kW in fixture) is preserved.
         zone = ZoneInfo(PACIFIC_TZ_NAME)
         wkday = [pt.load_kw for pt in syn_a.points if pt.load_kw is not None and datetime.fromtimestamp(pt.timestamp_utc, tz=zone).weekday() < 5]
         wkend = [pt.load_kw for pt in syn_a.points if pt.load_kw is not None and datetime.fromtimestamp(pt.timestamp_utc, tz=zone).weekday() >= 5]
@@ -327,7 +325,6 @@ class EmpiricalCopulaGeneratorTest(unittest.TestCase):
         before_points = gapped.points
         dist_3d = gen.fit(gapped, PACIFIC_TZ_NAME)
         self.assertEqual(gapped.points, before_points)
-        # Sampling 7 days crosses a weekend even though calibration only saw Mon-Wed.
         syn_week = gen.sample(dist_3d, start_utc=T0, duration_seconds=7 * DAY, seed=17)
         self.assertEqual(len(syn_week.points), 7 * 288)
         diurnal_corr = float(

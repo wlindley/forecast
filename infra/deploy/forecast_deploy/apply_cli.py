@@ -1,17 +1,3 @@
-"""Thin privileged CLI entrypoint for `/usr/local/libexec/forecast-deploy-apply`.
-
-User docs:
-    Invoked via narrow `sudoers` rules by `forecast-deploy`:
-        sudo /usr/local/libexec/forecast-deploy-apply activate <release_id>
-        sudo /usr/local/libexec/forecast-deploy-apply status
-
-Maintainer docs:
-    Security boundary: accepts ONLY `activate <release_id>` or `status` with
-    zero CLI path overrides so `sudoers` wildcard `activate *` cannot redirect
-    root writes to arbitrary directories. Exit codes: 0 ok, 1 runtime error,
-    2 usage/validation error.
-"""
-
 from __future__ import annotations
 
 import json
@@ -35,11 +21,9 @@ def main(
     activator: ReleaseActivator | None = None,
     stream: TextIO | None = None,
 ) -> int:
-    """Parse strict positional-only args and delegate to `ReleaseActivator`."""
     args = list(sys.argv[1:] if argv is None else argv)
     out = stream or sys.stdout
     act = activator or _default_activator()
-    # Why: reject any extra flags/tokens so `sudoers` `activate *` cannot inject overrides.
     if args == ["status"]:
         out.write(act.status() + "\n")
         return 0

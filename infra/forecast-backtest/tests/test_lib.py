@@ -1,5 +1,3 @@
-"""Boundary tests for infra/forecast-backtest/lib.sh (pure helpers, no root needed)."""
-
 import json
 import os
 import subprocess
@@ -14,7 +12,6 @@ SERVICE_TEMPLATE = INFRA_DIR / "systemd" / "forecast-backtest-runner.service.tem
 
 
 def call(function: str, *args: str, stdin_text: str = "") -> subprocess.CompletedProcess[str]:
-    """Source lib.sh in a fresh bash process and call one helper function."""
     script = 'source "$0"; "$@"'
     return subprocess.run(
         ["bash", "-c", script, str(LIB), function, *args],
@@ -163,12 +160,10 @@ class RenderConfigAndServiceTest(unittest.TestCase):
         self.assertLess(entries.index("/usr/bin"), entries.index("/snap/google-cloud-cli/current/bin"))
         self.assertLess(entries.index("/snap/google-cloud-cli/current/bin"), entries.index("/snap/bin"))
         self.assertLess(entries.index("/snap/google-cloud-sdk/current/bin"), entries.index("/snap/bin"))
-        # Idempotent on already-fixed PATH and reorders misordered PATH.
         self.assertEqual(call("render_runner_path", fixed).stdout.strip(), fixed)
         misordered = "/usr/bin:/snap/bin:/snap/google-cloud-cli/current/bin"
         reordered = call("render_runner_path", misordered).stdout.strip().split(":")
         self.assertLess(reordered.index("/snap/google-cloud-cli/current/bin"), reordered.index("/snap/bin"))
-        # Appends classic-snap dirs when /snap/bin is absent.
         no_snap = call("render_runner_path", "/usr/local/bin:/usr/bin").stdout.strip().split(":")
         self.assertEqual(
             no_snap,

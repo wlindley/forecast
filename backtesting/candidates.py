@@ -1,19 +1,3 @@
-"""Canonical candidate extraction and GCS candidate registry publishing for backtesting.
-
-User docs:
-    Call `extract_canonical_candidates(run_result, artifact_bucket_uri=...)` to
-    convert canonical walk-forward `BacktestRunResult` slices into validated
-    `CandidateRecord` entries, or `publish_candidates(run_result, store, clock,
-    ...)` to sync missing local model artifacts to GCS and upsert canonical
-    candidates into `candidates.json`.
-
-Maintainer docs:
-    Sits alongside `backtesting.engine` in the strict one-way `backtesting` DAG
-    (depends only on stdlib, `forecast_common`, `forecast_data`, public
-    `forecasting`, `backtesting.engine`, and `backtesting.specs`). Artifacts
-    are always synced to GCS before `candidates.json` is written so promotion
-    never observes a dangling `artifact_id`.
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -55,7 +39,6 @@ _MAX_FORECASTER_ID_LEN = 128
 
 @dataclass(frozen=True)
 class CandidatePublishSummary:
-    """Immutable outcome of extracting and publishing canonical candidates."""
 
     extracted_count: int
     published_count: int
@@ -145,7 +128,6 @@ def _resolve_candidate_binding(
         assert cand_spec.artifact_id is not None
         uri = f"{bucket_uri}/{cand_spec.artifact_id}" if bucket_uri is not None else None
         return (), cand_spec.artifact_id, uri
-    # ModelKind.TRAINABLE: require one shared final artifact across all canonical slices.
     saved = [s.saved_artifact for s in slices]
     if any(item is None for item in saved):
         return None
@@ -209,7 +191,6 @@ def extract_canonical_candidates(
     targets: Sequence[CanonicalSeriesTarget] = CANONICAL_BENCHMARK_TARGETS,
     horizon_seconds: int = CANONICAL_HORIZON_SECONDS, target_quantile: float = CANONICAL_TARGET_QUANTILE,
 ) -> tuple[CandidateRecord, ...]:
-    """Extract canonical multi-series `CandidateRecord`s from a completed backtest run."""
     if not isinstance(run_result, BacktestRunResult):
         raise TypeError(f"run_result must be BacktestRunResult, got {type(run_result).__name__}")
     target_ids = _validate_targets(targets)
@@ -271,7 +252,6 @@ def publish_candidates(
     artifact_bucket_uri: str | None = None, forecaster_store: ForecasterStore | None = None,
     object_store: ObjectStore | None = None, targets: Sequence[CanonicalSeriesTarget] = CANONICAL_BENCHMARK_TARGETS,
 ) -> CandidatePublishSummary:
-    """Extract canonical candidates, sync missing local artifacts, and upsert into `store`."""
     if not isinstance(store, CandidateRegistryStore):
         raise TypeError(f"store must implement CandidateRegistryStore, got {type(store).__name__}")
     if not isinstance(clock, Clock):
@@ -280,7 +260,6 @@ def publish_candidates(
     candidates = extract_canonical_candidates(run_result, artifact_bucket_uri=effective_bucket, targets=targets)
     if not candidates:
         return CandidatePublishSummary(0, 0, 0, skipped=True, skip_reason="no_canonical_candidates")
-    # Sync missing local artifacts to GCS before advertising them in candidates.json.
     synced = _sync_missing_artifacts(candidates, effective_bucket, forecaster_store, object_store)
     base = store.load() or CandidateRegistry()
     updated = base.upsert(candidates, updated_at_utc=to_epoch_utc(clock.now_utc()))

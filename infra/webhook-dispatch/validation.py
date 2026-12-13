@@ -1,15 +1,3 @@
-"""Shared input validators internal to the standalone `webhook-dispatch` function.
-
-User docs:
-    Call `require_repo_slug`, `require_positive_int`, `parse_positive_int`,
-    `require_workflow_name`, `require_git_ref`, or `require_non_empty` inside
-    `webhook-dispatch` config dataclasses to reject malformed env/config values.
-
-Maintainer docs:
-    Stdlib-only leaf module inside `infra/webhook-dispatch/` (kept self-contained
-    because Cloud Functions uploads only this directory). Every validator raises
-    `ValueError` with a descriptive field name.
-"""
 from __future__ import annotations
 
 

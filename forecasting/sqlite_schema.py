@@ -1,17 +1,3 @@
-"""SQLite WAL schema and connection initializer for `forecasting.sqlite`.
-
-User docs:
-    Call `open_forecasting_db(db_path)` to open or initialize the durable
-    `forecasting.sqlite` database in WAL mode with schema-version enforcement
-    (`FORECASTING_SCHEMA_VERSION = 1`). Incompatible existing databases raise
-    `ForecastingSchemaError`.
-
-Maintainer docs:
-    Leaf SQLite module shared by `SqliteForecasterScheduleStore` and
-    `SqliteForecastLogStore` so both stores initialize identical tables,
-    indexes, and pragmas (`WAL`, `synchronous=NORMAL`, `busy_timeout=30000`)
-    with `isolation_level=None` for explicit `BEGIN IMMEDIATE` transactions.
-"""
 from __future__ import annotations
 
 import pathlib
@@ -63,7 +49,7 @@ _DDL_STATEMENTS: Final[tuple[str, ...]] = (
 
 
 class ForecastingSchemaError(RuntimeError):
-    """Raised when opening a forecasting SQLite database with an incompatible schema version."""
+    pass
 
 
 def _verify_existing_schema_version(con: sqlite3.Connection, db_path: pathlib.Path) -> None:
@@ -106,10 +92,8 @@ def _check_or_init_schema(con: sqlite3.Connection, db_path: pathlib.Path) -> Non
 
 
 def open_forecasting_db(db_path: pathlib.Path | str) -> sqlite3.Connection:
-    """Open or initialize `forecasting.sqlite` in WAL mode and verify schema version."""
     path = pathlib.Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Use autocommit mode so stores explicitly bracket writes with BEGIN IMMEDIATE.
     con = sqlite3.connect(str(path), timeout=30.0, isolation_level=None)
     try:
         con.execute("PRAGMA journal_mode = WAL")

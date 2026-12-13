@@ -1,14 +1,3 @@
-"""Shared domain-ABC and boundary test doubles for `forecasting` unit tests.
-
-User docs:
-    Import `DummyForecaster`, `DummyTrainableForecaster`, and `FakeObjectStore`
-    in unit tests that exercise `Forecaster` / `TrainableForecaster` /
-    `ObjectStore` contracts without concrete models or subprocess I/O.
-
-Maintainer docs:
-    Keep doubles minimal and strictly faithful to `forecasting.base` and
-    `forecast_data.ObjectStore` ABCs.
-"""
 from __future__ import annotations
 
 import pathlib
@@ -32,7 +21,6 @@ from forecasting.models import (
 
 
 class DummyForecaster(Forecaster):
-    """Minimal `Forecaster` ABC double for contract and registry tests."""
 
     def __init__(self, name: str = "dummy", version: str = "1") -> None:
         self._spec = ForecasterSpec(name, version, HistorySpec(300))
@@ -47,7 +35,6 @@ class DummyForecaster(Forecaster):
 
 
 class DummyTrainableForecaster(TrainableForecaster):
-    """Minimal `TrainableForecaster` ABC double for contract and registry tests."""
 
     def __init__(self, name: str = "trainable_dummy", version: str = "1") -> None:
         self._spec = ForecasterSpec(name, version, HistorySpec(300))
@@ -73,7 +60,6 @@ class DummyTrainableForecaster(TrainableForecaster):
 
 
 class FakeObjectStore(ObjectStore):
-    """In-memory `ObjectStore` fake faithful to `gcloud storage` `rsync`/`cp`/`ls`."""
 
     def __init__(self, initial: Mapping[str, bytes] | None = None, *, fail_ls: Exception | None = None) -> None:
         self.objects: dict[str, bytes] = dict(initial or {})

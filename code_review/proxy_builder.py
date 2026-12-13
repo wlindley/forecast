@@ -1,15 +1,3 @@
-"""Deterministic D1–D4 proxy calculator attached *after* LLM qualitative scoring.
-
-User docs:
-    Call `build_module_proxies(unit, report, hotspot, branch_coverage_pct)` to
-    assemble paired deterministic proxies alongside LLM dimension scores.
-
-Maintainer docs:
-    Depends on `code_review.context_extractor`, `code_review.proxies`,
-    `quality` (public facade), and `status_page` (public facade). Kept strictly
-    separate from `prompts.py` so deterministic proxies never leak into judge
-    prompts.
-"""
 from __future__ import annotations
 
 import ast
@@ -155,7 +143,6 @@ def build_module_proxies(
     hotspot: HotspotEntry | None,
     branch_coverage_pct: float | None,
 ) -> ModuleProxies:
-    """Build all four deterministic proxy bundles for `unit` from static analysis and git metrics."""
     rel = unit.file.rel_path
     depth = next((m for m in report.fn_depth.module_depths if m.path == rel), None)
     tree = ast.parse(unit.module_source, filename=rel)

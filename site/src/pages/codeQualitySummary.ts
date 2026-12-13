@@ -1,16 +1,3 @@
-/**
- * Pure severity classification and top-line summary builder for `CodeQualityPage`.
- *
- * User docs:
- *   Translates raw `CodeQualityPayload` metrics into explicit severity tiers
- *   (`critical`, `warning`, `info`, `ok`), a severity-sorted list of active
- *   findings, and concise one-line summaries for each expandable detail drawer.
- *
- * Maintainer docs:
- *   Pure data transformation depending only on `../data/types`. Keeps severity
- *   rules out of React components so they remain unit-testable and consistent
- *   across the summary header, findings list, and section headers.
- */
 import type { CodeQualityPayload } from "../data/types";
 
 export type FindingSeverity = "critical" | "warning" | "info" | "ok";
@@ -44,7 +31,6 @@ const VIOLATION_CATALOG: Readonly<Record<string, ViolationKindInfo>> = {
   stray_fake: { severity: "warning", label: "Stray fakes", detail: "Fake defined outside package tests/fakes.py" },
   fake_missing_boundary: { severity: "warning", label: "Unbounded fakes", detail: "Fake does not implement a boundaries/ ABC" },
   function_too_long: { severity: "warning", label: "Functions over SLOC limit", detail: "Exceeds max function size guideline" },
-  missing_doc_section: { severity: "info", label: "Missing module docs", detail: "Missing User or Maintainer docstring section" },
 };
 
 export function classifyViolationKind(kind: string): ViolationKindInfo {
@@ -107,7 +93,6 @@ function effectiveViolationCounts(data: CodeQualityPayload): Map<string, number>
     ["function_too_long", c.overLimitFunctionCount],
     ["stray_fake", c.testHygiene.strayFakeCount],
     ["fake_missing_boundary", c.testHygiene.fakeMissingBoundaryCount],
-    ["missing_doc_section", Math.max(c.docs.missingUserCount, c.docs.missingMaintainerCount)],
   ];
   for (const [kind, fallback] of fallbacks) {
     if (fallback > 0 && !counts.has(kind)) counts.set(kind, fallback);
@@ -225,10 +210,10 @@ function summarizeDepthSection(data: CodeQualityPayload): SectionSummary {
   const sevList: FindingSeverity[] = [];
   if (th.mockUsageCount > 0) sevList.push("critical");
   if (c.overLimitFunctionCount > 0 || th.strayFakeCount > 0 || th.fakeMissingBoundaryCount > 0) sevList.push("warning");
-  if (th.zeroAssertionTestCount > 0 || th.privateAttrAccessCount > 0 || c.docs.missingUserCount > 0 || c.docs.missingMaintainerCount > 0) sevList.push("info");
+  if (th.zeroAssertionTestCount > 0 || th.privateAttrAccessCount > 0) sevList.push("info");
   return {
     severity: worstSeverity(sevList),
-    headline: `depth ${md.medianDepthRatio.toFixed(2)} · ${md.passThroughCount} pass-throughs · ${c.docs.documentedCount}/${c.docs.moduleCount} docs`,
+    headline: `depth ${md.medianDepthRatio.toFixed(2)} · ${md.passThroughCount} pass-throughs`,
   };
 }
 
@@ -297,9 +282,6 @@ export function summarizeCodeQuality(data: CodeQualityPayload): CodeQualitySumma
     coverage: summarizeCoverageSection(data, covFindings),
     mutation: summarizeMutationSection(data, mutFindings),
   };
-  // Why derive overallSeverity strictly from `findings`: every non-pending section
-  // escalation has a matching finding, so the top badge and Active Findings list
-  // can never contradict each other.
   const overallSeverity = worstSeverity(findings.map((f) => f.severity));
   return { overallSeverity, counts, findings, sections };
 }

@@ -1,17 +1,3 @@
-"""Object storage boundary ABC and thin `gcloud storage` CLI adapter.
-
-User docs:
-    Construct `GcsCliObjectStore()` to run `gcloud storage` `rsync`, `cp`,
-    and `ls` operations. When `gcloud` on `PATH` points at `/snap/bin/gcloud`,
-    `resolve_gcloud_bin()` automatically prefers the classic-snap binary so
-    hardened `NoNewPrivileges=true` services and runners do not fail in
-    `snap-confine`. Subprocess failures propagate as `subprocess.CalledProcessError`.
-
-Maintainer docs:
-    Leaf module in `forecast_data.boundaries` (stdlib only). Mirrors the three
-    `gcloud storage` primitives (`rsync`, `cp`, `ls`) so test fakes stay
-    minimal and the production adapter is a thin wrapper around `subprocess.run`.
-"""
 from __future__ import annotations
 
 import os
@@ -40,14 +26,11 @@ def resolve_gcloud_bin(
     which: Callable[[str], str | None] = shutil.which,
     is_executable: Callable[[str], bool] = _is_executable,
 ) -> str:
-    """Resolve `gcloud`, bypassing `/snap/bin/gcloud` so `NoNewPrivileges=true` works."""
     if gcloud_bin != "gcloud":
         return gcloud_bin
     located = which("gcloud")
     if located is not None and os.path.normpath(located) != _SNAP_GCLOUD_WRAPPER:
         return gcloud_bin
-    # Why: `/snap/bin/gcloud` invokes setuid `snap-confine`, which fails under
-    # systemd `NoNewPrivileges=true` (e.g., when GitHub's runner `.path` overrides PATH).
     for candidate in _CLASSIC_SNAP_GCLOUD_BINS:
         if is_executable(candidate):
             return candidate
@@ -66,7 +49,6 @@ class ObjectStore(ABC):
 
 
 class GcsCliObjectStore(ObjectStore):
-    """Thin `gcloud storage` CLI wrapper implementing `ObjectStore`."""
 
     def __init__(
         self,
@@ -98,7 +80,6 @@ class GcsCliObjectStore(ObjectStore):
         try:
             proc = self._run("ls", remote_prefix)
         except subprocess.CalledProcessError as exc:
-            # `gcloud storage ls` exits 1 when a prefix is simply empty.
             if "matched no objects" in (exc.stderr or "").lower():
                 return ()
             raise

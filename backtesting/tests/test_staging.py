@@ -1,4 +1,3 @@
-"""Boundary tests for `backtesting.staging`."""
 from __future__ import annotations
 
 import pathlib
@@ -33,11 +32,10 @@ from backtesting.staging import (
 )
 
 _PACIFIC_TZ = ZoneInfo(PACIFIC_TZ_NAME)
-T0 = 1_764_547_200  # 2025-12-01T00:00:00Z (5-minute aligned)
+T0 = 1_764_547_200
 
 
 class _CountingContextLoader(ContextLoader):
-    """Thin delegating wrapper that counts `load_context` and `load_actual` calls."""
 
     def __init__(self, inner: ContextLoader) -> None:
         self._inner = inner
@@ -164,7 +162,6 @@ class WindowAndChunkStagingTest(unittest.TestCase):
         self.assertEqual(len(ctx_alias.children), 2)
         self.assertEqual(len(ctx_alias.children[0].points), 2)
 
-        # Clamping near epoch 0, children_lookback_seconds=0, and cohort_size preservation
         staged_no_child = stage_window_from_loader(
             inner, resolved, window_start_utc=T0 + 6 * INTERVAL_SECONDS, window_end_utc=T0 + 8 * INTERVAL_SECONDS,
             max_lookback_seconds=2 * INTERVAL_SECONDS, include_children=True, children_lookback_seconds=0,
@@ -201,7 +198,6 @@ class WindowAndChunkStagingTest(unittest.TestCase):
                 loader, ref, window_start_utc=T0, window_end_utc=T0 + 300,
                 max_lookback_seconds=600, include_children=True, children_lookback_seconds=900,
             )
-        # Eager validation on iter_staged_chunks before consuming iterator
         with self.assertRaises(ValueError):
             iter_staged_chunks(loader, ref, eval_start_utc=T0 + 300, eval_end_utc=T0 + 300, horizon_seconds=300, max_lookback_seconds=300)
         with self.assertRaises(ValueError):
@@ -221,7 +217,7 @@ class WindowAndChunkStagingTest(unittest.TestCase):
         horizon = 2 * INTERVAL_SECONDS
         lookback = 3 * INTERVAL_SECONDS
         eval_start = T0 + 4 * INTERVAL_SECONDS
-        eval_end = T0 + 14 * INTERVAL_SECONDS  # 10 origins -> 3 chunks of sizes 4, 4, 2
+        eval_end = T0 + 14 * INTERVAL_SECONDS
         inner = _make_series_loader(T0, 20, series=ref)
         counter = _CountingContextLoader(inner)
         cfg = StagingConfig(chunk_seconds=4 * INTERVAL_SECONDS)
@@ -286,21 +282,20 @@ class BoundedDuckDbAndPeakDaysTest(unittest.TestCase):
 
     def test_compute_top_peak_days_pacific_dst_missing_ties_and_build_folds(self) -> None:
         ref = SeriesRef("nz_emi", "fleet_total")
-        # Construct timestamps spanning DST spring-forward (2025-03-09) and fall-back (2025-11-02)
-        spring_day_before_late = int(datetime(2025, 3, 9, 7, 30, tzinfo=timezone.utc).timestamp())  # 2025-03-08 23:30 PST
-        spring_day_after_jump = int(datetime(2025, 3, 9, 10, 30, tzinfo=timezone.utc).timestamp())   # 2025-03-09 03:30 PDT
-        spring_day_missing = int(datetime(2025, 3, 9, 12, 0, tzinfo=timezone.utc).timestamp())       # 2025-03-09 missing
-        fall_day_before_late = int(datetime(2025, 11, 2, 6, 30, tzinfo=timezone.utc).timestamp())    # 2025-11-01 23:30 PDT
-        fall_day_ambiguous = int(datetime(2025, 11, 2, 9, 30, tzinfo=timezone.utc).timestamp())      # 2025-11-02 01:30 PST
-        tie_day_later = int(datetime(2025, 11, 3, 18, 0, tzinfo=timezone.utc).timestamp())           # 2025-11-03 10:00 PST
+        spring_day_before_late = int(datetime(2025, 3, 9, 7, 30, tzinfo=timezone.utc).timestamp())
+        spring_day_after_jump = int(datetime(2025, 3, 9, 10, 30, tzinfo=timezone.utc).timestamp())
+        spring_day_missing = int(datetime(2025, 3, 9, 12, 0, tzinfo=timezone.utc).timestamp())
+        fall_day_before_late = int(datetime(2025, 11, 2, 6, 30, tzinfo=timezone.utc).timestamp())
+        fall_day_ambiguous = int(datetime(2025, 11, 2, 9, 30, tzinfo=timezone.utc).timestamp())
+        tie_day_later = int(datetime(2025, 11, 3, 18, 0, tzinfo=timezone.utc).timestamp())
         pts = (
-            HistoryPoint(spring_day_before_late, 500.0, 1),  # 2025-03-08 peak=500 (tie #1, earlier date)
-            HistoryPoint(spring_day_after_jump, 450.0, 1),   # 2025-03-09 peak=450
-            HistoryPoint(spring_day_after_jump + INTERVAL_SECONDS, 400.0, 1),  # lower point on same day ignored
-            HistoryPoint(spring_day_missing, None, 0),       # missing ignored
-            HistoryPoint(fall_day_before_late, 700.0, 1),    # 2025-11-01 peak=700 (#1 highest)
-            HistoryPoint(fall_day_ambiguous, 300.0, 1),      # 2025-11-02 peak=300
-            HistoryPoint(tie_day_later, 500.0, 1),           # 2025-11-03 peak=500 (tie #2, later date)
+            HistoryPoint(spring_day_before_late, 500.0, 1),
+            HistoryPoint(spring_day_after_jump, 450.0, 1),
+            HistoryPoint(spring_day_after_jump + INTERVAL_SECONDS, 400.0, 1),
+            HistoryPoint(spring_day_missing, None, 0),
+            HistoryPoint(fall_day_before_late, 700.0, 1),
+            HistoryPoint(fall_day_ambiguous, 300.0, 1),
+            HistoryPoint(tie_day_later, 500.0, 1),
         )
         inner = InMemoryContextLoader([InMemorySeriesData(ref, "UTC", points=pts)])
         counter = _CountingContextLoader(inner)
@@ -313,7 +308,6 @@ class BoundedDuckDbAndPeakDaysTest(unittest.TestCase):
         self.assertGreater(len(counter.load_context_calls), 1)
         self.assertEqual(top2, frozenset({date(2025, 11, 1), date(2025, 3, 8)}))
 
-        # All-missing returns empty frozenset; negative peaks are preserved cleanly
         missing_loader = InMemoryContextLoader([InMemorySeriesData(ref, "UTC", points=(HistoryPoint(T0, None, 0),))])
         self.assertEqual(compute_top_peak_days_pacific(missing_loader, ref, start_utc=T0, end_utc=T0 + 600, top_k=2), frozenset())
         neg_loader = InMemoryContextLoader([
@@ -322,7 +316,6 @@ class BoundedDuckDbAndPeakDaysTest(unittest.TestCase):
         neg_top1 = compute_top_peak_days_pacific(neg_loader, ref, start_utc=T0, end_utc=T0 + 2 * 86400, top_k=1)
         self.assertEqual(neg_top1, frozenset({datetime.fromtimestamp(T0 + 86400, tz=_PACIFIC_TZ).date()}))
 
-        # Integration check: feeds cleanly into build_folds(..., peak_day_dates_pacific=...)
         subset = HistorySubset(start_utc, end_utc, calendar_filter=CalendarFilter(top_peak_days=2))
         policy = WalkForwardPolicy("expanding", initial_train_seconds=86400, origin_stride_seconds=3600)
         folds = build_folds(subset, policy, horizon_seconds=3600, peak_day_dates_pacific=top2)

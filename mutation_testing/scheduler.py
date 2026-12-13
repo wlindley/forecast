@@ -1,16 +1,3 @@
-"""Staleness x Tornhill hotspot rotation scheduler and content-hash skip logic.
-
-User docs:
-    Call `plan_rotation(targets, existing_records, hotspot_ranks, now_utc, ...)`
-    to partition modules into a prioritized evaluation queue (`due`) and a
-    fresh content-hash cache (`skipped`).
-
-Maintainer docs:
-    Depends on `forecast_common.validation` and `mutation_testing.models`.
-    Priority tiers: Tier 0 (unmeasured, hotspot order) -> Tier 1 (code/test/tool
-    changed, hotspot order) -> Tier 2 (stale/forced, `age_days * (rank + 0.1)`
-    so 0-churn modules rotate steadily without starvation).
-"""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -29,7 +16,6 @@ _NON_STARVATION_FLOOR = 0.1
 
 @dataclass(frozen=True)
 class ScheduledModule:
-    """One module scheduled for mutation testing in the current run."""
 
     target: DiscoveredTarget
     tier: int
@@ -49,7 +35,6 @@ class ScheduledModule:
 
 @dataclass(frozen=True)
 class SkippedModule:
-    """One unchanged fresh module skipped via content-hash caching."""
 
     target: DiscoveredTarget
     hotspot_rank: float
@@ -65,7 +50,6 @@ class SkippedModule:
 
 @dataclass(frozen=True)
 class RotationPlan:
-    """Ordered queue of due modules and list of skipped fresh modules."""
 
     due: tuple[ScheduledModule, ...]
     skipped: tuple[SkippedModule, ...]
@@ -109,7 +93,6 @@ def plan_rotation(
     stale_days: int = DEFAULT_STALE_DAYS,
     force: bool = False,
 ) -> RotationPlan:
-    """Rank due modules by tier + staleness x hotspot score and skip fresh cache hits."""
     require_non_empty_str(tool_version, "tool_version", trimmed=True)
     require_pos_int(stale_days, "stale_days")
     due: list[ScheduledModule] = []

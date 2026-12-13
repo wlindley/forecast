@@ -16,7 +16,6 @@ function makeCleanPayload(overrides: Record<string, unknown> = {}) {
       topOffenders: [],
       moduleDepth: { passThroughCount: 0, medianDepthRatio: 6.5, packageExports: [{ package: "quality", publicExportCount: 8, hasExplicitAll: true }] },
       testHygiene: { testFileCount: 5, testMethodCount: 25, mockUsageCount: 0, strayFakeCount: 0, fakeMissingBoundaryCount: 0, zeroAssertionTestCount: 0, privateAttrAccessCount: 0 },
-      docs: { moduleCount: 10, documentedCount: 10, missingUserCount: 0, missingMaintainerCount: 0 },
     },
     moduleDag: { packages: [{ name: "quality", layerBand: 0, moduleCount: 10, allowedDependencies: [] }], nodes: [], edges: [] },
     hotspots: { windowDays: 30, maxWindowDays: 90, halfLifeDays: 14, isShallow: false, totalFilesAnalyzed: 10, entries: [] },
@@ -32,7 +31,6 @@ describe("codeQualitySummary", () => {
     expect(classifyViolationKind("deep_import").severity).toBe("warning");
     expect(classifyViolationKind("stray_fake").severity).toBe("warning");
     expect(classifyViolationKind("function_too_long").severity).toBe("warning");
-    expect(classifyViolationKind("missing_doc_section").severity).toBe("info");
     expect(classifyViolationKind("unknown_future_kind").severity).toBe("info");
     expect(SEVERITY_META.critical.label).toBe("Critical");
     expect(SEVERITY_META.warning.label).toBe("Warning");
@@ -44,12 +42,10 @@ describe("codeQualitySummary", () => {
     const payload = parseCodeQualityPayload(makeSampleCodeQualityPayload());
     const summary = summarizeCodeQuality(payload);
 
-    // Sample payload has 1 weaklyTested hotspot -> critical overall.
     expect(summary.overallSeverity).toBe("critical");
     expect(summary.counts.critical).toBeGreaterThanOrEqual(1);
     expect(summary.counts.warning).toBeGreaterThanOrEqual(1);
 
-    // Findings are sorted Critical -> Warning -> Info.
     const order = { critical: 0, warning: 1, info: 2, ok: 3 } as const;
     for (let i = 1; i < summary.findings.length; i += 1) {
       expect(order[summary.findings[i].severity]).toBeGreaterThanOrEqual(

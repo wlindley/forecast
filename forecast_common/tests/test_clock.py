@@ -1,4 +1,3 @@
-"""Boundary tests for `forecast_common.clock`."""
 from __future__ import annotations
 
 import unittest

@@ -1,4 +1,3 @@
-"""Boundary tests for `backtesting.runner` (`BacktestRunner`, checkpoints, locking, CSV/JSON export)."""
 from __future__ import annotations
 
 import csv
@@ -78,7 +77,6 @@ class VerifyAndTrainRunnerTest(unittest.TestCase):
         self.assertIsNone(res.results[1].saved_artifact)
         self.assertGreater(res.results[1].overall.pinball_skill_score or -1.0, 0.0)
 
-        # Future-trained artifact fails fast
         store.save(QuantileMarginForecaster(12.0), ArtifactProvenance("art-fut", (SERIES,), T0 + 6 * 3600, 3600, 0.999, T0))
         bad_spec = ExperimentSpec(
             "verify-fut", RunMode.VERIFY,
@@ -120,7 +118,6 @@ class VerifyAndTrainRunnerTest(unittest.TestCase):
             res = runner.run(spec, run_id="tv-run-1", out_dir=out_dir, lock_path=lock_path)
             self.assertEqual(len(res.results), 1)
             item = res.results[0]
-            # N folds + 1 final fit strictly respecting zero-lookahead
             self.assertEqual(len(fit_log), len(item.folds) + 1)
             for fold, (as_of, min_ts, max_ts, _) in zip(item.folds, fit_log[:-1], strict=True):
                 self.assertEqual(as_of, fold.train_as_of_utc)
@@ -130,7 +127,6 @@ class VerifyAndTrainRunnerTest(unittest.TestCase):
             self.assertIsNotNone(item.overall.pinball_skill_score)
             self.assertIsNotNone(item.overall.fallback_pinball_kw)
 
-            # Saved artifact, provenance tags, identical reload predictions, and GCS rsync
             saved = item.saved_artifact
             assert saved is not None
             self.assertTrue(saved.artifact_id.startswith("prod-tv-"))
@@ -150,7 +146,6 @@ class VerifyAndTrainRunnerTest(unittest.TestCase):
             req = ForecastRequest(spec.subset.end_utc - INTERVAL_SECONDS, 3600, 0.999)
             self.assertEqual(loaded.forecaster.predict(ctx, req), ref_fc.predict(ctx, req))
 
-            # Validate run_result.json and predictions.csv on disk
             result_json = out_dir / "run_result.json"
             preds_csv = out_dir / "predictions.csv"
             self.assertTrue(result_json.is_file())
@@ -194,7 +189,6 @@ class VerifyAndTrainRunnerTest(unittest.TestCase):
                 [("persist", SERIES_HP), ("persist", SERIES_NZ), ("qm", SERIES_HP), ("qm", SERIES_NZ)],
             )
             qm_hp, qm_nz = res.results[2], res.results[3]
-            # 3 walk-forward folds + 1 final fit = 4 joint fits total (NOT 8).
             self.assertEqual(len(fit_log), len(qm_hp.folds) + 1)
             self.assertTrue(all(s == (SERIES_HP.canonical_id, SERIES_NZ.canonical_id) for s in fit_series))
             self.assertIsNotNone(qm_hp.saved_artifact)
@@ -205,7 +199,6 @@ class VerifyAndTrainRunnerTest(unittest.TestCase):
             self.assertEqual([m.artifact_id for m in art_store.list_manifests(series=SERIES_HP)], [qm_hp.saved_artifact.artifact_id])
             self.assertEqual([m.artifact_id for m in art_store.list_manifests(series=SERIES_NZ)], [qm_hp.saved_artifact.artifact_id])
 
-            # Single saved artifact verifies on both series without refitting.
             verify_loader = make_multi_series_loader(T0, steps=168)
             verify_spec = ExperimentSpec(
                 "verify-joint", RunMode.VERIFY,
@@ -217,7 +210,6 @@ class VerifyAndTrainRunnerTest(unittest.TestCase):
             self.assertEqual(len(verify_res.results), 2)
             self.assertTrue(all(r.overall.evaluated_slots > 0 for r in verify_res.results))
 
-            # Crash on fold 1 -> SQLite resume skips fold 0 for both series with exact parity.
             db_path, resume_out = root / "ckpt.sqlite3", root / "resumed"
             crash_log: list[tuple[int, int, int, int]] = []
             with SqliteCheckpointStore(db_path) as ckpt:
@@ -231,7 +223,6 @@ class VerifyAndTrainRunnerTest(unittest.TestCase):
                     loader, forecaster_registry=build_test_registry(fit_log=resume_log),
                     forecaster_store=art_store, checkpoint_store=ckpt,
                 ).run(spec, run_id="joint-crash", out_dir=resume_out, resume=True)
-            # Fold 0 cached for both series -> only folds 1, 2 + final fit run (3 fits total).
             self.assertEqual(len(resume_log), 3)
             self.assertAlmostEqual(resumed.results[2].overall.mean_pinball_kw or 0.0, qm_hp.overall.mean_pinball_kw or 0.0, places=12)
             self.assertAlmostEqual(resumed.results[3].overall.mean_pinball_kw or 0.0, qm_nz.overall.mean_pinball_kw or 0.0, places=12)
@@ -303,7 +294,6 @@ class CheckpointResumeAndMonteCarloRunnerTest(unittest.TestCase):
             csv_lines_after_crash = (out_dir / "predictions.csv").read_text(encoding="utf-8").splitlines()
             self.assertGreater(len(csv_lines_after_crash), 1)
 
-            # Mismatched spec_sha256 must fail fast with CheckpointMismatchError
             altered = ExperimentSpec(
                 spec.name, spec.mode, spec.models, spec.series, spec.subset,
                 WalkForwardPolicy("expanding", initial_train_seconds=3 * 3600, refit_cadence_seconds=2 * 3600, origin_stride_seconds=3600),
@@ -319,12 +309,10 @@ class CheckpointResumeAndMonteCarloRunnerTest(unittest.TestCase):
                 self.assertEqual(len((out_dir / "predictions.csv").read_text(encoding="utf-8").splitlines()), len(csv_lines_after_crash))
 
                 resumed = resumed_runner.run(spec, run_id="run-crash", out_dir=out_dir, resume=True)
-                # Fold 0 skipped -> only folds 1, 2 + final fit executed (3 fits, not 4!)
                 self.assertEqual(len(reg2_log), 3)
                 self.assertEqual(len(resumed.results[0].folds), 3)
                 self.assertIsNotNone(resumed.results[0].saved_artifact)
 
-            # Parity against clean uninterrupted run and exact CSV row count (no duplicates)
             clean = BacktestRunner(loader, forecaster_registry=build_test_registry()).run(spec, run_id="run-clean")
             self.assertAlmostEqual(
                 resumed.results[0].overall.mean_pinball_kw or 0.0,
@@ -360,7 +348,6 @@ class CheckpointResumeAndMonteCarloRunnerTest(unittest.TestCase):
                 rows = list(csv.reader(fh))
             self.assertTrue(all(row[4] == "trial" for row in rows[1:]))
 
-        # train_on_synthetic=True with mid-run crash on trial 1 and clean resume skipping trial 0
         mc_train = MonteCarloSpec(
             T0, cal_end, duration_seconds=8 * 3600, generator="empirical_copula",
             trials=2, seed_base=9, train_on_synthetic=True,
@@ -384,7 +371,6 @@ class CheckpointResumeAndMonteCarloRunnerTest(unittest.TestCase):
         resumed = BacktestRunner(
             loader, forecaster_registry=build_test_registry(fit_log=resume_log), checkpoint_store=ckpt,
         ).run(spec_train, run_id="mc-resume", resume=True)
-        # Trial 0 skipped -> only trial 1 fitted once!
         self.assertEqual(len(resume_log), 1)
         assert resumed.results[0].monte_carlo is not None
         self.assertEqual(resumed.results[0].monte_carlo.trial_count, 2)

@@ -1,20 +1,3 @@
-"""Memory-bounded chunked DuckDB staging and Pacific peak-day scanning for backtests.
-
-User docs:
-    Configure DuckDB memory/thread limits and chunk duration via `StagingConfig`,
-    open a bounded `DuckDbContextLoader` with `open_bounded_duckdb_loader`, stage
-    single spans (`stage_window_from_loader`) or contiguous chunks
-    (`iter_staged_chunks`) into leak-free `InMemoryContextLoader` windows
-    (`StagedWindow`), and compute top Pacific peak-load calendar dates via
-    `compute_top_peak_days_pacific`.
-
-Maintainer docs:
-    Depends strictly on stdlib, `forecast_common.validation`, and public
-    entrypoints `forecast_data`, `forecasting`, and `backtesting.specs`
-    (zero deep imports). Each staged chunk issues exactly one `load_context`
-    call against `source_loader` to prevent N+1 DuckDB queries while bounding
-    peak RAM on small hosts (`agents-vm`).
-"""
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
@@ -50,7 +33,6 @@ _PACIFIC_TZ = ZoneInfo(PACIFIC_TZ_NAME)
 
 @dataclass(frozen=True)
 class StagingConfig:
-    """Memory, thread, and chunk-size limits for bounded backtest data staging."""
 
     chunk_seconds: int = 14 * 86400
     duckdb_threads: int = 1
@@ -68,7 +50,6 @@ class StagingConfig:
 
 @dataclass(frozen=True)
 class StagedWindow:
-    """Immutable container pairing a half-open evaluation chunk with its staged loader."""
 
     chunk_start_utc: int
     chunk_end_utc: int
@@ -108,10 +89,8 @@ def _build_staging_history_spec(
     window_start_utc: int, window_end_utc: int, max_lookback_seconds: int,
     covariates: tuple[str, ...], include_children: bool, children_lookback_seconds: int | None,
 ) -> HistorySpec:
-    # Validate requested per-origin lookbacks before expanding across the full window span.
     HistorySpec(max_lookback_seconds, covariates, include_children, children_lookback_seconds)
     load_start = max(0, window_start_utc - max_lookback_seconds)
-    # Inclusive [load_start, window_end_utc] covers (window_end - load_start + 300) seconds.
     span_lookback = window_end_utc - load_start + INTERVAL_SECONDS
     staged_child_lb: int | None = None
     if include_children and children_lookback_seconds is not None:
@@ -128,7 +107,6 @@ def stage_window_from_loader(
     max_lookback_seconds: int, covariates: tuple[str, ...] = (),
     include_children: bool = False, children_lookback_seconds: int | None = None,
 ) -> InMemoryContextLoader:
-    """Stage `[max(0, window_start_utc - max_lookback_seconds), window_end_utc]` in one query."""
     loader, ref = _require_loader_and_series(source_loader, series)
     validate_5m_timestamp(window_start_utc)
     validate_5m_timestamp(window_end_utc)
@@ -147,7 +125,6 @@ def stage_window_from_loader(
         ctx.series, ctx.timezone, points=ctx.target.points,
         covariates=ctx.target.covariates, children=children, cohort_size=ctx.cohort_size,
     )
-    # Preserve default-key resolution so callers can query with either the alias or resolved SeriesRef.
     default_keys = {(ref.source, ref.level): resolved.key} if (ref.key is None and resolved.key is not None) else None
     return InMemoryContextLoader((target,), default_keys=default_keys)
 
@@ -160,7 +137,6 @@ def _yield_staged_chunks(
     c_start = eval_start_utc
     while c_start < eval_end_utc:
         c_end = min(c_start + config.chunk_seconds, eval_end_utc)
-        # Right-pad to the last origin's target slot so load_actual(origin + horizon) hits RAM.
         staged_end = c_end - INTERVAL_SECONDS + horizon_seconds
         staged_loader = stage_window_from_loader(
             source_loader, series, window_start_utc=c_start, window_end_utc=staged_end,
@@ -177,7 +153,6 @@ def iter_staged_chunks(
     covariates: tuple[str, ...] = (), include_children: bool = False,
     children_lookback_seconds: int | None = None,
 ) -> Iterator[StagedWindow]:
-    """Partition `[eval_start_utc, eval_end_utc)` into bounded right-padded `StagedWindow`s."""
     loader, ref = _require_loader_and_series(source_loader, series)
     if not isinstance(config, StagingConfig):
         raise TypeError(f"config must be StagingConfig, got {type(config).__name__}")
@@ -196,7 +171,6 @@ def open_bounded_duckdb_loader(
     *,
     config: StagingConfig = StagingConfig(),
 ) -> DuckDbContextLoader:
-    """Open a `DuckDbContextLoader` with explicit memory and thread bounds."""
     if not isinstance(config, StagingConfig):
         raise TypeError(f"config must be StagingConfig, got {type(config).__name__}")
     resolved_specs = default_source_specs() if specs is None else tuple(specs)
@@ -211,7 +185,6 @@ def _update_daily_peaks_pacific(points: tuple[HistoryPoint, ...], daily_peaks: d
         if pt.load_kw is None:
             continue
         local_day = datetime.fromtimestamp(pt.timestamp_utc, tz=_PACIFIC_TZ).date()
-        # Compare against prior seen peak (never 0.0) so negative net-export series rank accurately.
         if local_day not in daily_peaks or pt.load_kw > daily_peaks[local_day]:
             daily_peaks[local_day] = pt.load_kw
 
@@ -220,7 +193,6 @@ def compute_top_peak_days_pacific(
     loader: ContextLoader, series: SeriesRef, *, start_utc: int, end_utc: int,
     top_k: int, config: StagingConfig = StagingConfig(),
 ) -> frozenset[date]:
-    """Scan `[start_utc, end_utc)` in bounded chunks and return top-K Pacific peak-load dates."""
     src_loader, ref = _require_loader_and_series(loader, series)
     if not isinstance(config, StagingConfig):
         raise TypeError(f"config must be StagingConfig, got {type(config).__name__}")

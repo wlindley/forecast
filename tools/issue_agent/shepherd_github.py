@@ -1,22 +1,3 @@
-"""GitHub CLI adapter for PR shepherding (merge, auto-merge, comments, job logs).
-
-User docs:
-    client = GitHubShepherdClient("wlindley/forecast", gh_run)
-    client.merge_pr(42, head_oid)
-    client.enable_auto_merge(42, head_oid)
-    client.disable_auto_merge(42)
-    client.comment_pr(42, body)
-    tail = client.fetch_failed_job_log(check_run_id)
-
-Maintainer docs:
-    Implements `issue_agent.boundaries.ShepherdGitHub` behind an injectable
-    `GhRunner` callable. Every merge/auto-merge call pins `--match-head-commit`
-    so a stale push can never be merged silently. `enable_auto_merge` falls
-    back to direct merge when GitHub reports the PR is already in clean status;
-    `disable_auto_merge` treats "not enabled" as an idempotent no-op while
-    propagating real API failures so callers abort before pushing non-trivial
-    commits.
-"""
 from __future__ import annotations
 
 import os
@@ -40,13 +21,11 @@ def _truncate_log_tail(raw: str, *, max_lines: int, max_bytes: int) -> str:
     if len(encoded) <= max_bytes:
         return text
     tail = encoded[-max_bytes:].decode("utf-8", errors="ignore")
-    # Drop partial first line if slicing landed mid-line and another line follows.
     _, sep, rest = tail.partition("\n")
     return rest if sep else tail
 
 
 class GitHubShepherdClient:
-    """`ShepherdGitHub` implementation backed by `gh` CLI calls."""
 
     def __init__(self, repo: str, run: GhRunner) -> None:
         self._repo = require_non_empty_str(repo, "repo")
@@ -69,7 +48,6 @@ class GitHubShepherdClient:
                 "--auto", "--merge", "--match-head-commit", head_oid,
             ])
         except subprocess.CalledProcessError as exc:
-            # GitHub rejects --auto when all checks/approvals already satisfy merge rules.
             if "clean status" in _error_text(exc):
                 self.merge_pr(number, head_oid)
                 return

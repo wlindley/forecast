@@ -1,23 +1,3 @@
-"""Backtest evaluation metrics, pluggable scoring registry, and Monte Carlo trial aggregations.
-
-User docs:
-    Build per-run backtest summaries with `summarize_backtest_slots(...)` on
-    canonical `EvaluatedSlot` sequences, attach compute telemetry via
-    `ComputeCost`, extend scoring with custom `ScoringMetric` subclasses in
-    `MetricRegistry` / `default_metric_registry()`, and aggregate multi-trial
-    Monte Carlo runs via `aggregate_trial_summaries(...)` into
-    `TrialDistributionSummary` and `MetricQuantiles`.
-
-Maintainer docs:
-    Depends strictly on stdlib, `numpy`, and public package entrypoints
-    (`forecast_common.validation`, `forecast_data`, `forecasting`). Reuses
-    `EvaluatedSlot`, `CANONICAL_TARGET_QUANTILE`, `pinball_loss`, and
-    `evaluate_slots` from `forecasting` so live and offline scoring share
-    identical semantics (missing actuals excluded; abstentions count as misses
-    in `coverage_pct` and can be penalized via baseline imputation in
-    `fallback_pinball_kw`). All value types are `@dataclass(frozen=True)` with
-    derived properties as single source of truth and strict JSON round-tripping.
-"""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -102,7 +82,6 @@ def _validate_slots(slots: Sequence[EvaluatedSlot], field_name: str = "slots") -
 def _vectorized_pinball(
     predicted: NDArray[np.float64], actual: NDArray[np.float64], quantile: float | NDArray[np.float64]
 ) -> NDArray[np.float64]:
-    """Vectorized asymmetric pinball loss matching `forecasting.pinball_loss` bit-for-bit."""
     diff = actual - predicted
     return np.asarray(
         np.where(diff > 0.0, quantile * diff, np.where(diff < 0.0, (1.0 - quantile) * (-diff), 0.0)),
@@ -127,7 +106,6 @@ def _evaluated_arrays(
 
 @dataclass(frozen=True)
 class ComputeCost:
-    """Wall-clock training/prediction timing and optional peak RSS telemetry."""
 
     fit_seconds: float = 0.0
     predict_seconds: float = 0.0
@@ -160,26 +138,24 @@ class ComputeCost:
 
 
 class ScoringMetric(ABC):
-    """Pluggable evaluation metric evaluated over a sequence of `EvaluatedSlot`s."""
 
     @property
     @abstractmethod
     def name(self) -> str:
-        """Unique lowercase identifier slug for this metric."""
+        pass
 
     @property
     @abstractmethod
     def lower_is_better(self) -> bool:
-        """Return True when smaller scores are better (e.g. loss/error), False otherwise."""
+        pass
 
     @abstractmethod
     def score(self, slots: Sequence[EvaluatedSlot]) -> float | None:
-        """Compute a finite scalar score over `slots`, or `None` when undefined."""
+        pass
 
 
 @dataclass(frozen=True)
 class _EvaluatedArrayMetric(ScoringMetric):
-    """Built-in metric computed over vectorized evaluated `(pred, actual, quantile)` arrays."""
 
     _name: str
     _lower_is_better: bool
@@ -199,7 +175,6 @@ class _EvaluatedArrayMetric(ScoringMetric):
 
 
 class _CoverageMetric(ScoringMetric):
-    """Percentage of scored slots covered (`predicted_kw >= actual_kw`, abstentions miss)."""
 
     @property
     def name(self) -> str:
@@ -228,7 +203,6 @@ def _validate_metric_score(value: object, metric_name: str) -> float | None:
 
 
 class MetricRegistry:
-    """Ordered registry mapping metric identifiers to `ScoringMetric` instances."""
 
     def __init__(self) -> None:
         self._metrics: dict[str, ScoringMetric] = {}
@@ -261,7 +235,6 @@ class MetricRegistry:
 
 
 def default_metric_registry() -> MetricRegistry:
-    """Build a registry pre-populated with all built-in backtesting scoring metrics."""
     registry = MetricRegistry()
     registry.register(_EvaluatedArrayMetric("pinball_kw", True, lambda p, a, q: float(np.mean(_vectorized_pinball(p, a, q)))))
     registry.register(_CoverageMetric())
@@ -303,7 +276,6 @@ def _validate_unique_slots(slots: Sequence[EvaluatedSlot], field_name: str) -> t
 
 @dataclass(frozen=True)
 class BacktestEvaluationSummary:
-    """Immutable aggregate objective, coverage, anti-gaming, and error summary for one backtest."""
 
     total_slots: int
     evaluated_slots: int
@@ -388,7 +360,6 @@ class BacktestEvaluationSummary:
 
     @property
     def exceedance_rate_pct(self) -> float | None:
-        # Scored-slot denominator partitions scored slots into covered + exceedance + abstained == 100%.
         return None if self.scored_slots == 0 else (self.exceedance_count / self.scored_slots) * 100.0
 
     @property
@@ -409,7 +380,6 @@ class BacktestEvaluationSummary:
 
     @property
     def conditional_shortfall_kw(self) -> float | None:
-        # Shortfall is zero on covered slots, so sum(shortfall) / exceedance_count is exact.
         if self.mean_shortfall_kw is None or self.exceedance_count == 0:
             return None
         return self.mean_shortfall_kw * (self.evaluated_slots / self.exceedance_count)
@@ -528,7 +498,6 @@ def summarize_backtest_slots(
     custom_metrics: Sequence[ScoringMetric] = (),
     compute: ComputeCost = ComputeCost(),
 ) -> BacktestEvaluationSummary:
-    """Vectorized summary of `EvaluatedSlot`s with optional baseline skill & fallback scoring."""
     q = _require_quantile(target_quantile, "target_quantile")
     validated = _validate_unique_slots(slots, "slots")
     scored = [s for s in validated if s.actual_kw is not None]
@@ -554,7 +523,6 @@ def summarize_backtest_slots(
 
 @dataclass(frozen=True)
 class MetricQuantiles:
-    """Empirical distribution summary (population std `ddof=0`) over valid trial values."""
 
     n_valid: int
     mean: float | None
@@ -607,7 +575,6 @@ class MetricQuantiles:
 
 @dataclass(frozen=True)
 class TrialDistributionSummary:
-    """Monte Carlo N-trial distribution across key backtest metrics and SLA compliance."""
 
     trial_count: int
     target_quantile: float
@@ -700,7 +667,6 @@ def aggregate_trial_summaries(
     *,
     sla_target_coverage_pct: float | None = None,
 ) -> TrialDistributionSummary:
-    """Aggregate a non-empty sequence of Monte Carlo per-trial summaries into empirical quantiles."""
     if not trials:
         raise ValueError("trials must be non-empty")
     for item in trials:

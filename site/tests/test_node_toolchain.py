@@ -1,13 +1,3 @@
-"""Boundary tests for `site/scripts/node_toolchain.py`.
-
-User docs:
-    Run with `python3 -m unittest discover -v -s site/tests` or
-    `python3 tools/run_tests.py site/tests`.
-
-Maintainer docs:
-    Uses hand-written fakes for `which`, `run_cmd`, and archive downloads plus
-    real temporary `.tar.xz` archives so zero network calls happen during tests.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -106,7 +96,6 @@ class NodeToolchainTest(unittest.TestCase):
             self.assertTrue(tc1.npm_bin.is_file())
             self.assertTrue(tc1.env["PATH"].startswith(str(tc1.bin_dir)))
 
-            # Second call reuses cache with zero downloads.
             tc2 = ensure_node_toolchain(
                 cache_dir=cache,
                 platform_spec=spec,

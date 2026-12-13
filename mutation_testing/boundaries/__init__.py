@@ -1,14 +1,3 @@
-"""External tool boundaries for `mutation_testing`.
-
-User docs:
-    Import `MutationRunner`, `CosmicRayMutationRunner`, `MutationToolInfo`,
-    `ModuleMutationRequest`, `ModuleMutationOutcome`, and `MutationRunnerError`
-    from `mutation_testing`.
-
-Maintainer docs:
-    Isolates external mutation execution behind `MutationRunner(ABC)` so unit
-    tests use hand-written fakes with zero external tool dependencies.
-"""
 from __future__ import annotations
 
 from status_page import GitHistoryReader, GitReader

@@ -1,16 +1,3 @@
-/**
- * Pure SVG geometry projection for backtest Forecast vs. Actual traces.
- *
- * User docs:
- *   Call `buildTraceChartModel(trace, viewMode, timeZone)` to project either
- *   `detailTail` (5-minute actual, forecast, optional persistence baseline,
- *   exceedances) or `hourly` (min–max actual band, hourly peak actual, paired
- *   forecast, exceedances) into local-time SVG coordinates.
- *
- * Maintainer docs:
- *   Depends only on `../data/timeFormat` and `../data/types`. Keeps SVG math
- *   pure and side-effect free so React views stay declarative and concise.
- */
 import { formatLocalAxisLabel, formatLocalDateTime, type AxisWindow } from "../data/timeFormat";
 import type { ModelsTrace } from "../data/types";
 

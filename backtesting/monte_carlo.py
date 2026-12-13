@@ -1,21 +1,3 @@
-"""Pluggable Monte Carlo synthetic load time-series generators and stress helpers.
-
-User docs:
-    Fit a `SyntheticSeriesGenerator` (e.g. `MstlBlockBootstrapGenerator` or
-    `EmpiricalCopulaGenerator`, or obtain one from `default_generator_registry()`)
-    on a leak-free `SeriesHistory` to produce an immutable
-    `FittedSeriesDistribution`, then call `sample(..., seed=..., stress=...)` to
-    generate deterministic `InMemorySeriesData` trajectories compatible with
-    `InMemoryContextLoader` and `TrainableForecaster.fit()`.
-
-Maintainer docs:
-    Depends strictly on stdlib, scientific stack (`numpy`, `scipy`, `statsmodels`,
-    `arch`), and public package entrypoints (`forecast_common.validation`,
-    `forecast_data`, `forecasting`, `backtesting.specs`). All calibration fits
-    operate exclusively on `[history.start_utc, history.as_of_utc]` without
-    mutating inputs, and all state stored inside `FittedSeriesDistribution` is
-    immutable.
-"""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -51,7 +33,6 @@ _COPULA_BUCKETS = 2 * DAILY_STEPS
 
 @dataclass(frozen=True)
 class FittedSeriesDistribution:
-    """Immutable calibrated distribution produced by a `SyntheticSeriesGenerator`."""
 
     series: SeriesRef
     timezone: str
@@ -83,16 +64,15 @@ class FittedSeriesDistribution:
 
 
 class SyntheticSeriesGenerator(ABC):
-    """Abstract base class for pluggable leak-free synthetic load generators."""
 
     @property
     @abstractmethod
     def name(self) -> str:
-        """Unique identifier slug matching `MonteCarloSpec.generator`."""
+        pass
 
     @abstractmethod
     def fit(self, history: SeriesHistory, timezone: str) -> FittedSeriesDistribution:
-        """Calibrate an immutable distribution strictly within `history` bounds."""
+        pass
 
     @abstractmethod
     def sample(
@@ -104,7 +84,7 @@ class SyntheticSeriesGenerator(ABC):
         seed: int,
         stress: StressConfig | None = None,
     ) -> InMemorySeriesData:
-        """Draw a deterministic synthetic trajectory over `[start_utc, start_utc + duration_seconds)`."""
+        pass
 
 
 def _build_missing_mask(n: int, stress: StressConfig, rng: np.random.Generator) -> NDArray[np.bool_]:
@@ -114,7 +94,6 @@ def _build_missing_mask(n: int, stress: StressConfig, rng: np.random.Generator) 
     if stress.outage_block_steps == 0:
         return np.asarray(rng.random(n) < stress.missingness_rate, dtype=np.bool_)
     block = min(stress.outage_block_steps, n)
-    # Exact marginal coverage per slot: 1 - (1 - p_start)**block == missingness_rate.
     p_start = 1.0 - (1.0 - stress.missingness_rate) ** (1.0 / block)
     starts = rng.random(n + block - 1) < p_start
     for idx in np.flatnonzero(starts):
@@ -130,7 +109,6 @@ def apply_stress(
     stress: StressConfig,
     rng: np.random.Generator,
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-    """Apply residual scaling, upper-tail boost, level shift, and missingness stress."""
     if not isinstance(stress, StressConfig):
         raise ValueError(f"stress must be StressConfig, got {stress!r}")
     if not isinstance(rng, np.random.Generator):
@@ -208,7 +186,6 @@ def _build_dense_calibration_series(
             raw[(pt.timestamp_utc - history.start_utc) // INTERVAL_SECONDS] = pt.load_kw
     valid_mask = np.isfinite(raw)
     if not np.all(valid_mask):
-        # Fill missing spans by preserving the diurnal slot mean and linearly bridging residuals.
         _, slots = _local_calendar_slots(timestamps, tz_name)
         valid_idx = np.flatnonzero(valid_mask)
         missing_idx = np.flatnonzero(~valid_mask)
@@ -270,7 +247,6 @@ class _MstlBootstrapState:
 
 
 def _decompose_mstl_trend(dense: NDArray[np.float64]) -> tuple[NDArray[np.float64], bool]:
-    # statsmodels MSTL requires nobs > 2 * period; seasonal_deg=0 avoids overfitting 2-week spans.
     stl_kwargs: dict[str, int | bool | None] = {
         "seasonal_deg": 0,
         "seasonal_jump": _STL_JUMP,
@@ -314,7 +290,6 @@ def _fit_mstl_baselines(
 
 
 class MstlBlockBootstrapGenerator(SyntheticSeriesGenerator):
-    """MSTL seasonal decomposition paired with Politis-White stationary block bootstrap."""
 
     def __init__(self, *, min_block_length: int = MIN_BLOCK_LENGTH, max_block_length: int = MAX_BLOCK_LENGTH) -> None:
         self._min_block = require_pos_int(min_block_length, "min_block_length")
@@ -405,7 +380,6 @@ def _fit_stationary_ar(scores: NDArray[np.float64], order: int) -> tuple[tuple[f
         rho = np.asarray(rho_raw, dtype=np.float64)
         sigma = float(sigma_raw)
         if _is_stationary_ar(rho) and math.isfinite(sigma) and sigma > 0.0:
-            # Rescale innovations so the latent Gaussian copula process has unit stationary variance.
             return tuple(float(c) for c in rho), sigma / z_std
     except (np.linalg.LinAlgError, ValueError):
         pass
@@ -454,7 +428,6 @@ def _simulate_ar_scores(
 
 
 class EmpiricalCopulaGenerator(SyntheticSeriesGenerator):
-    """Gaussian-copula AR(p) generator with empirical `(is_weekend, slot_of_day)` marginals."""
 
     def __init__(self, *, ar_order: int = DEFAULT_AR_ORDER) -> None:
         self._ar_order = require_pos_int(ar_order, "ar_order")
@@ -515,7 +488,6 @@ class EmpiricalCopulaGenerator(SyntheticSeriesGenerator):
 
 
 class SyntheticGeneratorRegistry:
-    """Ordered registry mapping generator slugs to `SyntheticSeriesGenerator` instances."""
 
     def __init__(self) -> None:
         self._generators: dict[str, SyntheticSeriesGenerator] = {}
@@ -539,7 +511,6 @@ class SyntheticGeneratorRegistry:
 
 
 def default_generator_registry() -> SyntheticGeneratorRegistry:
-    """Build the default registry with built-in MSTL bootstrap and empirical copula generators."""
     registry = SyntheticGeneratorRegistry()
     registry.register(MstlBlockBootstrapGenerator())
     registry.register(EmpiricalCopulaGenerator())

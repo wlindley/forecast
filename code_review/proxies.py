@@ -1,14 +1,3 @@
-"""Deterministic proxy dataclasses paired with qualitative dimensions D1–D4.
-
-User docs:
-    Import `D1Proxy`, `D2Proxy`, `D3Proxy`, `D4Proxy`, and `ModuleProxies` to
-    inspect deterministic metrics attached alongside LLM qualitative scores.
-
-Maintainer docs:
-    Leaf module depending only on `forecast_common.validation` (stdlib-only).
-    Computed independently from the LLM judge and attached after scoring so
-    proxy-vs-LLM comparisons on the status page remain uncontaminated.
-"""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -23,7 +12,6 @@ from forecast_common.validation import (
 
 
 def require_rel_path(value: object, field: str) -> str:
-    """Validate a safe repo-relative POSIX path without traversal segments."""
     path = require_non_empty_str(value, field, trimmed=True)
     if path.startswith("/") or "\\" in path or ".." in path.split("/"):
         raise ValueError(f"{field} must be a safe repo-relative POSIX path, got {path!r}")
@@ -31,7 +19,6 @@ def require_rel_path(value: object, field: str) -> str:
 
 
 def require_pct_or_none(value: object, field: str) -> float | None:
-    """Validate an optional percentage within `[0.0, 100.0]`."""
     if value is None:
         return None
     pct = require_finite_float(value, field)
@@ -42,7 +29,6 @@ def require_pct_or_none(value: object, field: str) -> float | None:
 
 @dataclass(frozen=True)
 class D1Proxy:
-    """Deterministic proxies paired with D1 (Module Depth & Information Hiding)."""
 
     depth_ratio: float
     public_symbol_count: int
@@ -68,7 +54,6 @@ class D1Proxy:
 
 @dataclass(frozen=True)
 class D2Proxy:
-    """Deterministic proxies paired with D2 (Cohesion, Change Locality & Stamina)."""
 
     sloc: int
     hotspot_rank: float
@@ -97,7 +82,6 @@ class D2Proxy:
 
 @dataclass(frozen=True)
 class D3Proxy:
-    """Deterministic proxies paired with D3 (Test Meaningfulness & Boundary Discipline)."""
 
     test_path: str | None
     test_method_count: int
@@ -134,7 +118,6 @@ class D3Proxy:
 
 @dataclass(frozen=True)
 class D4Proxy:
-    """Deterministic proxies paired with D4 (Interface Ergonomics & Invalid-State Prevention)."""
 
     public_signature_weight: int
     frozen_dataclass_count: int
@@ -170,7 +153,6 @@ class D4Proxy:
 
 @dataclass(frozen=True)
 class ModuleProxies:
-    """All four deterministic proxy bundles attached after LLM scoring."""
 
     d1: D1Proxy
     d2: D2Proxy

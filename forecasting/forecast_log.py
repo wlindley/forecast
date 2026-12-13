@@ -1,17 +1,3 @@
-"""In-memory and SQLite WAL implementations of `ForecastLogStore`.
-
-User docs:
-    Construct `SqliteForecastLogStore(db_path)` for durable write-once storage
-    of issued 5-minute forecasts (`INSERT OR IGNORE`), or
-    `InMemoryForecastLogStore()` for fast zero-disk unit tests.
-
-Maintainer docs:
-    Depends on `forecast_common.validation`, `forecast_data`,
-    `forecasting.boundaries.stores`, `forecasting.canonical`,
-    `forecasting.models`, and `forecasting.sqlite_schema`. Both implementations
-    enforce identical write-once immutability keyed by
-    `(series_id, origin_utc, horizon_seconds, target_quantile)`.
-"""
 from __future__ import annotations
 
 import pathlib
@@ -70,7 +56,6 @@ def _row_to_record(row: tuple[Any, ...]) -> IssuedForecastRecord:
 
 
 class InMemoryForecastLogStore(ForecastLogStore):
-    """Zero-disk write-once `ForecastLogStore` for unit tests and simulations."""
 
     def __init__(self) -> None:
         self._records: dict[_ForecastKey, IssuedForecastRecord] = {}
@@ -119,7 +104,6 @@ class InMemoryForecastLogStore(ForecastLogStore):
 
 
 class SqliteForecastLogStore(ForecastLogStore):
-    """Durable SQLite WAL write-once `ForecastLogStore` sharing `forecasting.sqlite`."""
 
     def __init__(self, db_path: pathlib.Path | str) -> None:
         self.path = pathlib.Path(db_path)

@@ -1,4 +1,3 @@
-"""Boundary tests for github_dispatch.py (JWT, token exchange, workflow_dispatch)."""
 from __future__ import annotations
 
 import base64

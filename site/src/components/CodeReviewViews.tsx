@@ -1,15 +1,3 @@
-/**
- * Distribution strips, hotspot-sorted anchor heatmap, and judge-health footer for Code Review.
- *
- * User docs:
- *   Renders ordinal 1–5 BARS anchor distributions with 30-day deltas and version-annotated
- *   median trends, the module × dimension anchor-label heatmap, and operational judge-health
- *   telemetry (grounding %, flip rate, cache hit rate, Claude quota %, and monthly USD spend).
- *
- * Maintainer docs:
- *   Depends on `./QualityTrendChart` and `../data/types`. Uses `:root` WCAG AA CSS custom
- *   properties exclusively; never computes or renders a composite headline score.
- */
 import type { ReactElement } from "react";
 import type {
   CodeReviewDimensionId, CodeReviewDimensionSummary, CodeReviewJudgeHealth,

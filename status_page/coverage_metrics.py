@@ -1,15 +1,3 @@
-"""Pure branch-coverage aggregation and per-merge diff-coverage calculators.
-
-User docs:
-    Call `aggregate_package_coverage(coverage_files, package_roots)` for
-    per-package branch coverage summaries and
-    `compute_diff_coverage(merge_diff, coverage_files, ...)` for report-only
-    branch coverage on the changed lines of the latest merge commit.
-
-Maintainer docs:
-    Depends on `status_page.boundaries.{git_history,test_runner}` and
-    `status_page.code_quality_models`. Zero subprocess or filesystem I/O.
-"""
 from __future__ import annotations
 
 import re
@@ -23,7 +11,6 @@ _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
 def parse_unified_diff_added_lines(diff_text: str) -> dict[str, frozenset[int]]:
-    """Parse `git diff --unified=0` output into `{rel_path: frozenset(added_line_numbers)}`."""
     by_file: dict[str, set[int]] = {}
     current_path: str | None = None
     for line in diff_text.splitlines():
@@ -57,7 +44,6 @@ def aggregate_package_coverage(
     coverage_files: Sequence[FileCoverageData],
     package_roots: Sequence[tuple[str, str]],
 ) -> tuple[PackageCoverageSummary, ...]:
-    """Aggregate line and branch counts across files belonging to each package."""
     buckets: dict[str, list[int]] = {}
     for fc in coverage_files:
         pkg = _match_package(fc.path, package_roots)
@@ -105,7 +91,6 @@ def compute_diff_coverage(
     coverage_available: bool,
     coverage_reason: str | None = None,
 ) -> DiffCoverageSummary:
-    """Compute report-only branch coverage on changed Python lines of a merge diff."""
     if not coverage_available:
         return DiffCoverageSummary(False, coverage_reason or "coverage unavailable", None, None, None, False, 0, 0, 0, 0, None)
     if merge_diff is None:

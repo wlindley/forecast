@@ -1,4 +1,3 @@
-"""Boundary tests for `forecasting.baselines.knn_trajectory_analog`."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -36,7 +35,7 @@ from forecasting.models import (
 )
 from forecasting.registry import ForecasterRegistry
 
-T0 = 1_764_547_200  # 2025-12-01T00:00:00Z (Monday)
+T0 = 1_764_547_200
 REF_HP = SeriesRef("heatpump", "fleet_total")
 REF_NZ = SeriesRef("nz_emi", "total", "NZ")
 
@@ -73,7 +72,6 @@ def _daily_regime_series(
     *,
     entities_by_day: dict[int, int] | None = None,
 ) -> tuple[list[float | None], list[int]]:
-    """Generate 5-minute load with flat days (+0 kW/h) vs ramping days (+24 kW/h around noon)."""
     values: list[float | None] = []
     entities: list[int] = []
     for d in range(days):
@@ -205,10 +203,9 @@ class KnnTrajectoryAnalogConfigAndCodecTest(unittest.TestCase):
 
 class KnnTrajectoryAnalogBehaviorTest(unittest.TestCase):
     def test_exact_analog_regime_retrieval_l2_and_l1(self) -> None:
-        # 14 full days + half of day 14 (ending at 12:00 UTC = step 144). Even days ramp +2 kW/step (+24 kW/h).
         ramp_days = {0, 2, 4, 6, 8, 10, 12, 14}
         values, entities = _daily_regime_series(T0, 15, ramp_days)
-        n_pts = 14 * 288 + 145  # last point is day 14, 12:00 UTC
+        n_pts = 14 * 288 + 145
         ctx = _build_context(REF_HP, "UTC", T0, values[:n_pts], entities[:n_pts])
         origin = ctx.as_of_utc
         for metric in ("l2", "l1"):
@@ -218,18 +215,15 @@ class KnnTrajectoryAnalogBehaviorTest(unittest.TestCase):
             )
             fc = KnnTrajectoryAnalogForecaster(cfg).predict(ctx, ForecastRequest(origin, 3600, 0.5))
             assert fc is not None
-            # At day 14 step 144, base is 100 + 2*36 = 172.0; 12 steps later (1h) is +24.0 -> 196.0!
             self.assertAlmostEqual(fc.predicted_kw, 196.0, places=4)
             self.assertEqual(fc.metadata_dict["tail_extrapolated"], "0")
             self.assertEqual(fc.metadata_dict["day_type_fallback"], "0")
 
     def test_weekday_weekend_matching_and_automatic_fallback(self) -> None:
-        # T0 is Monday 2025-12-01. Weekends are days 5,6 (Sat/Sun) and 12,13. Origin is Sunday day 13 12:00 UTC.
         weekend_days = {5, 6, 12, 13}
         values, entities = _daily_regime_series(T0, 14, weekend_days)
         n_pts = 13 * 288 + 145
         ctx = _build_context(REF_HP, "UTC", T0, values[:n_pts], entities[:n_pts])
-        # 3 historical weekend days (5, 6, 12) at exact TOD -> matches weekend regime with min_neighbors=3.
         cfg_match = KnnTrajectoryAnalogConfig(
             lookback_seconds=86_400 * 20, window_seconds=3_600, tod_window_seconds=0,
             k_neighbors=5, min_neighbors=3, match_day_type=True,
@@ -240,7 +234,6 @@ class KnnTrajectoryAnalogBehaviorTest(unittest.TestCase):
         self.assertEqual(fc_match.metadata_dict["day_type_fallback"], "0")
         self.assertEqual(fc_match.metadata_dict["neighbors_used"], "3")
 
-        # Require min_neighbors=5 -> only 3 weekend analogs exist, so falls back to all day types.
         cfg_fb = KnnTrajectoryAnalogConfig(
             lookback_seconds=86_400 * 20, window_seconds=3_600, tod_window_seconds=0,
             k_neighbors=10, min_neighbors=5, match_day_type=True,
@@ -251,7 +244,6 @@ class KnnTrajectoryAnalogBehaviorTest(unittest.TestCase):
         self.assertEqual(fc_fb.metadata_dict["neighbors_used"], "10")
 
     def test_dst_spring_forward_and_fall_back_wall_clock_alignment(self) -> None:
-        # Test Pacific/Auckland spring-forward (2025-09-28 02:00->03:00) and America/Los_Angeles fall-back (2025-11-02).
         cases = [
             ("Pacific/Auckland", datetime(2025, 9, 20, 0, 0, tzinfo=timezone.utc), datetime(2025, 10, 2, 2, 30, tzinfo=ZoneInfo("Pacific/Auckland"))),
             ("America/Los_Angeles", datetime(2025, 10, 24, 0, 0, tzinfo=timezone.utc), datetime(2025, 11, 5, 1, 30, tzinfo=ZoneInfo("America/Los_Angeles"))),
@@ -262,7 +254,6 @@ class KnnTrajectoryAnalogBehaviorTest(unittest.TestCase):
                 start_utc = int(start_dt.timestamp())
                 origin_utc = int(origin_local.astimezone(timezone.utc).timestamp())
                 n_steps = (origin_utc - start_utc) // INTERVAL_SECONDS + 1
-                # Local wall-clock signal: peaks by +30 kW exactly 1h after target local wall-clock time.
                 vals: list[float | None] = []
                 for i in range(n_steps):
                     local = datetime.fromtimestamp(start_utc + i * INTERVAL_SECONDS, tz=timezone.utc).astimezone(tz)
@@ -280,14 +271,13 @@ class KnnTrajectoryAnalogBehaviorTest(unittest.TestCase):
                 self.assertAlmostEqual(fc.predicted_kw, expected, delta=1.5)
 
     def test_active_entities_normalization_rescales_across_fleet_growth(self) -> None:
-        # Fleet doubles from 10 to 20 entities on day 12; per-entity trajectory & delta (+24 kW/entity) stays identical.
         all_days = set(range(15))
         ent_map = {d: (10 if d < 12 else 20) for d in range(15)}
         values, entities = _daily_regime_series(T0, 15, all_days, entities_by_day=ent_map)
         n_pts = 14 * 288 + 145
         ctx = _build_context(REF_HP, "UTC", T0, values[:n_pts], entities[:n_pts])
         base_kw = values[n_pts - 1]
-        assert base_kw is not None  # 172.0 * 20 = 3440.0 kW; true +1h load is 196.0 * 20 = 3920.0 kW.
+        assert base_kw is not None
 
         cfg_norm = KnnTrajectoryAnalogConfig(
             lookback_seconds=86_400 * 20, window_seconds=3_600, tod_window_seconds=0,
@@ -298,7 +288,6 @@ class KnnTrajectoryAnalogBehaviorTest(unittest.TestCase):
         self.assertAlmostEqual(fc_norm.predicted_kw, 3920.0, places=3)
         self.assertEqual(fc_norm.metadata_dict["anchor_active_entities"], "20")
 
-        # Without normalization, 10-entity historical analogs have +240 kW delta instead of +480 kW.
         cfg_raw = KnnTrajectoryAnalogConfig(
             lookback_seconds=86_400 * 20, window_seconds=3_600, tod_window_seconds=0,
             k_neighbors=10, min_neighbors=3, match_day_type=False, normalize_by_active_entities=False,
@@ -312,11 +301,9 @@ class KnnTrajectoryAnalogBehaviorTest(unittest.TestCase):
         values, entities = _daily_regime_series(T0, 10, all_days)
         n_pts = 9 * 288 + 145
         vals = list(values[:n_pts])
-        # Inject a 2-tick interior gap in query v_t and a 1-tick gap in a candidate window.
         vals[-4] = None
         vals[-3] = None
         vals[2 * 288 + 140] = None
-        # Also drop the origin tick itself (staleness = 300s) -> effective horizon shifts to 3900s!
         vals[-1] = None
         ctx = _build_context(REF_HP, "UTC", T0, vals, entities[:n_pts])
         cfg = KnnTrajectoryAnalogConfig(
@@ -325,24 +312,20 @@ class KnnTrajectoryAnalogBehaviorTest(unittest.TestCase):
         )
         fc = KnnTrajectoryAnalogForecaster(cfg).predict(ctx, ForecastRequest(ctx.as_of_utc, 3600, 0.5))
         assert fc is not None
-        # Anchor at step 143 (load 170.0), target at step 156 (+13 steps * 2.0 = +26.0 -> 196.0).
         self.assertAlmostEqual(fc.predicted_kw, 196.0, places=3)
         self.assertEqual(fc.metadata_dict["staleness_seconds"], "300")
         self.assertEqual(fc.metadata_dict["source_timestamp_utc"], str(ctx.as_of_utc - 300))
 
-        # Sparse v_t (< min_valid_fraction) -> abstains (None).
         sparse_vals = list(values[:n_pts])
         for k in range(2, 10):
             sparse_vals[-k] = None
         sparse_ctx = _build_context(REF_HP, "UTC", T0, sparse_vals, entities[:n_pts])
         self.assertIsNone(KnnTrajectoryAnalogForecaster(cfg).predict(sparse_ctx, ForecastRequest(sparse_ctx.as_of_utc, 3600, 0.5)))
 
-        # Fewer than min_neighbors usable analogs -> abstains (None).
         short_ctx = _build_context(REF_HP, "UTC", T0, values[: 2 * 288 + 145], entities[: 2 * 288 + 145])
         self.assertIsNone(KnnTrajectoryAnalogForecaster(cfg).predict(short_ctx, ForecastRequest(short_ctx.as_of_utc, 3600, 0.5)))
 
     def test_heavy_tail_extrapolation_monotonicity_coverage_and_constant_series(self) -> None:
-        # 60 days with deterministic noise on the realized 1h change so K=50 has genuine spread.
         rng = np.random.default_rng(42)
         days = 61
         vals: list[float | None] = []
@@ -373,7 +356,6 @@ class KnnTrajectoryAnalogBehaviorTest(unittest.TestCase):
         self.assertEqual(preds[2].metadata_dict["tail_extrapolated"], "0")
         self.assertEqual(preds[4].metadata_dict["tail_extrapolated"], "1")
 
-        # q=0.999 strictly exceeds empirical max of the 60 historical 1h deltas.
         hist_deltas = [
             (vals[d * 288 + 156] or 0.0) - (vals[d * 288 + 144] or 0.0) for d in range(60)
         ]
@@ -381,15 +363,12 @@ class KnnTrajectoryAnalogBehaviorTest(unittest.TestCase):
         assert anchor_val is not None
         self.assertGreater(p_vals[4], anchor_val + max(hist_deltas))
 
-        # Constant zero-variance series yields exact zero delta for both q=0.5 and q=0.999.
         const_ctx = _build_context(REF_HP, "UTC", T0, [75.0] * (15 * 288 + 145))
         fc_const = model.predict(const_ctx, ForecastRequest(const_ctx.as_of_utc, 3600, 0.999))
         assert fc_const is not None
         self.assertAlmostEqual(fc_const.predicted_kw, 75.0, places=9)
 
     def test_zero_lookahead_candidate_cutoff_and_diff_weight_zero(self) -> None:
-        # Wide tod_window (4h) reaches right up to origin; candidates with s + h > as_of_utc must be excluded.
-        # Put a huge spike only at the final slot so any leaked candidate would corrupt deltas; valid deltas are 0.
         n_pts = 5 * 288 + 145
         vals: list[float | None] = [100.0] * n_pts
         ctx = _build_context(REF_HP, "UTC", T0, vals)
@@ -402,7 +381,6 @@ class KnnTrajectoryAnalogBehaviorTest(unittest.TestCase):
         self.assertAlmostEqual(fc.predicted_kw, 100.0, places=9)
 
     def test_sixty_day_scale_and_bit_determinism(self) -> None:
-        # 60 days + 3h + 1 slot = 17,317 points; verify full-lookback scale and bit-determinism.
         n_pts = 60 * 288 + 37
         steps = np.arange(n_pts, dtype=np.float64)
         arr = 500.0 + 120.0 * np.sin(2.0 * np.pi * (steps % 288) / 288.0) + 15.0 * np.cos(steps / 97.0)
@@ -417,14 +395,13 @@ class KnnTrajectoryAnalogBehaviorTest(unittest.TestCase):
         self.assertEqual(fc1.metadata_dict["tail_extrapolated"], "1")
 
     def test_sparse_points_tuple_short_history_and_zero_interp_gap(self) -> None:
-        # Omitted timestamps (sparse tuple rather than dense None placeholders) + max_interp_gap_steps=0.
         all_days = set(range(10))
         values, _ = _daily_regime_series(T0, 10, all_days)
         n_pts = 9 * 288 + 145
         sparse_pts = tuple(
             HistoryPoint(T0 + i * INTERVAL_SECONDS, float(v), 1)
             for i, v in enumerate(values[:n_pts])
-            if v is not None and i != n_pts - 4  # omit one interior tick completely
+            if v is not None and i != n_pts - 4
         )
         as_of = T0 + (n_pts - 1) * INTERVAL_SECONDS
         ctx = ForecastContext(REF_HP, as_of, "UTC", SeriesHistory(REF_HP, T0, as_of, sparse_pts))
@@ -436,7 +413,6 @@ class KnnTrajectoryAnalogBehaviorTest(unittest.TestCase):
         assert fc is not None
         self.assertAlmostEqual(fc.predicted_kw, 196.0, places=3)
 
-        # History shorter than horizon (max_s < min_s) and shorter than window -> abstains cleanly.
         tiny_pts = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, 50.0, 1) for i in range(4))
         tiny_ctx = ForecastContext(REF_HP, T0 + 900, "UTC", SeriesHistory(REF_HP, T0, T0 + 900, tiny_pts))
         self.assertIsNone(KnnTrajectoryAnalogForecaster(cfg).predict(tiny_ctx, ForecastRequest(T0 + 900, 3600, 0.5)))

@@ -1,17 +1,3 @@
-"""Ops & Harness (`ops_harness`) operational telemetry aggregator and snapshot builder.
-
-User docs:
-    Call `build_ops_harness_snapshot(reader, clock, repository="wlindley/forecast")`
-    to produce a schema-v1 `SectionSnapshot` summarizing issue-agent & shepherd
-    throughput, unified token usage & Estimated API-Equivalent USD spend across
-    `issue_agent`, `shepherd`, and `code_review`, live `agy usage` quota
-    headroom, auto-deploy status, and core GitHub Actions workflow health.
-
-Maintainer docs:
-    Depends on `forecast_common` (shared pricing & clock), `status_page.boundaries.ops`,
-    and `status_page.models`. Pure aggregation over `OpsDataReader` records:
-    excludes GCP billing, VM internals, and raw agent outputs/errors.
-"""
 from __future__ import annotations
 
 import math
@@ -93,7 +79,6 @@ def _model_label(model: str | None) -> str:
 
 
 def _is_fallback_run(run: AgentRunRecord, primary_models: frozenset[str | None]) -> bool:
-    # Fast-path shepherd runs use 0 tokens and no LLM invocation.
     if run.kind == "shepherd" and run.usage.total_tokens == 0 and run.model is None:
         return False
     return run.model not in primary_models
@@ -432,7 +417,6 @@ def build_ops_harness_snapshot(
     repository: str = "wlindley/forecast",
     primary_models: frozenset[str | None] = frozenset({None}),
 ) -> SectionSnapshot:
-    """Collect operational signals via `reader` and emit a validated `ops_harness` `SectionSnapshot`."""
     now = require_utc(clock.now_utc(), "clock.now_utc()")
     cutoffs = _window_cutoffs(now)
     wf_map = {wf_file: reader.read_workflow_runs(wf_file, limit=20) for wf_file, _ in CORE_WORKFLOWS}

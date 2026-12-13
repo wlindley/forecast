@@ -1,14 +1,3 @@
-/**
- * Runtime JSON schema validator for `CodeQualityPayload`.
- *
- * User docs:
- *   Call `parseCodeQualityPayload(raw)` (also re-exported from `./validators`)
- *   to validate `data/sections/code_quality.json` payloads before rendering.
- *
- * Maintainer docs:
- *   Depends only on `./types`. Mirrors `status_page/collectors/code_quality.py`
- *   and `status_page/code_quality_models.py` field names and numeric invariants.
- */
 import {
   MUTATION_STATUSES, SchemaValidationError, type CodeQualityPayload, type CommitHygieneSummary,
   type ConformanceSummary, type CoverageSummary, type DiffCoverageSummary,
@@ -74,7 +63,6 @@ function parseConformance(raw: unknown): ConformanceSummary {
   }
   const md = obj(o.moduleDepth, "moduleDepth");
   const th = obj(o.testHygiene, "testHygiene");
-  const docs = obj(o.docs, "docs");
   return {
     passed: bool(o, "passed"), violationCounts, allowlistSize: num(o, "allowlistSize"),
     newViolationCount: num(o, "newViolationCount"), staleAllowlistCount: num(o, "staleAllowlistCount"),
@@ -96,10 +84,6 @@ function parseConformance(raw: unknown): ConformanceSummary {
       mockUsageCount: num(th, "mockUsageCount"), strayFakeCount: num(th, "strayFakeCount"),
       fakeMissingBoundaryCount: num(th, "fakeMissingBoundaryCount"),
       zeroAssertionTestCount: num(th, "zeroAssertionTestCount"), privateAttrAccessCount: num(th, "privateAttrAccessCount"),
-    },
-    docs: {
-      moduleCount: num(docs, "moduleCount"), documentedCount: num(docs, "documentedCount"),
-      missingUserCount: num(docs, "missingUserCount"), missingMaintainerCount: num(docs, "missingMaintainerCount"),
     },
   };
 }

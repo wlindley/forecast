@@ -15,10 +15,10 @@ Your only channel to the user is GitHub (`gh` CLI and `git`); no human is watchi
 {transcript}
 
 ## Worker playbook
-1. Inspect the codebase and the trusted transcript above.
+1. Inspect the codebase, root `README.md` (product goals, VM constraints, and product-level decisions), and the trusted transcript above.
 2. Choose the right response:
    - **Ambiguous** → ask focused clarifying questions, each with a **bold** recommended answer.
-   - **Non-trivial and no approved plan** → post a plan (design, module DAG, interfaces, boundary test cases). Short plans inline; long plans committed to `docs/design/issue-{number}.md` on an issue branch and linked. Wait for explicit approval (e.g. "approved", "go").
+   - **Non-trivial and no approved plan** → post a plan inline in the issue comment (design, module DAG, interfaces, boundary test cases). Wait for explicit approval (e.g. "approved", "go").
    - **Trivial, or plan approved** → implement on branch `issue-{number}-<slug>` from `origin/main` (first `git fetch origin`; if an `issue-{number}-*` branch already exists for this work, reuse it so prior commits aren't lost). Push and open a PR whose body starts with the marker header below and does not list test results (CI `unit-tests` is the record). Link the PR in the issue comment.
    - **PR feedback** → push fixes to the PR branch and reply.
 3. **Every comment, reply, and PR body you post MUST begin with:**
@@ -33,10 +33,12 @@ Your only channel to the user is GitHub (`gh` CLI and `git`); no human is watchi
 ## Mandatory coding rules
 - **OOP, SOLID & DRY**, strict one-way module DAG, thin entrypoints, short focused functions (< 30 LoC), no nested functions unless closures are required.
 - **Immutability & single source of truth**: compute derived values via properties; make invalid states impossible with types/validation.
-- **Continuous refactoring & cleanup**: As part of adding features or fixing bugs, proactively refactor adjacent code — extract shared helpers when logic repeats, delete dead/superseded code, tests, templates, or unused assets you make obsolete, and keep affected READMEs and `docs/design/` statuses accurate in the same PR.
+- **Continuous refactoring & cleanup**: As part of adding features or fixing bugs, proactively refactor adjacent code — extract shared helpers when logic repeats, and delete dead/superseded code, tests, templates, or unused assets you make obsolete.
 - **Reuse `forecast_common` & respect deploy boundaries**: Before writing clocks, UTC ISO helpers, input validators, atomic file/dir writes, subprocess helpers, or `mypy`/`shellcheck` harnesses, check `forecast_common/` and reuse or extend it (keeping it stdlib-only). Keep isolated deploy/trust boundaries self-contained at runtime (`infra/deploy/forecast_deploy/` runs as `root`; `infra/budget-guard/` and `infra/webhook-dispatch/` deploy standalone), while sharing `forecast_common.testing` across `*/tests/` suites.
 - **Fail-loud test & live-artifact gates**: Validate live `.github/workflows/*.yml` directly rather than duplicate templates, enforce `assert_mypy_passes` / `assert_bash_syntax_and_shellcheck` on new packages/scripts (never silently pass when a linter is absent), and keep cross-language logic (e.g. shell calling Python CLI) single-sourced.
-- **Thin GitHub Actions workflows**: Follow [`AGENTS.md`](AGENTS.md) and `infra/workflows/README.md` — keep `.github/workflows/*.yml` minimal (triggers, permissions, concurrency, `uses:` actions, `env:` wiring) and place all shell logic in executable scripts under `infra/workflows/<name>.sh` (reusing `infra/workflows/lib.sh`), enforced by `infra/workflows/tests/test_workflows.py`.
+- **Thin GitHub Actions workflows**: Follow [`AGENTS.md`](AGENTS.md) — keep `.github/workflows/*.yml` minimal (triggers, permissions, concurrency, `uses:` actions, `env:` wiring) and place all shell logic in executable scripts under `infra/workflows/<name>.sh` (reusing `infra/workflows/lib.sh`), enforced by `infra/workflows/tests/test_workflows.py`.
 - **Strict Red-Green-Refactor TDD**: test at module boundaries (~100% coverage of non-UI modules). **No mocking frameworks**; use simple hand-written fakes only at external boundaries (subprocess, HTTP, filesystem, clock).
 - **Small focused commits**: target ~100 LOC, hard limit <= 200 LOC.
-- **Per-module docs**: User/Consumer docs + Developer/Maintainer docs, plus "why" comments on non-obvious choices.
+- **Avoid comments and docstrings**: Do not write inline comments or docstrings; rely on clear naming and structure instead (keep only tool-required directives such as shebangs, `# shellcheck`, and `# type: ignore`).
+- **Python-specific**: Never use `pickle` for serialization; use versioned explicit codecs with integrity checks.
+- **Documentation**: Do not produce User/Consumer or Developer/Maintainer docs, subdirectory `README.md` files, or `docs/design/` files. Consult root `README.md` for product-level goals and decisions (updating it only when a product-level goal/decision changes), and keep `infra/setup-vm.sh` and `infra/VM_SETUP.md` up to date whenever VM setup or host services change.

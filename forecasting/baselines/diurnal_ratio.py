@@ -1,20 +1,3 @@
-"""Zero-fit diurnal-ratio forecaster with weighted conformal residual calibration.
-
-User docs:
-    Construct `DiurnalRatioForecaster(config=...)` (or via
-    `default_registry().create("diurnal_ratio", params)`) to forecast 5-minute
-    electrical load by scaling a local-timezone weekday/weekend diurnal median
-    profile with the current pre-origin load ratio (falling back to an additive
-    level shift on zero/negative loads) and adding a recency-weighted conformal
-    upper-tail margin. Persist with `DiurnalRatioCodec` via `ForecasterStore`.
-
-Maintainer docs:
-    Depends only on stdlib, `numpy`, `forecast_common.validation`,
-    `forecast_data`, `forecasting.models`, and `forecasting.base`. Uses a fast
-    exact `zoneinfo.ZoneInfo` day-boundary offset projection (refining per-tick
-    only on DST transition days), vectorized NaN-ignoring medians, and strictly
-    causal prior-day profiles `S_{<day(s)}` for trailing residual calibration.
-"""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -66,7 +49,6 @@ _SLOT_ROWS = np.arange(_SLOTS_PER_DAY, dtype=np.int32)
 
 @dataclass(frozen=True)
 class DiurnalRatioConfig:
-    """Immutable configuration for `DiurnalRatioForecaster`."""
 
     lookback_seconds: int = 35 * _SECONDS_PER_DAY
     max_staleness_seconds: int = 3600
@@ -137,12 +119,10 @@ def _utc_offset_seconds(ts_utc: int, tz: ZoneInfo) -> int:
 def _project_local_time(
     ts_utc: NDArray[np.int64], tz: ZoneInfo
 ) -> tuple[NDArray[np.int64], NDArray[np.int8], NDArray[np.int16]]:
-    """Map UTC epoch seconds to exact `(local_day, day_type, tod_slot)` via `ZoneInfo`."""
     if ts_utc.size == 0:
         return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int8), np.empty(0, dtype=np.int16)
     utc_days = ts_utc // _SECONDS_PER_DAY
     d_min, d_max = int(utc_days.min()), int(utc_days.max())
-    # Sample UTC offset at UTC day boundaries; refine per-tick only on DST transition days.
     bound_offs = [_utc_offset_seconds(d * _SECONDS_PER_DAY, tz) for d in range(d_min, d_max + 2)]
     offsets = np.array(bound_offs[:-1], dtype=np.int64)[utc_days - d_min]
     for i in range(len(bound_offs) - 1):
@@ -151,7 +131,6 @@ def _project_local_time(
             offsets[mask] = np.array([_utc_offset_seconds(int(t), tz) for t in ts_utc[mask]], dtype=np.int64)
     local_sec = ts_utc + offsets
     local_day = local_sec // _SECONDS_PER_DAY
-    # Unix epoch 1970-01-01 was Thursday (weekday=3), so (local_day + 3) % 7 gives Mon=0..Sun=6.
     day_type = (((local_day + 3) % 7) >= 5).astype(np.int8)
     tod_slot = ((local_sec % _SECONDS_PER_DAY) // INTERVAL_SECONDS).astype(np.int16)
     return local_day, day_type, tod_slot
@@ -160,7 +139,6 @@ def _project_local_time(
 def _row_median_and_count(
     mat: NDArray[np.float64], *, check_nan: bool = True
 ) -> tuple[NDArray[np.float64], NDArray[np.int32]]:
-    """Compute NaN-ignoring row medians and valid counts for a 2D array."""
     n_rows, n_cols = mat.shape
     if n_cols == 0:
         return np.full(n_rows, np.nan, dtype=np.float64), np.zeros(n_rows, dtype=np.int32)
@@ -178,7 +156,6 @@ def _row_median_and_count(
 def _build_day_grid(
     local_day: NDArray[np.int64], tod_slot: NDArray[np.int16], z: NDArray[np.float64]
 ) -> tuple[int, NDArray[np.float64], NDArray[np.bool_], bool]:
-    """Aggregate valid observations into a `(288, n_days)` slot-by-local-day matrix."""
     day_origin = int(local_day.min())
     n_days = int(local_day.max()) - day_origin + 1
     flat = tod_slot.astype(np.int64) * n_days + (local_day - day_origin)
@@ -196,7 +173,6 @@ def _write_profile_slice(
     w1_m: NDArray[np.float64], w1_c: NDArray[np.int32],
     grid_prefix: NDArray[np.float64], has_nan: bool,
 ) -> bool:
-    """Populate `out` (`(2, 288)`) from weekday/weekend medians with lazy pooled fallback."""
     if not ((w0_c < _MIN_DAYTYPE_SAMPLES).any() or (w1_c < _MIN_DAYTYPE_SAMPLES).any()):
         out[0], out[1] = w0_m, w1_m
         return True
@@ -214,7 +190,6 @@ def _write_profile_slice(
 def _build_causal_profiles(
     grid: NDArray[np.float64], is_weekend: NDArray[np.bool_], needed_days: set[int], has_nan: bool
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-    """Build `(n_days + 1, 2, 288)` strictly causal prior-day profiles (`k = n_days` is full)."""
     n_days = grid.shape[1]
     wkday_mat = np.ascontiguousarray(grid[:, ~is_weekend])
     wkend_mat = np.ascontiguousarray(grid[:, is_weekend])
@@ -243,7 +218,6 @@ def _build_causal_profiles(
 def _compute_sigma_tod(
     grid: NDArray[np.float64], is_weekend: NDArray[np.bool_], full_profile: NDArray[np.float64], has_nan: bool
 ) -> NDArray[np.float64]:
-    """Estimate local time-of-day residual scale `sigma_tod(0..287)` via circular ±1-slot MAD."""
     dev = grid - full_profile[is_weekend.astype(np.int8)].T
     neigh = np.concatenate((np.roll(dev, 1, axis=0), dev, np.roll(dev, -1, axis=0)), axis=1)
     neigh_med, neigh_cnt = _row_median_and_count(neigh, check_nan=has_nan)
@@ -262,7 +236,6 @@ def _compute_sigma_tod(
 def _build_history_arrays(
     context: ForecastContext, latest: HistoryPoint, normalize: bool, tz: ZoneInfo
 ) -> _HistoryArrays | None:
-    """Project valid history points into aligned dense arrays and a local-day diurnal matrix."""
     valid = [p for p in context.target.points if p.load_kw is not None]
     if not valid:
         return None
@@ -300,7 +273,6 @@ def _eval_batch_points(
     cfg: DiurnalRatioConfig,
     gamma: float,
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.float64]]:
-    """Evaluate damped multiplicative/additive regime point rule in one vectorized pass."""
     win_steps = cfg.ratio_window_seconds // INTERVAL_SECONDS
     win_idx = win_ends[:, None] - np.arange(win_steps - 1, -1, -1, dtype=np.int32)[None, :]
     in_bounds = (win_idx >= 0) & (win_idx < hist.dense_z.size)
@@ -325,7 +297,6 @@ def _eval_batch_points(
 def _select_calibration_origins(
     hist: _HistoryArrays, cfg: DiurnalRatioConfig, h_steps: int
 ) -> tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32]]:
-    """Select causal strided trailing origins `s` (`s + h <= as_of_utc`) with valid actuals."""
     stride_steps = cfg.calibration_stride_seconds // INTERVAL_SECONDS
     max_origins = cfg.calibration_window_seconds // cfg.calibration_stride_seconds
     s_max = (hist.dense_z.size - 1) - h_steps
@@ -351,7 +322,6 @@ def _select_calibration_origins(
 def _weighted_conformal_quantile(
     u: NDArray[np.float64], age_seconds: NDArray[np.float64], target_quantile: float, weight_half_life_seconds: int
 ) -> tuple[float, float]:
-    """Compute finite-sample-adjusted weighted upper quantile and Kish effective sample size."""
     weights = np.exp(-math.log(2.0) * (age_seconds / float(weight_half_life_seconds)))
     sum_w = float(np.sum(weights))
     n_eff = (sum_w * sum_w) / float(np.sum(weights * weights))
@@ -367,7 +337,6 @@ def _weighted_conformal_quantile(
 def _calibrate_conformal(
     hist: _HistoryArrays, cfg: DiurnalRatioConfig, request: ForecastRequest, gamma: float
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], float, int, float] | None:
-    """Build causal profiles, `sigma_tod`, and finite-sample weighted conformal quantile."""
     h_steps = request.horizon_seconds // INTERVAL_SECONDS
     s_idx, win_ends, day_k = _select_calibration_origins(hist, cfg, h_steps)
     if s_idx.size < cfg.min_calibration_samples:
@@ -407,7 +376,6 @@ def _resolve_config(config: DiurnalRatioConfig | None, overrides: Mapping[str, o
 
 
 class DiurnalRatioForecaster(Forecaster):
-    """Zero-fit diurnal-ratio forecaster with weighted conformal residual calibration."""
 
     def __init__(self, config: DiurnalRatioConfig | None = None, **overrides: object) -> None:
         self._config = _resolve_config(config, overrides)
@@ -474,7 +442,6 @@ class DiurnalRatioForecaster(Forecaster):
 
 
 class DiurnalRatioCodec(ForecasterCodec):
-    """Versioned UTF-8 JSON codec for `DiurnalRatioForecaster` (never pickle)."""
 
     @property
     def model_name(self) -> str:

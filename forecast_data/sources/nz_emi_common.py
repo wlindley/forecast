@@ -1,19 +1,3 @@
-"""Shared NZ EMI RTD aggregation, hierarchy types, canonical batch, and parsing helpers.
-
-User docs:
-    Import `NZ_SOURCE_ID`, `NZ_TZ`, `Island`, `ReconciliationType`,
-    `NzHierarchyRow`, `NzDispatchBatch`, `NzRtdAccumulator`, `decode_utf8_text`,
-    and `parse_optional_float` when building or consuming NZ EMI historical
-    and live RTD parsers. Both `nz_emi_hist` and `nz_emi_live` return
-    `NzDispatchBatch` carrying uniform `Observation` and tall `Covariate` rows.
-
-Maintainer docs:
-    Leaf helper inside `forecast_data.sources` depending only on stdlib and
-    `forecast_data.models` (no HTTP dependency). Multi-unit POC summing stays
-    in `NzRtdAccumulator` so historical (`Quality.RECONCILED`) and live
-    (`Quality.LIVE`) parsers emit identical per-`(ts, poc)` totals and sparse
-    boolean flags (`is_dead=1.0`, `is_disconnected=1.0` when true).
-"""
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -31,7 +15,6 @@ NZ_TZ = ZoneInfo("Pacific/Auckland")
 
 
 class ReconciliationType(str, Enum):
-    """NZ EMI NSP classification: grid (GN/GD/GG) vs embedded (EN/NP)."""
     GN = "GN"
     GD = "GD"
     GG = "GG"
@@ -40,7 +23,6 @@ class ReconciliationType(str, Enum):
 
 
 class Island(str, Enum):
-    """NZ EMI island classification (`NI`, `SI`, or `Unknown` when omitted on new NSPs)."""
     NI = "NI"
     SI = "SI"
     UNKNOWN = "Unknown"
@@ -48,7 +30,6 @@ class Island(str, Enum):
 
 @dataclass(frozen=True)
 class NzHierarchyRow:
-    """Effective-dated NZ EMI Network Supply Point hierarchy mapping."""
     poc: str
     network: str
     island: Island
@@ -84,8 +65,6 @@ class NzHierarchyRow:
 
     @property
     def include_in_parent_rollup(self) -> bool:
-        # Embedded networks (EN/NP) are already metered inside their parent GXP;
-        # excluding them from parent rollups prevents double-counting.
         return not self.is_embedded
 
     def is_active_on(self, day: date) -> bool:
@@ -94,7 +73,6 @@ class NzHierarchyRow:
 
 @dataclass(frozen=True)
 class NzDispatchBatch:
-    """Canonical NZ EMI observations and tall covariates from historical or live RTD."""
     observations: tuple[Observation, ...]
     covariates: tuple[Covariate, ...]
     trading_date: date | None = None
@@ -110,12 +88,10 @@ class _PocIntervalAccum:
 
 
 def decode_utf8_text(raw: str | bytes) -> str:
-    """Decode UTF-8 bytes or str while stripping any leading BOM."""
     return raw.decode("utf-8-sig") if isinstance(raw, bytes) else raw.lstrip("\ufeff")
 
 
 def parse_optional_float(value: object) -> float | None:
-    """Parse an optional numeric value from CSV text or JSON primitives."""
     if value is None:
         return None
     if isinstance(value, bool):
@@ -142,7 +118,6 @@ def _emit_poc_covariates(
 
 
 class NzRtdAccumulator:
-    """Sum multi-unit NZ EMI RTD rows per `(timestamp_utc, poc)` into canonical records."""
 
     def __init__(self) -> None:
         self._buckets: dict[tuple[int, str], _PocIntervalAccum] = {}
@@ -159,12 +134,10 @@ class NzRtdAccumulator:
         is_dead: bool = False,
         is_disconnected: bool = False,
     ) -> None:
-        """Accumulate one RTD unit row, converting MW->kW and summing per `(ts, poc)`."""
         ts = validate_5m_timestamp(timestamp_utc)
         poc_code = poc.strip()
         self._pocs.add(poc_code)
         acc = self._buckets.setdefault((ts, poc_code), _PocIntervalAccum())
-        # Multi-unit POCs (e.g. ARI1102) split load and generation across unit rows; sum instead of overwriting.
         if load_mw is not None:
             acc.load_kw = (acc.load_kw or 0.0) + mw_to_kw(load_mw)
         if gen_mw is not None:
@@ -181,7 +154,6 @@ class NzRtdAccumulator:
         expected_timestamps: Iterable[int] = (),
         trading_date: date | None = None,
     ) -> NzDispatchBatch:
-        """Materialize sorted observations/covariates, optionally filling skipped slots as missing."""
         obs: list[Observation] = []
         covs: list[Covariate] = []
         for (ts, poc), acc in self._buckets.items():

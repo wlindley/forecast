@@ -1,15 +1,3 @@
-/**
- * Runtime JSON validator for `code_review` section payloads (`code_review.json`).
- *
- * User docs:
- *   Import `parseCodeReviewPayload` from `./validators` to validate live
- *   qualitative code-review JSON payloads before rendering `CodeReviewPage`.
- *
- * Maintainer docs:
- *   Depends only on `./types`. Mirrors `code_review/snapshot_builder.py`
- *   strictly; throws `SchemaValidationError` on missing fields, out-of-range
- *   levels, invalid SHAs, or malformed findings.
- */
 import {
   SchemaValidationError,
   type CodeReviewDimensionId,

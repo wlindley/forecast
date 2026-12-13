@@ -1,4 +1,3 @@
-"""Static type-check gate (`mypy`) and public facade checks for `backtesting`."""
 from __future__ import annotations
 
 import unittest

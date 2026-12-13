@@ -1,18 +1,3 @@
-"""Trivial persistence baseline forecaster and versioned JSON codec.
-
-User docs:
-    Construct `PersistenceForecaster(max_staleness_seconds=3600)` to emit the
-    latest non-missing `load_kw` reading within `max_staleness_seconds` of
-    `request.origin_utc` (surviving minor missing ticks/poll lag), or `None`
-    when no valid observation exists in that window. Persist with
-    `PersistenceCodec` via `ForecasterStore`.
-
-Maintainer docs:
-    Depends only on stdlib, `forecast_data`, `forecasting.models`, and
-    `forecasting.base`. Requests `lookback_seconds = max_staleness_seconds + 300`
-    so `max_staleness_seconds == 0` includes `[origin_utc]` and a reading at
-    exact staleness `== max_staleness_seconds` is always fetched.
-"""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -42,13 +27,11 @@ PERSISTENCE_FORMAT_VERSION = "1"
 
 
 class PersistenceForecaster(Forecaster):
-    """Stateless baseline predicting the latest valid load within `max_staleness_seconds`."""
 
     def __init__(self, max_staleness_seconds: int = 3600) -> None:
         self._max_staleness_seconds = require_aligned_span(
             max_staleness_seconds, "max_staleness_seconds", allow_zero=True
         )
-        # Include the origin slot itself so staleness == max_staleness_seconds is always in-window.
         self._spec = ForecasterSpec(
             name=PERSISTENCE_MODEL_NAME,
             version=PERSISTENCE_MODEL_VERSION,
@@ -85,7 +68,6 @@ class PersistenceForecaster(Forecaster):
 
 
 class PersistenceCodec(ForecasterCodec):
-    """Versioned UTF-8 JSON codec for `PersistenceForecaster` (never pickle)."""
 
     @property
     def model_name(self) -> str:

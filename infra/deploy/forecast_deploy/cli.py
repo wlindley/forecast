@@ -1,19 +1,3 @@
-"""Thin unprivileged CLI entrypoint for `forecast-deploy` workflows and operators.
-
-User docs:
-    Deploy a checked-out commit:
-        python3 -m forecast_deploy.cli deploy --source <dir> --sha <sha>
-    Roll back to the previous (or named) release:
-        python3 -m forecast_deploy.cli rollback [--to <release_id>]
-    List retained releases newest-first:
-        python3 -m forecast_deploy.cli list-releases
-
-Maintainer docs:
-    Depends on `deployer`, `boundaries`, and `models`. Prints structured JSON
-    for `deploy`/`rollback` and newline-delimited IDs for `list-releases`.
-    Exit codes: 0 success, 1 deploy/health failure, 2 argument/validation error.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -93,7 +77,6 @@ def main(
     deployer_factory: DeployerFactory = _default_factory,
     stream: TextIO | None = None,
 ) -> int:
-    """Parse CLI args, run the requested deploy action, and return process exit code."""
     out = stream or sys.stdout
     try:
         args = _build_parser().parse_args(argv)

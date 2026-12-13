@@ -1,4 +1,3 @@
-"""Real-git boundary tests for `issue_agent.shepherd_git`."""
 from __future__ import annotations
 
 import subprocess
@@ -84,7 +83,6 @@ class GitShepherdRepoTest(unittest.TestCase):
             self.assertEqual(snap.structural_conflicts, ())
             self.assertIn("clean.py", snap.clean_blobs)
 
-            # Resolve trivially in place, commit, and verify with real git tree SHAs
             (work / "app.py").write_text("from m import a, b, c, d\n")
             merged_sha = repo.commit_merge(str(work))
             state = repo.inspect_resolution(str(work), snap.conflicted_paths)
@@ -121,7 +119,6 @@ class GitShepherdRepoTest(unittest.TestCase):
             self.assertEqual(reasons["clean.py"], "delete/modify conflict")
             self.assertEqual(reasons["both.py"], "add/add conflict")
             repo.abort_merge(str(work))
-            # Second abort is a safe no-op
             repo.abort_merge(str(work))
             self.assertEqual(_git(work, "rev-parse", "HEAD"), ours_sha)
 

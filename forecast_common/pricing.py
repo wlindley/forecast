@@ -1,16 +1,3 @@
-"""Shared conservative API-equivalent USD rate table and token usage primitives.
-
-User docs:
-    Import `TokenUsage`, `ModelRates`, `model_family`, `rates_for_model`,
-    `estimate_usd`, and `rate_table_dict` from `forecast_common` to compute
-    consistent Estimated API-Equivalent USD across `code_review` and
-    `status_page` (`ops_harness`).
-
-Maintainer docs:
-    Stdlib-only leaf module in `forecast_common` (depends only on
-    `forecast_common.validation`). Rates are conservative API-equivalent USD
-    per 1M tokens so subscription-quota workloads never understate cost.
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -22,7 +9,6 @@ RATE_TABLE_VERSION = "v1"
 
 @dataclass(frozen=True)
 class ModelRates:
-    """Estimated API-equivalent USD per 1M input, output, and cached-input tokens."""
 
     input_per_m: float
     output_per_m: float
@@ -45,7 +31,6 @@ class ModelRates:
 
 @dataclass(frozen=True)
 class TokenUsage:
-    """Non-negative LLM token counts for one invocation or aggregate bucket."""
 
     input_tokens: int = 0
     output_tokens: int = 0
@@ -78,7 +63,6 @@ FALLBACK_RATE = ModelRates(input_per_m=5.0, output_per_m=25.0, cache_read_per_m=
 
 
 def model_family(model_id: str | None) -> str:
-    """Map a raw model identifier to its canonical family (`opus|sonnet|haiku|gemini|other`)."""
     if not model_id:
         return "other"
     low = model_id.lower()
@@ -89,7 +73,6 @@ def model_family(model_id: str | None) -> str:
 
 
 def rates_for_model(model_id: str | None) -> ModelRates:
-    """Resolve conservative per-million-token USD rates for `model_id`."""
     family = model_family(model_id)
     for token, rate in FAMILY_RATES:
         if token == family:
@@ -98,7 +81,6 @@ def rates_for_model(model_id: str | None) -> ModelRates:
 
 
 def estimate_usd(model_id: str | None, usage: TokenUsage) -> float:
-    """Estimate conservative API-equivalent USD cost from `model_id` and `TokenUsage`."""
     rate = rates_for_model(model_id)
     non_cached_input = max(0, usage.input_tokens - usage.cache_read_tokens)
     usd = (
@@ -110,7 +92,6 @@ def estimate_usd(model_id: str | None, usage: TokenUsage) -> float:
 
 
 def rate_table_dict() -> dict[str, dict[str, float]]:
-    """Return a JSON-serializable copy of all family rates plus `other` fallback."""
     table = {family: rate.to_dict() for family, rate in FAMILY_RATES}
     table["other"] = FALLBACK_RATE.to_dict()
     return table

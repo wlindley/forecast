@@ -1,14 +1,3 @@
-"""Cloud Functions (gen2) entry point for budget-guard, triggered by Pub/Sub.
-
-User docs:
-    Deployed with --entry-point=budget_guard (see README.md). Configured by
-    the env vars PROJECT, ZONE, INSTANCE, BUDGET_NAME.
-
-Maintainer docs:
-    Deliberately thin: decode the Pub/Sub envelope and delegate to
-    handler.handle. A message without data decodes to b"", which `decide`
-    reports as malformed instead of raising.
-"""
 import base64
 import logging
 import os

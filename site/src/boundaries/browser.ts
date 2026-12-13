@@ -1,17 +1,3 @@
-/**
- * Explicit browser boundary ports for deterministic, mock-free testing.
- *
- * User docs:
- *   Pass `createBrowserPorts()` in production (`main.tsx`), or pass a
- *   hand-written fake `BrowserPorts` object in Vitest unit tests.
- *
- * Maintainer docs:
- *   Leaf module (zero internal imports). Isolates every browser global
- *   (`fetch`, timers, `Date.now`, `Intl` timezone, `document.visibilityState`,
- *   `sessionStorage`, scroll, `location.reload`, user-interaction listeners,
- *   and `location.hash`).
- */
-
 export interface FetchResponseLike {
   readonly ok: boolean;
   readonly status: number;
@@ -85,8 +71,6 @@ export interface BrowserPorts {
 }
 
 function createSafeSessionStorage(): StoragePort {
-  // Private browsing modes or restricted iframes can throw on sessionStorage
-  // access; degrade gracefully to no-op storage rather than crashing the SPA.
   const safeCall = <T,>(fn: () => T, fallback: T): T => {
     try {
       return fn();

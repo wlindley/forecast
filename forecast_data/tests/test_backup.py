@@ -1,4 +1,3 @@
-"""Boundary tests for `forecast_data.backup` using `FakeObjectStore` and `FakeClock`."""
 from __future__ import annotations
 
 import contextlib
@@ -215,7 +214,6 @@ class BackupServiceTest(unittest.TestCase):
         self.assertTrue(manifest.has_forecasting_db)
         self.assertIn(f"{_BUCKET}/snapshots/{bkp.snapshot_id}/forecasting.sqlite", self.obj.objects)
 
-        # Seed destination with stale data and stale WAL sidecar before restore.
         _seed_store(self.dst_dir, load_kw=12.0)
         _seed_forecasting_db(self.dst_dir, marker="stale-v1")
         (self.dst_dir / "forecasting.sqlite-wal").write_bytes(b"stale-wal")
@@ -230,7 +228,6 @@ class BackupServiceTest(unittest.TestCase):
         _seed_forecasting_db(self.src_dir, marker="good-v1")
         bkp = self._service(self.src_dir).backup(_BUCKET)
 
-        # Tampered forecasting.sqlite fails checksum verification without touching live dir.
         _seed_store(self.dst_dir, load_kw=88.0)
         _seed_forecasting_db(self.dst_dir, marker="live-safe")
         fdb_key = f"{_BUCKET}/snapshots/{bkp.snapshot_id}/forecasting.sqlite"
@@ -241,12 +238,10 @@ class BackupServiceTest(unittest.TestCase):
         self.assertEqual(_read_forecasting_marker(self.dst_dir), "live-safe")
         self.obj.objects[fdb_key] = saved
 
-        # Corrupt forecasting.sqlite fails verify() via PRAGMA integrity_check.
         (self.src_dir / "forecasting.sqlite").write_bytes(b"not-a-sqlite-db")
         with self.assertRaises(BackupVerificationError):
             self._service(self.src_dir).verify()
 
-        # Legacy backup without forecasting.sqlite restores cleanly even over a dir that had one.
         (self.src_dir / "forecasting.sqlite").unlink()
         legacy_obj = FakeObjectStore()
         BackupService(DuckDbParquetStore(self.src_dir), legacy_obj, self.clock).backup(_BUCKET)
@@ -261,7 +256,6 @@ class BackupServiceTest(unittest.TestCase):
         _seed_forecasting_db(self.dst_dir, marker="before-fail")
         broken_stage = self.root / "broken_stage"
         broken_stage.mkdir()
-        # Provide state.sqlite in stage but omit forecasting.sqlite while claiming has_forecasting_db=True.
         (broken_stage / "state.sqlite").write_bytes((self.dst_dir / "state.sqlite").read_bytes())
         with self.assertRaises(FileNotFoundError):
             _swap_into_live_dir(broken_stage, self.dst_dir, has_parquet=False, has_forecasting_db=True)

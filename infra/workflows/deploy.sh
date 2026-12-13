@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Workflow entrypoint for `.github/workflows/deploy.yml`.
-#
-# User docs:
-#   Resolves the checked-out commit SHA and invokes the installed
-#   `forecast_deploy.cli` release deployer with health check and rollback.
-#
-# Maintainer docs:
-#   Runs on the dedicated non-sudo `forecast-deploy` runner. Uses the host's
-#   `/usr/bin/python3` and `/usr/local/lib/forecast-deploy` so deployment
-#   orchestration stays pinned to the trusted host installation.
 set -euo pipefail
 
 main() {

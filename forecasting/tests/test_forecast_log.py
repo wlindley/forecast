@@ -1,4 +1,3 @@
-"""Contract unit tests for `InMemoryForecastLogStore` and `SqliteForecastLogStore`."""
 from __future__ import annotations
 
 import pathlib
@@ -9,7 +8,7 @@ from forecast_data import INTERVAL_SECONDS
 from forecasting.boundaries import ForecastLogStore, IssuedForecastRecord
 from forecasting.forecast_log import InMemoryForecastLogStore, SqliteForecastLogStore
 
-_T0 = 1_796_800_200  # Aligned 5m UTC epoch
+_T0 = 1_796_800_200
 _HP = "heatpump/fleet_total"
 _NZ = "nz_emi/total/NZ"
 
@@ -53,10 +52,8 @@ class ForecastLogStoreContractTest(unittest.TestCase):
         r_nz = _rec(_NZ, _T0 + 3 * INTERVAL_SECONDS, 4500.0)
         r_other_h = _rec(_HP, _T0, 999.0, horizon_seconds=1800)
 
-        # Unordered input still reads back strictly ordered by target_utc.
         self.assertEqual(store.record_many((r3, r1, r2, r_nz, r_other_h)), 5)
 
-        # Write-once: duplicate key with different predicted_kw/forecaster_id is ignored, never overwritten.
         overwrite_attempt = _rec(_HP, _T0, 9999.0, forecaster_id="evil@9")
         self.assertEqual(store.record_many((overwrite_attempt, r2)), 0)
 
@@ -69,7 +66,6 @@ class ForecastLogStoreContractTest(unittest.TestCase):
             frozenset({_T0}),
         )
 
-        # Inclusive target_utc range, ordered ascending.
         got = store.read_by_target_range(_HP, r1.target_utc, r3.target_utc)
         self.assertEqual(got, (r1, r2, r3))
         self.assertEqual(got[0].predicted_kw, 100.5)
@@ -77,13 +73,11 @@ class ForecastLogStoreContractTest(unittest.TestCase):
         self.assertTrue(got[1].abstained)
         self.assertEqual(store.read_by_target_range(_HP, r2.target_utc, r2.target_utc), (r2,))
 
-        # latest_origin_utc globally and per-series.
         self.assertEqual(store.latest_origin_utc(), _T0 + 3 * INTERVAL_SECONDS)
         self.assertEqual(store.latest_origin_utc(_HP), _T0 + 2 * INTERVAL_SECONDS)
         self.assertEqual(store.latest_origin_utc(_NZ), _T0 + 3 * INTERVAL_SECONDS)
         self.assertIsNone(store.latest_origin_utc("unknown/series"))
 
-        # Validation guards.
         with self.assertRaises(ValueError):
             store.existing_origins(_HP, _T0 + 300, _T0)
         with self.assertRaises(ValueError):
@@ -97,7 +91,6 @@ class ForecastLogStoreContractTest(unittest.TestCase):
             db_path = pathlib.Path(tmp) / "forecasting.sqlite"
             with SqliteForecastLogStore(db_path) as store:
                 self._assert_contract(store)
-            # Reopen verifies WAL durability across restarts.
             with SqliteForecastLogStore(db_path) as reopened:
                 self.assertEqual(reopened.latest_origin_utc(_HP), _T0 + 2 * INTERVAL_SECONDS)
                 recs = reopened.read_by_target_range(_HP, _T0 + 3600, _T0 + 3600 + 2 * INTERVAL_SECONDS)

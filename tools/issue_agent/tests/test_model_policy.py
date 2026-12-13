@@ -114,7 +114,6 @@ class FallbackRunnerTest(unittest.TestCase):
             r1 = pool.submit(fb.run, "p1", "/w1")
             r2 = pool.submit(fb.run, "p2", "/w2")
             self.assertEqual((r1.result().model, r2.result().model), ("opus", "opus"))
-        # Subsequent call skips None immediately (no barrier hit).
         r3 = fb.run("p3", "/w3")
         self.assertEqual((r3.ok, r3.model), (True, "opus"))
         self.assertEqual([m for p, m in calls if p == "p3"], ["opus"])

@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Workflow entrypoint for `.github/workflows/mutation-testing.yml`.
-#
-# User docs:
-#   Installs repo dependencies and pinned mutation tooling (`cosmic-ray`,
-#   `pytest`), seeds `status-data`, runs time-boxed rotating mutation testing,
-#   and pushes updates back to `status-data`. Configurable via
-#   `TIME_BUDGET_MINUTES` (default 20) and `MAX_MODULES` (default 0).
-#
-# Maintainer docs:
-#   Runs on `main` only on GitHub-hosted `ubuntu-latest`.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

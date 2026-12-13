@@ -1,11 +1,3 @@
-/**
- * Shared typed fixture builders for `SiteManifest`, `ManifestEntry`,
- * `SectionSnapshot`, and `OverviewPayload` in Vitest tests.
- *
- * Maintainer docs:
- *   Depends only on `../data/types`. Keeps test data single-sourced across
- *   validator, client, controller, layout, and page tests.
- */
 import type {
   ManifestEntry,
   ModelsLeaderboardEntry,

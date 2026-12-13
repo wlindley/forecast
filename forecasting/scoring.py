@@ -1,21 +1,3 @@
-"""Canonical asymmetric pinball loss objective and trailing-window diagnostics.
-
-User docs:
-    Call `pinball_loss(predicted_kw, actual_kw, quantile=0.999)` for the
-    canonical 999:1 shortfall-to-excess objective score, `evaluate_slots(...)`
-    to pair realized 5-minute actuals with persisted or in-memory forecasts,
-    `summarize_window(...)` for one trailing `(start_utc, end_utc]` window, and
-    `compute_trailing_windows(...)` for the canonical `1h`, `24h`, and `30d`
-    summaries normalized by trailing 30-day mean actual load.
-
-Maintainer docs:
-    Pure computation module depending only on `forecast_common.validation`,
-    `forecast_data`, `forecasting.boundaries.stores`, `forecasting.canonical`,
-    and `forecasting.models`. Reused directly by both live status snapshots and
-    backtesting metrics. Derived fields (`covered`, `abstained`, `pinball_kw`,
-    `coverage_pct`, `normalized_pinball_pct`, etc.) are computed via properties
-    so invalid aggregate states are unrepresentable.
-"""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -46,7 +28,6 @@ def pinball_loss(
     *,
     quantile: float = CANONICAL_TARGET_QUANTILE,
 ) -> float:
-    """Compute asymmetric pinball loss `L_q(pred, actual)` in kW (lower is better)."""
     pred = require_finite_float(predicted_kw, "predicted_kw")
     actual = require_finite_float(actual_kw, "actual_kw")
     q = require_quantile(quantile, "quantile")
@@ -67,7 +48,6 @@ def _require_non_neg_finite(value: object, field_name: str) -> float:
 
 @dataclass(frozen=True, slots=True)
 class EvaluatedSlot:
-    """Single 5-minute `(actual, forecast)` pair with derived loss and coverage properties."""
 
     target_utc: int
     origin_utc: int
@@ -134,7 +114,6 @@ class EvaluatedSlot:
 
 @dataclass(frozen=True)
 class WindowScoreSummary:
-    """Exact 5-minute aggregate objective and coverage metrics for one trailing window."""
 
     window_key: str
     window_seconds: int
@@ -268,7 +247,6 @@ def evaluate_slots(
     horizon_seconds: int = CANONICAL_HORIZON_SECONDS,
     quantile: float = CANONICAL_TARGET_QUANTILE,
 ) -> tuple[EvaluatedSlot, ...]:
-    """Pair ascending 5m `target_timestamps` with actuals and forecasts into `EvaluatedSlot`s."""
     horizon = require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False)
     q = require_quantile(quantile, "quantile")
     prev_ts: int | None = None
@@ -308,7 +286,6 @@ def summarize_window(
     end_utc: int,
     reference_mean_actual_kw: float | None = None,
 ) -> WindowScoreSummary:
-    """Summarize exact 5-minute metrics over `(end_utc - window_seconds, end_utc]`."""
     span = require_aligned_span(window_seconds, "window_seconds", allow_zero=False)
     end = validate_5m_timestamp(end_utc)
     if end < span:
@@ -336,7 +313,6 @@ def compute_trailing_windows(
     *,
     end_utc: int,
 ) -> dict[str, WindowScoreSummary]:
-    """Compute canonical `1h`, `24h`, and `30d` summaries normalized by trailing 30d mean load."""
     ref_mean = summarize_window(slots, window_key="30d", window_seconds=30 * 86400, end_utc=end_utc).mean_actual_kw
     return {
         key: summarize_window(slots, window_key=key, window_seconds=secs, end_utc=end_utc, reference_mean_actual_kw=ref_mean)

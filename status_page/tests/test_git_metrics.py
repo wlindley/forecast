@@ -1,4 +1,3 @@
-"""Boundary unit tests for `status_page.git_metrics` (hygiene & hotspots)."""
 from __future__ import annotations
 
 import tempfile

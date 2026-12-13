@@ -1,13 +1,3 @@
-"""Boundary tests for `quality.discovery` file walking and module resolution.
-
-User docs:
-    Run with `python3 -m unittest discover -v -s quality/tests -t .`.
-
-Maintainer docs:
-    Uses temporary synthetic repository trees to verify package chains, nested
-    subpackages (`issue_agent`, `forecast_deploy`), flat scripts, test
-    partitioning, and ignored directories.
-"""
 from __future__ import annotations
 
 import tempfile

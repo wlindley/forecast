@@ -76,7 +76,6 @@ class TrustedEntriesTest(unittest.TestCase):
 
 class TrustTest(unittest.TestCase):
     def test_agent_logins_given_as_a_string_is_rejected(self):
-        # A str would make `in` a substring test, trusting e.g. "agent" inside BOT.
         with self.assertRaises(TypeError):
             Trust(OWNER, BOT)
 

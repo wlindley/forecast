@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# One-time (and re-runnable) host setup for the agents VM.
-#
-# Usage: sudo bash bootstrap.sh
-# Idempotent: re-run after pulling changes to this directory.
-#
-# Installs base packages (git, jq, python3, gh, keyring/dbus for agy's
-# sign-in), turns on unattended security upgrades, installs the Google
-# Cloud Ops Agent and points it at ops-agent-config.yaml. Agent users are
-# created separately by add-agent.sh.
 set -euo pipefail
 
 HERE=$(dirname "${BASH_SOURCE[0]}")

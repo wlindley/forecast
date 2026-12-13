@@ -1,4 +1,3 @@
-"""Boundary tests for `backtesting.specs` value types and JSON/YAML loaders."""
 from __future__ import annotations
 
 import json
@@ -22,7 +21,7 @@ from backtesting.specs import (
 )
 from forecasting import SeriesRef
 
-T0 = 1_735_689_600  # 2025-01-01T00:00:00Z (aligned 5m)
+T0 = 1_735_689_600
 DAY = 86_400
 
 
@@ -231,7 +230,7 @@ class SpecsValidationTest(unittest.TestCase):
             {"series": (base.series[0], base.series[0])},
             {"horizons_seconds": ()},
             {"horizons_seconds": (3600, 3600)},
-            {"horizons_seconds": (10_800,)},  # exceeds explicit embargo_seconds=7200
+            {"horizons_seconds": (10_800,)},
             {"target_quantiles": ()},
             {"target_quantiles": (0.0,)},
             {"target_quantiles": (1.0,)},

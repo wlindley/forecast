@@ -1,4 +1,3 @@
-"""Shared hand-written boundary fakes for `issue_agent` unit tests."""
 from __future__ import annotations
 
 import json
@@ -30,7 +29,6 @@ from issue_agent.thread import Thread
 
 
 class ModelFakeRunner(AgentRunner):
-    """`AgentRunner` fake returning a canned `RunResult` per requested model slug."""
 
     def __init__(self, results: Mapping[str | None, RunResult]) -> None:
         self._results = dict(results)
@@ -42,7 +40,6 @@ class ModelFakeRunner(AgentRunner):
 
 
 class SequenceFakeRunner(AgentRunner):
-    """Thread-safe `AgentRunner` fake yielding scripted `RunResult`s in sequence."""
 
     def __init__(self, results: Iterable[RunResult], *, events: list[str] | None = None) -> None:
         self._results = iter(results)
@@ -59,7 +56,6 @@ class SequenceFakeRunner(AgentRunner):
 
 
 class FakeExec(SubprocessExec):
-    """Hand-written fake of `SubprocessExec`: records argv and replays one outcome."""
 
     def __init__(
         self,
@@ -80,7 +76,6 @@ class FakeExec(SubprocessExec):
 
 
 class FakeGh(GhRunner):
-    """Hand-written fake of the external `gh` CLI boundary."""
 
     def __init__(
         self,
@@ -108,7 +103,6 @@ class FakeGh(GhRunner):
 
 
 class ScriptedGh(GhRunner):
-    """`GhRunner` fake returning scripted outputs/errors and capturing `--body-file` text."""
 
     def __init__(self, outcomes: Iterable[str | BaseException] = ()) -> None:
         self._outcomes = list(outcomes)
@@ -129,7 +123,6 @@ class ScriptedGh(GhRunner):
 
 
 class FakeGit(GitRunner):
-    """Hand-written fake of the git subprocess boundary."""
 
     def __init__(
         self,
@@ -169,7 +162,6 @@ class FakeGit(GitRunner):
 
 
 class FakeClock(MonotonicClock):
-    """Thread-safe fake monotonic clock returning a controllable float."""
 
     def __init__(self, initial: float = 0.0) -> None:
         self._now = initial
@@ -185,7 +177,6 @@ class FakeClock(MonotonicClock):
 
 
 class FakeWorkspace(WorkspaceFactory):
-    """Recording `WorkspaceFactory` fake yielding synthetic `/work/<id>` paths."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -205,7 +196,6 @@ class FakeWorkspace(WorkspaceFactory):
 
 
 class FakeSource(ThreadSource):
-    """Scripted `ThreadSource` fake supporting multi-poll sequences and ack failures."""
 
     def __init__(
         self,
@@ -242,7 +232,6 @@ class FakeSource(ThreadSource):
 
 
 class VerdictFakeRunner(AgentRunner):
-    """`AgentRunner` fake writing a scripted JSON verdict file extracted from the prompt."""
 
     def __init__(
         self,
@@ -265,7 +254,6 @@ class VerdictFakeRunner(AgentRunner):
 
 
 class FakeShepherdGit(ShepherdGit):
-    """Hand-written `ShepherdGit` fake with configurable merge/tree state."""
 
     def __init__(
         self,
@@ -338,7 +326,6 @@ class FakeShepherdGit(ShepherdGit):
 
 
 class FakeShepherdGitHub(ShepherdGitHub):
-    """Hand-written `ShepherdGitHub` fake recording merges, toggles, and comments."""
 
     def __init__(
         self,
@@ -379,7 +366,6 @@ class FakeShepherdGitHub(ShepherdGitHub):
 
 
 class FakeShepherdPRSource(ShepherdPRSource):
-    """Scripted `ShepherdPRSource` fake for dispatcher integration tests."""
 
     def __init__(self, states: Iterable[PullRequestState], main_oid: str = "m" * 40) -> None:
         self._states = list(states)

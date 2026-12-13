@@ -1,5 +1,3 @@
-"""Boundary tests for infra/status-page/enable-pages.sh using a fake `gh` CLI."""
-
 from __future__ import annotations
 
 import os
@@ -24,7 +22,6 @@ def _init_repo_with_workflow(root: Path, body: str = "name: status-page\n") -> P
 
 
 def _install_fake_gh(bin_dir: Path, log_file: Path, state_file: Path, *, fail_code: str = "") -> None:
-    """Create a hand-written fake `gh` CLI executable on PATH (no mocking libs)."""
     bin_dir.mkdir(parents=True, exist_ok=True)
     gh_bin = bin_dir / "gh"
     gh_bin.write_text(

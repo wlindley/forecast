@@ -1,19 +1,3 @@
-"""Smoke check: can this runner reach every configured model headless?
-
-User docs:
-    python3 -m issue_agent.smoke   # run from the repo root with `tools/` on PYTHONPATH
-    Sends one tiny prompt to each distinct model in models.json and prints
-    one line per model (ok / quota / error), one per tier, and a verdict.
-    Exit 0 = pass. Used by `.github/workflows/agy-smoke.yml`.
-
-Maintainer docs:
-    Pass means: no model failed for a non-quota reason (a bad slug, missing
-    sign-in, or keyring problem must fail loudly) and every tier still has at
-    least one working model. Quota on its own is expected (e.g. the default
-    model's weekly limit) and is exactly what the fallback chain covers.
-    Output goes to a public job log, so it shows only outcome, token count,
-    and agy's short error string, never raw output.
-"""
 from __future__ import annotations
 
 import enum

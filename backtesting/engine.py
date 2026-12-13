@@ -1,24 +1,3 @@
-"""Walk-forward, train-and-verify, and Monte Carlo backtesting execution engine.
-
-User docs:
-    Call `run_walk_forward_candidate(...)` to evaluate direct, artifact, or
-    trainable forecasters across leak-free walk-forward folds with optional
-    persistence baseline pairing; `fit_and_save_final_model(...)` to fit,
-    persist via `ForecasterStore`, and optionally sync final trained models to
-    GCS via `ObjectStore`; and `run_monte_carlo_candidate(...)` for synthetic
-    Monte Carlo stress trials. All outputs use immutable JSON-roundtrippable
-    result dataclasses (`SavedArtifactRecord`, `FoldResult`,
-    `SeriesModelResult`, `BacktestRunResult`).
-
-Maintainer docs:
-    Depends strictly on stdlib, `forecast_common`, public facades
-    `forecast_data` and `forecasting`, and lower `backtesting` modules
-    (`specs`, `splitter`, `staging`, `metrics`, `monte_carlo`)—never on
-    `checkpoint` or `runner` (strict one-way DAG). Zero lookahead is enforced
-    both for trainable folds (`as_of_utc == fold.train_as_of_utc`, clamped to
-    `[fold.train_start_utc, fold.train_as_of_utc]`) and pre-trained artifacts
-    (`manifest.trained_as_of_utc <= fold.first_eval_origin_utc`).
-"""
 from __future__ import annotations
 
 from bisect import bisect_left
@@ -123,7 +102,6 @@ def _validate_keys(
 
 @dataclass(frozen=True)
 class SavedArtifactRecord:
-    """Immutable metadata for a final trained model saved by `TRAIN_AND_VERIFY`."""
 
     model_alias: str
     series_id: str
@@ -163,7 +141,6 @@ class SavedArtifactRecord:
 
 @dataclass(frozen=True)
 class FoldResult:
-    """Immutable evaluation summary for one leak-free walk-forward fold."""
 
     fold_index: int
     train_start_utc: int
@@ -228,7 +205,6 @@ def _validate_folds(folds: object) -> tuple[FoldResult, ...]:
 
 @dataclass(frozen=True)
 class SeriesModelResult:
-    """Immutable backtest outcome for one `(model, series, horizon, quantile)` slice."""
 
     model_alias: str
     model_name: str
@@ -291,7 +267,6 @@ class SeriesModelResult:
 
 @dataclass(frozen=True)
 class BacktestRunResult:
-    """Top-level immutable output produced by a completed backtesting run."""
 
     run_id: str
     spec: ExperimentSpec
@@ -338,7 +313,6 @@ class BacktestRunResult:
 
 @dataclass(frozen=True)
 class FoldUnitRecord:
-    """Checkpointable fold outcome with baseline/fallback slot weights for exact resume."""
 
     fold_result: FoldResult
     model_version: str
@@ -371,7 +345,6 @@ class FoldUnitRecord:
 
 @dataclass(frozen=True)
 class TrialUnitRecord:
-    """Checkpointable Monte Carlo trial outcome with baseline/fallback slot weights."""
 
     trial_index: int
     summary: BacktestEvaluationSummary
@@ -419,7 +392,6 @@ def _normalize_artifact_series_ids(series_ids: str | Sequence[str]) -> tuple[str
 def build_artifact_id(
     prefix: str, model_alias: str, series_ids: str | Sequence[str], horizon_seconds: int, target_quantile: float
 ) -> str:
-    """Build a deterministic, collision-resistant, path-safe artifact ID (<= 128 chars)."""
     p = validate_path_id(prefix, "prefix", max_len=63)
     alias = validate_path_id(model_alias, "model_alias")
     sids = _normalize_artifact_series_ids(series_ids)
@@ -480,7 +452,6 @@ def merge_evaluation_summaries(
     summaries: Sequence[BacktestEvaluationSummary], *,
     baseline_counts: Sequence[int] | None = None, fallback_counts: Sequence[int] | None = None,
 ) -> BacktestEvaluationSummary:
-    """Combine per-fold or per-trial `BacktestEvaluationSummary` objects via exact sufficient statistics."""
     if not summaries:
         raise ValueError("summaries must be non-empty")
     q = summaries[0].target_quantile
@@ -514,7 +485,6 @@ def _current_peak_rss_mb() -> float:
 
 
 def _clamp_train_history_spec(train_history: HistorySpec, train_start_utc: int, train_as_of_utc: int) -> HistorySpec:
-    # Clamp lookback strictly to [train_start_utc, train_as_of_utc] so sliding folds never pull prior history.
     max_window = train_as_of_utc - train_start_utc + INTERVAL_SECONDS
     lookback = min(train_history.lookback_seconds, max_window)
     child_lb = train_history.children_lookback_seconds
@@ -747,7 +717,6 @@ def run_walk_forward_candidate(
     cached_folds: Mapping[int, FoldUnitRecord] | None = None, on_fold_complete: FoldCompleteCallback | None = None,
     baseline_cache: dict[int, tuple[EvaluatedSlot, ...]] | None = None,
 ) -> SeriesModelResult:
-    """Evaluate one candidate across leak-free walk-forward folds with optional baseline pairing."""
     reg = forecaster_registry if forecaster_registry is not None else default_registry()
     resolved = context_loader.resolve_series(series)
     peak_days = _resolve_peak_days(context_loader, resolved, subset, staging_config, peak_day_dates_pacific)
@@ -782,7 +751,6 @@ def _run_joint_window(
     pending = [(ref, fold) for ref, fold in tasks if fold.fold_index not in records[ref]]
     if not pending:
         return
-    # Fit once per training window across all series, then drop the model after scoring to keep RAM O(1).
     forecaster, fit_s = _fit_trainable_for_window(
         candidate, resolved_series, loader, registry, horizon_seconds=horizon_seconds,
         target_quantile=target_quantile, train_start_utc=window[0], train_as_of_utc=window[1],
@@ -825,7 +793,6 @@ def run_walk_forward_joint_trainable(
     on_fold_complete_by_series: Mapping[SeriesRef, FoldCompleteCallback] | None = None,
     baseline_caches: Mapping[SeriesRef, dict[int, tuple[EvaluatedSlot, ...]]] | None = None,
 ) -> tuple[SeriesModelResult, ...]:
-    """Evaluate a `TRAINABLE` candidate by fitting one joint model per fold across all `series_list`."""
     if candidate.kind is not ModelKind.TRAINABLE:
         raise ValueError(f"run_walk_forward_joint_trainable requires TRAINABLE candidate, got {candidate.kind.value!r}")
     reg = forecaster_registry if forecaster_registry is not None else default_registry()
@@ -881,7 +848,6 @@ def fit_and_save_final_model(
     forecaster_registry: ForecasterRegistry | None = None, save_artifact_prefix: str | None = None,
     object_store: ObjectStore | None = None, artifact_bucket_uri: str | None = None, clock: Clock | None = None,
 ) -> SavedArtifactRecord:
-    """Fit one final joint `TRAINABLE` model across `series` up to `subset.end_utc - 300s` and persist it."""
     if candidate.kind is not ModelKind.TRAINABLE:
         raise ValueError(f"fit_and_save_final_model requires TRAINABLE candidate, got {candidate.kind.value!r}")
     reg = forecaster_registry if forecaster_registry is not None else default_registry()
@@ -909,7 +875,6 @@ def fit_calibration_distribution(
     context_loader: ContextLoader, series: SeriesRef, mc: MonteCarloSpec,
     generator_registry: SyntheticGeneratorRegistry | None = None,
 ) -> FittedSeriesDistribution:
-    """Fit a leak-free synthetic generator strictly on `[mc.calibration_start_utc, mc.calibration_end_utc)`."""
     gen_reg = generator_registry if generator_registry is not None else default_generator_registry()
     resolved = context_loader.resolve_series(series)
     cal_as_of = mc.calibration_end_utc - INTERVAL_SECONDS
@@ -1074,7 +1039,6 @@ def run_monte_carlo_candidate(
     fitted_distribution: FittedSeriesDistribution | None = None,
     cached_trials: Mapping[int, TrialUnitRecord] | None = None, on_trial_complete: TrialCompleteCallback | None = None,
 ) -> SeriesModelResult:
-    """Evaluate one candidate across `mc.trials` synthetic Monte Carlo trajectories."""
     reg = forecaster_registry if forecaster_registry is not None else default_registry()
     gen_reg = generator_registry if generator_registry is not None else default_generator_registry()
     resolved = context_loader.resolve_series(series)

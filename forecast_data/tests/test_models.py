@@ -1,4 +1,3 @@
-"""Boundary tests for canonical domain types and SourceSpec in `forecast_data.models`."""
 from __future__ import annotations
 
 import math
@@ -80,7 +79,7 @@ class TimeAndSlugHelpersTest(unittest.TestCase):
 
 
 class RecordsAndSpecsTest(unittest.TestCase):
-    TS = 1767225900  # 2026-01-01T00:05:00Z
+    TS = 1767225900
 
     def test_observation_and_covariate_validation(self) -> None:
         obs = Observation(self.TS, "nz_emi", "ARI1102", -3800.0, False, Quality.RECONCILED)

@@ -1,16 +1,3 @@
-"""Immutable GCS candidate registry schema, URI helpers, and storage boundary ABC.
-
-User docs:
-    Construct validated `CandidateSeriesScore`, `CandidateRecord`, and
-    `CandidateRegistry` records, derive the shared backtest artifact prefix via
-    `derive_artifact_bucket_uri`, and program against `CandidateRegistryStore`.
-
-Maintainer docs:
-    Depends only on stdlib, `forecast_common.validation`, `forecast_data`,
-    `forecasting.models`, and `forecasting.boundaries.stores` (zero GCS CLI,
-    SQLite, or DuckDB imports). Every dataclass validates invariants at
-    construction and rejects unknown keys on deserialization.
-"""
 from __future__ import annotations
 
 import json
@@ -52,7 +39,6 @@ _REGISTRY_KEYS = frozenset({"schema_version", "updated_at_utc", "candidates"})
 
 
 def validate_gcs_uri(uri: object, field_name: str = "gcs_uri") -> str:
-    """Validate and normalize a `gs://<bucket>[/prefix]` URI without trailing slashes."""
     if not isinstance(uri, str) or not uri.startswith("gs://") or any(ch.isspace() for ch in uri):
         raise ValueError(f"{field_name} must be a valid gs:// URI without whitespace, got {uri!r}")
     rest = uri[5:].rstrip("/")
@@ -65,7 +51,6 @@ def validate_gcs_uri(uri: object, field_name: str = "gcs_uri") -> str:
 
 
 def derive_artifact_bucket_uri(bucket_uri: object) -> str:
-    """Derive `gs://<bucket>[/prefix]/backtest-artifacts` idempotently (matching `lib.sh`)."""
     normalized = validate_gcs_uri(bucket_uri, "bucket_uri")
     return normalized if normalized.endswith("/backtest-artifacts") else f"{normalized}/backtest-artifacts"
 
@@ -119,7 +104,6 @@ def _record_sort_key(rec: CandidateRecord) -> tuple[str, str, str, str, str]:
 
 @dataclass(frozen=True)
 class CandidateSeriesScore:
-    """Verified walk-forward score summary for one series in a candidate record."""
 
     series_id: str
     evaluated_slots: int
@@ -164,7 +148,6 @@ class CandidateSeriesScore:
 
 @dataclass(frozen=True)
 class CandidateRecord:
-    """Verified walk-forward candidate entry eligible for weekly auto-promotion."""
 
     forecaster_id: str
     model_name: str
@@ -217,7 +200,6 @@ class CandidateRecord:
         return {score.series_id: score for score in self.series_scores}
 
     def canonical_mean_normalized_pinball_pct(self, required_series_ids: Sequence[str]) -> float | None:
-        """Equal-weighted mean `normalized_pinball_pct` across `required_series_ids`, or `None` if incomplete."""
         if not required_series_ids:
             return None
         by_series = self.scores_by_series
@@ -261,7 +243,6 @@ class CandidateRecord:
 
 @dataclass(frozen=True)
 class CandidateRegistry:
-    """Deterministic collection of unique `CandidateRecord` entries persisted in GCS."""
 
     schema_version: int = CANDIDATE_REGISTRY_SCHEMA_VERSION
     updated_at_utc: int = 0
@@ -284,7 +265,6 @@ class CandidateRegistry:
         object.__setattr__(self, "candidates", tuple(sorted(self.candidates, key=_record_sort_key)))
 
     def upsert(self, incoming: Sequence[CandidateRecord], *, updated_at_utc: int) -> CandidateRegistry:
-        """Return a new registry merging `incoming` by `identity_key` (newer `evaluated_at_utc` wins)."""
         ts = require_non_neg_int(updated_at_utc, "updated_at_utc")
         merged = {cand.identity_key: cand for cand in self.candidates}
         for cand in incoming:
@@ -326,7 +306,6 @@ class CandidateRegistry:
 
 
 class CandidateRegistryStore(ABC):
-    """Persistence boundary for reading and updating the shared candidate registry."""
 
     @abstractmethod
     def load(self) -> CandidateRegistry | None: ...

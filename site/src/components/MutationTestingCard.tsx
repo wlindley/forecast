@@ -1,15 +1,3 @@
-/**
- * Advisory nightly rotating Mutation Testing card for Code Quality.
- *
- * User docs:
- *   Displays weighted overall mutation score, rotating codebase progress bar,
- *   last nightly run telemetry, per-module scores sorted weakest-first, and
- *   collapsible surviving mutant lists linking to GitHub `#L<line>` permalinks.
- *
- * Maintainer docs:
- *   Depends on `./HotspotsAndCoverageCards` (`githubBlobUrl`, `formatRelativeAge`)
- *   and `../data/{timeFormat,types}`. All colors rely exclusively on `:root` CSS variables.
- */
 import type { ReactElement } from "react";
 import { formatLocalDateTime } from "../data/timeFormat";
 import type { CodeQualityPayload, MutationStatus } from "../data/types";

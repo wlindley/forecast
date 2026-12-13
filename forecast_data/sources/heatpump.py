@@ -1,18 +1,3 @@
-"""HeatpumpMonitor.org (OpenEnergyMonitor / Emoncms) catalog and timeseries client.
-
-User docs:
-    Use `HeatpumpClient(http)` to list public systems (`fetch_catalog`),
-    discover per-system feeds (`fetch_available_feeds`), and fetch 5-minute
-    UTC-aligned load and covariate timeseries (`fetch_timeseries`) in 30-day
-    chunks. Pure helpers (`chunk_utc_range`, `parse_catalog`,
-    `parse_available_feeds`, `parse_timeseries`) run without HTTP I/O.
-
-Maintainer docs:
-    Depends only on `forecast_data.models` and `forecast_data.boundaries.http`.
-    Emoncms anchors `/timeseries/data?interval=300&average=1` buckets to `start`
-    and treats `end` inclusively, so requests align `[start, end)` to 300s
-    multiples and `parse_timeseries` filters strictly to `start <= ts < end`.
-"""
 from __future__ import annotations
 
 import json
@@ -94,7 +79,6 @@ _CATALOG_META_KEYS = (
 
 @dataclass(frozen=True)
 class HeatpumpFeedInfo:
-    """Metadata for one available feed on a HeatpumpMonitor system."""
     name: str
     start_utc: int
     end_utc: int
@@ -104,7 +88,6 @@ class HeatpumpFeedInfo:
 
 @dataclass(frozen=True)
 class HeatpumpSystemFeeds:
-    """Validated available feeds discovered via `/timeseries/available`."""
     system_id: str
     feeds: tuple[HeatpumpFeedInfo, ...]
 
@@ -124,7 +107,6 @@ class HeatpumpSystemFeeds:
 
 @dataclass(frozen=True)
 class HeatpumpBatch:
-    """Canonical 5-minute UTC observations and tall covariates for one system."""
     observations: tuple[Observation, ...]
     covariates: tuple[Covariate, ...]
 
@@ -153,7 +135,6 @@ def _validate_chunk_days(chunk_days: int) -> int:
 
 
 def chunk_utc_range(start_utc: int, end_utc: int, *, chunk_days: int = DEFAULT_CHUNK_DAYS) -> tuple[tuple[int, int], ...]:
-    """Align `[start_utc, end_utc)` to 300s and split into non-overlapping chunks."""
     days = _validate_chunk_days(chunk_days)
     start, end = align_5m_floor(start_utc), align_5m_ceil(end_utc)
     if start > end:
@@ -181,7 +162,6 @@ def _catalog_entry_to_entity(item: object) -> Entity | None:
 
 
 def parse_catalog(raw_json: str | bytes) -> tuple[Entity, ...]:
-    """Parse `/system/list/public.json` into canonical `Entity` rows."""
     payload = _decode_json(raw_json)
     if not isinstance(payload, list):
         raise ValueError(f"Expected JSON list for catalog, got {type(payload).__name__}")
@@ -189,7 +169,6 @@ def parse_catalog(raw_json: str | bytes) -> tuple[Entity, ...]:
 
 
 def parse_available_feeds(system_id: str, raw_json: str | bytes) -> HeatpumpSystemFeeds | None:
-    """Parse `/timeseries/available` JSON; return `None` for invalid/unmapped systems."""
     payload = _decode_json(raw_json)
     if not isinstance(payload, Mapping) or payload.get("success") is False:
         return None
@@ -216,7 +195,6 @@ def _index_feed_series(raw_series: object, start: int, end: int) -> dict[int, fl
         if not isinstance(pair, list) or len(pair) != 2:
             continue
         ts, val = _non_neg_int(pair[0]), _finite_number(pair[1])
-        # Half-open [start, end) drops Emoncms's inclusive end bucket to avoid chunk overlap.
         if ts is not None and val is not None and start <= ts < end and ts % INTERVAL_SECONDS == 0:
             indexed[ts] = val
     return indexed
@@ -230,7 +208,6 @@ def parse_timeseries(
     end_utc: int,
     quality: Quality = Quality.RECONCILED,
 ) -> HeatpumpBatch:
-    """Parse `/timeseries/data` JSON onto the half-open 5m UTC grid `[start, end)`."""
     start, end = validate_5m_timestamp(start_utc), validate_5m_timestamp(end_utc)
     sid = str(system_id).strip()
     payload = _decode_json(raw_json)
@@ -250,7 +227,6 @@ def parse_timeseries(
 
 
 class HeatpumpClient:
-    """Unauthenticated HTTP client for HeatpumpMonitor.org public endpoints."""
 
     def __init__(
         self,
@@ -280,7 +256,6 @@ class HeatpumpClient:
         feeds: Sequence[str] = REQUESTED_FEEDS,
         quality: Quality = Quality.RECONCILED,
     ) -> HeatpumpBatch:
-        """Fetch aligned 5m timeseries in `chunk_days` windows across `[start, end)`."""
         if not feeds:
             return HeatpumpBatch((), ())
         obs: list[Observation] = []
@@ -321,7 +296,6 @@ def _filter_active_entities(
 
 
 class HeatpumpSource(DataSource):
-    """`DataSource` adapter for HeatpumpMonitor.org catalog, backfill, and live polls."""
 
     def __init__(self, client: HeatpumpClient) -> None:
         self._client = client
@@ -395,7 +369,6 @@ class HeatpumpSource(DataSource):
                 continue
             for c_start, c_end in chunk_utc_range(eff_start, eff_end):
                 units.append(BackfillUnit(f"{sid}:{c_start}:{c_end}", (sid, feeds.requested_feeds, c_start, c_end)))
-        # Order chronologically so periodic compaction touches 1-2 monthly Parquet files per flush.
         units.sort(key=lambda u: (u.payload[2], int(u.payload[0]) if str(u.payload[0]).isdigit() else str(u.payload[0])))  # type: ignore[index]
         return BackfillPlan("backfill_chunk", tuple(units), tuple(updated_entities), failed)
 

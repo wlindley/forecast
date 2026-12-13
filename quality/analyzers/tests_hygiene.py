@@ -1,20 +1,3 @@
-"""Test-double hygiene, mock ban, boundary discipline, and Goodhart pincer analyzer.
-
-User docs:
-    Call `analyze_test_hygiene(repo)` to enforce zero mocking frameworks
-    (`unittest.mock`, `MagicMock`, `Mock`, `AsyncMock`, `patch`), centralize
-    fakes in `*/tests/fakes.py` implementing `boundaries/` interfaces or
-    production domain `ABC`s, and track zero-assertion tests and private
-    attribute accesses.
-
-Maintainer docs:
-    Depends on `quality.discovery` and `quality.schema` (stdlib `ast` + `re`).
-    External I/O protocols remain restricted to `*boundaries*` modules, while
-    production classes inheriting from `abc.ABC` / `abc.ABCMeta` (including
-    package re-exports) are also valid bases in `tests/fakes.py`. Zero-assertion
-    test counts and `obj._private` accesses are emitted as informational pincer
-    metrics (not gated violations) for Phase 1b.
-"""
 from __future__ import annotations
 
 import ast
@@ -270,7 +253,6 @@ def _scan_pincers(tree: ast.Module) -> _FileMetrics:
 
 
 def analyze_test_hygiene(repo: DiscoveredRepo) -> TestHygieneReport:
-    """Scan all `*/tests/*.py` files for mocks, stray/unbounded fakes, and test pincers."""
     violations: dict[tuple[ViolationKind, str, str], Violation] = {}
     totals = _FileMetrics()
     prod_abcs = _discover_production_abcs(repo)

@@ -19,8 +19,7 @@ from forecast_data.tests.fakes import FakeHttpClient
 
 class HeatpumpParserTest(unittest.TestCase):
     def test_chunk_utc_range_aligns_and_splits_30d_half_open(self):
-        # Unaligned inputs floor start and ceil end to multiples of 300s.
-        base = 1704067200  # 2024-01-01T00:00:00Z
+        base = 1704067200
         chunks = chunk_utc_range(base + 123, base + 65 * 86400 + 1, chunk_days=30)
         self.assertEqual(len(chunks), 3)
         self.assertEqual(chunks[0], (base, base + 30 * 86400))
@@ -80,7 +79,6 @@ class HeatpumpParserTest(unittest.TestCase):
     def test_parse_timeseries_converts_units_handles_nulls_and_drops_inclusive_end(self):
         t0 = 1764892800
         raw = json.dumps({
-            # Inclusive end point t0+900 must be dropped for half-open [t0, t0+900).
             "heatpump_elec": [[t0, 1500.0], [t0 + 300, None], [t0 + 900, 9999.0]],
             "immersion_elec": [[t0, 3000.0], [t0 + 300, None]],
             "heatpump_heat": [[t0, 4800.0], [t0 + 600, 0.0]],
@@ -111,7 +109,6 @@ class HeatpumpParserTest(unittest.TestCase):
 class HeatpumpClientTest(unittest.TestCase):
     def test_client_aligns_start_end_chunks_30d_and_fetches_catalog_and_feeds(self):
         t0 = 1704067200
-        # 2-day range with chunk_days=1 -> 2 chunk requests, unaligned inputs aligned to 300s.
         def handler(url: str, _hdrs: Mapping[str, str] | None) -> bytes:
             parsed = urlparse(url)
             if parsed.path.endswith("/system/list/public.json"):
@@ -134,7 +131,7 @@ class HeatpumpClientTest(unittest.TestCase):
         batch = client.fetch_timeseries("42", t0 + 17, t0 + 86400 + 299)
         ts_calls = [c for c in http.calls if "/timeseries/data" in c.url]
         self.assertEqual(len(ts_calls), 2)
-        self.assertEqual(len(batch.observations), 289)  # [t0, t0 + 86400 + 300) = 289 slots
+        self.assertEqual(len(batch.observations), 289)
         kw0, kw288 = batch.observations[0].load_kw, batch.observations[288].load_kw
         assert kw0 is not None and kw288 is not None
         self.assertAlmostEqual(kw0, 1.0)
@@ -144,7 +141,7 @@ class HeatpumpClientTest(unittest.TestCase):
             HeatpumpClient(http, chunk_days=0)
 
     def test_heatpump_source_plan_backfill_orders_chunks_chronologically(self):
-        t0 = 1704067200  # 2024-01-01T00:00:00Z
+        t0 = 1704067200
         t_end = t0 + 45 * 86400
 
         def handler(url: str, _hdrs: Mapping[str, str] | None) -> bytes:

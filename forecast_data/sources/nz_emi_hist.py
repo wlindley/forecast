@@ -1,23 +1,3 @@
-"""NZ EMI historical 5-minute RTD dispatch CSV and NSP hierarchy client/parsers.
-
-User docs:
-    Use `NzEmiHistoricalClient(http)` to download daily RTD dispatch CSVs
-    (`fetch_dispatch_day`) and effective-dated `NetworkSupplyPointsTable` rows
-    (`fetch_nsp_table`). Pure helpers (`parse_dispatch_csv`, `parse_nsp_csv`,
-    `nz_trading_day_grid_utc`, `dispatch_csv_url`, `find_latest_nsp_url`) run
-    without HTTP I/O.
-
-Maintainer docs:
-    Depends only on `forecast_data.models`, `forecast_data.boundaries.http`,
-    and `forecast_data.sources.nz_emi_common`. Multi-unit POC summing and
-    missing-slot materialization are delegated to `NzRtdAccumulator` on the
-    exact `Pacific/Auckland` 5m UTC grid (288/276/300 slots). `parse_dispatch_csv`
-    uses indexed `csv.reader` and caches `IntervalDateTime -> epoch_utc` per
-    file (~288 unique timestamps across ~80k rows/day) to minimize CPU cost.
-    `parse_nsp_csv` validates required headers upfront, maps blank `Island`
-    cells to `Island.UNKNOWN`, and skips isolated malformed rows up to
-    `max(5, 5%)` while failing loudly on broad schema breaks.
-"""
 from __future__ import annotations
 
 import csv
@@ -52,14 +32,11 @@ _REQUIRED_NSP_COLUMNS = (
     "Start date",
     "Network reporting region",
 )
-# Allow isolated upstream row corruption (e.g. a single column-shifted row) while
-# still failing loudly if the NSP table schema breaks broadly.
 _NSP_MAX_SKIP_FLOOR = 5
 _NSP_MAX_SKIP_FRACTION = 0.05
 
 
 def nz_trading_day_grid_utc(trading_date: date) -> tuple[int, ...]:
-    """Return the exact half-open 5m UTC slot grid for one NZ trading day."""
     next_day = trading_date + timedelta(days=1)
     start_nz = datetime(trading_date.year, trading_date.month, trading_date.day, tzinfo=NZ_TZ)
     end_nz = datetime(next_day.year, next_day.month, next_day.day, tzinfo=NZ_TZ)
@@ -67,7 +44,6 @@ def nz_trading_day_grid_utc(trading_date: date) -> tuple[int, ...]:
 
 
 def dispatch_csv_url(trading_date: date, base_url: str = DEFAULT_DISPATCH_BASE_URL) -> str:
-    """Build the unauthenticated NZ EMI daily RTD dispatch CSV URL."""
     base = base_url.rstrip("/")
     return f"{base}/{trading_date:%Y}/{trading_date:%Y%m%d}_DispatchNodalPricesAndVolumes.csv"
 
@@ -148,7 +124,6 @@ def _accumulate_rtd_row(
 
 
 def parse_dispatch_csv(raw_csv: str | bytes, *, trading_date: date | None = None) -> NzDispatchBatch:
-    """Parse an NZ EMI daily `DispatchNodalPricesAndVolumes` CSV into canonical rows."""
     reader = csv.reader(io.StringIO(decode_utf8_text(raw_csv)))
     header = next(reader, None)
     if not header:
@@ -194,7 +169,6 @@ def _validate_nsp_headers(fieldnames: Sequence[str] | None) -> None:
 
 
 def _parse_nsp_row(row: Mapping[str | None, object]) -> NzHierarchyRow:
-    # Newly registered NSPs can omit "Network reporting region" or "Island"; fall back to Zone/Unknown.
     region = _nsp_cell(row, "Network reporting region") or _nsp_cell(row, "Zone") or "Unknown"
     island_raw = _nsp_cell(row, "Island")
     island = Island(island_raw) if island_raw else Island.UNKNOWN
@@ -213,7 +187,6 @@ def _parse_nsp_row(row: Mapping[str | None, object]) -> NzHierarchyRow:
 
 
 def parse_nsp_csv(raw_csv: str | bytes) -> tuple[NzHierarchyRow, ...]:
-    """Parse an NZ EMI `NetworkSupplyPointsTable` CSV into effective-dated rows."""
     reader = csv.DictReader(io.StringIO(decode_utf8_text(raw_csv)))
     _validate_nsp_headers(reader.fieldnames)
     rows: list[NzHierarchyRow] = []
@@ -234,7 +207,6 @@ def parse_nsp_csv(raw_csv: str | bytes) -> tuple[NzHierarchyRow, ...]:
 
 
 def find_latest_nsp_url(directory_html: str | bytes, base_url: str = DEFAULT_NSP_DIR_URL) -> str:
-    """Extract the newest `YYYYMMDD_NetworkSupplyPointsTable.csv` link from directory HTML."""
     matches = _NSP_FILENAME_RE.findall(decode_utf8_text(directory_html))
     if not matches:
         raise ValueError("No NetworkSupplyPointsTable CSV links found in directory listing")
@@ -242,7 +214,6 @@ def find_latest_nsp_url(directory_html: str | bytes, base_url: str = DEFAULT_NSP
 
 
 class NzEmiHistoricalClient:
-    """HTTP client for unauthenticated NZ EMI daily RTD CSVs and NSP hierarchy tables."""
 
     def __init__(
         self,

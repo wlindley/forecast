@@ -1,20 +1,3 @@
-"""Split registry for direct `Forecaster`s, `TrainableForecaster`s, and `ForecasterCodec`s.
-
-User docs:
-    Call `default_registry()` to construct a registry pre-populated with all
-    built-in forecasters and their versioned codecs via package auto-discovery.
-    Use `create(name, params)` for prediction-ready `Forecaster`s,
-    `create_trainable(name, params)` for unfitted `TrainableForecaster`
-    blueprints, and pass the registry directly as `codecs` to
-    `LocalForecasterStore` / `InMemoryForecasterStore`.
-
-Maintainer docs:
-    Depends on `forecasting.models`, `forecasting.base`, and auto-discovered
-    model packages (`_BUILTIN_PACKAGES`). Each non-private module under a
-    discovered package exposes `REGISTRATION` (`ForecasterRegistration`) or
-    `REGISTRATIONS` (`tuple[ForecasterRegistration, ...]`), so adding a new
-    forecaster requires zero edits here and preserves the strict one-way DAG.
-"""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
@@ -67,7 +50,6 @@ def _create_entry(
 
 
 class ForecasterRegistry(CodecLookup):
-    """Ordered registry separating direct forecasters, trainable blueprints, and codecs."""
 
     def __init__(self) -> None:
         self._specs: dict[str, ForecasterSpec] = {}
@@ -148,7 +130,6 @@ def _extract_module_registrations(module: ModuleType) -> tuple[ForecasterRegistr
 
 
 def discover_registrations(package: ModuleType) -> tuple[ForecasterRegistration, ...]:
-    """Auto-discover `ForecasterRegistration` descriptors from non-private submodules of `package`."""
     pkg_path = getattr(package, "__path__", None)
     if pkg_path is None:
         raise TypeError(f"package must be a Python package with __path__, got {package!r}")
@@ -176,7 +157,6 @@ def _apply_registration(registry: ForecasterRegistry, registration: ForecasterRe
 
 
 def default_registry() -> ForecasterRegistry:
-    """Build the default registry by auto-discovering all built-in forecaster packages."""
     registry = ForecasterRegistry()
     for package_name in _BUILTIN_PACKAGES:
         package = importlib.import_module(package_name)

@@ -14,7 +14,7 @@ export function makeSampleCodeQualityPayload(overrides: Record<string, unknown> 
       passed: true,
       violationCounts: {
         import_cycle: 0, layer_violation: 0, deep_import: 1, thin_entrypoint: 0,
-        function_too_long: 1, mock_import: 0, stray_fake: 2, fake_missing_boundary: 0, missing_doc_section: 0,
+        function_too_long: 1, mock_import: 0, stray_fake: 2, fake_missing_boundary: 0,
       },
       allowlistSize: 4, newViolationCount: 0, staleAllowlistCount: 0,
       maxSlocLimit: 30, totalFunctions: 120, overLimitFunctionCount: 1,
@@ -27,7 +27,6 @@ export function makeSampleCodeQualityPayload(overrides: Record<string, unknown> 
         testFileCount: 12, testMethodCount: 80, mockUsageCount: 0, strayFakeCount: 2,
         fakeMissingBoundaryCount: 0, zeroAssertionTestCount: 1, privateAttrAccessCount: 3,
       },
-      docs: { moduleCount: 30, documentedCount: 28, missingUserCount: 2, missingMaintainerCount: 2 },
     },
     moduleDag: {
       packages: [

@@ -1,5 +1,3 @@
-"""Contract, lint, and behavior tests for thin workflows and `infra/workflows/*.sh`."""
-
 from __future__ import annotations
 
 import os

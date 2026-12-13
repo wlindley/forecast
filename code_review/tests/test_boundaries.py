@@ -1,4 +1,3 @@
-"""Boundary unit tests for `AgyJudgeRunner`, `FallbackJudgeRunner`, and `AgyQuotaReader`."""
 from __future__ import annotations
 
 import json

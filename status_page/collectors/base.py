@@ -1,16 +1,3 @@
-"""Abstract `SectionCollector` interface and immutable collection types.
-
-User docs:
-    Subclass `SectionCollector` and provide a `SectionDescriptor` plus
-    `collect(context)` returning a `CollectionResult` to plug a new metric
-    section into the status page build pipeline.
-
-Maintainer docs:
-    Depends only on `status_page.codecs`, `status_page.history_store`, and
-    `status_page.models`. `SectionDescriptor` is the single source of truth for
-    section metadata; `SectionCollector` derives `section_id`, `category`,
-    `title`, `description`, and `freshness_max_age_seconds` from it.
-"""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -36,7 +23,6 @@ VALID_COLLECTOR_MODES: frozenset[str] = frozenset({"in_ci", "external"})
 
 @dataclass(frozen=True)
 class SectionDescriptor:
-    """Immutable metadata describing one registered status-page section."""
 
     section_id: str
     category: SectionCategory
@@ -69,7 +55,6 @@ class SectionDescriptor:
 
 @dataclass(frozen=True)
 class CollectionContext:
-    """Read-only inputs supplied by `SiteBuilder` to every collector."""
 
     repo_dir: Path
     generated_at: datetime
@@ -93,7 +78,6 @@ class CollectionContext:
 
 @dataclass(frozen=True)
 class CollectionResult:
-    """Immutable output of a collector before `SiteBuilder` persists history."""
 
     snapshot: SectionSnapshot
     history_point: HistoryPoint | None = None
@@ -109,7 +93,6 @@ class CollectionResult:
 
 
 class SectionCollector(ABC):
-    """Abstract base class for all in-CI and external status-page collectors."""
 
     @property
     @abstractmethod
@@ -145,7 +128,6 @@ def build_error_snapshot(
     summary_prefix: str,
     exc: Exception,
 ) -> SectionSnapshot:
-    """Build a standard `ERROR` snapshot for isolated collector or corrupt-data failures."""
     return SectionSnapshot(
         section_id=descriptor.section_id,
         category=descriptor.category,

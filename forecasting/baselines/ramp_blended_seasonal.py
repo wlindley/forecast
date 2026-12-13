@@ -1,19 +1,3 @@
-"""Training-free ramp-blended seasonal forecaster with residual quantile calibration.
-
-User docs:
-    Construct `RampBlendedSeasonalForecaster(...)` to forecast short-to-medium
-    horizons without offline training (`ModelKind.DIRECT`). At each `predict()`
-    call, it estimates a robust Theil-Sen short-term ramp, projects a damped
-    ramp blended smoothly into a level-shifted local-timezone weekday/weekend
-    seasonal profile, and applies causal recency-weighted residual quantile
-    calibration. Persist with `RampBlendedSeasonalCodec` via `ForecasterStore`.
-
-Maintainer docs:
-    Depends strictly on stdlib, `numpy`, `forecast_common.validation`,
-    `forecast_data`, `forecasting.models`, and `forecasting.base`. Vectorized
-    over dense NumPy grids with 48-hour DST anchor binary search so 35-day
-    (10,080-slot) calls run in milliseconds on CPU with strict zero lookahead.
-"""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -54,7 +38,6 @@ RAMP_BLENDED_SEASONAL_PARAM_KEYS: frozenset[str] = frozenset(
 
 _SLOTS_PER_DAY = 86_400 // INTERVAL_SECONDS
 _TOTAL_BUCKETS = 2 * _SLOTS_PER_DAY
-# 48-hour anchor spacing with binary search locates any DST transition in <=10 tz calls.
 _DST_ANCHOR_SECONDS = 2 * 86_400
 _MAD_SCALE = 1.4826
 _VOL_FLOOR_RATIO = 0.25
@@ -70,7 +53,6 @@ def _require_positive_float(value: object, name: str) -> float:
 
 @dataclass(frozen=True, slots=True)
 class _RampParams:
-    """Validated immutable hyperparameter bundle for `RampBlendedSeasonalForecaster`."""
 
     max_staleness_seconds: int = 3600
     lookback_seconds: int = 35 * 86_400
@@ -103,7 +85,6 @@ class _RampParams:
 
 @dataclass(frozen=True, slots=True)
 class _BucketStats:
-    """Per-bucket counts, medians, and neighbor order statistics for O(1) LOO lookup."""
 
     counts: NDArray[np.intp]
     lo_val: NDArray[np.float64]
@@ -115,7 +96,6 @@ class _BucketStats:
 
 @dataclass(frozen=True, slots=True)
 class _SeasonalProfile:
-    """Filled `(day_type, tod_slot)` seasonal profile alongside raw stats for LOO residuals."""
 
     profile: NDArray[np.float64]
     bucket_stats: _BucketStats
@@ -131,7 +111,6 @@ def _utc_offset_seconds(ts: int, tz: ZoneInfo) -> int:
 def _local_slot_for_ts(ts: int, tz: ZoneInfo) -> tuple[int, int]:
     local_sec = ts + _utc_offset_seconds(ts, tz)
     tod_slot = (local_sec % 86_400) // INTERVAL_SECONDS
-    # 1970-01-01 was Thursday (weekday=3); Sat/Sun map to weekday >= 5.
     day_type = 1 if ((local_sec // 86_400) + 3) % 7 >= 5 else 0
     return day_type * _SLOTS_PER_DAY + tod_slot, tod_slot
 
@@ -211,7 +190,6 @@ def _build_seasonal_profile(
 ) -> _SeasonalProfile:
     bucket_stats = _compute_bucket_stats(buckets, values, _TOTAL_BUCKETS)
     if bool(np.all(bucket_stats.counts >= 2)):
-        # Every weekday/weekend bucket has >=2 samples, so neither profile nor LOO needs ToD fallback.
         return _SeasonalProfile(bucket_stats.medians, bucket_stats, None, 0.0)
     global_med = float(np.nanmedian(values))
     tod_stats = _compute_bucket_stats(tod_slots, values, _SLOTS_PER_DAY)
@@ -224,7 +202,6 @@ def _loo_medians(stats: _BucketStats, keys: NDArray[np.intp], vals: NDArray[np.f
     cnt = stats.counts[keys]
     lo, hi = stats.lo_val[keys], stats.hi_val[keys]
     prev_v, next_v = stats.prev_val[keys], stats.next_val[keys]
-    # Exact O(1) leave-one-out median removes in-window self-memorization on short cold starts.
     even_out = np.where(vals <= lo, hi, lo)
     odd_out = np.where(vals < lo, 0.5 * (lo + next_v), np.where(vals > lo, 0.5 * (prev_v + lo), 0.5 * (prev_v + next_v)))
     return np.where(cnt >= 2, np.where((cnt % 2) == 0, even_out, odd_out), np.nan)
@@ -277,7 +254,6 @@ def _theil_sen_slopes(
     all_fin = np.all(np.isfinite(windows), axis=1)
     out = np.zeros(origin_idxs.size, dtype=np.float64)
     if bool(np.any(all_fin)):
-        # Complete slope windows use BLAS matmul + O(k) partition (avoids 0.0 * NaN poisoning).
         sl = (windows if bool(np.all(all_fin)) else windows[all_fin]) @ diff_matrix
         m, mid = sl.shape[1], sl.shape[1] // 2
         if m % 2 == 1:
@@ -295,7 +271,6 @@ def _theil_sen_slopes(
 
 
 class RampBlendedSeasonalForecaster(Forecaster):
-    """Zero-fit forecaster blending a damped Theil-Sen ramp into a local-TZ seasonal curve."""
 
     def __init__(
         self, *, max_staleness_seconds: int = 3600, lookback_seconds: int = 35 * 86_400,
@@ -326,7 +301,6 @@ class RampBlendedSeasonalForecaster(Forecaster):
         return self._spec
 
     def params_dict(self) -> dict[str, int | float | bool]:
-        """Return an immutable snapshot of validated forecaster parameters."""
         p = self._params
         return {
             "max_staleness_seconds": p.max_staleness_seconds, "lookback_seconds": p.lookback_seconds,
@@ -417,7 +391,6 @@ class RampBlendedSeasonalForecaster(Forecaster):
 
 
 class RampBlendedSeasonalCodec(ForecasterCodec):
-    """Versioned UTF-8 JSON codec for `RampBlendedSeasonalForecaster` (never pickle)."""
 
     @property
     def model_name(self) -> str:

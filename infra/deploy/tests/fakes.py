@@ -1,5 +1,3 @@
-"""Hand-written external-boundary fakes and fixtures for `forecast_deploy` tests."""
-
 from __future__ import annotations
 
 import hashlib
@@ -76,7 +74,6 @@ DEFAULT_UNITS: dict[str, str] = {
 
 
 class FakeCommandRunner(CommandRunner):
-    """In-memory `CommandRunner` recording commands and dispatching to a handler."""
 
     def __init__(
         self,
@@ -104,7 +101,6 @@ class FakeCommandRunner(CommandRunner):
 
 
 class FakeHttpClient(HttpClient):
-    """Scripted `HttpClient` yielding queued `HttpResponse`s or raising `OSError`s."""
 
     def __init__(
         self,
@@ -129,7 +125,6 @@ class FakeHttpClient(HttpClient):
 
 
 class FakeClock(Clock):
-    """Deterministic `Clock` advancing monotonic time on `sleep`."""
 
     def __init__(self, now: datetime | None = None) -> None:
         self._now = now or datetime(2026, 12, 8, 4, 0, 0, tzinfo=timezone.utc)
@@ -155,7 +150,6 @@ def create_staged_release(
     units: Mapping[str, str] = DEFAULT_UNITS,
     requirements: str = "duckdb==1.0.0\n",
 ) -> Path:
-    """Populate a valid immutable release directory and ready venv under `paths`."""
     req_hash = hashlib.sha256(requirements.encode("utf-8")).hexdigest()[:16]
     venv_dir = paths.venv_dir(req_hash)
     (venv_dir / "bin").mkdir(parents=True, exist_ok=True)

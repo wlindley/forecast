@@ -1,15 +1,3 @@
-"""Layer-boundary and ratchet-allowlist contract models and JSON loaders.
-
-User docs:
-    Load `quality/contract/layers.json` and `quality/contract/allowlist.json`
-    through `load_layer_contract()` and `load_allowlist()`. Invalid contracts
-    (cycles, unknown packages, duplicate allowlist keys) fail fast on load.
-
-Maintainer docs:
-    Depends only on `quality.schema` (stdlib-only). Package-level acyclicity is
-    enforced in `LayerContract.__post_init__` so malformed layer files cannot
-    reach the analyzers.
-"""
 from __future__ import annotations
 
 import json
@@ -52,7 +40,6 @@ def _check_acyclic(packages: Mapping[str, PackageSpec]) -> None:
 
 @dataclass(frozen=True)
 class PackageSpec:
-    """Architectural boundary definition for one top-level repository package."""
 
     name: str
     root: str
@@ -81,7 +68,6 @@ class PackageSpec:
 
 @dataclass(frozen=True)
 class LayerContract:
-    """Validated one-way package DAG contract loaded from `layers.json`."""
 
     packages: tuple[PackageSpec, ...]
     schema_version: int = SCHEMA_VERSION
@@ -124,7 +110,6 @@ class LayerContract:
         return pkg is not None and rel_path in pkg.entrypoints
 
     def layer_bands(self) -> dict[str, int]:
-        """Compute topological layer band per package (0 = foundation, 1+ = higher)."""
         by_name = {pkg.name: pkg for pkg in self.packages}
         bands: dict[str, int] = {}
         while len(bands) < len(by_name):
@@ -136,7 +121,6 @@ class LayerContract:
 
 @dataclass(frozen=True)
 class AllowlistEntry:
-    """One baseline ratchet exception keyed by `<kind>:<path>:<symbol>`."""
 
     key: str
     reason: str
@@ -151,7 +135,6 @@ class AllowlistEntry:
 
 @dataclass(frozen=True)
 class AllowlistContract:
-    """Validated ratchet allowlist loaded from `allowlist.json`."""
 
     entries: tuple[AllowlistEntry, ...]
     schema_version: int = SCHEMA_VERSION
@@ -169,7 +152,6 @@ class AllowlistContract:
 
 
 def load_layer_contract(path: Path) -> LayerContract:
-    """Parse and validate `layers.json` from disk."""
     raw = json.loads(path.read_text(encoding="utf-8"))
     pkgs = raw.get("packages")
     if not isinstance(pkgs, list):
@@ -181,7 +163,6 @@ def load_layer_contract(path: Path) -> LayerContract:
 
 
 def load_allowlist(path: Path) -> AllowlistContract:
-    """Parse and validate `allowlist.json` from disk."""
     raw = json.loads(path.read_text(encoding="utf-8"))
     items = raw.get("entries")
     if not isinstance(items, list):

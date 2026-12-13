@@ -1,6 +1,3 @@
-/**
- * Thin browser mount entrypoint for the static GitHub Pages status SPA.
- */
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";

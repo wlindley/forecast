@@ -1,15 +1,3 @@
-"""Context extraction: eligible units, external callers, test matching, and content hashes.
-
-User docs:
-    Call `discover_review_units(repo, report, min_sloc=50)` to enumerate all
-    eligible production Python modules (>50 SLOC) with deterministic AST caller
-    excerpts, matched test files, stripped public API surfaces, and content hashes.
-
-Maintainer docs:
-    Depends on `code_review.ast_helpers`, `code_review.models`, `quality`
-    (public facade), and `status_page` (public facade). Never exposes
-    deterministic proxies in extracted prompt context.
-"""
 from __future__ import annotations
 
 import ast
@@ -36,7 +24,6 @@ _MAX_CALLER_LINES = 160
 
 @dataclass(frozen=True)
 class CallerExcerpt:
-    """One bounded, line-numbered excerpt of an external module calling the target."""
 
     path: str
     start_line: int
@@ -46,7 +33,6 @@ class CallerExcerpt:
 
 @dataclass(frozen=True)
 class ReviewUnitContext:
-    """Immutable LLM-ready context and content hashes for one reviewable module."""
 
     file: DiscoveredFile
     sloc: int
@@ -95,7 +81,6 @@ def extract_caller_excerpts(
     max_sites: int = _MAX_CALLER_SITES,
     max_lines: int = _MAX_CALLER_LINES,
 ) -> tuple[tuple[CallerExcerpt, ...], str, dict[str, str]]:
-    """Extract deterministic bounded AST excerpts of external callers importing `target`."""
     pkg_mod = target.module_name.split(".")[0]
     public_syms = defined_public_symbols(ast.parse(target.abs_path.read_text(encoding="utf-8"), filename=target.rel_path))
     by_mod = {f.module_name: f for f in prod_files}
@@ -121,7 +106,6 @@ def extract_caller_excerpts(
 
 
 def match_test_files(target: DiscoveredFile, test_files: Sequence[DiscoveredFile]) -> tuple[DiscoveredFile, ...]:
-    """Match test file(s) in `target.package` by stem first, then AST import fallback."""
     candidates = [
         t for t in test_files
         if t.package == target.package and Path(t.rel_path).name not in _IGNORED_TEST_NAMES
@@ -155,7 +139,6 @@ def _compute_unit_hash(module_source: str, test_sources: Mapping[str, str]) -> s
 def discover_review_units(
     repo: DiscoveredRepo, report: QualityReport, *, min_sloc: int = DEFAULT_MIN_MODULE_SLOC
 ) -> tuple[ReviewUnitContext, ...]:
-    """Discover all production Python modules > `min_sloc` with callers, tests, and hashes."""
     units: list[ReviewUnitContext] = []
     for item in sorted(repo.production_files, key=lambda f: f.rel_path):
         sloc = count_production_sloc(item.abs_path)

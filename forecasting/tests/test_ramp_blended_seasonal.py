@@ -1,4 +1,3 @@
-"""Boundary tests for `forecasting.baselines.ramp_blended_seasonal`."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -26,7 +25,7 @@ from forecasting.models import (
 from forecasting.registry import ForecasterRegistry
 from forecasting.scoring import pinball_loss
 
-T0 = 1_764_547_200  # 2025-12-01T00:00:00Z (Monday)
+T0 = 1_764_547_200
 SERIES = SeriesRef("heatpump", "fleet_total")
 
 
@@ -59,7 +58,6 @@ class RampBlendedSeasonalCoreTest(unittest.TestCase):
             ts = T0 + i * INTERVAL_SECONDS
             val = _local_diurnal(ts, tz)
             if i >= n_steps - 7:
-                # Inject a steady +4 kW / 5m upward ramp in the final 30 minutes.
                 val += 4.0 * (i - (n_steps - 7))
             pts.append(HistoryPoint(ts, val, 1))
         ctx = _make_context(tuple(pts), start_utc=T0, as_of_utc=origin, tz="UTC")
@@ -74,7 +72,6 @@ class RampBlendedSeasonalCoreTest(unittest.TestCase):
         latest_val = pts[-1].load_kw
         assert latest_val is not None
         seas_6h = _local_diurnal(origin + 21_600, tz)
-        # 5m tracks the upward ramp closely; 6h reverts near the seasonal target; weights decay monotonically.
         self.assertGreater(fc_5m.predicted_kw, latest_val + 2.0)
         self.assertLess(abs(fc_6h.predicted_kw - seas_6h), 8.0)
         w_5m = float(fc_5m.metadata_dict["blend_weight"])
@@ -101,7 +98,6 @@ class RampBlendedSeasonalCoreTest(unittest.TestCase):
         fc_clean = model.predict(_make_context(tuple(clean_pts), start_utc=T0, as_of_utc=origin), req)
         fc_spiky = model.predict(_make_context(tuple(spiky_pts), start_utc=T0, as_of_utc=origin), req)
         assert fc_clean is not None and fc_spiky is not None
-        # Single +500 kW spike inside the slope window must not cause wild overshoot.
         self.assertLess(abs(fc_spiky.predicted_kw - fc_clean.predicted_kw), 5.0)
 
     def test_dst_spring_forward_and_fall_back_preserve_local_tod(self) -> None:
@@ -117,14 +113,12 @@ class RampBlendedSeasonalCoreTest(unittest.TestCase):
                 pts: list[HistoryPoint] = []
                 for ts in range(start, origin + INTERVAL_SECONDS, INTERVAL_SECONDS):
                     dt = datetime.fromtimestamp(ts, tz=tz)
-                    # Sharp 80 kW peak specifically at local 18:00 (0 kW baseline elsewhere).
                     val = 180.0 if (dt.hour == 18 and dt.minute == 0) else 100.0
                     pts.append(HistoryPoint(ts, val, 1))
                 ctx = _make_context(tuple(pts), start_utc=start, as_of_utc=origin, tz=tz_name)
                 model = RampBlendedSeasonalForecaster(lookback_seconds=14 * 86_400)
                 fc = model.predict(ctx, ForecastRequest(origin_utc=origin, horizon_seconds=21_600, target_quantile=0.5))
                 assert fc is not None
-                # 12:00 + 6h == 18:00 local after DST jump -> must align on the 180 kW peak!
                 self.assertAlmostEqual(fc.predicted_kw, 180.0, delta=2.0)
 
     def test_active_entities_scaling_invariance_and_opt_out(self) -> None:
@@ -159,14 +153,12 @@ class RampBlendedSeasonalCoreTest(unittest.TestCase):
     def test_missingness_staleness_abstention_negative_load_and_param_validation(self) -> None:
         model = RampBlendedSeasonalForecaster(max_staleness_seconds=600, lookback_seconds=86_400)
         req = ForecastRequest(origin_utc=T0, horizon_seconds=3600)
-        # Exact staleness boundary (600s) with trailing missing ticks and negative load -> predicts cleanly.
         pts = (HistoryPoint(T0 - 600, -25.0, 2), HistoryPoint(T0 - 300, None, 0), HistoryPoint(T0, None, 0))
         fc = model.predict(_make_context(pts, start_utc=T0 - 600, as_of_utc=T0), req)
         assert fc is not None
         self.assertAlmostEqual(fc.predicted_kw, -25.0, places=6)
         self.assertEqual(fc.metadata_dict["staleness_seconds"], "600")
 
-        # Beyond max_staleness_seconds, empty, and all-missing -> abstain.
         stale = _make_context((HistoryPoint(T0 - 900, 10.0, 1),), start_utc=T0 - 900, as_of_utc=T0)
         self.assertIsNone(model.predict(stale, req))
         empty = _make_context((), start_utc=T0 + 300, as_of_utc=T0)
@@ -174,12 +166,10 @@ class RampBlendedSeasonalCoreTest(unittest.TestCase):
         all_none = _make_context((HistoryPoint(T0, None, 0),), start_utc=T0, as_of_utc=T0)
         self.assertIsNone(model.predict(all_none, req))
 
-        # Lookahead rejected.
         future_ctx = _make_context((HistoryPoint(T0 + 300, 10.0, 1),), start_utc=T0 + 300, as_of_utc=T0 + 300)
         with self.assertRaises(ValueError):
             model.predict(future_ctx, req)
 
-        # Invalid parameters rejected.
         bad_kwargs: tuple[dict[str, object], ...] = (
             {"max_staleness_seconds": -300},
             {"max_staleness_seconds": 150},
@@ -210,7 +200,6 @@ class RampBlendedSeasonalCalibrationAndCodecTest(unittest.TestCase):
         for i in range(total_steps):
             ts = T0 + i * INTERVAL_SECONDS
             tod = i % 288
-            # Higher volatility during daytime/evening hours (07:00..21:00) than overnight.
             sigma = 5.0 if 84 <= tod < 252 else 1.5
             load = _local_diurnal(ts, tz) + float(rng.normal(0.0, sigma))
             all_pts.append(HistoryPoint(ts, load, 1))
@@ -260,7 +249,6 @@ class RampBlendedSeasonalCalibrationAndCodecTest(unittest.TestCase):
         self.assertGreater(int(fc_999.metadata_dict["calibration_residuals"]), 0)
         self.assertGreater(fc_999.predicted_kw, fc_50.predicted_kw)
 
-        # History shorter than horizon -> uncalibrated finite forecast (0 residuals, no abstention).
         short_pts = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, 50.0 + i, 1) for i in range(6))
         short_ctx = _make_context(short_pts, start_utc=T0, as_of_utc=T0 + 5 * INTERVAL_SECONDS)
         fc_short = model.predict(short_ctx, ForecastRequest(origin_utc=T0 + 5 * INTERVAL_SECONDS, horizon_seconds=3600))
@@ -268,7 +256,6 @@ class RampBlendedSeasonalCalibrationAndCodecTest(unittest.TestCase):
         self.assertEqual(fc_short.metadata_dict["calibration_residuals"], "0")
         self.assertTrue(math.isfinite(fc_short.predicted_kw))
 
-        # Constant flat series -> zero MAD handled cleanly without NaN/Inf.
         flat_pts = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, 42.0, 1) for i in range(60))
         flat_ctx = _make_context(flat_pts, start_utc=T0, as_of_utc=T0 + 59 * INTERVAL_SECONDS)
         fc_flat = model.predict(flat_ctx, ForecastRequest(origin_utc=T0 + 59 * INTERVAL_SECONDS, horizon_seconds=3600))
@@ -301,7 +288,6 @@ class RampBlendedSeasonalCalibrationAndCodecTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 codec.deserialize(bad_payload, manifest)
 
-        # Latency smoke test on full 35-day (10,080-point) Pacific/Auckland context across DST.
         n_steps = 35 * 288
         dst_origin = int(datetime(2026, 4, 10, 12, 0, tzinfo=ZoneInfo("Pacific/Auckland")).astimezone(timezone.utc).timestamp())
         dst_start = dst_origin - (n_steps - 1) * INTERVAL_SECONDS
@@ -309,7 +295,7 @@ class RampBlendedSeasonalCalibrationAndCodecTest(unittest.TestCase):
         ctx = _make_context(pts, start_utc=dst_start, as_of_utc=dst_origin, tz="Pacific/Auckland")
         req = ForecastRequest(origin_utc=dst_origin, horizon_seconds=3600, target_quantile=0.999)
         fast_model = RampBlendedSeasonalForecaster()
-        self.assertIsNotNone(fast_model.predict(ctx, req))  # warmup
+        self.assertIsNotNone(fast_model.predict(ctx, req))
         samples_ms: list[float] = []
         for _ in range(15):
             t_start = time.perf_counter()

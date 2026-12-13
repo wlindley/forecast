@@ -1,15 +1,3 @@
-"""Thin CLI entrypoint for `python3 -m mutation_testing`.
-
-User docs:
-    Run one nightly time-boxed rotating mutation testing pass:
-        python3 -m mutation_testing run --repo-dir . --history-dir /tmp/status-data
-    Preview the prioritized rotation queue without running mutants:
-        python3 -m mutation_testing plan --repo-dir . --history-dir /tmp/status-data --json
-
-Maintainer docs:
-    Depends strictly on the public `mutation_testing`, `forecast_common`, and
-    `status_page` facades so `thin_entrypoint` passes with zero allowlist entries.
-"""
 from __future__ import annotations
 
 import argparse
@@ -107,7 +95,6 @@ def main(
     git_reader: GitReader | None = None, git_history_reader: GitHistoryReader | None = None,
     history_store: HistoryStore | None = None, monotonic: Callable[[], float] = time.monotonic,
 ) -> int:
-    """Parse CLI arguments and dispatch `mutation_testing` subcommands."""
     out = stream or sys.stdout
     args = _build_parser().parse_args(argv)
     if args.command == "plan":

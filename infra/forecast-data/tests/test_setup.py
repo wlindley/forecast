@@ -1,5 +1,3 @@
-"""Boundary tests for infra/forecast-data/setup.sh and systemd units."""
-
 import configparser
 import os
 import subprocess

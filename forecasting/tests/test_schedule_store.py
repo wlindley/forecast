@@ -1,4 +1,3 @@
-"""Contract unit tests for `InMemoryForecasterScheduleStore` and `SqliteForecasterScheduleStore`."""
 from __future__ import annotations
 
 import pathlib
@@ -41,7 +40,6 @@ class ForecasterScheduleStoreContractTest(unittest.TestCase):
         self.assertEqual(store.latest(), e1)
         self.assertEqual(store.list_entries(), (e1,))
 
-        # Non-monotonic (equal or earlier) transitions rejected with ScheduleRuleError.
         with self.assertRaises(ScheduleRuleError):
             store.append(ActiveForecasterEntry(_SAT1, "other@1", "other", "1"))
         with self.assertRaises(ScheduleRuleError):
@@ -51,7 +49,6 @@ class ForecasterScheduleStoreContractTest(unittest.TestCase):
         self.assertEqual(store.latest(), e2)
         self.assertEqual(store.list_entries(), (e1, e2))
 
-        # active_at before, on, between, and after transitions.
         self.assertIsNone(store.active_at(_SAT1 - 300))
         self.assertEqual(store.active_at(_SAT1), e1)
         self.assertEqual(store.active_at(_SUN1 - 300), e1)
@@ -67,7 +64,6 @@ class ForecasterScheduleStoreContractTest(unittest.TestCase):
             db_path = pathlib.Path(tmp) / "nested" / "forecasting.sqlite"
             with SqliteForecasterScheduleStore(db_path) as store:
                 self._assert_contract(store)
-            # Reopen verifies WAL durability and exact params/artifact roundtrip.
             with SqliteForecasterScheduleStore(db_path) as reopened:
                 entries = reopened.list_entries()
                 self.assertEqual(len(entries), 2)

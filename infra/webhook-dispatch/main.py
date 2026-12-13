@@ -1,15 +1,3 @@
-"""Cloud Functions (gen2) HTTP entry point for GitHub App PR/shepherd webhooks.
-
-User docs:
-    Deployed with --entry-point=webhook_dispatch (see README.md). Configured via
-    env vars REPO, OWNER, WORKFLOW, REF, APP_ID, INSTALLATION_ID, optional
-    AGENT_LOGINS, and Secret Manager env vars WEBHOOK_SECRET, APP_PRIVATE_KEY.
-
-Maintainer docs:
-    Deliberately thin: checks declared Content-Length before buffering the body,
-    wires GitHubDispatcher, and delegates to handler.handle. Returns Flask's
-    (body, status, headers) tuple order.
-"""
 import os
 
 import functions_framework

@@ -1,5 +1,3 @@
-"""Boundary and security-invariant tests for infra/deploy setup, workflow, and repo units."""
-
 from __future__ import annotations
 
 import json
@@ -16,7 +14,6 @@ from forecast_deploy.unit_validator import validate_release_units
 DEPLOY_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = DEPLOY_DIR.parents[1]
 SETUP_SH = DEPLOY_DIR / "setup.sh"
-README_MD = DEPLOY_DIR / "README.md"
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "deploy.yml"
 REPO_SYSTEMD_DIR = REPO_ROOT / "infra" / "forecast-data" / "systemd"
 
@@ -90,12 +87,6 @@ class SetupScriptTest(unittest.TestCase):
         }]})
         self.assertNotEqual(_source_and_run("parse_runner_release x64", bad_sha).returncode, 0)
 
-    def test_readme_svc_instructions_run_cd_under_sudo(self) -> None:
-        readme = README_MD.read_text(encoding="utf-8")
-        # `~forecast-deploy` is mode 700, so non-root `cd ~forecast-deploy/...` fails.
-        self.assertNotIn("cd ~forecast-deploy/actions-runner &&", readme)
-        self.assertIn("svc.sh install forecast-deploy", readme)
-
     def test_next_step_message_omits_registration_prompt_when_runner_configured(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             unconfigured = _source_and_run(f'next_step_message "{tmp}"')
@@ -123,7 +114,6 @@ class RepoSystemdUnitsPolicyTest(unittest.TestCase):
 class DeployWorkflowSecurityTest(unittest.TestCase):
     def test_live_deploy_workflow_enforces_all_security_invariants(self) -> None:
         raw = WORKFLOW_PATH.read_text(encoding="utf-8")
-        # Never allow pull_request triggers on a self-hosted deploy runner.
         non_comment = "\n".join(line for line in raw.splitlines() if not line.lstrip().startswith("#"))
         self.assertNotRegex(non_comment, r"\bpull_request(_target)?\b")
         self.assertIn("runs-on: [self-hosted, forecast-deploy]", non_comment)

@@ -1,19 +1,3 @@
-/**
- * Model Performance dashboard page (`#/models`).
- *
- * User docs:
- *   Displays the latest backtest or Monte Carlo run summary (local time),
- *   series/horizon/quantile filters, sortable model leaderboard with saved-
- *   artifact and GCS badges, local-time Forecast vs. Actual trace panel
- *   (`detailTail` 5m / `hourly` envelope toggle + exceedance markers), Monte
- *   Carlo whisker distribution charts with SLA pass-rate badges, and recent
- *   runs history.
- *
- * Maintainer docs:
- *   Depends on `../components/{ModelsViews,MonteCarloChart,StatusBadge,modelsLeaderboard,modelsTraceModel}`,
- *   `../data/{types,validators}`, and `./pageProps`. Degrades cleanly to an
- *   actionable empty state when pending or before the first run completes.
- */
 import { useState, type ReactElement } from "react";
 import {
   DEFAULT_SORT_DIR,

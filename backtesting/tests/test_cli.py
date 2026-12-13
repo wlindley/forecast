@@ -1,4 +1,3 @@
-"""Boundary and end-to-end CLI tests for `backtesting.cli` and `python3 -m backtesting`."""
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
@@ -304,7 +303,6 @@ class CliRunEndToEndTest(unittest.TestCase):
                 "FORECAST_BACKTEST_DIR": str(bt_dir),
                 "FORECAST_ARTIFACT_BUCKET": "gs://test-bucket/backtest-artifacts",
             }
-            # --models all expands direct models in verify mode and auto-publishes candidates.json.
             code, stdout, stderr = _invoke(
                 [
                     "run", "--mode", "verify", "--models", "all,persistence",
@@ -325,7 +323,6 @@ class CliRunEndToEndTest(unittest.TestCase):
             self.assertEqual(payload["candidate_publish"]["published_count"], len(expected_direct))
             self.assertEqual(payload["candidate_publish"]["registry_size"], len(expected_direct))
 
-            # --no-publish-candidates skips publishing to GCS completely.
             obj_store_noop = RecordingObjectStore()
             ncode, nout, nerr = _invoke(
                 [
@@ -341,7 +338,6 @@ class CliRunEndToEndTest(unittest.TestCase):
             self.assertIsNone(json.loads(nout)["candidate_publish"])
             self.assertEqual(obj_store_noop.calls, [])
 
-            # --models all in train_and_verify mode expands trainable models.
             tcode, tout, terr = _invoke(
                 [
                     "run", "--mode", "train_and_verify", "--models", "all",
@@ -356,7 +352,6 @@ class CliRunEndToEndTest(unittest.TestCase):
             self.assertIn("quantile_margin", tout)
             self.assertIn(f"candidates=published 1 (total={len(expected_direct) + 1})", tout)
 
-            # Non-canonical single-series run prints candidates=skipped without touching GCS.
             obj_store_skip = RecordingObjectStore()
             scode, sout, serr = _invoke(
                 [
@@ -372,7 +367,6 @@ class CliRunEndToEndTest(unittest.TestCase):
             self.assertIn("candidates=skipped (no_canonical_candidates)", sout)
             self.assertEqual(obj_store_skip.calls, [])
 
-            # Empty registry slice fails cleanly on --models all.
             ecode1, _, eerr1 = _invoke(
                 [
                     "run", "--mode", "verify", "--models", "all",
@@ -464,7 +458,6 @@ class CliRunEndToEndTest(unittest.TestCase):
             snap1, snap2, snap3 = root / "snap1.json", root / "snap2.json", root / "snap3.json"
             summary_md = root / "summary.md"
 
-            # 1. Initial full canonical run populates candidates.json and snap1.json.
             c1, out1, err1 = _invoke(
                 [
                     "run", "--mode", "verify", "--models", "all",
@@ -481,7 +474,6 @@ class CliRunEndToEndTest(unittest.TestCase):
             self.assertEqual(json.loads(out1)["candidate_publish"]["registry_size"], len(expected_direct))
             self.assertIn("Backtest Summary", summary_md.read_text(encoding="utf-8"))
 
-            # 2. Incremental run with only docs changed -> 0 models, 0 compute, no snapshot written.
             def fake_docs_diff(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
                 return subprocess.CompletedProcess(["git"], 0, stdout="forecasting/README.md\n", stderr="")
 
@@ -507,7 +499,6 @@ class CliRunEndToEndTest(unittest.TestCase):
             self.assertEqual([c[0] for c in obj_store.calls[calls_before:]], ["ls", "cp"])
             self.assertIn("Incremental Backtest Skipped", summary_md.read_text(encoding="utf-8"))
 
-            # 3. Source edit to seasonal_quantile -> runs ONLY seasonal_quantile on pinned window and merges snapshot.
             def fake_sq_diff(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
                 return subprocess.CompletedProcess(["git"], 0, stdout="forecasting/baselines/seasonal_quantile.py\n", stderr="")
 
@@ -531,7 +522,6 @@ class CliRunEndToEndTest(unittest.TestCase):
             self.assertEqual({r["modelAlias"] for r in parsed_snap2.payload["leaderboard"]}, expected_direct)
             self.assertEqual({t["modelAlias"] for t in parsed_snap2.payload["traces"]}, expected_direct)
 
-            # 4. Trainable incremental pass: empty default registry skips cleanly; test registry runs quantile_margin & merges.
             c_empty, out_empty, err_empty = _invoke(
                 [
                     "run", "--mode", "train_and_verify", "--models", "changed",
@@ -562,7 +552,6 @@ class CliRunEndToEndTest(unittest.TestCase):
                 expected_direct | {"quantile_margin"},
             )
 
-            # 5. Failed git diff fails closed with non-zero exit.
             def fake_fail_diff(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
                 return subprocess.CompletedProcess(["git"], 128, stdout="", stderr="bad rev")
 
@@ -577,7 +566,6 @@ class CliRunEndToEndTest(unittest.TestCase):
             self.assertNotEqual(cfail, 0)
             self.assertIn("Error:", efail)
 
-            # 6. GCS subprocess failure surfaces stderr detail in CLI output.
             failing_store = RecordingObjectStore(
                 fail_ls=subprocess.CalledProcessError(1, ["gcloud", "storage", "ls"], stderr="snap-confine denied\n"),
             )

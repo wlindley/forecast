@@ -1,15 +1,3 @@
-/**
- * Runtime JSON validator for `pipeline_health` section payloads.
- *
- * User docs:
- *   Import `parsePipelineHealthPayload` from `./validators` to validate live
- *   `pipeline_health.json` payloads before rendering `PipelineHealthPage`.
- *
- * Maintainer docs:
- *   Depends on `./jsonPrimitives`, `./pipelineHealthTypes`, and `./types`.
- *   Mirrors `forecast_data/pipeline_health.py` strictly and rejects redacted
- *   keys (`bucketUri`/`bucket_uri`/`detail`) if accidentally emitted.
- */
 import { asArr, asObj, optFin, reqEnum, reqFin, reqInt, reqStr } from "./jsonPrimitives";
 import type {
   PipelineBackupRecord,

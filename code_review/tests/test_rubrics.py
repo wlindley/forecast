@@ -1,4 +1,3 @@
-"""Unit tests for versioned BARS rubrics and SHA-256 hash pinning."""
 from __future__ import annotations
 
 import json

@@ -1,16 +1,3 @@
-"""Immutable published models and JSON codecs for the `code_quality` section.
-
-User docs:
-    Defines the frozen summary dataclasses emitted inside
-    `data/sections/code_quality.json` by `CodeQualityCollector` and
-    `status_page.git_metrics`. Every model serializes to camelCase matching
-    `site/src/data/types.ts`.
-
-Maintainer docs:
-    Depends only on `forecast_common.validation` (stdlib-only). Derived values
-    such as `ToolVersions.version_tag` are computed via properties from a
-    single source of truth.
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -32,7 +19,6 @@ def _require_non_neg_float(val: float, name: str) -> float:
 
 @dataclass(frozen=True)
 class ToolVersions:
-    """Ruler/tool version metadata used to annotate history trend transitions."""
 
     quality_schema_version: int
     layers_config_hash: str
@@ -61,7 +47,6 @@ class ToolVersions:
 
 @dataclass(frozen=True)
 class PackageCoverageSummary:
-    """Aggregated branch coverage for one `LayerContract` package."""
 
     package: str
     branch_coverage_pct: float
@@ -80,7 +65,6 @@ class PackageCoverageSummary:
 
 @dataclass(frozen=True)
 class DiffCoverageSummary:
-    """Per-merge diff branch coverage summary (report-only in Phase 1b)."""
 
     available: bool
     reason: str | None
@@ -109,7 +93,6 @@ class DiffCoverageSummary:
 
 @dataclass(frozen=True)
 class CommitHygieneSummary:
-    """Rolling 7-day commit-size hygiene summary (report-only, never gated)."""
 
     window_days: int
     available_history_days: float
@@ -137,7 +120,6 @@ class CommitHygieneSummary:
 
 @dataclass(frozen=True)
 class HotspotEntry:
-    """One file in the Top-15 Tornhill behavioral hotspot table."""
 
     path: str
     package: str
@@ -168,7 +150,6 @@ class HotspotEntry:
 
 @dataclass(frozen=True)
 class HotspotsSummary:
-    """Top-15 Tornhill behavioral hotspots payload section."""
 
     window_days: float
     max_window_days: int
@@ -188,7 +169,6 @@ class HotspotsSummary:
 
 @dataclass(frozen=True)
 class SurvivingMutantSummary:
-    """One surviving mutant surfaced inside the Code Quality dashboard."""
 
     line: int
     operator: str
@@ -200,7 +180,6 @@ class SurvivingMutantSummary:
 
 @dataclass(frozen=True)
 class MutationModuleSummary:
-    """Per-module mutation testing summary embedded in `code_quality`."""
 
     path: str
     package: str
@@ -224,7 +203,6 @@ class MutationModuleSummary:
 
 @dataclass(frozen=True)
 class MutationSummary:
-    """Advisory rotating mutation testing summary embedded in `code_quality`."""
 
     available: bool
     status: str

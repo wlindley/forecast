@@ -1,14 +1,3 @@
-/**
- * Immutable TypeScript domain types for the `ops_harness` status section.
- *
- * User docs:
- *   Import these interfaces via `./types` when validating or rendering
- *   `data/sections/ops_harness.json`.
- *
- * Maintainer docs:
- *   Leaf type module (zero runtime imports). Mirrors `status_page/ops_harness.py`
- *   schema v1 strictly; excludes GCP billing, VM internals, and raw agent outputs.
- */
 export type OpsWindowKey = "7d" | "30d" | "mtd";
 export type OpsAgentKind = "issue" | "pr" | "shepherd";
 export type OpsWorkloadKey = "issue_agent" | "shepherd" | "code_review";

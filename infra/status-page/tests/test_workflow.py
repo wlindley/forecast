@@ -1,5 +1,3 @@
-"""Contract and security-invariant tests for live .github/workflows/status-page.yml."""
-
 from __future__ import annotations
 
 import re
@@ -38,7 +36,6 @@ class StatusPageWorkflowContractTest(unittest.TestCase):
         self.assertIn("deploy", parsed["jobs"])
 
     def test_triggers_and_no_pull_request_events(self) -> None:
-        # Security invariant: workflow writes `status-data` and deploys GitHub Pages.
         self.assertIsNone(re.search(r"\bpull_request(_target)?\b", self.text))
         self.assertIn("branches: [main]", self.text)
         self.assertRegex(self.text, r'cron:\s*["\']0 11 \* \* \*["\']')
@@ -92,8 +89,6 @@ class StatusPageWorkflowContractTest(unittest.TestCase):
         self.assertLess(sc_pos["python3 -m status_page validate --out-dir site/dist"], sc_pos["push_status_data"])
 
     def test_full_git_history_and_python_setup_precede_workflow_script(self) -> None:
-        # Regression guard for issue #73: shallow checkout distorts hotspots/commit hygiene
-        # and missing setup-python breaks mypy/duckdb/coverage during status_page build.
         run_idx = self.text.find("bash infra/workflows/status-page.sh")
         depth_idx = self.text.find("fetch-depth: 0")
         setup_py_idx = self.text.find("actions/setup-python@")

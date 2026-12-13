@@ -1,18 +1,3 @@
-"""SQLite WAL state database (schema v2) for live buffers, dimensions, and audits.
-
-User docs:
-    Construct `StateDb(db_path)` to open or initialize `state.sqlite` in WAL
-    mode with idempotent upserts for `live_observations`, tall
-    `live_covariates`, `entities`, generalized `entity_hierarchy`,
-    `checkpoints`, source-keyed `reconciliation_audit`, `ingest_runs`, and
-    `backup_history`. Opening a pre-v2 database raises `SchemaVersionError`.
-
-Maintainer docs:
-    Depends only on stdlib (`sqlite3`, `json`, `pathlib`) and
-    `forecast_data.models`. Upserts on `live_observations` and
-    `live_covariates` enforce `reconciled` winning over `live` so late live
-    polls never downgrade reconciled historical data.
-"""
 from __future__ import annotations
 
 import json
@@ -179,16 +164,13 @@ def _check_or_init_v2(con: sqlite3.Connection, db_path: pathlib.Path) -> None:
 
 
 class StateDb:
-    """SQLite WAL state store for live observations, tall covariates, dimensions, and metadata."""
 
     def __init__(self, db_path: pathlib.Path | str) -> None:
         self.path = pathlib.Path(db_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._con = sqlite3.connect(self.path, timeout=30.0)
         try:
-            # Incremental auto_vacuum lets periodic compaction shrink state.sqlite on disk.
             self._con.execute("PRAGMA auto_vacuum=INCREMENTAL")
-            # WAL avoids reader/writer lock contention between pollers and the web UI.
             self._con.execute("PRAGMA journal_mode=WAL")
             self._con.execute("PRAGMA synchronous=NORMAL")
             self._con.execute("PRAGMA busy_timeout=10000")

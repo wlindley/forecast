@@ -1,32 +1,3 @@
-"""Orchestrator + CLI: handle pending owner threads in parallel.
-
-User docs:
-    python3 -m issue_agent.dispatch [--repo OWNER/REPO] [--owner LOGIN]
-        [--agent-login BOT ...] [--app-config PATH] [--key-path PATH]
-        [--models PATH] [--log-dir DIR] [--cwd DIR]
-        [--max-workers N] [--poll-interval SEC] [--pickup-window SEC]
-    Fetches pending threads oldest-first, acknowledges unanswered owner
-    entries with an `eyes` reaction, runs up to `--max-workers` (default 2)
-    agent sessions concurrently in isolated local git clones through the
-    model fallback chain, writes raw output to private JSON files in
-    `--log-dir`, and prints public-safe summary lines to stdout. While a
-    worker is active, a slot is free, and elapsed time is under
-    `--pickup-window` (default 45m), re-polls every `--poll-interval`
-    (default 30s) to pick up staggered arrivals. Exits 0 iff every
-    dispatched thread succeeded (or none were pending).
-
-Maintainer docs:
-    Design §3.3, §5.3, §5.4, §13 & issue #20: public Actions logs must never
-    contain raw `agy` stdout/stderr or exception payloads, so `_Dispatcher`
-    splits output into private JSON files (one per `<stamp>-<kind>-<num>`)
-    and lock-guarded public summary lines. `TokenCache` refreshes the 1-hour
-    GitHub App token every 30 min and injects `GH_TOKEN` per subprocess
-    without mutating `os.environ`. Deduplication tracks both `in_flight`
-    thread numbers (no concurrent workers on the same thread) and each
-    thread's last dispatched unanswered-request fingerprint `(created_at, body)`
-    so failed threads do not spin-retry within one run while new or edited
-    owner comments are picked up cleanly.
-"""
 from __future__ import annotations
 
 import argparse
@@ -90,7 +61,6 @@ class DispatchConfig:
 
 
 class _TokenEnv:
-    """Builds a subprocess env mapping carrying a freshly cached App token."""
 
     def __init__(self, cache: TokenCache):
         self._cache = cache
@@ -100,7 +70,6 @@ class _TokenEnv:
 
 
 class OfflineEnv:
-    """Builds a subprocess env mapping with GitHub credentials stripped."""
 
     def __init__(self, base: Mapping[str, str] | None = None) -> None:
         self._base = base
@@ -183,7 +152,6 @@ def _shepherd_summary_line(pr: PullRequestState, result: ShepherdResult, duratio
 
 
 class _Dispatcher:
-    """Bounded worker pool with active re-polling and fingerprint deduplication."""
 
     def __init__(
         self,
@@ -227,7 +195,6 @@ class _Dispatcher:
         try:
             self._source.acknowledge(thread)
         except Exception as exc:
-            # Best-effort and public-safe: log only exception type, never raw stderr.
             self._emit(f"dispatch: warn: acknowledge {thread.kind.value} #{thread.number} "
                        f"failed ({type(exc).__name__})")
 
@@ -281,7 +248,6 @@ class _Dispatcher:
             with self._workspace.open(f"{thread.kind.value}-{thread.number}") as work_cwd:
                 result = self._runner.run(worker_prompt(thread, self._trust), work_cwd)
         except Exception as exc:
-            # Public-safe: never leak exception text (could contain tokens or stderr).
             result = RunResult(False, f"worker error ({type(exc).__name__})")
         duration = self._mono() - start
         _write_log(self._log_dir, self._utc_now(), thread, result, duration)
@@ -380,7 +346,7 @@ def dispatch(
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p = argparse.ArgumentParser(description="Dispatch pending GitHub issue and PR threads.")
     p.add_argument("--repo", default="wlindley/forecast")
     p.add_argument("--owner", default="wlindley")
     p.add_argument("--agent-login", action="append", default=[], dest="agent_logins")

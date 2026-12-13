@@ -1,4 +1,3 @@
-"""Boundary tests for `issue_agent.shepherd_policy`."""
 from __future__ import annotations
 
 import unittest

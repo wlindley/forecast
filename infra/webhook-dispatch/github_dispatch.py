@@ -1,17 +1,3 @@
-"""GitHub App JWT signing, token exchange, and workflow_dispatch client.
-
-User docs:
-    cfg = DispatchConfig(app_id=6053044, installation_id=188885366,
-                         repo="wlindley/forecast", workflow="issue-agent.yml",
-                         ref="main", private_key_pem=pem)
-    GitHubDispatcher(cfg).dispatch()
-
-Maintainer docs:
-    Design §14.4. `cryptography` is imported lazily in `rs256_sign` so unit
-    tests need stdlib only and ignored/ping requests skip loading OpenSSL.
-    `iat` is backdated 60 s for skew; `exp` is +9 min (GitHub caps at 10 min).
-    Error messages never include JWTs, installation tokens, or private keys.
-"""
 from __future__ import annotations
 
 import base64
@@ -38,7 +24,7 @@ Signer = Callable[[bytes, str], bytes]
 
 
 class DispatchError(RuntimeError):
-    """Raised when App token exchange or workflow_dispatch fails."""
+    pass
 
 
 @dataclass(frozen=True)

@@ -1,18 +1,3 @@
-"""Shared DuckDB SQL quoting, cohort sizing, and disjoint hierarchy-span helpers.
-
-User docs:
-    Import `sql_quote`, `in_placeholders`, `query_cohort_size`,
-    `ResolvedHierarchySpan`, `resolve_hierarchy_intervals`, `load_hier_map`,
-    and `hier_join_clauses` to build safe, window-free DuckDB queries over
-    unified `v_observations`, `v_covariates`, and `v_entities` views.
-
-Maintainer docs:
-    Leaf module inside `forecast_data.storage` depending only on
-    `forecast_data.models` and Python stdlib (no import of `duckdb_store`,
-    preserving a strict one-way DAG). Pre-resolving effective-dated
-    `entity_hierarchy` rows into guaranteed-disjoint UTC spans loaded into temp
-    table `_hier_map` eliminates per-row `AT TIME ZONE` and `QUALIFY` sorts.
-"""
 from __future__ import annotations
 
 import pathlib
@@ -28,7 +13,6 @@ from forecast_data.models import HierarchyEntry
 
 @dataclass(frozen=True, slots=True)
 class ResolvedHierarchySpan:
-    """Disjoint half-open UTC `[eff_start_utc, eff_end_utc)` entity-to-group mapping."""
 
     entity_id: str
     group_key: str
@@ -37,17 +21,14 @@ class ResolvedHierarchySpan:
 
 
 def sql_quote(value: pathlib.Path | str) -> str:
-    """Escape single quotes for SQL string literals (paths, IANA timezones)."""
     return str(value).replace("'", "''")
 
 
 def in_placeholders(values: Sequence[object]) -> str:
-    """Return a comma-separated `?` placeholder list matching `len(values)`."""
     return ", ".join("?" for _ in values)
 
 
 def query_cohort_size(con: Any, source: str, cohort_before_utc: int) -> int:
-    """Count entities for `source` with `first_seen_utc < cohort_before_utc`."""
     row = con.execute(
         "SELECT COUNT(entity_id) FROM v_entities WHERE source = ? "
         "AND first_seen_utc IS NOT NULL AND first_seen_utc < ?",
@@ -79,7 +60,6 @@ def _clip_entry_to_window(
 def _resolve_entity_spans(
     entity_id: str, candidates: list[tuple[date, str, int, int]], start_utc: int, end_utc: int
 ) -> list[ResolvedHierarchySpan]:
-    # Precedence matches `ORDER BY start_date DESC, group_key ASC`; higher-priority rows claim UTC slices first.
     ordered = sorted(candidates, key=lambda c: (-c[0].toordinal(), c[1]))
     uncovered: list[tuple[int, int]] = [(start_utc, end_utc)]
     won: list[ResolvedHierarchySpan] = []
@@ -104,7 +84,6 @@ def _resolve_entity_spans(
 def resolve_hierarchy_intervals(
     entries: Sequence[HierarchyEntry], *, tz: str, start_utc: int, end_utc: int, keys: Sequence[str] = ()
 ) -> tuple[ResolvedHierarchySpan, ...]:
-    """Resolve effective-dated hierarchy entries into guaranteed-disjoint UTC spans over `[start_utc, end_utc)`."""
     if start_utc >= end_utc or not entries:
         return ()
     zone = ZoneInfo(tz)
@@ -125,7 +104,6 @@ def resolve_hierarchy_intervals(
 
 
 def load_hier_map(con: Any, spans: Sequence[ResolvedHierarchySpan]) -> None:
-    """Create or replace DuckDB temp table `_hier_map` populated with `spans`."""
     con.execute(
         "CREATE OR REPLACE TEMP TABLE _hier_map "
         "(entity_id VARCHAR, group_key VARCHAR, eff_start_utc BIGINT, eff_end_utc BIGINT)"
@@ -140,7 +118,6 @@ def load_hier_map(con: Any, spans: Sequence[ResolvedHierarchySpan]) -> None:
 def hier_join_clauses(
     spans: Sequence[ResolvedHierarchySpan], start_utc: int, end_utc: int, *, keyed: bool
 ) -> tuple[str, str, list[object]]:
-    """Build `_hier_map` JOIN SQL and optional `entity_id IN (...)` pushdown predicate."""
     full_window = all(s.eff_start_utc <= start_utc and s.eff_end_utc >= end_utc for s in spans)
     join_sql = (
         "JOIN _hier_map h ON o.entity_id = h.entity_id"

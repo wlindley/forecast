@@ -1,4 +1,3 @@
-"""Boundary unit tests for `status_page.collectors.code_quality`."""
 from __future__ import annotations
 
 import json
@@ -145,12 +144,10 @@ class CodeQualityCollectorTest(unittest.TestCase):
                 True, None, "7.6.10", (FileCoverageData("app/__init__.py", (8, 9), (), ((8, 9),), (), 2, 2, 1, 1),),
             )
             collector = CodeQualityCollector(git_history_reader=FakeGitHistoryReader(history), test_runner=FakeTestSuiteRunner(test_run))
-            # 1) Pending when mutation snapshot is absent.
             pending_res = collector.collect(self._context(root))
             self.assertEqual(pending_res.snapshot.payload["mutation"]["status"], "pending")
             self.assertFalse(pending_res.snapshot.payload["mutation"]["available"])
 
-            # 2) Populated snapshot joins onto Hotspots and flags weaklyTested on <70% mutation score even with 100% branch cov.
             store = InMemoryHistoryStore()
             mut_payload = {
                 "toolName": "cosmic-ray", "toolVersion": "8.3.9", "eligibleModuleCount": 4, "measuredModuleCount": 1,
@@ -175,7 +172,6 @@ class CodeQualityCollectorTest(unittest.TestCase):
             self.assertEqual(res.history_point.metrics["overallMutationScorePct"], 60.0)
             self.assertEqual(res.history_point.metrics["mutationToolVersion"], "cosmic-ray:8.3.9")
 
-            # 3) Stale when >48h old; unavailable when payload is corrupt.
             store.save_latest(SectionSnapshot("mutation", SectionCategory.QUALITY, "Mutation Testing", _T0 - timedelta(hours=72), SectionStatus.OK, "old", mut_payload, (), 48 * 3600))
             self.assertEqual(collector.collect(ctx).snapshot.payload["mutation"]["status"], "stale")
             store.save_latest(SectionSnapshot("mutation", SectionCategory.QUALITY, "Mutation Testing", _T0, SectionStatus.OK, "bad", {"toolName": ""}, (), 48 * 3600))

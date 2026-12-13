@@ -1,16 +1,3 @@
-"""GCS-backed and in-memory implementations of `CandidateRegistryStore`.
-
-User docs:
-    Construct `GcsCandidateRegistryStore(GcsCliObjectStore(), artifact_bucket_uri)`
-    to read and update `gs://<bucket>/backtest-artifacts/candidates.json`, or
-    `InMemoryCandidateRegistryStore()` for zero-disk unit tests.
-
-Maintainer docs:
-    Depends only on stdlib, `forecast_data.ObjectStore`, and
-    `forecasting.boundaries.candidates`. Transport failures from `ObjectStore`
-    and schema/JSON decode failures always propagate (fail closed); only an
-    absent registry object returns `None`.
-"""
 from __future__ import annotations
 
 import pathlib
@@ -32,7 +19,6 @@ def _require_registry(registry: object) -> CandidateRegistry:
 
 
 class InMemoryCandidateRegistryStore(CandidateRegistryStore):
-    """Zero-disk in-memory `CandidateRegistryStore` for deterministic unit tests."""
 
     def __init__(self, initial: CandidateRegistry | None = None) -> None:
         self._registry: CandidateRegistry | None = None if initial is None else _require_registry(initial)
@@ -46,7 +32,6 @@ class InMemoryCandidateRegistryStore(CandidateRegistryStore):
 
 
 class GcsCandidateRegistryStore(CandidateRegistryStore):
-    """GCS `ObjectStore`-backed persistence for `candidates.json`."""
 
     def __init__(self, object_store: ObjectStore, artifact_bucket_uri: str) -> None:
         if not isinstance(object_store, ObjectStore):

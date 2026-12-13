@@ -1,4 +1,3 @@
-"""Boundary tests for `forecasting.baselines.persistence`."""
 from __future__ import annotations
 
 import unittest
@@ -45,7 +44,6 @@ class PersistenceForecasterTest(unittest.TestCase):
         model = PersistenceForecaster(max_staleness_seconds=600)
         self.assertEqual(model.spec.history.lookback_seconds, 900)
         ref = SeriesRef("heatpump", "fleet_total")
-        # Latest valid is exactly 600s stale (at boundary) followed by missing ticks -> still predicts!
         pts = (HistoryPoint(T0 - 600, 0.0, 3), HistoryPoint(T0 - 300, None, 0), HistoryPoint(T0, None, 0))
         ctx = ForecastContext(ref, T0, "Europe/London", SeriesHistory(ref, T0 - 600, T0, pts))
         fc = model.predict(ctx, ForecastRequest(origin_utc=T0, horizon_seconds=3600))
@@ -53,10 +51,8 @@ class PersistenceForecasterTest(unittest.TestCase):
         self.assertEqual(fc.predicted_kw, 0.0)
         self.assertEqual(fc.metadata_dict["staleness_seconds"], "600")
 
-        # Exceeds max_staleness_seconds -> abstains (None)
         too_stale = ForecastContext(ref, T0, "Europe/London", SeriesHistory(ref, T0 - 900, T0, (HistoryPoint(T0 - 900, 5.0, 1),)))
         self.assertIsNone(model.predict(too_stale, ForecastRequest(origin_utc=T0)))
-        # All missing or empty history -> abstains (None)
         empty = ForecastContext(ref, T0, "Europe/London", SeriesHistory(ref, T0 + 300, T0, ()))
         self.assertIsNone(model.predict(empty, ForecastRequest(origin_utc=T0)))
         all_missing = ForecastContext(ref, T0, "Europe/London", SeriesHistory(ref, T0, T0, (HistoryPoint(T0, None, 0),)))

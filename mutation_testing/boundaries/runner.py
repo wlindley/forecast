@@ -1,14 +1,3 @@
-"""Abstract `MutationRunner` boundary and immutable request/outcome contracts.
-
-User docs:
-    Subclass `MutationRunner` to plug in any external mutation testing tool
-    (e.g. `CosmicRayMutationRunner` or `FakeMutationRunner` in tests).
-
-Maintainer docs:
-    Depends on `forecast_common.validation` and `mutation_testing.models`.
-    Separating the ABC from concrete subprocess adapters keeps test fakes and
-    alternative tool adapters decoupled from Cosmic Ray specifics.
-"""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -21,7 +10,7 @@ from mutation_testing.models import MAX_SURVIVORS_PER_MODULE, SurvivingMutant
 
 
 class MutationRunnerError(RuntimeError):
-    """Raised when the external mutation tool is missing or exits unexpectedly."""
+    pass
 
 
 def _require_pos_float(value: object, field_name: str) -> float:
@@ -33,7 +22,6 @@ def _require_pos_float(value: object, field_name: str) -> float:
 
 @dataclass(frozen=True)
 class MutationToolInfo:
-    """Name and version of the active external mutation testing tool."""
 
     tool_name: str
     tool_version: str
@@ -49,7 +37,6 @@ class MutationToolInfo:
 
 @dataclass(frozen=True)
 class ModuleMutationRequest:
-    """Parameters passed across the `MutationRunner` boundary for one module."""
 
     repo_dir: Path
     module_path: str
@@ -69,7 +56,6 @@ class ModuleMutationRequest:
 
 @dataclass(frozen=True)
 class ModuleMutationOutcome:
-    """Raw mutation execution result returned by a `MutationRunner` implementation."""
 
     killed: int
     survived: int
@@ -86,7 +72,6 @@ class ModuleMutationOutcome:
 
 
 class MutationRunner(ABC):
-    """Abstract boundary around an external mutation testing tool."""
 
     @abstractmethod
     def tool_info(self) -> MutationToolInfo: ...

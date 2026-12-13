@@ -1,15 +1,3 @@
-"""Cosmic Ray + pytest subprocess adapter implementing `MutationRunner`.
-
-User docs:
-    Use `CosmicRayMutationRunner()` in nightly workflows (requires `cosmic-ray`
-    and `pytest` installed in the active Python environment).
-
-Maintainer docs:
-    Depends on `forecast_common.{subprocess_util,validation}`,
-    `mutation_testing.models`, and `mutation_testing.boundaries.runner`.
-    Runs every module in an isolated temporary copy of the repository so
-    timeouts or crashes never leave mutated files in the caller's checkout.
-"""
 from __future__ import annotations
 
 import json
@@ -64,7 +52,6 @@ def _extract_survivor(work_item: Mapping[str, Any], work_result: Mapping[str, An
 
 
 def parse_cosmic_ray_dump(ndjson_text: str) -> ModuleMutationOutcome:
-    """Parse `cosmic-ray dump` NDJSON output into counts and capped surviving mutants."""
     killed = survived = timeout = incompetent = 0
     survivors: list[SurvivingMutant] = []
     for raw_line in ndjson_text.splitlines():
@@ -92,7 +79,6 @@ def parse_cosmic_ray_dump(ndjson_text: str) -> ModuleMutationOutcome:
 
 
 def render_cosmic_ray_toml(request: ModuleMutationRequest, python_bin: str = sys.executable) -> str:
-    """Build a per-module Cosmic Ray TOML config running pytest on the owning suite."""
     ignores = " ".join(f"--ignore-glob={pat}" for pat in _PYTEST_IGNORES)
     test_cmd = f"{shlex.quote(python_bin)} -m pytest -q -x --no-header --tb=no {shlex.quote(request.test_suite_dir)} {ignores}"
     return (
@@ -117,7 +103,6 @@ def _build_env(work_repo: Path, pythonpath_entries: tuple[str, ...]) -> dict[str
 
 
 class CosmicRayMutationRunner(MutationRunner):
-    """Subprocess adapter executing `cosmic-ray` in an isolated temporary workspace."""
 
     def __init__(
         self, *, cosmic_ray_bin: str = "cosmic-ray", python_bin: str = sys.executable,

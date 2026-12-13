@@ -1,15 +1,3 @@
-"""Shared test fakes and CI contract helpers (`FakeClock`, `mypy`, `shellcheck`).
-
-User docs:
-    Import `FakeClock` in unit tests instead of rewriting clock fakes per
-    package. Use `assert_mypy_passes` in `<pkg>/tests/test_typecheck.py` and
-    `assert_bash_syntax_and_shellcheck` in `infra/*/tests/` to enforce uniform
-    static analysis flags and fail-loud missing-binary checks.
-
-Maintainer docs:
-    Depends only on `forecast_common.clock`, `forecast_common.subprocess_util`,
-    and Python stdlib. Never imported by production runtime modules.
-"""
 from __future__ import annotations
 
 import math
@@ -41,7 +29,6 @@ MYPY_FLAGS: tuple[str, ...] = (
 
 
 class FakeClock(Clock):
-    """Deterministic UTC `Clock` fake with explicit `advance` and `set`."""
 
     def __init__(self, start_utc: datetime) -> None:
         self._now = require_utc(start_utc, "start_utc")
@@ -82,7 +69,6 @@ def assert_mypy_passes(
     mypypath: str | None = None,
     run_cmd: RunCommand = subprocess.run,
 ) -> None:
-    """Assert `python -m mypy` passes on `target` using canonical repository flags."""
     targets = _normalize_targets(target)
     cwd = Path(repo_root) if repo_root is not None else _DEFAULT_REPO_ROOT
     cmd = [sys.executable, "-m", "mypy", *MYPY_FLAGS, *targets]
@@ -99,7 +85,6 @@ def assert_bash_syntax_and_shellcheck(
     run_cmd: RunCommand = subprocess.run,
     which: Callable[[str], str | None] = shutil.which,
 ) -> None:
-    """Assert `bash -n` and `shellcheck -x` pass on `scripts` (skips loudly if absent)."""
     paths = tuple(Path(s) for s in scripts)
     if not paths:
         raise ValueError("scripts must be non-empty")
@@ -107,7 +92,6 @@ def assert_bash_syntax_and_shellcheck(
         proc = run_cmd(["bash", "-n", str(script)], capture_output=True, text=True, check=False)
         case.assertEqual(proc.returncode, 0, f"bash -n {script}: {format_process_error(proc)}")
     if which("shellcheck") is None:
-        # Never silently pass when shellcheck is absent; surface an explicit skip.
         case.skipTest("shellcheck binary is not installed")
     for script in paths:
         cwd = Path(script_dir) if script_dir is not None else script.parent

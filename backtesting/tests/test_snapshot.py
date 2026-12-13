@@ -1,4 +1,3 @@
-"""Boundary, schema-contract, and streaming trace tests for `backtesting.snapshot`."""
 from __future__ import annotations
 
 import csv
@@ -59,7 +58,7 @@ def _base_subset(steps: int = 96) -> HistorySubset:
 def _base_wf() -> WalkForwardPolicy:
     return WalkForwardPolicy(
         window_type="expanding",
-        initial_train_seconds=12 * 3600 // 3,  # 4h = 48 steps
+        initial_train_seconds=12 * 3600 // 3,
         refit_cadence_seconds=2 * 3600,
         origin_stride_seconds=INTERVAL_SECONDS,
     )
@@ -273,8 +272,8 @@ class ModelsSnapshotCoreTest(unittest.TestCase):
         run_result = BacktestRunResult("run-new", spec, compute_spec_sha256(spec), T0, T0 + 10, res)
         prior_runs = [
             {"runId": "run-new", "specName": "stale_duplicate"},
-            {"runId": ""},  # invalid empty runId
-            {"runId": "bad-nan", "bestMeanPinballKw": float("nan")},  # invalid non-finite
+            {"runId": ""},
+            {"runId": "bad-nan", "bestMeanPinballKw": float("nan")},
             *[{"runId": f"run-old-{i}", "specName": f"s-{i}"} for i in range(MAX_RECENT_RUNS + 5)],
         ]
         prev = {"payload": {"recentRuns": prior_runs}}
@@ -322,7 +321,6 @@ class ModelsSnapshotCoreTest(unittest.TestCase):
                 bad["payload"] = invalid_payload
                 with self.assertRaises(ValueError):
                     write_models_snapshot(bad, out_path)
-            # Atomic rejection leaves original file untouched.
             self.assertEqual(out_path.read_text(encoding="utf-8"), raw)
 
     def test_empty_results_and_input_validation(self) -> None:
@@ -365,7 +363,6 @@ class ModelsSnapshotTraceTest(unittest.TestCase):
         return BacktestRunResult("run-trace", spec, compute_spec_sha256(spec), T0, T0 + 120, res, predictions_path)
 
     def test_streaming_csv_detail_cap_hourly_envelope_and_exceedance_truncation(self) -> None:
-        # 400 slots (> 288 detail cap): 300 exceedances (> 250 cap), 50 covered, 40 abstained, 10 empty.
         start_ts = T0 + INTERVAL_SECONDS
         with tempfile.TemporaryDirectory() as tmp:
             csv_path = Path(tmp) / "predictions.csv"
@@ -377,7 +374,6 @@ class ModelsSnapshotTraceTest(unittest.TestCase):
                     origin_utc = target_utc - 3600
                     actual = 800.0 + idx * 0.5
                     if idx < 300:
-                        # Descending shortfall for idx >= 260 exercises heap non-replacement too.
                         sf = (1.0 + idx * 0.1) if idx < 260 else (30.0 - (idx - 260) * 0.5)
                         pred_s = f"{actual - sf:.6f}"
                         act_s, cov_s = f"{actual:.6f}", "false"
@@ -386,7 +382,6 @@ class ModelsSnapshotTraceTest(unittest.TestCase):
                     elif idx < 390:
                         pred_s, act_s, cov_s = "", f"{actual:.6f}", "false"
                     elif idx == 390:
-                        # Forecast present without actual exercises missing-actual branch.
                         pred_s, act_s, cov_s = f"{actual + 1.0:.6f}", "", ""
                     else:
                         pred_s, act_s, cov_s = "", "", ""
@@ -394,7 +389,6 @@ class ModelsSnapshotTraceTest(unittest.TestCase):
                         "cand_a", SERIES.canonical_id, 3600, 0.999, "fold", 0,
                         origin_utc, target_utc, act_s, pred_s, f"{actual + 2.0:.6f}", cov_s, "0.100000",
                     ))
-                # Late-arriving older timestamp exercises detail heap non-replacement and peak non-update.
                 writer.writerow((
                     "cand_a", SERIES.canonical_id, 3600, 0.999, "fold", 0,
                     T0 - 3600, T0, "700.000000", "710.000000", "710.000000", "true", "0.010000",
@@ -411,14 +405,12 @@ class ModelsSnapshotTraceTest(unittest.TestCase):
         tr = traces[0]
         self.assertEqual((tr["seriesId"], tr["modelAlias"], tr["horizonSeconds"], tr["targetQuantile"]), (SERIES.canonical_id, "cand_a", 3600, 0.999))
 
-        # Detail tail capped at latest 288 non-empty slots (indices 103..390), strictly chronological.
         self.assertEqual(len(tr["detailTail"]), MAX_DETAIL_POINTS)
         detail_ts = [p["tsUtc"] for p in tr["detailTail"]]
         self.assertEqual(detail_ts, sorted(detail_ts))
         self.assertEqual(detail_ts[0], start_ts + 103 * INTERVAL_SECONDS)
         self.assertEqual(detail_ts[-1], start_ts + 390 * INTERVAL_SECONDS)
 
-        # Exceedances truncated to worst 250 shortfalls, sorted chronologically.
         self.assertEqual(tr["totalExceedances"], 300)
         self.assertTrue(tr["exceedancesTruncated"])
         self.assertEqual(len(tr["exceedances"]), MAX_EXCEEDANCE_MARKERS)
@@ -427,7 +419,6 @@ class ModelsSnapshotTraceTest(unittest.TestCase):
         self.assertAlmostEqual(min(e["shortfallKw"] for e in tr["exceedances"]), 6.0, places=5)
         self.assertAlmostEqual(max(e["shortfallKw"] for e in tr["exceedances"]), 30.0, places=5)
 
-        # Hourly bucket at T0 covers indices 0..11 (12 slots, all exceedances, peak at idx 11).
         b0 = next(b for b in tr["hourly"] if b["bucketStartUtc"] == T0)
         self.assertEqual((b0["slotCount"], b0["exceedanceCount"], b0["abstainedCount"]), (12, 12, 0))
         self.assertAlmostEqual(b0["actualMinKw"], 800.0, places=5)
@@ -435,7 +426,6 @@ class ModelsSnapshotTraceTest(unittest.TestCase):
         self.assertAlmostEqual(b0["actualMeanKw"], 802.75, places=5)
         self.assertAlmostEqual(b0["forecastAtMaxActualKw"], 805.5 - 2.1, places=5)
         self.assertTrue(all(b["slotCount"] <= 12 for b in tr["hourly"]))
-        # Abstained slots counted in final hourly buckets.
         self.assertEqual(sum(b["abstainedCount"] for b in tr["hourly"]), 40)
 
     def test_runner_predictions_path_auto_loaded_for_verify_and_monte_carlo(self) -> None:
@@ -465,7 +455,6 @@ class ModelsSnapshotTraceTest(unittest.TestCase):
 
         traces = snap["payload"]["traces"]
         self.assertEqual(len(traces), 1)
-        # Single representative trial kept so hourly slot counts never exceed 12 and timestamps stay unique.
         detail_ts = [p["tsUtc"] for p in traces[0]["detailTail"]]
         self.assertEqual(len(detail_ts), len(set(detail_ts)))
         self.assertTrue(all(b["slotCount"] <= 12 for b in traces[0]["hourly"]))
@@ -584,17 +573,14 @@ class ModelsSnapshotMergeAndMarkdownTest(unittest.TestCase):
             SeriesModelResult("m_b", "persistence", "1", ModelKind.DIRECT, SERIES, 3600, 0.999, _make_summary(0.4)),
         ))
         snap_a = build_models_snapshot(run_a, clock)
-        # Different evaluation window -> must NOT mix m_a and m_b.
         snap_diff = build_models_snapshot(run_b, clock, previous_snapshot=snap_a, merge_leaderboard=True)
         self.assertEqual([r["modelAlias"] for r in snap_diff["payload"]["leaderboard"]], ["m_b"])
 
-        # Legacy snapshot without subsetStartUtc/subsetEndUtc -> must NOT merge.
         legacy = json.loads(json.dumps(snap_a))
         del legacy["payload"]["latestRun"]["subsetStartUtc"]
         snap_legacy = build_models_snapshot(run_a, clock, previous_snapshot=legacy, merge_leaderboard=True)
         self.assertEqual([r["modelAlias"] for r in snap_legacy["payload"]["leaderboard"]], ["m_a"])
 
-        # Monte Carlo previous snapshot -> must NOT merge even if timestamps matched.
         mc_prev = json.loads(json.dumps(snap_a))
         mc_prev["payload"]["latestRun"]["mode"] = "monte_carlo"
         run_c = BacktestRunResult("r-c", spec_a, compute_spec_sha256(spec_a), T0 + 30, T0 + 40, (

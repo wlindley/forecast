@@ -1,17 +1,3 @@
-"""Append-only historical snapshot store ABC and filesystem implementation.
-
-User docs:
-    Point `FileSystemHistoryStore(history_dir)` at a local checkout of the
-    `status-data` orphan branch (or any temporary directory in tests) to load
-    and append section snapshots and time-series history points.
-
-Maintainer docs:
-    Depends on `status_page.boundaries.history`, `status_page.models`, and
-    `status_page.codecs`. Writes use same-directory temporary files followed
-    by `os.replace` so partial writes never leave corrupted JSON/JSONL files.
-    Keeping storage behind the `HistoryStore` ABC lets callers swap git for
-    object storage without changing collectors or the site builder.
-"""
 from __future__ import annotations
 
 import json
@@ -28,7 +14,6 @@ from status_page.models import SCHEMA_VERSION, HistoryPoint, SectionSnapshot
 
 
 class FileSystemHistoryStore(HistoryStore):
-    """Atomic JSON/JSONL `HistoryStore` rooted at a local directory."""
 
     def __init__(self, root: Path) -> None:
         self._root = Path(root)
@@ -111,7 +96,6 @@ def merge_history_points(
     *,
     prefer_incoming: bool = False,
 ) -> tuple[HistoryPoint, ...]:
-    """Deduplicate `HistoryPoint`s by `point_id` and return them sorted chronologically."""
     merged: dict[str, HistoryPoint] = {pt.point_id: pt for pt in existing}
     for pt in incoming:
         if prefer_incoming or pt.point_id not in merged:
@@ -120,7 +104,6 @@ def merge_history_points(
 
 
 def sync_history_dir(src_dir: Path, dst_dir: Path) -> int:
-    """Sync snapshot files from `src_dir` into `dst_dir`, merging `history.jsonl` atomically."""
     src_root = Path(src_dir).resolve()
     dst_root = Path(dst_dir).resolve()
     if not src_root.is_dir():

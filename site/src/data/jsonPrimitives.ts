@@ -1,14 +1,3 @@
-/**
- * Reusable strict JSON primitive assertions for status-page schema validators.
- *
- * User docs:
- *   Internal helper imported by section payload validators (such as
- *   `modelsValidator.ts`) to fail loudly with `SchemaValidationError`.
- *
- * Maintainer docs:
- *   Depends strictly on `./types`. Rejects `NaN`, `Infinity`, wrong types,
- *   empty strings, invalid ISO timestamps, and out-of-range numbers.
- */
 import { SchemaValidationError } from "./types";
 
 export function asObj(v: unknown, label: string): Record<string, unknown> {

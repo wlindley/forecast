@@ -1,17 +1,3 @@
-"""Immutable domain models for atomic `forecast-data` deployments.
-
-User docs:
-    Import domain types (`ReleaseId`, `DeployPaths`, `HealthConfig`,
-    `UnitFile`, `ReleaseMetadata`, `ApplySummary`, `DeployOutcome`) to pass
-    validated release identifiers and layout paths across deploy stages.
-
-Maintainer docs:
-    Leaf module of `forecast_deploy` (Python 3.12 stdlib only, zero internal
-    imports). Every constructor enforces security and domain invariants so
-    invalid release IDs, path traversals, non-localhost health URLs, and
-    non-positive timeouts are impossible to represent.
-"""
-
 from __future__ import annotations
 
 import math
@@ -29,16 +15,15 @@ LOCAL_HEALTH_URL_RE = re.compile(r"^http://(?:127\.0\.0\.1|localhost|\[::1\]):\d
 
 
 class DeployError(RuntimeError):
-    """Operational failure during deployment, activation, or rollback."""
+    pass
 
 
 class UnitValidationError(ValueError):
-    """Security or schema violation in a systemd unit or `config.env` file."""
+    pass
 
 
 @dataclass(frozen=True)
 class ReleaseId:
-    """Validated immutable release ID (`YYYYMMDDTHHMMSSZ-<sha12>` or `bootstrap`)."""
 
     value: str
 
@@ -58,7 +43,6 @@ class ReleaseId:
 
     @staticmethod
     def sort_key(release_id: str) -> tuple[int, str]:
-        # Why: ASCII 'b' > '2', so naive descending sort would put 'bootstrap' first.
         return (0 if release_id == "bootstrap" else 1, release_id)
 
     def __str__(self) -> str:
@@ -67,7 +51,6 @@ class ReleaseId:
 
 @dataclass(frozen=True)
 class DeployPaths:
-    """Canonical `/opt/forecast-data` layout paths derived from a single root."""
 
     root: Path = Path("/opt/forecast-data")
 
@@ -99,7 +82,6 @@ class DeployPaths:
 
 @dataclass(frozen=True)
 class UnitFile:
-    """Validated in-memory systemd unit content (eliminates TOCTOU re-reads)."""
 
     name: str
     content: str
@@ -118,7 +100,6 @@ class UnitFile:
 
 @dataclass(frozen=True)
 class ReleaseMetadata:
-    """Metadata persisted to `<release>/release.json` for audit and rollback."""
 
     release_id: str
     sha: str
@@ -159,10 +140,7 @@ DEFAULT_HEALTH_REQUEST_TIMEOUT_SECONDS = 15.0
 
 @dataclass(frozen=True)
 class HealthConfig:
-    """Localhost-only `/api/health` polling parameters."""
 
-    # Why `?mode=liveness`: skips cold Parquet/SQLite freshness scans during deploy verification
-    # while remaining backwards-compatible with older releases (which ignore query params on `/api/health`).
     url: str = DEFAULT_HEALTH_URL
     timeout_seconds: float = DEFAULT_HEALTH_TIMEOUT_SECONDS
     interval_seconds: float = DEFAULT_HEALTH_INTERVAL_SECONDS

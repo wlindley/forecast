@@ -6,7 +6,6 @@ from forecast_data.boundaries.object_store import GcsCliObjectStore, ObjectStore
 
 
 class _RecordingRun:
-    """Minimal stand-in for `subprocess.run` that records argv and returns/raises."""
 
     def __init__(self, stdout: str = "", error: subprocess.CalledProcessError | None = None) -> None:
         self._stdout = stdout
@@ -24,17 +23,14 @@ class ObjectStoreTest(unittest.TestCase):
     def test_resolve_gcloud_bin_bypasses_snap_wrapper_for_classic_snap(self) -> None:
         cli_bin = "/snap/google-cloud-cli/current/bin/gcloud"
         sdk_bin = "/snap/google-cloud-sdk/current/bin/gcloud"
-        # Explicit path is always returned untouched.
         self.assertEqual(
             resolve_gcloud_bin("/custom/gcloud", which=lambda _: "/snap/bin/gcloud", is_executable=lambda _: True),
             "/custom/gcloud",
         )
-        # Non-snap native binary keeps bare "gcloud".
         self.assertEqual(
             resolve_gcloud_bin("gcloud", which=lambda _: "/usr/bin/gcloud", is_executable=lambda _: True),
             "gcloud",
         )
-        # /snap/bin/gcloud (even with redundant slash) prefers classic-snap cli, then sdk, then falls back.
         self.assertEqual(
             resolve_gcloud_bin("gcloud", which=lambda _: "/snap/bin//gcloud", is_executable=lambda p: p == cli_bin),
             cli_bin,
@@ -47,7 +43,6 @@ class ObjectStoreTest(unittest.TestCase):
             resolve_gcloud_bin("gcloud", which=lambda _: "/snap/bin/gcloud", is_executable=lambda _: False),
             "gcloud",
         )
-        # Missing from PATH still discovers installed classic-snap binary or falls back cleanly.
         self.assertEqual(
             resolve_gcloud_bin("gcloud", which=lambda _: None, is_executable=lambda p: p == cli_bin),
             cli_bin,

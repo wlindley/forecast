@@ -1,4 +1,3 @@
-"""Boundary tests for `issue_agent.shepherd_github`."""
 from __future__ import annotations
 
 import subprocess

@@ -1,19 +1,3 @@
-"""NZ EMI `DataSource` adapter wrapping historical CSV and live OData RTD clients.
-
-User docs:
-    Construct `NzEmiSource(hist_client, live_client=None)` (or obtain it via
-    `sources.registry.create_default_sources`) to drive NZ EMI catalog refresh,
-    daily historical backfill, live 5-minute polling, and daily reconciliation
-    through the common `DataSource` interface.
-
-Maintainer docs:
-    Depends on `forecast_data.models`, `forecast_data.sources.base`,
-    `forecast_data.sources.nz_emi_{common,hist,live}`, and `requests.HTTPError`.
-    Pure NSP-to-hierarchy conversion lives in `nsp_rows_to_catalog`, mapping
-    each NSP record into `total` (`NZ`), `island`, `region`, and `network`
-    `HierarchyEntry` rows while preserving `include_in_parent_rollup=False` for
-    embedded (`EN`/`NP`) nodes.
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -87,7 +71,6 @@ def _merge_hierarchy_entry(existing: HierarchyEntry | None, candidate: Hierarchy
 
 
 def nsp_rows_to_catalog(rows: Sequence[NzHierarchyRow]) -> CatalogBatch:
-    """Convert effective-dated NZ NSP rows into uniform `Entity` and `HierarchyEntry` rows."""
     entities: dict[str, Entity] = {}
     hier: dict[tuple[str, str, date, str], HierarchyEntry] = {}
     for row in rows:
@@ -114,7 +97,6 @@ def _iter_dates(start_date: date, end_date: date) -> tuple[date, ...]:
 
 
 class NzEmiSource(DataSource):
-    """`DataSource` adapter for New Zealand EMI historical and live 5-minute RTD."""
 
     def __init__(
         self,

@@ -1,22 +1,3 @@
-"""Local read-only HTTP API and static asset server for electrical load exploration.
-
-User docs:
-    Call `create_server(analytics, host="127.0.0.1", port=8080)` (or run
-    `python3 -m forecast_data.cli serve`) to serve the interactive Plotly.js
-    explorer at `/` and JSON endpoints under
-    `/api/{sources,health,entities,series,stats,profile}` plus optional
-    read-only `/api/snapshots/<section_id>` snapshots from `snapshots_dir`.
-
-Maintainer docs:
-    Depends only on `forecast_data.analytics`, `forecast_data.models`, and the
-    Python stdlib (`http.server.ThreadingHTTPServer`) — zero concrete source
-    imports. Binds `127.0.0.1` by default, enforces path-containment on
-    `/static/*`, sets `nosniff` and `no-store` headers on API responses,
-    sanitizes non-finite floats before JSON serialization, maps `ValueError`
-    to HTTP 400 and unexpected errors to HTTP 500 JSON (never dropping the
-    TCP socket), supports `/api/health?mode=liveness|full` (default `full`),
-    and supports `/api/stats?windows=default|all|<list>`.
-"""
 from __future__ import annotations
 
 import json
@@ -44,7 +25,6 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def _sanitize_json(value: object) -> object:
-    """Replace non-finite floats (`NaN`/`Inf`) with `None` so JSON serialization never crashes."""
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     if isinstance(value, dict):
@@ -218,7 +198,6 @@ def _dispatch_api(
     return None
 
 class ForecastHttpServer(ThreadingHTTPServer):
-    """Threaded HTTP server carrying `AnalyticsService` and static directory."""
     daemon_threads = True
     allow_reuse_address = True
 
@@ -241,7 +220,6 @@ class ForecastHttpServer(ThreadingHTTPServer):
 
 
 class ForecastRequestHandler(BaseHTTPRequestHandler):
-    """Read-only request handler for static assets and `/api/*` JSON routes."""
     server: ForecastHttpServer
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
@@ -258,7 +236,6 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
-            # Client aborted an in-flight request (e.g. browser AbortController).
             return
 
     def _send_json(self, status: int, payload: object) -> None:
@@ -317,7 +294,6 @@ def create_server(
     live_enabled_sources: frozenset[str] | None = None,
     quiet: bool = False,
 ) -> ForecastHttpServer:
-    """Create a configured `ForecastHttpServer` bound to `host:port`."""
     if not host or not host.strip():
         raise ValueError("host must be a non-empty string")
     if port < 0 or port > 65535:

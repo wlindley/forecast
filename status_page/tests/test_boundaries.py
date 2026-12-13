@@ -1,4 +1,3 @@
-"""Boundary unit tests for `status_page.boundaries.git`."""
 from __future__ import annotations
 
 import json

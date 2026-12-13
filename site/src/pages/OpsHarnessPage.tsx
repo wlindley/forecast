@@ -1,18 +1,3 @@
-/**
- * Ops & Harness dashboard page (`#/ops_harness`).
- *
- * User docs:
- *   Displays the single operational cockpit for the repo and VM harness:
- *   Issue-Agent & Shepherd throughput/reliability + 30-day trend + allowlisted
- *   Recent Runs, Unified Token Usage / Estimated API-Equivalent $ spend & live
- *   `agy` quota headroom, Auto-Deploy (`forecast-data`) status, and Core
- *   GitHub Actions workflow health.
- *
- * Maintainer docs:
- *   Depends on `../components/{OpsHarnessViews,StatusBadge}`,
- *   `../data/{types,validators}`, and `./pageProps`. Degrades cleanly to a
- *   pending card before the first snapshot arrives or on schema mismatch.
- */
 import { useState, type ReactElement } from "react";
 import {
   AgentThroughputCard,

@@ -1,21 +1,3 @@
-"""Approved PR landing state machine (fast-path merge, conflict resolution, CI fix).
-
-User docs:
-    shepherd = Shepherd(git_repo, gh_client, offline_runner, trust)
-    result = shepherd.run(pr_state, work_cwd, main_oid)
-    # result.action in ShepherdAction; result.ok indicates operational health.
-
-Maintainer docs:
-    Coordinates `ShepherdGit`, `ShepherdGitHub`, an offline `AgentRunner`
-    (stripped of `GH_TOKEN`), `conflict_check.verify_trivial_merge`, and
-    `shepherd_policy`. Enforces four core safety invariants:
-    1. Workflow-touching PRs escalate immediately without pushing or merging.
-    2. Up-to-date / clean-merge PRs use deterministic git + `gh` (0 LLM tokens).
-    3. Auto-merge is disarmed before invoking `agy` and re-verified before
-       pushing any non-trivial commit (aborting without pushing if disarm fails).
-    4. Conflict resolutions arm auto-merge iff BOTH the deterministic verifier
-       and the agent's external `verdict.json` classify the change as `trivial`.
-"""
 from __future__ import annotations
 
 import tempfile
@@ -102,7 +84,6 @@ def _from_run(
 
 
 class Shepherd:
-    """State machine shepherding one eligible PR inside an isolated clone."""
 
     def __init__(
         self, git: ShepherdGit, gh: ShepherdGitHub, runner: AgentRunner, trust: Trust
@@ -217,7 +198,6 @@ class Shepherd:
             self._git.push_branch(cwd, pr.head_ref)
             self._gh.enable_auto_merge(pr.thread.number, state.head_oid)
             return _from_run(True, ShepherdAction.RESOLVED_TRIVIAL, run_res, state.head_oid)
-        # Re-verify auto-merge is disarmed right before pushing any non-trivial commit.
         if err := self._disarm_or_error(pr.thread.number):
             return _from_run(False, ShepherdAction.FAILED, run_res, pr.head_oid, error=err)
         self._git.push_branch(cwd, pr.head_ref)

@@ -1,19 +1,3 @@
-"""Core forecasting abstract base classes, `LoadedForecaster`, and shared input guards.
-
-User docs:
-    Subclass `Forecaster` for stateless/fitted models, `TrainableForecaster`
-    for unfitted blueprints, `ContextLoader` for point-in-time data providers,
-    `ForecasterCodec` for versioned model serialization, and `ForecasterStore`
-    for artifact persistence. Call `validate_predict_inputs` in `predict()` and
-    `validate_fit_inputs` in `fit()`.
-
-Maintainer docs:
-    Depends only on stdlib, `forecast_data`, and `forecasting.models`.
-    All interfaces use `abc.ABC` + `@abstractmethod` so both `mypy` (signatures
-    and overrides) and runtime instantiation enforce the contract explicitly.
-    `TrainableForecaster` intentionally does not inherit `Forecaster` so an
-    unfitted blueprint cannot be passed where a prediction-ready model is required.
-"""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -35,7 +19,6 @@ from forecasting.models import (
 
 
 class Forecaster(ABC):
-    """Stateless or already-fitted single-series point/quantile forecaster."""
 
     @property
     @abstractmethod
@@ -46,7 +29,6 @@ class Forecaster(ABC):
 
 
 class TrainableForecaster(ABC):
-    """Unfitted model blueprint that fits on one or more series contexts to produce one `Forecaster`."""
 
     @property
     @abstractmethod
@@ -63,7 +45,6 @@ class TrainableForecaster(ABC):
 
 
 class ContextLoader(ABC):
-    """Point-in-time read-only data provider for forecasters, backtests, and runners."""
 
     @abstractmethod
     def resolve_series(self, ref: SeriesRef) -> SeriesRef: ...
@@ -79,7 +60,6 @@ class ContextLoader(ABC):
 
 
 class ForecasterCodec(ABC):
-    """Versioned byte serializer/deserializer for one `(model_name, model_version)` (never pickle)."""
 
     @property
     @abstractmethod
@@ -101,7 +81,6 @@ class ForecasterCodec(ABC):
 
 
 class CodecLookup(ABC):
-    """Read-only lookup of registered `ForecasterCodec`s (implemented by `ForecasterRegistry`)."""
 
     @abstractmethod
     def get_codec(self, model_name: str, model_version: str) -> ForecasterCodec: ...
@@ -109,7 +88,6 @@ class CodecLookup(ABC):
 
 @dataclass(frozen=True)
 class LoadedForecaster:
-    """Immutable pair of a verified deserialized `Forecaster` and its `ArtifactManifest`."""
 
     forecaster: Forecaster
     manifest: ArtifactManifest
@@ -122,7 +100,6 @@ class LoadedForecaster:
 
 
 class ForecasterStore(ABC):
-    """Durable or in-memory persistence boundary for fitted `Forecaster` artifacts."""
 
     @abstractmethod
     def save(
@@ -150,9 +127,7 @@ class ForecasterStore(ABC):
 
 
 def history_window_bounds(as_of_utc: int, lookback_seconds: int) -> tuple[int, int]:
-    """Return half-open `[start_utc, end_utc)` strictly clamped to `ts <= as_of_utc`."""
     validate_5m_timestamp(as_of_utc)
-    # Reuse HistorySpec validation so lookback rules stay single-source-of-truth.
     HistorySpec(lookback_seconds=lookback_seconds)
     end_utc = as_of_utc + INTERVAL_SECONDS
     if lookback_seconds == 0:
@@ -161,7 +136,6 @@ def history_window_bounds(as_of_utc: int, lookback_seconds: int) -> tuple[int, i
 
 
 def validate_predict_inputs(context: ForecastContext, request: ForecastRequest) -> None:
-    """Enforce input types and zero lookahead (`context.as_of_utc <= request.origin_utc`)."""
     if not isinstance(context, ForecastContext):
         raise TypeError(f"context must be ForecastContext, got {type(context).__name__}")
     if not isinstance(request, ForecastRequest):
@@ -175,7 +149,6 @@ def validate_predict_inputs(context: ForecastContext, request: ForecastRequest) 
 def validate_fit_inputs(
     training_contexts: Sequence[ForecastContext], *, horizon_seconds: int, target_quantile: float = 0.999
 ) -> tuple[ForecastContext, ...]:
-    """Validate multi-series `TrainableForecaster.fit()` arguments and return an immutable tuple."""
     if isinstance(training_contexts, (str, bytes)) or not isinstance(training_contexts, Sequence):
         raise TypeError(
             f"training_contexts must be a Sequence[ForecastContext], got {type(training_contexts).__name__}"
@@ -216,7 +189,6 @@ def _validate_registration_fields(spec: object, factory: object, codecs: object)
 
 @dataclass(frozen=True)
 class DirectForecasterRegistration:
-    """Declarative bundle registering a direct `Forecaster` factory and its codec(s)."""
 
     spec: ForecasterSpec
     factory: ForecasterFactory
@@ -228,7 +200,6 @@ class DirectForecasterRegistration:
 
 @dataclass(frozen=True)
 class TrainableForecasterRegistration:
-    """Declarative bundle registering a `TrainableForecaster` factory and its codec(s)."""
 
     spec: ForecasterSpec
     factory: TrainableForecasterFactory
@@ -242,7 +213,6 @@ ForecasterRegistration = DirectForecasterRegistration | TrainableForecasterRegis
 
 
 def validate_param_keys(params: Mapping[str, object], allowed: frozenset[str], model_name: str) -> None:
-    """Reject non-mapping `params` or keys outside `allowed` for a forecaster factory."""
     if not isinstance(params, Mapping):
         raise TypeError(f"params must be a Mapping, got {type(params).__name__}")
     unknown = set(params) - allowed

@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# Workflow entrypoint for `.github/workflows/status-page.yml`.
-#
-# User docs:
-#   Installs Python and site dependencies, builds the static SPA, computes its
-#   content-hashed `appVersion`, seeds `status-data` history, builds and
-#   validates the `status_page` data bundle, persists updated history to
-#   `status-data`, and writes `site/dist/.nojekyll` for GitHub Pages upload.
-#
-# Maintainer docs:
-#   Runs exclusively on GitHub-hosted `ubuntu-latest`. Requires `TRIGGER_NAME`
-#   and `GIT_SHA` (supplied by the workflow from GitHub context).
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -18,8 +7,6 @@ source "${SCRIPT_DIR}/lib.sh"
 
 compute_app_version() {
   local dist_dir=${1:-site/dist}
-  # Why content-hash `site/dist` excluding `data/*`: nightly and backend-only
-  # updates keep `appVersion` stable so open tabs hot-swap JSON without reloading.
   find "${dist_dir}" -type f ! -path "${dist_dir}/data/*" -print0 \
     | LC_ALL=C sort -z \
     | xargs -0 sha256sum \

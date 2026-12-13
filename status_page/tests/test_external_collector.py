@@ -1,4 +1,3 @@
-"""Boundary unit tests for `ExternalSnapshotCollector`."""
 from __future__ import annotations
 
 import tempfile

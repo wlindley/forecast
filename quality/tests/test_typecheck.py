@@ -1,14 +1,3 @@
-"""Static type-check gate (`mypy`) for the `quality` package.
-
-User docs:
-    Runs automatically as part of `python3 tools/run_tests.py` and
-    `python3 -m unittest discover -s quality/tests -t .` so CI and local test
-    runs verify static types across `quality/`.
-
-Maintainer docs:
-    Mirrors `status_page/tests/test_typecheck.py` flags (`--no-incremental
-    --cache-dir <devnull>`) so `.mypy_cache` is never written into the tree.
-"""
 from __future__ import annotations
 
 import os

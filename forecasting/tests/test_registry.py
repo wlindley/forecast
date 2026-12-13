@@ -1,4 +1,3 @@
-"""Boundary tests for `forecasting.registry` (`ForecasterRegistry`, `discover_registrations`, `default_registry`)."""
 from __future__ import annotations
 
 import importlib

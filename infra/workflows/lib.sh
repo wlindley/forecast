@@ -1,21 +1,6 @@
 #!/usr/bin/env bash
-# Shared helper library for GitHub Actions workflow scripts under `infra/workflows/`.
-#
-# User docs:
-#   Source this file from an `infra/workflows/<name>.sh` entrypoint:
-#     SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-#     # shellcheck source=lib.sh
-#     source "${SCRIPT_DIR}/lib.sh"
-#
-# Maintainer docs:
-#   Provides DRY helpers for common workflow operations: adding `~/.local/bin`
-#   to PATH (where `agy` is installed on `agents-vm`), seeding `status-data`
-#   history or a single snapshot file from the orphan branch, and pushing
-#   updated history via `infra/status-page/push_history.sh`.
 
 add_local_bin_to_path() {
-  # `add-agent.sh` installs `agy` per user into `~/.local/bin`, which the
-  # systemd runner service's default PATH omits.
   export PATH="${HOME}/.local/bin:${PATH}"
 }
 

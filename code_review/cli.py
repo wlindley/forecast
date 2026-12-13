@@ -1,15 +1,3 @@
-"""Thin CLI entrypoint for `python3 -m code_review`.
-
-User docs:
-    Run one nightly anchored qualitative review pass:
-        python3 -m code_review run --repo-dir . --history-dir /tmp/status-data
-    Inspect the pinned BARS rubric version, hash, and prompt hash:
-        python3 -m code_review rubric-info
-
-Maintainer docs:
-    Depends strictly on the public `code_review`, `forecast_common`, and
-    `status_page` facades so `thin_entrypoint` passes with zero allowlist entries.
-"""
 from __future__ import annotations
 
 import argparse
@@ -98,7 +86,6 @@ def main(
     clock: Clock | None = None, git_reader: GitReader | None = None,
     git_history_reader: GitHistoryReader | None = None, rng: random.Random | None = None,
 ) -> int:
-    """Parse CLI arguments and dispatch `code_review` subcommands."""
     out = stream or sys.stdout
     args = _build_parser().parse_args(argv)
     if args.command == "rubric-info":

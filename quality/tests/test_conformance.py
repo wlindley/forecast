@@ -1,15 +1,3 @@
-"""Repository-wide conformance and strict ratchet gate executed in CI.
-
-User docs:
-    Runs automatically as part of `python3 tools/run_tests.py` (registered in
-    `REQUIRED_SUITES`) and directly via:
-        python3 -m unittest discover -v -s quality/tests -t .
-
-Maintainer docs:
-    Fails CI on any non-allowlisted violation, any stale entry in
-    `quality/contract/allowlist.json` (forcing debt to only shrink), or any
-    violation inside `quality/` itself.
-"""
 from __future__ import annotations
 
 import pathlib

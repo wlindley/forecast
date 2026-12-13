@@ -1,14 +1,3 @@
-"""Live account quota boundary reading `agy usage --json`.
-
-User docs:
-    Use `AgyQuotaReader().read_quota()` to inspect current Claude and Gemini
-    weekly / 5-hour quota utilization percentages before scheduling LLM calls.
-
-Maintainer docs:
-    Depends on `code_review.boundaries.judge` (`CommandRunner`) and
-    `code_review.telemetry` (`QuotaUsage`). Fails gracefully to `None` when
-    `agy usage` is unavailable so optional USD caps still guard the run.
-"""
 from __future__ import annotations
 
 import json
@@ -26,7 +15,6 @@ _QUOTA_TIMEOUT_S = 15.0
 
 
 class QuotaReader(ABC):
-    """Abstract boundary for querying live account quota utilization."""
 
     @abstractmethod
     def read_quota(self) -> QuotaUsage | None: ...
@@ -66,7 +54,6 @@ def _extract_group_buckets(groups: Any) -> dict[str, float | None]:
 
 
 def parse_agy_usage_json(stdout: str) -> QuotaUsage | None:
-    """Parse `agy usage --json` stdout into a `QuotaUsage`, or `None` if malformed."""
     lines = [ln for ln in stdout.strip().splitlines() if ln.strip()]
     if not lines:
         return None
@@ -91,7 +78,6 @@ def parse_agy_usage_json(stdout: str) -> QuotaUsage | None:
 
 
 class AgyQuotaReader(QuotaReader):
-    """Production `QuotaReader` executing `agy usage --json` via `CommandRunner`."""
 
     def __init__(self, runner: CommandRunner | None = None, *, timeout_s: float = _QUOTA_TIMEOUT_S) -> None:
         self._runner: CommandRunner = runner or SubprocessCommandRunner()

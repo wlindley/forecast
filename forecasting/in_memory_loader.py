@@ -1,15 +1,3 @@
-"""Pure-Python in-memory `ContextLoader` implementation for unit tests and sliding backtests.
-
-User docs:
-    Build immutable `InMemorySeriesData` records and pass them to
-    `InMemoryContextLoader(records, default_keys=...)` to implement the
-    `ContextLoader` interface with zero DuckDB or filesystem dependencies.
-
-Maintainer docs:
-    Depends only on stdlib, `forecast_data`, `forecasting.models`, and
-    `forecasting.base`. Uses `bisect` over validated ascending timestamps so
-    repeated point-in-time window slices run in O(log N + K) time.
-"""
 from __future__ import annotations
 
 from bisect import bisect_left
@@ -47,7 +35,6 @@ def _slice_window(items: tuple[_TPoint, ...], start_utc: int, end_utc: int) -> t
 
 @dataclass(frozen=True)
 class InMemorySeriesData:
-    """Immutable full-span history for one series held by `InMemoryContextLoader`."""
 
     series: SeriesRef
     timezone: str
@@ -85,7 +72,6 @@ class InMemorySeriesData:
 
 
 class InMemoryContextLoader(ContextLoader):
-    """Point-in-time `ContextLoader` backed by immutable in-memory series records."""
 
     def __init__(
         self,

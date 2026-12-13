@@ -1,15 +1,3 @@
-/**
- * Runtime JSON validator for `active_model` section payloads (`active_model.json`).
- *
- * User docs:
- *   Import `parseActiveModelPayload` from `./validators` to validate live
- *   Active Forecaster snapshots before rendering `ActiveModelPage`.
- *
- * Maintainer docs:
- *   Depends only on `./types`. Mirrors `forecasting/snapshot.py` strictly;
- *   throws `SchemaValidationError` on missing keys, invalid quantiles/bounds,
- *   malformed timestamps, or inconsistent exceedance truncation counts.
- */
 import {
   ACTIVE_MODEL_WINDOW_KEYS,
   SchemaValidationError,

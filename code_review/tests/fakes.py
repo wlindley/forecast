@@ -1,4 +1,3 @@
-"""Hand-written boundary fakes for `code_review` tests (zero mocks)."""
 from __future__ import annotations
 
 import subprocess
@@ -20,7 +19,6 @@ from status_page import GitHistorySnapshot, GitMetadata
 
 
 class FakeCommandRunner(CommandRunner):
-    """Scripted `CommandRunner` recording every invoked argv/cwd without spawning subprocesses."""
 
     def __init__(self, responses: Sequence[subprocess.CompletedProcess[str] | BaseException]) -> None:
         self._responses = list(responses)
@@ -37,7 +35,6 @@ class FakeCommandRunner(CommandRunner):
 
 
 class FakeJudgeRunner(JudgeRunner):
-    """Deterministic `JudgeRunner` driven by a handler function or scripted result queue."""
 
     def __init__(
         self,
@@ -58,7 +55,6 @@ class FakeJudgeRunner(JudgeRunner):
 
 
 class FakeQuotaReader(QuotaReader):
-    """Deterministic `QuotaReader` returning scripted `QuotaUsage | None` values."""
 
     def __init__(self, snapshots: Sequence[QuotaUsage | None]) -> None:
         self._snapshots = list(snapshots)
@@ -72,7 +68,6 @@ class FakeQuotaReader(QuotaReader):
 
 
 class FakeGitReader(GitReader):
-    """Deterministic `GitReader` returning scripted `GitMetadata`."""
 
     def __init__(self, metadata: GitMetadata) -> None:
         self._metadata = metadata
@@ -84,7 +79,6 @@ class FakeGitReader(GitReader):
 
 
 class FakeGitHistoryReader(GitHistoryReader):
-    """Deterministic `GitHistoryReader` returning scripted `GitHistorySnapshot`."""
     def __init__(self, snapshot: GitHistorySnapshot) -> None:
         self._snapshot = snapshot
         self.calls: list[tuple[Path, datetime]] = []

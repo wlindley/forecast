@@ -1,5 +1,3 @@
-"""Boundary tests for guard.decide: budget alert JSON -> Decision."""
-
 import json
 import unittest
 

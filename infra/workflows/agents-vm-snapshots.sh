@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# Workflow entrypoint for `.github/workflows/agents-vm-snapshots.yml`.
-#
-# User docs:
-#   Seeds `status-data`, collects `active_model`, `pipeline_health` (via
-#   loopback HTTP `127.0.0.1:8080`), and `ops_harness` snapshots, pushes any
-#   succeeded sections to `status-data`, then exits non-zero if any section
-#   failed to collect.
-#
-# Maintainer docs:
-#   Runs on `main` only on the self-hosted `forecast-agent` runner. Partial
-#   successes are still pushed before failing so one degraded endpoint does not
-#   block fresh snapshots for healthy sections.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

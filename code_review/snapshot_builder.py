@@ -1,15 +1,3 @@
-"""Pure snapshot and compact history-point builder for `code_review`.
-
-User docs:
-    Call `build_code_review_snapshot(...)` to aggregate module reviews, level
-    distributions, 30-day deltas, and judge-health telemetry into a
-    `status_page.SectionSnapshot` and `HistoryPoint`.
-
-Maintainer docs:
-    Depends on `code_review.models`, `code_review.rubrics`, `forecast_common`,
-    and `status_page` (public facade). Intentionally emits ordinal 1–5 anchor
-    levels and distributions only—never a single composite numeric score.
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -33,7 +21,6 @@ _DIM_SHORT_INDEX: dict[str, str] = {
 
 @dataclass(frozen=True)
 class JudgeHealthMetrics:
-    """Operational telemetry published in `payload.judgeHealth`."""
 
     active_model_id: str
     rubric_version: str
@@ -75,7 +62,6 @@ def make_judge_health(
     quota: QuotaUsage | None, max_claude_quota_pct: float, quota_capped: bool,
     monthly_spend_usd: float, monthly_budget_usd: float, budget_capped: bool,
 ) -> JudgeHealthMetrics:
-    """Compute derived percentages and build a `JudgeHealthMetrics` snapshot."""
     g_pct = round((grounded_citations / total_citations) * 100.0, 1) if total_citations else None
     total_units = cache_hits + cache_misses
     hit_pct = round((cache_hits / total_units) * 100.0, 1) if total_units else None
@@ -95,7 +81,6 @@ def _ordinal_median(levels: list[int]) -> int | None:
     if not levels:
         return None
     ordered = sorted(levels)
-    # Lower-middle ordinal integer so medians always map directly to an anchor label.
     return ordered[(len(ordered) - 1) // 2]
 
 
@@ -162,7 +147,6 @@ def build_code_review_snapshot(
     *, repository: str, git: GitMetadata, generated_at: datetime, rubric: Rubric,
     eligible_count: int, reviews: Sequence[ModuleReview], history: Sequence[HistoryPoint], health: JudgeHealthMetrics,
 ) -> tuple[SectionSnapshot, HistoryPoint]:
-    """Assemble the `code_review` `SectionSnapshot` and compact `HistoryPoint`."""
     now = require_utc(generated_at, "generated_at")
     ordered = sorted(reviews, key=lambda r: (-r.hotspot_rank, -r.sloc, r.path))
     dim_summaries, dim_metrics = _aggregate_dimensions(rubric, ordered, _baseline_30d_point(history, now))

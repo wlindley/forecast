@@ -1,19 +1,6 @@
-/**
- * Immutable TypeScript data contracts mirroring `status_page/models.py`.
- *
- * User docs:
- *   Import `SiteManifest`, `ManifestEntry`, `SectionSnapshot`, `HistoryPoint`,
- *   and `OverviewPayload` for typed access to published status-page JSON.
- *
- * Maintainer docs:
- *   Leaf module (zero internal imports). Keep field names and enum sets
- *   synchronized with `status_page/models.py` and `status_page/collectors/overview.py`.
- */
-
 export const SECTION_STATUSES = ["ok", "stale", "pending", "error"] as const;
 export type SectionStatus = (typeof SECTION_STATUSES)[number];
 
-/** Canonical section-slug pattern mirrored from `status_page/codecs.py`. */
 export const SECTION_ID_SOURCE = "[a-z0-9][a-z0-9_-]{0,63}";
 export const SECTION_ID_RE = new RegExp(`^${SECTION_ID_SOURCE}$`);
 
@@ -141,12 +128,6 @@ export interface ConformanceSummary {
     readonly fakeMissingBoundaryCount: number;
     readonly zeroAssertionTestCount: number;
     readonly privateAttrAccessCount: number;
-  };
-  readonly docs: {
-    readonly moduleCount: number;
-    readonly documentedCount: number;
-    readonly missingUserCount: number;
-    readonly missingMaintainerCount: number;
   };
 }
 

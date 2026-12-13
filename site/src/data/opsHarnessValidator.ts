@@ -1,15 +1,3 @@
-/**
- * Runtime JSON validator for `ops_harness` section payloads.
- *
- * User docs:
- *   Import `parseOpsHarnessPayload` from `./validators` to validate live
- *   `ops_harness.json` payloads before rendering `OpsHarnessPage`.
- *
- * Maintainer docs:
- *   Depends on `./jsonPrimitives`, `./opsHarnessTypes`, and `./types`.
- *   Mirrors `status_page/ops_harness.py` strictly and rejects leaked private
- *   fields (`output`, `error`) inside `recentRuns`.
- */
 import { asArr, asObj, optFin, optStr, reqBool, reqEnum, reqFin, reqInt, reqIso, reqStr } from "./jsonPrimitives";
 import type {
   OpsAgentKind,

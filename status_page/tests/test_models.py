@@ -1,4 +1,3 @@
-"""Boundary unit tests for `status_page.models`."""
 from __future__ import annotations
 
 import math

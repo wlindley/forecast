@@ -1,4 +1,3 @@
-"""Boundary tests for `backtesting.incremental` (git diff, source resolution, window pinning, selection)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -154,7 +153,6 @@ class SourceResolutionAndWindowPinningTest(unittest.TestCase):
         )
         self.assertIsNone(resolve_pinned_window(non_canon, series_ids=CANONICAL_SERIES))
 
-        # Backfill evaluated later on an older window (W1) must not pull the pinned window back from W2.
         mixed = CandidateRegistry(
             updated_at_utc=W2_END + 500,
             candidates=(
@@ -274,7 +272,6 @@ class PlanIncrementalRunTest(unittest.TestCase):
         self.assertEqual([s.spec.name for s in plan_mod_train.selected], ["quantile_margin"])
         self.assertEqual(plan_mod_train.selected[0].reasons, ("source_modified",))
 
-        # Validation guards.
         with self.assertRaises(ValueError):
             plan_incremental_run(RunMode.MONTE_CARLO, reg, None, series_ids=CANONICAL_SERIES)
         with self.assertRaises(TypeError):

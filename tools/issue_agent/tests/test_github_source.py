@@ -10,19 +10,16 @@ from issue_agent.tests.fakes import FakeGh
 from issue_agent.thread import MARKER, CodeLocation, Kind
 
 OWNER, REPO, BOT = "wlindley", "wlindley/forecast", "forecast-agent[bot]"
-# How `gh ... list --json author` shows an App: `app/<slug>` plus is_bot.
 GH_BOT = {"login": "app/forecast-agent", "is_bot": True}
 
 
 def raw(number, body, author=None):
-    """An issue/PR as `gh issue|pr list --json` returns it."""
     return {"number": number, "title": f"t{number}", "url": f"u{number}",
             "author": author or {"login": OWNER}, "body": body,
             "createdAt": "2026-01-01T00:00:00Z"}
 
 
 def rest(body, minute, login=OWNER, when="created_at", comment_id=None):
-    """A comment/review as the REST API returns it."""
     item = {"user": {"login": login}, "body": body, when: f"2026-01-01T00:{minute:02d}:00Z"}
     if comment_id is not None:
         item["id"] = comment_id
@@ -245,9 +242,7 @@ class PullRequestStatesTest(unittest.TestCase):
         objects: dict[str, dict[str, Any]] = {
             f"repos/{REPO}/commits/{sha}/check-runs": {
                 "check_runs": [
-                    # Wrong app ID (spoofed third-party check) -> ignored
                     {"id": 999, "name": "unit-tests", "app": {"id": 99999}, "status": "completed", "conclusion": "success"},
-                    # Older Actions run failed, newer Actions run passed -> PASSED
                     {"id": 100, "name": "unit-tests", "app": {"id": 15368}, "status": "completed", "conclusion": "failure"},
                     {"id": 101, "name": "unit-tests", "app": {"id": 15368}, "status": "completed", "conclusion": "success"},
                 ],
@@ -286,7 +281,6 @@ class PullRequestStatesTest(unittest.TestCase):
         self.assertEqual(states[0].check_status, CheckStatus.FAILED)
         self.assertEqual(states[0].failed_check_run_id, 202)
         self.assertEqual(states[1].check_status, CheckStatus.PENDING)
-        # No check-runs API call was made for the unapproved PR #6
         self.assertFalse(any(sha_unapproved in " ".join(c) for c in fake.calls))
 
 

@@ -1,17 +1,3 @@
-/**
- * Header banner, trailing-window KPI score cards, timeline table, and worst
- * exceedances table for the Active Forecaster status page (`#/active_model`).
- *
- * User docs:
- *   Renders the current active forecaster summary, trailing 1h / 24h / 30d
- *   objective & coverage numbers (no separate score graphs), reverse-
- *   chronological Pacific weekend switch history, and top-10 worst 30d
- *   exceedances for the selected canonical load series.
- *
- * Maintainer docs:
- *   Depends on `./StatusBadge`, `../data/timeFormat`, and `../data/types`.
- *   Uses `:root` CSS custom properties exclusively.
- */
 import type { ReactElement } from "react";
 import { formatLocalDateTime, formatUtcIso, normalizeTimeZone } from "../data/timeFormat";
 import type {

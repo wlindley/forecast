@@ -49,12 +49,10 @@ describe("RefreshController", () => {
     expect(ctrl.getState().sections.overview?.summary).toBe("ov-1");
     expect(env.fetchCalls).toEqual([MANIFEST_PATH, "data/sections/overview.json"]);
 
-    // Tab hidden: advancing 5 minutes causes zero fetches.
     env.setHidden(true);
     await env.advanceMs(300_000);
     expect(env.fetchCalls).toHaveLength(2);
 
-    // Update only overview's hash and bring tab back to visible -> immediate poll.
     env.responses[MANIFEST_PATH] = jsonOk(makeTestManifest("v1", HASH_C, HASH_B));
     env.responses["data/sections/overview.json"] = jsonOk(makeSnapshot("overview", "ov-3"));
     env.setHidden(false);
@@ -63,7 +61,6 @@ describe("RefreshController", () => {
     expect(ctrl.getState().sections.overview?.summary).toBe("ov-3");
     expect(env.reloadCount).toBe(0);
 
-    // Next 60s poll with unchanged hashes fetches only manifest.json, not sections.
     env.fetchCalls.length = 0;
     await env.advanceMs(60_000);
     expect(env.fetchCalls).toEqual([MANIFEST_PATH]);
@@ -76,7 +73,6 @@ describe("RefreshController", () => {
     env.setScroll(12, 480);
     await ctrl.start("code_quality");
 
-    // User interacts just before a new appVersion arrives.
     env.emitInteraction();
     env.responses[MANIFEST_PATH] = jsonOk(makeTestManifest("v2", HASH_A, HASH_B));
     await ctrl.refreshNow();
@@ -84,7 +80,6 @@ describe("RefreshController", () => {
     expect(ctrl.getState().phase).toBe("reloading");
     expect(env.reloadCount).toBe(0);
 
-    // Activity within idle window defers reload; 5s of quiet triggers reload.
     await env.advanceMs(3_000);
     env.emitInteraction();
     await env.advanceMs(3_000);
@@ -95,7 +90,6 @@ describe("RefreshController", () => {
     const saved = env.storageMap.get(DEFAULT_REFRESH_CONFIG.storageKey);
     expect(saved).toBeTruthy();
 
-    // Simulated reload in a fresh controller restores hash, active section, and scroll position.
     ctrl.stop();
     const freshEnv = new FakeBrowserEnv(env.currentNowMs + 500);
     freshEnv.responses = env.responses;

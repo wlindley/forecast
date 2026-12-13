@@ -1,23 +1,3 @@
-"""Thin registry-driven CLI entrypoint for `forecast_data` pipeline commands.
-
-User docs:
-    Run `python3 -m forecast_data.cli [--data-dir PATH] <subcommand> ...`:
-    - `backfill`: resumable historical download for any registered source or `all`.
-    - `poll`: live poll for any live-capable source or `all`.
-    - `reconcile`: refresh catalogs, reconcile recent days, and compact to Parquet.
-    - `compact`: manually compact `state.sqlite` buffer rows into monthly Parquet.
-    - `backup`: compact, snapshot SQLite, write SHA-256 manifest, and sync to GCS.
-    - `restore`: download, verify SHA-256 + DB integrity, swap atomically, and optionally catch up.
-    - `verify`: verify local SQLite v2 integrity, Parquet readability, and DuckDB views.
-    - `serve`: run the localhost-only (`127.0.0.1:8080`) web explorer server.
-
-Maintainer docs:
-    Top of the `forecast_data` DAG; imports `SourceRegistry` / `default_registry`
-    instead of concrete source adapters. Preserves `--nz-days-back` and
-    `--system-id` flag aliases for backwards compatibility with existing systemd
-    units. Accepts `http`, `object_store`, `clock`, `env`, `registry`, `stdout`,
-    `stderr`, and `serve_runner` overrides on `main(...)` for deterministic tests.
-"""
 from __future__ import annotations
 
 import argparse
@@ -187,7 +167,6 @@ def _run_restore_catch_up(
             try:
                 svc.poll(sid, workers=args.workers)
             except SourceAuthError:
-                # Optional credentials (e.g. NZ_EMI_API_KEY) may be absent on catch-up hosts.
                 continue
 
 
@@ -214,7 +193,6 @@ def _run_serve(
     args: argparse.Namespace, data_dir: pathlib.Path, clk: Clock, environ: Mapping[str, str],
     registry: SourceRegistry, serve_runner: Callable[[ForecastHttpServer], None] | None,
 ) -> tuple[dict[str, object], int]:
-    # Bound per-connection DuckDB RAM and concurrency so concurrent UI requests stay safe on small VMs.
     store = DuckDbParquetStore(data_dir, memory_limit_mb=args.memory_limit_mb, threads=args.threads)
     analytics = AnalyticsService(store, clk, registry.specs, max_concurrent_queries=args.max_concurrent_queries)
     server = create_server(
@@ -280,7 +258,6 @@ def main(
     stdout: TextIO | None = None, stderr: TextIO | None = None,
     serve_runner: Callable[[ForecastHttpServer], None] | None = None,
 ) -> int:
-    """Parse CLI arguments, execute the requested subcommand, and return exit code."""
     environ = os.environ if env is None else env
     reg = default_registry() if registry is None else registry
     out, err = (sys.stdout if stdout is None else stdout), (sys.stderr if stderr is None else stderr)

@@ -11,13 +11,9 @@ import {
 } from "./timeFormat";
 
 describe("timeFormat helpers", () => {
-  // 2026-11-07T08:00:00Z -> Saturday 2026-11-07 00:00 PST (UTC-8)
   const WINTER_SAT_UTC = Date.UTC(2026, 10, 7, 8, 0, 0) / 1000;
-  // 2026-07-11T21:35:00Z -> Saturday 2026-07-11 14:35 PDT (UTC-7)
   const SUMMER_SAT_UTC = Date.UTC(2026, 6, 11, 21, 35, 0) / 1000;
-  // 2026-03-08T10:00:00Z -> Sunday 2026-03-08 03:00 PDT (spring-forward boundary)
   const SPRING_FORWARD_UTC = Date.UTC(2026, 2, 8, 10, 0, 0) / 1000;
-  // 2026-11-01T09:00:00Z -> Sunday 2026-11-01 01:00 PST (fall-back boundary)
   const FALL_BACK_UTC = Date.UTC(2026, 10, 1, 9, 0, 0) / 1000;
 
   it("resolves a valid non-empty local timezone and normalizes invalid ones to UTC", () => {

@@ -1,16 +1,3 @@
-/**
- * Pure filtering, sorting, and formatting helpers for the Model Performance
- * leaderboard, trace matcher, and Monte Carlo filter slice.
- *
- * User docs:
- *   Used by `ModelsPage` and `ModelsViews` to filter entries by series,
- *   horizon, and quantile, and sort by any objective, coverage, error, or
- *   runtime metric with nulls always placed last.
- *
- * Maintainer docs:
- *   Depends only on `../data/types`. Side-effect free so sorting and filtering
- *   can be exhaustively unit-tested without a browser DOM.
- */
 import type {
   ModelsLeaderboardEntry,
   ModelsMonteCarloDistribution,

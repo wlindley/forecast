@@ -1,4 +1,3 @@
-"""Boundary tests for `backtesting.checkpoint`."""
 from __future__ import annotations
 
 import pathlib
@@ -30,7 +29,6 @@ def _assert_checkpoint_store_contract(test: unittest.TestCase, store: Checkpoint
     unit1_v2 = CompletedWorkUnit(key1, '{"pinball_loss": 0.95}', T0 + 25)
     unit2 = CompletedWorkUnit(key2, '{"pinball_loss": 2.5, "n": 42}', T0 + 30)
 
-    # Unknown run_id fails loud with KeyError
     with test.assertRaises(KeyError):
         store.verify_resume("missing-run", SHA_A)
     with test.assertRaises(KeyError):
@@ -40,7 +38,6 @@ def _assert_checkpoint_store_contract(test: unittest.TestCase, store: Checkpoint
     with test.assertRaises(KeyError):
         store.list_completed("missing-run")
 
-    # Init, idempotency, resume verification, and mismatch rejection
     store.init_run("run-1", SHA_A, T0)
     store.init_run("run-1", SHA_A, T0 + 999)
     store.verify_resume("run-1", SHA_A)
@@ -49,7 +46,6 @@ def _assert_checkpoint_store_contract(test: unittest.TestCase, store: Checkpoint
     with test.assertRaises(CheckpointMismatchError):
         store.verify_resume("run-1", SHA_B)
 
-    # Input validation guards
     with test.assertRaises(ValueError):
         store.init_run("../escape", SHA_A, T0)
     with test.assertRaises(ValueError):
@@ -61,7 +57,6 @@ def _assert_checkpoint_store_contract(test: unittest.TestCase, store: Checkpoint
     with test.assertRaises(TypeError):
         store.is_completed("run-1", object())  # type: ignore[arg-type]
 
-    # Record, is_completed, overwrite, list, and cross-run isolation
     test.assertFalse(store.is_completed("run-1", key1))
     test.assertEqual(store.list_completed("run-1"), {})
     store.record_completed("run-1", unit1)
@@ -136,7 +131,6 @@ class CheckpointStoreContractTest(unittest.TestCase):
                 self.assertEqual(store.db_path, db_path)
                 _assert_checkpoint_store_contract(self, store)
 
-            # Verify WAL mode, schema_meta v1, WITHOUT ROWID tables, and persistence across reopen
             with sqlite3.connect(db_path) as raw_con:
                 mode = str(raw_con.execute("PRAGMA journal_mode").fetchone()[0]).lower()
                 ver = str(raw_con.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()[0])
@@ -183,7 +177,7 @@ class RunLockTest(unittest.TestCase):
             lock_path = pathlib.Path(tmp) / "locks" / "backtest.lock"
             lock1 = RunLock(lock_path)
             self.assertEqual(lock1.lock_path, lock_path)
-            lock1.release()  # Safe no-op before acquire
+            lock1.release()
 
             with lock1:
                 self.assertTrue(lock_path.exists())
@@ -193,7 +187,6 @@ class RunLockTest(unittest.TestCase):
                     with RunLock(lock_path):
                         pass
 
-            # Released cleanly on normal exit and on exception
             with self.assertRaises(ValueError):
                 with RunLock(lock_path):
                     raise ValueError("boom")

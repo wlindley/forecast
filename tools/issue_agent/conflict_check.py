@@ -1,21 +1,3 @@
-"""Pure deterministic diff3 parser and trivial-merge verifier for PR shepherding.
-
-User docs:
-    Parse 15-char diff3 conflict output via `parse_diff3(text)`, verify a
-    resolved merge tree against a `MergeSnapshot` via
-    `verify_trivial_merge(snapshot, resolved_blobs, resolved_texts)`, and read
-    an offline agent's structured verdict via `parse_agent_verdict(path)`.
-
-Maintainer docs:
-    Pure stdlib leaf module (zero git, subprocess, or network I/O) sitting at
-    the bottom of the `issue_agent` DAG. Enforces a fail-closed gate: a merge
-    resolution is `trivial` iff there are zero structural conflicts, every
-    non-conflicted file blob matches the pre-resolution index verbatim, every
-    clean segment inside each conflicted file is preserved verbatim, and every
-    conflict hunk strictly keeps both sides' changes (reordered/interleaved
-    line insertions, disjoint single-sided edits, deduplicated identical edits,
-    or disjoint single-line token merges with identical indentation).
-"""
 from __future__ import annotations
 
 import json
@@ -94,7 +76,6 @@ class TrivialCheckResult:
 
 
 def has_conflict_markers(text: str) -> bool:
-    """Return True if any line looks like a 7+ char git conflict marker."""
     return any(_CONFLICT_MARKER_RE.match(line.rstrip("\r\n")) for line in text.splitlines())
 
 
@@ -105,7 +86,6 @@ def _is_marker(line: str, char: str, size: int) -> bool:
 
 
 def parse_diff3(text: str, marker_size: int = DEFAULT_MARKER_SIZE) -> Diff3File | None:
-    """Parse `git merge-file --diff3` output; return None on malformed markers."""
     state = "clean"
     segments: list[tuple[str, ...]] = []
     hunks: list[ConflictHunk] = []
@@ -240,7 +220,6 @@ def _line_shared_insert(o_ins: tuple[str, ...], t_ins: tuple[str, ...], chunk: t
 
 
 def is_trivial_single_line_merge(base: str, ours: str, theirs: str, resolved: str) -> bool:
-    """Return True iff `resolved` merges disjoint token edits with matching indent."""
     if not (_leading_ws(ours) == _leading_ws(theirs) == _leading_ws(resolved)):
         return False
     return _walk_3way_edits(
@@ -252,7 +231,6 @@ def is_trivial_single_line_merge(base: str, ours: str, theirs: str, resolved: st
 def is_trivial_hunk(
     base: tuple[str, ...], ours: tuple[str, ...], theirs: tuple[str, ...], resolved: tuple[str, ...],
 ) -> bool:
-    """Return True iff `resolved` keeps both sides' changes without extra edits."""
     return _walk_3way_edits(base, ours, theirs, resolved, _line_shared_insert, is_trivial_single_line_merge)
 
 
@@ -343,7 +321,6 @@ def verify_trivial_merge(
     resolved_blobs: Mapping[str, tuple[str, str]],
     resolved_texts: Mapping[str, bytes],
 ) -> TrivialCheckResult:
-    """Verify whether a resolved merge tree satisfies every trivial-merge rule."""
     reasons: list[str] = [f"structural conflict ({c.path}: {c.reason})" for c in snapshot.structural_conflicts]
     reasons.extend(_check_tree_invariance(snapshot, resolved_blobs))
     for path in sorted(snapshot.conflicted_paths):
@@ -354,7 +331,6 @@ def verify_trivial_merge(
 
 
 def parse_agent_verdict(path: Path) -> AgentVerdict:
-    """Read and validate the agent's JSON verdict; fail closed to SIGNIFICANT."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):

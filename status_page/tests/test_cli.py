@@ -1,4 +1,3 @@
-"""Boundary unit tests for `status_page.cli` (`build`, `validate`, `list-sections`)."""
 from __future__ import annotations
 
 import io
@@ -196,7 +195,6 @@ class StatusPageCliTest(unittest.TestCase):
             self.assertTrue((hist_dir / "snapshots" / "active_model" / "latest.json").is_file())
             self.assertTrue((hist_dir / "snapshots" / "active_model" / "history.jsonl").is_file())
 
-            # Re-importing from --file deduplicates cleanly.
             snap_file = root / "snap.json"
             snap_file.write_text(raw, encoding="utf-8")
             out2, err2 = io.StringIO(), io.StringIO()
@@ -209,7 +207,6 @@ class StatusPageCliTest(unittest.TestCase):
             self.assertEqual(code2, 0, err2.getvalue())
             self.assertIn("0 added, 1 skipped", out2.getvalue())
 
-            # Non-loopback URL fails with exit code 1.
             bad_err = io.StringIO()
             bad_code = main(
                 [

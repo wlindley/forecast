@@ -1,4 +1,3 @@
-/* Plotly chart renderers for the Electrical Load Explorer. */
 (function (global) {
   "use strict";
 

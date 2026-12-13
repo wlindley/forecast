@@ -1,16 +1,3 @@
-"""Pure commit-size hygiene, SLOC, and Tornhill hotspot calculators.
-
-User docs:
-    Call `compute_commit_hygiene(history, now_utc)` for rolling 7-day commit
-    size stats and `compute_hotspots(repo_dir, history, now_utc, ...)` for
-    Top-15 recency-weighted behavioral hotspots joined with branch coverage.
-
-Maintainer docs:
-    Depends on `status_page.boundaries.git_history` and
-    `status_page.code_quality_models`. Performs zero subprocess calls so all
-    math (14-day half-life decay, mid-rank percentiles, rename normalization)
-    is deterministic and unit-tested directly.
-"""
 from __future__ import annotations
 
 import ast
@@ -42,7 +29,6 @@ _NON_CODE_TOKENS: frozenset[int] = frozenset({
 
 
 def normalize_git_path(raw_path: str) -> str:
-    """Resolve git `--numstat` rename syntax (`a/{old => new}` or `a => b`) to new path."""
     path = raw_path.strip().strip('"')
     if "=>" in path:
         path = _BRACE_RENAME_RE.sub(r"\1", path) if ("{" in path and "}" in path) else path.split("=>", 1)[1].strip()
@@ -78,7 +64,6 @@ def _docstring_lines(source: str) -> set[int]:
 
 
 def count_production_sloc(file_path: Path) -> int:
-    """Count non-blank, non-comment (and non-docstring for `.py`) source lines."""
     text, ext = file_path.read_text(encoding="utf-8", errors="replace"), file_path.suffix.lower()
     if ext == ".py":
         doc_lines, code_lines = _docstring_lines(text), set()
@@ -104,7 +89,6 @@ def _available_days(history: GitHistorySnapshot, now_utc: datetime) -> float:
 def compute_commit_hygiene(
     history: GitHistorySnapshot, now_utc: datetime, *, window_days: int = 7, limit_loc: int = 200
 ) -> CommitHygieneSummary:
-    """Compute rolling 7-day commit-size compliance (`<= limit_loc`, p90, max)."""
     avail_days, cutoff = _available_days(history, now_utc), now_utc - timedelta(days=window_days)
     sizes: list[int] = []
     for commit in history.commits_90d:
@@ -181,7 +165,6 @@ def compute_hotspots(
     mutation_by_path: Mapping[str, MutationModuleSummary] | None = None,
     max_window_days: int = 90, half_life_days: int = 14, limit: int = 15,
 ) -> HotspotsSummary:
-    """Compute Top-15 Tornhill behavioral hotspots joined with coverage and mutation scores."""
     sloc_map = _discover_production_sloc(repo_dir)
     revs, w_revs, added, deleted = _accumulate_churn(history, now_utc, sloc_map, max_window_days, half_life_days)
     paths = sorted(sloc_map)

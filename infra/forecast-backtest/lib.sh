@@ -1,27 +1,19 @@
 #!/usr/bin/env bash
-# Shared pure helpers for infra/forecast-backtest/setup.sh. Source it; don't execute it.
-#
-# Consumer: `source lib.sh`, then call the helpers below. All are side-effect free
-# (print or return a status) except `log`, which writes to stderr.
-# Maintainer: keep these pure so tests/test_lib.py can exercise them without root.
 
 log() { printf '[forecast-backtest] %s\n' "$*" >&2; }
 
-# Fails (status 1) unless the effective user is root.
 require_root() {
   [[ ${EUID} -eq 0 ]] && return 0
   log "error: must be run as root (use sudo)"
   return 1
 }
 
-# Normalize a gs:// URI by stripping trailing slashes.
 normalize_bucket_uri() {
   local uri=$1
   while [[ ${uri} == */ ]]; do uri=${uri%/}; done
   printf '%s\n' "${uri}"
 }
 
-# Validate `gs://<bucket>[/prefix]` using GCS bucket naming rules and safe path segments.
 valid_bucket_uri() {
   local raw=$1
   [[ ${raw} == gs://* && ! ${raw} =~ [[:space:]] ]] || return 1
@@ -41,7 +33,6 @@ valid_bucket_uri() {
   return 0
 }
 
-# Derive the backtest artifacts prefix (`gs://<bucket>[/prefix]/backtest-artifacts`) idempotently.
 artifact_bucket_uri() {
   local uri
   uri=$(normalize_bucket_uri "$1")
@@ -52,7 +43,6 @@ artifact_bucket_uri() {
   fi
 }
 
-# Validate an absolute path for the runner directory (no traversal, trailing slash, or metachars).
 valid_runner_dir() {
   local dir=$1
   [[ -n ${dir} && ${dir} == /* && ${dir} != "/" && ${dir} != */ ]] || return 1
@@ -66,8 +56,6 @@ valid_runner_dir() {
   return 0
 }
 
-# Validate cgroup v2 resource limits sized safely for e2-medium (2 vCPU, 3.8 GiB RAM).
-# Args: cpu_weight cpu_quota mem_high mem_max mem_swap_max io_weight
 valid_resource_limits() {
   [[ $# -eq 6 ]] || return 1
   local cpu_weight=$1 cpu_quota=$2 mem_high=$3 mem_max=$4 mem_swap=$5 io_weight=$6
@@ -81,13 +69,10 @@ valid_resource_limits() {
   [[ ${mem_high} =~ ^[1-9][0-9]*M$ && ${mem_max} =~ ^[1-9][0-9]*M$ ]] || return 1
   [[ ${mem_swap} =~ ^(0|[1-9][0-9]*)M$ ]] || return 1
   local high_m=${mem_high%M} max_m=${mem_max%M} swap_m=${mem_swap%M}
-  # Why: MemoryHigh must fire below MemoryMax so kernel reclaim throttles before OOM,
-  # and MemoryMax <= 2048M preserves headroom for forecast-data and forecast-agent.
   (( high_m >= 128 && max_m > high_m && max_m <= 2048 && swap_m <= 1024 )) || return 1
   return 0
 }
 
-# Validate a systemd .slice file has accounting enabled and safe e2-medium resource limits.
 validate_slice_file() {
   local slice_path=$1
   if [[ ! -f ${slice_path} ]]; then
@@ -119,15 +104,10 @@ validate_slice_file() {
   fi
 }
 
-# Canonical PATH placing classic-snap gcloud dirs ahead of /snap/bin (after /usr/bin)
-# so NoNewPrivileges=true can invoke gcloud directly without going through setuid snap-confine.
 backtest_runtime_path() {
   printf '%s\n' '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/google-cloud-cli/current/bin:/snap/google-cloud-sdk/current/bin:/snap/bin'
 }
 
-# Ensure a GitHub Actions runner `.path` resolves classic-snap gcloud ahead of /snap/bin.
-# Why: `./config.sh` snapshots the interactive shell's PATH into `.path`, overriding
-# systemd's EnvironmentFile PATH during workflow runs under NoNewPrivileges=true.
 render_runner_path() {
   local current=${1:-}
   if [[ -z ${current} ]]; then
@@ -151,7 +131,6 @@ render_runner_path() {
   (IFS=':'; printf '%s\n' "${out[*]}")
 }
 
-# Render non-secret runtime environment for /etc/forecast-backtest/config.env.
 render_config_env() {
   if ! valid_bucket_uri "$1"; then
     log "error: invalid GCS bucket URI '$1'"
@@ -174,7 +153,6 @@ PATH=${runtime_path}
 EOF
 }
 
-# Render forecast-backtest-runner.service from its template for the given runner directory.
 render_runner_service() {
   local template=$1 runner_dir=${2:-/home/forecast-backtest/actions-runner}
   if [[ ! -f ${template} ]]; then
@@ -191,7 +169,6 @@ render_runner_service() {
   done <"${template}"
 }
 
-# Map `uname -m` to GitHub Actions runner release architecture naming.
 runner_arch() {
   local machine=${1:-}
   [[ -n ${machine} ]] || machine=$(uname -m)
@@ -202,7 +179,6 @@ runner_arch() {
   esac
 }
 
-# Extract verified `<download_url>\t<sha256>` for the target arch from GitHub Releases JSON on stdin.
 parse_runner_release() {
   local arch=$1
   python3 -c '
@@ -220,11 +196,10 @@ raise SystemExit(1)
 ' "${arch}"
 }
 
-# Print the post-setup guidance message reflecting whether the runner is already registered.
 next_step_message() {
   if [[ -s $1/.runner ]]; then
     printf 'done. GitHub runner already registered under forecast-backtest.\n'
   else
-    printf 'done. Next: register the GitHub runner under forecast-backtest (see infra/forecast-backtest/README.md).\n'
+    printf 'done. Next: register the GitHub runner under forecast-backtest (see infra/VM_SETUP.md).\n'
   fi
 }

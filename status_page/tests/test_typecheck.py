@@ -1,4 +1,3 @@
-"""Static type-check gate (`mypy`) for `status_page`."""
 from __future__ import annotations
 
 import unittest

@@ -1,17 +1,3 @@
-"""Immutable experiment, subset, walk-forward, and Monte Carlo specifications.
-
-User docs:
-    Construct validated experiment configurations programmatically via
-    `ExperimentSpec`, `ModelCandidateSpec`, `CalendarFilter`, `HistorySubset`,
-    `WalkForwardPolicy`, `StressConfig`, and `MonteCarloSpec`, or load them
-    from JSON/YAML files via `load_experiment_spec(path)`.
-
-Maintainer docs:
-    Leaf module of the `backtesting` package DAG (depends only on stdlib,
-    `yaml`, `forecast_common.validation`, `forecast_data`, and `forecasting`).
-    All value types are `@dataclass(frozen=True)` with fail-fast validation
-    in `__post_init__` and strict unknown-key rejection in `from_dict()`.
-"""
 from __future__ import annotations
 
 import json
@@ -86,7 +72,6 @@ _EXP_REQUIRED = frozenset({"name", "mode", "models", "series", "subset", "walk_f
 
 
 class RunMode(str, Enum):
-    """Execution mode for a backtesting experiment."""
 
     VERIFY = "verify"
     TRAIN_AND_VERIFY = "train_and_verify"
@@ -94,7 +79,6 @@ class RunMode(str, Enum):
 
 
 class ModelKind(str, Enum):
-    """Instantiation mechanism for a candidate forecaster."""
 
     DIRECT = "direct"
     TRAINABLE = "trainable"
@@ -208,7 +192,6 @@ def _parse_series_ref(raw: object) -> SeriesRef:
 
 @dataclass(frozen=True)
 class ModelCandidateSpec:
-    """Declarative specification for one candidate model evaluated in an experiment."""
 
     alias: str
     name: str
@@ -262,7 +245,6 @@ class ModelCandidateSpec:
 
 @dataclass(frozen=True)
 class CalendarFilter:
-    """Calendar and peak-regime evaluation filter interpreted in `America/Los_Angeles`."""
 
     months: tuple[int, ...] = ()
     weekdays: tuple[int, ...] = ()
@@ -301,7 +283,6 @@ class CalendarFilter:
 
 @dataclass(frozen=True)
 class HistorySubset:
-    """Half-open 5-minute UTC span `[start_utc, end_utc)` with optional regime filtering."""
 
     start_utc: int
     end_utc: int
@@ -344,7 +325,6 @@ class HistorySubset:
 
 @dataclass(frozen=True)
 class WalkForwardPolicy:
-    """Expanding or sliding walk-forward refit and leak-free embargo policy."""
 
     window_type: WindowType
     initial_train_seconds: int
@@ -363,7 +343,6 @@ class WalkForwardPolicy:
             require_aligned_span(self.embargo_seconds, "embargo_seconds", allow_zero=False)
 
     def effective_embargo_seconds(self, horizon_seconds: int) -> int:
-        """Return effective embargo (>= `horizon_seconds`) or raise `ValueError`."""
         horizon = require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False)
         if self.embargo_seconds is None:
             return horizon
@@ -394,7 +373,6 @@ class WalkForwardPolicy:
 
 @dataclass(frozen=True)
 class StressConfig:
-    """Synthetic tail, level-shift, and missingness stress parameters for Monte Carlo trials."""
 
     residual_scale: float = 1.0
     upper_tail_boost: float = 1.0
@@ -442,7 +420,6 @@ class StressConfig:
 
 @dataclass(frozen=True)
 class MonteCarloSpec:
-    """Configuration for synthetic Monte Carlo backtest trials and stress testing."""
 
     calibration_start_utc: int
     calibration_end_utc: int
@@ -556,7 +533,6 @@ def _validate_quantiles(quantiles: object) -> tuple[float, ...]:
 
 @dataclass(frozen=True)
 class ExperimentSpec:
-    """Top-level immutable specification for a backtest, training, or Monte Carlo run."""
 
     name: str
     mode: RunMode
@@ -628,7 +604,6 @@ class ExperimentSpec:
 
 
 def load_experiment_spec(path: Path | str) -> ExperimentSpec:
-    """Load and validate an `ExperimentSpec` from a `.json`, `.yaml`, or `.yml` file."""
     spec_path = Path(path)
     suffix = spec_path.suffix.lower()
     raw_text = spec_path.read_text(encoding="utf-8")

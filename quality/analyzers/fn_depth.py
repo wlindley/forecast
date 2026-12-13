@@ -1,15 +1,3 @@
-"""Function-size tail (>30 SLOC) and Ousterhout module-depth pincer analyzer.
-
-User docs:
-    Call `analyze_functions_and_depth(repo, max_sloc=30)` to detect functions
-    exceeding 30 SLOC (excluding docstrings, comments, blank lines, and
-    decorators) alongside pass-through and module-depth Goodhart pincers.
-
-Maintainer docs:
-    Depends on `quality.discovery` and `quality.schema` (stdlib `ast`,
-    `tokenize`, `statistics`). Tracks tail counts and top-10 offenders only—
-    never mean function length—paired with shallow-ification pincers.
-"""
 from __future__ import annotations
 
 import ast
@@ -211,7 +199,6 @@ def _scan_file_functions(
 
 
 def analyze_functions_and_depth(repo: DiscoveredRepo, *, max_sloc: int = DEFAULT_MAX_FUNCTION_SLOC) -> FunctionDepthReport:
-    """Measure >max_sloc function tail, pass-through count, and module depth ratios."""
     total_fns = 0
     pass_throughs = 0
     offenders: list[FunctionOffender] = []

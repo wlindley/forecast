@@ -1,4 +1,3 @@
-"""Boundary unit tests for `backtesting.metrics`."""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -130,7 +129,6 @@ class MetricRegistryTest(unittest.TestCase):
         self.assertFalse(registry.get("coverage_pct").lower_is_better)
         self.assertTrue(registry.get("pinball_kw").lower_is_better)
 
-        # 3 evaluated (1 excess +10, 1 shortfall -10, 1 exact 0), 1 abstained, 1 missing actual.
         slots = _make_slots(
             actuals=(100.0, 100.0, -10.0, 100.0, None),
             preds=(110.0, 90.0, -10.0, None, 120.0),
@@ -237,7 +235,6 @@ class BacktestEvaluationSummaryTest(unittest.TestCase):
         actuals = (100.0, 100.0, 100.0, 500.0)
         baseline = _make_slots(actuals, (120.0, 120.0, 120.0, 120.0))
 
-        # Gaming model abstains on the 500 kW spike while barely beating baseline elsewhere.
         gaming = _make_slots(actuals, (105.0, 105.0, 105.0, None))
         gaming_summary = summarize_backtest_slots(gaming, baseline_slots=baseline)
         self.assertAlmostEqual(gaming_summary.coverage_pct or 0.0, 75.0, places=12)
@@ -246,18 +243,15 @@ class BacktestEvaluationSummaryTest(unittest.TestCase):
         self.assertAlmostEqual(gaming_summary.fallback_pinball_kw or 0.0, expected_fallback, places=12)
         self.assertGreater(gaming_summary.fallback_pinball_kw or 0.0, (gaming_summary.mean_pinball_kw or 0.0) * 100.0)
 
-        # Genuinely better model beats persistence -> positive skill score.
         better = _make_slots(actuals, (105.0, 105.0, 105.0, 505.0))
         better_summary = summarize_backtest_slots(better, baseline_slots=baseline)
         self.assertGreater(better_summary.pinball_skill_score or 0.0, 0.0)
         self.assertAlmostEqual(better_summary.fallback_pinball_kw or 0.0, better_summary.mean_pinball_kw or 0.0, places=12)
 
-        # Worse model gets negative skill score.
         worse = _make_slots(actuals, (80.0, 80.0, 80.0, 80.0))
         worse_summary = summarize_backtest_slots(worse, baseline_slots=baseline)
         self.assertLess(worse_summary.pinball_skill_score or 0.0, 0.0)
 
-        # Zero baseline pinball -> skill score is None (no div-by-zero).
         perfect_base = _make_slots(actuals, actuals)
         zero_base_summary = summarize_backtest_slots(better, baseline_slots=perfect_base)
         self.assertEqual(zero_base_summary.baseline_pinball_kw, 0.0)
@@ -319,7 +313,6 @@ class BacktestEvaluationSummaryTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             summarize_backtest_slots(["not-a-slot"])  # type: ignore[list-item]
 
-        # Baseline abstains on same slot as model -> eff_pred is None and base_preds skips abstention.
         ts0, ts1 = _BASE_UTC, _BASE_UTC + INTERVAL_SECONDS
         model_slots = (
             EvaluatedSlot(ts0, ts0 - _HORIZON, 100.0, None),
@@ -397,7 +390,6 @@ class TrialDistributionSummaryTest(unittest.TestCase):
         )
 
     def test_exact_quantiles_sla_pass_rate_and_json_round_trip(self) -> None:
-        # 5 trials with pinball = [1, 2, 3, 4, 5], coverage = [98, 99, 99, 100, 100].
         trials = tuple(
             self._make_trial(
                 pinball=float(i + 1),
@@ -426,7 +418,6 @@ class TrialDistributionSummaryTest(unittest.TestCase):
         self.assertAlmostEqual(pb.p95 or 0.0, 4.8, places=12)
         self.assertAlmostEqual(pb.max or 0.0, 5.0, places=12)
 
-        # skill scores: [0.5, 0.0, -0.5, -1.0, -1.5]
         self.assertAlmostEqual(dist.pinball_skill_score.p50 or 0.0, -0.5, places=12)
         self.assertAlmostEqual(dist.normalized_pinball_pct.p50 or 0.0, 3.0, places=12)
         self.assertAlmostEqual(dist.coverage_pct.min or 0.0, 98.0, places=12)

@@ -1,4 +1,3 @@
-"""Boundary unit tests for `forecasting.boundaries.candidates`."""
 from __future__ import annotations
 
 import json
@@ -15,7 +14,7 @@ from forecasting.boundaries.candidates import (
 )
 
 _SHA = "a" * 64
-_START = 1_762_000_200  # aligned 5m UTC
+_START = 1_762_000_200
 _END = _START + 86_400
 _EVAL = _END + 600
 
@@ -186,7 +185,6 @@ class CandidateSchemaTest(unittest.TestCase):
         self.assertEqual(by_key[r_old.identity_key].evaluated_at_utc, _EVAL + 3600)
         self.assertAlmostEqual(by_key[r_old.identity_key].scores_by_series["heatpump/fleet_total"].normalized_pinball_pct or 0.0, 0.10)
         self.assertEqual(by_key[r_art.identity_key].artifact_gcs_uri, "gs://my-bucket/backtest-artifacts/sq-art-1")
-        # Deterministic JSON round-trip with allow_nan=False
         raw = reg2.to_json()
         self.assertEqual(json.loads(raw)["schema_version"], 1)
         self.assertEqual(CandidateRegistry.from_json(raw), reg2)

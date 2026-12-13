@@ -1,4 +1,3 @@
-"""Boundary tests for `forecasting.baselines.persistence_residual_quantile`."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -64,7 +63,6 @@ def _build_diurnal_points(
         local = datetime.fromtimestamp(ts, tz=tz)
         tod_hr = local.hour + local.minute / 60.0
         surge = weekend_surge if local.weekday() >= 5 else weekday_surge
-        # Sharp morning ramp from 06:00 to 08:00 local time.
         ramp = surge * max(0.0, min(1.0, (tod_hr - 6.0) / 2.0)) if tod_hr < 10.0 else surge * max(0.0, 1.0 - (tod_hr - 10.0) / 4.0)
         noise = 0.5 * ((i * 7) % 5 - 2)
         active = 10
@@ -79,7 +77,7 @@ def _build_diurnal_points(
 class PersistenceResidualQuantileTest(unittest.TestCase):
     def test_diurnal_ramp_capture_beats_persistence_pinball_and_emits_metadata(self) -> None:
         start = _ts(2025, 11, 1, 0, 0, tz=UTC)
-        origin = _ts(2025, 11, 18, 14, 0, tz=UTC)  # Tue 06:00 PST -> ramps to 07:00 PST (+20 kW)
+        origin = _ts(2025, 11, 18, 14, 0, tz=UTC)
         steps = (origin + 3600 - start) // INTERVAL_SECONDS + 1
         pts = _build_diurnal_points(start, steps, LA, weekday_surge=40.0, weekend_surge=10.0)
         history_pts = tuple(p for p in pts if p.timestamp_utc <= origin)
@@ -112,13 +110,11 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         self.assertLessEqual(float(meta["q_adjusted"]), 1.0)
 
     def test_quantile_monotonicity_and_overlap_aware_n_eff(self) -> None:
-        # 10 days of UTC data, 13 overlapping 5m slots per day in +-30m around 12:00 UTC.
         start = _ts(2025, 11, 1, 0, 0)
         origin = _ts(2025, 11, 11, 12, 0)
         pts: list[HistoryPoint] = []
         for day in range(10):
             base = start + day * 86_400 + 12 * 3600
-            # Include +-30m origins and their +1h endpoints; one day has an outlier spike (+50).
             delta = 50.0 if day == 9 else float(day)
             for off in range(-1800, 1801, INTERVAL_SECONDS):
                 pts.append(HistoryPoint(base + off, 100.0, 1))
@@ -133,16 +129,14 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         assert fc_med is not None and fc_hi is not None
         self.assertGreater(fc_hi.predicted_kw, fc_med.predicted_kw)
         self.assertAlmostEqual(fc_hi.predicted_kw, 150.0, places=5)
-        # 10 days * 13 slots = 130 raw samples, but each day's [-30m, +30m] packs at most 2 non-overlapping 1h windows.
         self.assertEqual(int(fc_hi.metadata_dict["sample_count"]), 130)
         self.assertEqual(int(fc_hi.metadata_dict["n_eff"]), 20)
         self.assertEqual(fc_hi.metadata_dict["pool_kind"], "tod")
 
     def test_day_type_stratification_fallback_and_abstention(self) -> None:
-        # 2025-11-01 is Saturday. Build 14 days (4 weekend days + 10 weekdays) with distinct deltas.
         start = _ts(2025, 11, 1, 0, 0)
-        origin_sat = _ts(2025, 11, 15, 10, 0)  # Saturday
-        origin_mon = _ts(2025, 11, 17, 10, 0)  # Monday
+        origin_sat = _ts(2025, 11, 15, 10, 0)
+        origin_mon = _ts(2025, 11, 17, 10, 0)
         pts: list[HistoryPoint] = []
         for d in range(16):
             s = start + d * 86_400 + 10 * 3600
@@ -152,8 +146,6 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         pts.append(HistoryPoint(origin_mon, 100.0, 1))
         ordered = tuple(sorted({p.timestamp_utc: p for p in pts}.values(), key=lambda p: p.timestamp_utc))
 
-        # Exact ToD (tod_window=0) -> 4 weekend samples, 10 weekday samples.
-        # With min_samples=4: Saturday uses day_type_tod (+5), Monday uses day_type_tod (+30).
         m4 = PersistenceResidualQuantileForecaster(tod_window_seconds=0, min_samples=4)
         fc_sat = m4.predict(_ctx(HP_ENTITY, "UTC", tuple(p for p in ordered if p.timestamp_utc <= origin_sat), origin_sat), ForecastRequest(origin_sat, 3600, 0.999))
         fc_mon = m4.predict(_ctx(HP_ENTITY, "UTC", ordered, origin_mon), ForecastRequest(origin_mon, 3600, 0.999))
@@ -163,14 +155,12 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         self.assertEqual(fc_mon.metadata_dict["pool_kind"], "day_type_tod")
         self.assertAlmostEqual(fc_mon.predicted_kw, 130.0, places=5)
 
-        # With min_samples=6: Saturday has only 4 weekend samples -> falls back to all ToD (+30).
         m6 = PersistenceResidualQuantileForecaster(tod_window_seconds=0, min_samples=6)
         fc_fb = m6.predict(_ctx(HP_ENTITY, "UTC", tuple(p for p in ordered if p.timestamp_utc <= origin_sat), origin_sat), ForecastRequest(origin_sat, 3600, 0.999))
         assert fc_fb is not None
         self.assertEqual(fc_fb.metadata_dict["pool_kind"], "tod_fallback")
         self.assertAlmostEqual(fc_fb.predicted_kw, 130.0, places=5)
 
-        # With min_samples=20: even unstratified ToD (14 samples) is insufficient -> abstains (None).
         m20 = PersistenceResidualQuantileForecaster(tod_window_seconds=0, min_samples=20)
         self.assertIsNone(m20.predict(_ctx(HP_ENTITY, "UTC", tuple(p for p in ordered if p.timestamp_utc <= origin_sat), origin_sat), ForecastRequest(origin_sat, 3600, 0.999)))
 
@@ -179,13 +169,11 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         pts: list[HistoryPoint] = []
         for d in range(1, 8):
             s = origin - d * 86_400
-            # Day 3 has a missing endpoint (None), day 5 omits endpoint completely (sparse), day 6 has missing origin.
             pts.append(HistoryPoint(s, None if d == 6 else 50.0, 0 if d == 6 else 1))
             if d == 3:
                 pts.append(HistoryPoint(s + 3600, None, 0))
             elif d != 5:
                 pts.append(HistoryPoint(s + 3600, 60.0, 1))
-        # Latest valid at exact max_staleness_seconds=600, followed by missing ticks.
         pts.extend([HistoryPoint(origin - 600, 80.0, 1), HistoryPoint(origin - 300, None, 0), HistoryPoint(origin, None, 0)])
         ordered = tuple(sorted(pts, key=lambda p: p.timestamp_utc))
 
@@ -196,7 +184,6 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         self.assertEqual(fc.metadata_dict["staleness_seconds"], "600")
         self.assertEqual(fc.metadata_dict["sample_count"], "4")
 
-        # Beyond staleness bound, empty, all-None, or history shorter than horizon -> abstains.
         too_stale = tuple(p for p in ordered if p.timestamp_utc != origin - 600)
         self.assertIsNone(model.predict(_ctx(HP_ENTITY, "UTC", too_stale, origin), ForecastRequest(origin, 3600)))
         self.assertIsNone(model.predict(_ctx(HP_ENTITY, "UTC", (), origin), ForecastRequest(origin, 3600)))
@@ -204,11 +191,7 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         self.assertIsNone(model.predict(_ctx(HP_ENTITY, "UTC", (HistoryPoint(origin, 80.0, 1),), origin), ForecastRequest(origin, 3600)))
 
     def test_dst_spring_forward_fall_back_southern_hemisphere_and_midnight_wrap(self) -> None:
-        # 1) America/Los_Angeles fall-back (2026-11-01: 01:00..01:55 happens twice).
-        # Target 00:45 local +-30m must catch BOTH 01:05 PDT (fold=0) and 01:05 PST (fold=1)!
         origin_fb = _ts(2026, 11, 2, 0, 45, tz=LA)
-        # 01:05 PDT + 3600s == 01:05 PST (fold=1): fold=0 delta is +10, fold=1 delta is +40.
-        # Include a None tick, an unmatched tick, and an out-of-window 01:35 PDT tick inside the fall-back bracket.
         t_fold0 = _ts(2026, 11, 1, 1, 5, tz=LA, fold=0)
         t_fold1 = _ts(2026, 11, 1, 1, 5, tz=LA, fold=1)
         pts_fb = (
@@ -227,8 +210,6 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         self.assertEqual(int(fc_fb.metadata_dict["sample_count"]), 2)
         self.assertAlmostEqual(fc_fb.predicted_kw, 140.0, places=5)
 
-        # 2) America/Los_Angeles spring-forward (2026-03-08: 02:00 PST -> 03:00 PDT).
-        # Local 08:00 PDT matches historical 08:00 PST despite 1h UTC shift!
         origin_sf = _ts(2026, 3, 9, 8, 0, tz=LA)
         pts_sf = (
             HistoryPoint(_ts(2026, 3, 6, 8, 0, tz=LA), 50.0, 1),
@@ -242,7 +223,6 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         assert fc_sf is not None
         self.assertAlmostEqual(fc_sf.predicted_kw, 75.0, places=5)
 
-        # 3) Pacific/Auckland spring-forward (2026-09-27) + midnight wrap-around (00:10 matches 23:50 prev day).
         origin_akl = _ts(2026, 9, 28, 0, 10, tz=AKL)
         pts_akl = (
             HistoryPoint(_ts(2026, 9, 25, 23, 50, tz=AKL), 200.0, 1),
@@ -261,10 +241,8 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         pts_list: list[HistoryPoint] = []
         for d in range(1, 6):
             s = origin - d * 86_400
-            # Fleet had 10 entities ramping +10 kW (+1 kW/entity).
             pts_list.append(HistoryPoint(s, 100.0, 10))
             pts_list.append(HistoryPoint(s + 3600, 110.0, 10))
-        # Today fleet doubled to 20 entities at 200 kW -> normalized ramp is +20 kW -> 220 kW.
         pts_list.append(HistoryPoint(origin, 200.0, 20))
         pts = tuple(sorted(pts_list, key=lambda p: p.timestamp_utc))
 
@@ -277,7 +255,6 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         self.assertAlmostEqual(fc_norm.predicted_kw, 220.0, places=5)
         self.assertAlmostEqual(fc_raw.predicted_kw, 210.0, places=5)
 
-        # per_active_mean is ALREADY normalized -> must NOT rescale by active_entities doubling!
         mean_pts: list[HistoryPoint] = []
         for d in range(1, 6):
             s = origin - d * 86_400
@@ -290,13 +267,11 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
 
     def test_zero_lookahead_lookback_clamp_and_constructor_validation(self) -> None:
         origin = _ts(2025, 11, 10, 12, 0)
-        # Reject lookahead context.as_of_utc > request.origin_utc.
         model = PersistenceResidualQuantileForecaster(lookback_seconds=3 * 86_400, tod_window_seconds=0, stratify_day_type=False, min_samples=2)
         future_ctx = _ctx(HP_ENTITY, "UTC", (), origin + 300)
         with self.assertRaises(ValueError):
             model.predict(future_ctx, ForecastRequest(origin, 3600))
 
-        # History has an old outlier (5 days ago, outside 3-day lookback) and 2 normal days inside lookback.
         pts = (
             HistoryPoint(origin - 5 * 86_400, 100.0, 1),
             HistoryPoint(origin - 5 * 86_400 + 3600, 999.0, 1),
@@ -371,10 +346,8 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         self.assertEqual(reg_prq.min_samples, 3)
 
     def test_fast_path_matches_bruteforce_oracle_on_dense_sparse_wrap_and_full_day(self) -> None:
-        # Verify constant-offset fast path (dense, sparse, midnight wrap, max tod_window=43200)
-        # matches a brute-force ZoneInfo reference scan bit-for-bit.
         start = _ts(2025, 11, 10, 0, 0, tz=LA)
-        origin = _ts(2025, 11, 20, 0, 10, tz=LA)  # Midnight wrap-around in PST (no DST shift)
+        origin = _ts(2025, 11, 20, 0, 10, tz=LA)
         steps = (origin - start) // INTERVAL_SECONDS + 1
         dense_pts = _build_diurnal_points(start, steps, LA, weekday_surge=30.0, weekend_surge=12.0)
         sparse_pts = tuple(p for i, p in enumerate(dense_pts) if i % 17 != 3 or p.timestamp_utc == origin)
@@ -385,7 +358,6 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
                 )
                 fc = model.predict(_ctx(HP_FLEET, "America/Los_Angeles", pts, origin), ForecastRequest(origin, 3600, 0.9))
                 assert fc is not None
-                # Brute-force reference:
                 by_ts = {p.timestamp_utc: p for p in pts}
                 o_loc = datetime.fromtimestamp(origin, tz=LA)
                 o_tod = o_loc.hour * 3600 + o_loc.minute * 60 + o_loc.second

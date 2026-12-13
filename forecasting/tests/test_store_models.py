@@ -1,4 +1,3 @@
-"""Boundary unit tests for `forecasting.boundaries.stores`."""
 from __future__ import annotations
 
 import math

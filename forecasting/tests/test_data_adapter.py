@@ -1,4 +1,3 @@
-"""Boundary tests for `forecasting.data_adapter` (`DuckDbContextLoader`)."""
 from __future__ import annotations
 
 import os
@@ -111,10 +110,10 @@ class DuckDbContextLoaderCoreTest(unittest.TestCase):
         self.store.write_covariates([
             Covariate(T0, "nz_emi", "OTA2201", "generation_kw", 10.0),
             Covariate(T0, "nz_emi", "ISL0661", "generation_kw", 5.0),
-            Covariate(T0, "nz_emi", "EMB0111", "generation_kw", 99.0),  # excluded from rollup
+            Covariate(T0, "nz_emi", "EMB0111", "generation_kw", 99.0),
             Covariate(T0, "nz_emi", "OTA2201", "price_nzd_per_mwh", 50.0),
             Covariate(T0, "nz_emi", "ISL0661", "price_nzd_per_mwh", 70.0),
-            Covariate(T0 + 300, "nz_emi", "OTA2201", "generation_kw", 999.0),  # future leak sentinel
+            Covariate(T0 + 300, "nz_emi", "OTA2201", "generation_kw", 999.0),
             Covariate(T0, "heatpump", "HP1", "heat_kw", 6.0),
             Covariate(T0, "heatpump", "HP2", "heat_kw", 10.0),
         ])
@@ -123,7 +122,6 @@ class DuckDbContextLoaderCoreTest(unittest.TestCase):
         )
         self.assertEqual(tot.target.covariate("generation_kw"), (CovariatePoint(T0, 15.0),))
         self.assertEqual(tot.target.covariate("price_nzd_per_mwh"), (CovariatePoint(T0, 60.0),))
-        # per_active_mean averages additive covariates so they stay on per-site scale
         hp_mean = self.loader.load_context(
             SeriesRef("heatpump", "per_active_mean"), T0, HistorySpec(300, covariates=("heat_kw",))
         )
@@ -136,10 +134,10 @@ class DuckDbContextLoaderCoreTest(unittest.TestCase):
         self.store.write_observations([
             Observation(T0, "nz_emi", "OTA2201", 100.0, False, Quality.RECONCILED),
             Observation(T0 + 300, "nz_emi", "OTA2201", 110.0, False, Quality.LIVE),
-            Observation(T0 + 600, "nz_emi", "OTA2201", 999.0, False, Quality.LIVE),  # future leak sentinel
+            Observation(T0 + 600, "nz_emi", "OTA2201", 999.0, False, Quality.LIVE),
             Observation(T0, "nz_emi", "ISL0661", 40.0, False, Quality.RECONCILED),
             Observation(T0 + 300, "nz_emi", "ISL0661", 45.0, False, Quality.LIVE),
-            Observation(T0, "nz_emi", "EMB0111", 50.0, False, Quality.RECONCILED),  # excluded
+            Observation(T0, "nz_emi", "EMB0111", 50.0, False, Quality.RECONCILED),
             Observation(T0, "heatpump", "HP1", 2.0, False, Quality.RECONCILED),
             Observation(T0, "heatpump", "HP2", 4.0, False, Quality.RECONCILED),
         ])
@@ -154,16 +152,13 @@ class DuckDbContextLoaderCoreTest(unittest.TestCase):
         self.assertEqual(tot.children[0].points, (HistoryPoint(T0 + 300, 45.0, 1),))
         self.assertEqual(tot.children[1].points, (HistoryPoint(T0 + 300, 110.0, 1),))
         self.assertEqual(tot.children[1].covariate("generation_kw"), (CovariatePoint(T0 + 300, 12.0),))
-        # Leaf entity has no children even with include_children=True
         leaf = self.loader.load_context(SeriesRef("nz_emi", "entity", "OTA2201"), T0 + 300, spec)
         self.assertEqual(leaf.children, ())
-        # Fleet fixed_cohort includes only cohort members as children
         coh = self.loader.load_context(
             SeriesRef("heatpump", "fixed_cohort", cohort_before_utc=T0), T0, HistorySpec(300, include_children=True)
         )
         self.assertEqual([c.series.key for c in coh.children], ["HP1"])
 
-        # Synthetic 3rd SourceSpec proves zero hardcoded dataset assumptions
         dc_spec = SourceSpec(
             source_id="dc_sim", display_name="DC Sim", timezone="America/Los_Angeles", earliest_date=date(2026, 1, 1),
             covariates=(CovariateSpec("ambient_c", "Ambient C", RollupAgg.AVG),),
@@ -178,7 +173,6 @@ class DuckDbContextLoaderCoreTest(unittest.TestCase):
         self.assertEqual([c.series.key for c in dc_ctx.children], ["RACK1"])
 
     def test_hierarchy_mid_window_reassignment_and_scoped_partition_pruning(self) -> None:
-        # 2026-12-01T11:00Z == 2026-12-02T00:00+13:00 (NZDT boundary).
         t_day1 = to_epoch_utc(datetime(2026, 12, 1, 10, 55, tzinfo=timezone.utc))
         t_day2 = to_epoch_utc(datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc))
         t_nov = to_epoch_utc(datetime(2026, 11, 15, 0, 0, tzinfo=timezone.utc))
@@ -192,7 +186,6 @@ class DuckDbContextLoaderCoreTest(unittest.TestCase):
             Observation(t_day1, "nz_emi", "OTA2201", 100.0, False, Quality.RECONCILED),
             Observation(t_day2, "nz_emi", "OTA2201", 200.0, False, Quality.RECONCILED),
         ])
-        # Corrupt the out-of-window Nov partition; scoped load_context/load_actual must prune it.
         self.store.partition_path("observations", "nz_emi", 2026, 11).write_bytes(b"corrupt")
         akl = self.loader.load_context(SeriesRef("nz_emi", "region", "Auckland"), t_day2, HistorySpec(600))
         metro = self.loader.load_context(SeriesRef("nz_emi", "region", "AucklandMetro"), t_day2, HistorySpec(600))
@@ -223,7 +216,6 @@ class DuckDbContextLoaderCoreTest(unittest.TestCase):
                 Entity("nz_emi", "OTA2201", "Otahuhu", (), T0, T0 + 300),
                 Entity("nz_emi", "ISL0661", "Islington", (), T0, T0 + 300),
             ])
-        # Snapshot state.sqlite + uncheckpointed state.sqlite-wal without an in-process connection to ro_dir.
         with StateDb(seed_db) as live_db:
             live_db.upsert_observations([
                 Observation(T0 + 300, "nz_emi", "OTA2201", 120.0, False, Quality.LIVE),

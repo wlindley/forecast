@@ -1,13 +1,7 @@
 #!/usr/bin/env bash
-# Shared pure helpers for infra/forecast-data/setup.sh. Source it; don't execute it.
-#
-# Consumer: `source lib.sh`, then call the helpers below. All are side-effect free
-# (print or return a status) except `log`, which writes to stderr.
-# Maintainer: keep these pure so tests/test_lib.py can exercise them without root.
 
 log() { printf '[forecast-data] %s\n' "$*" >&2; }
 
-# Fails (status 1) unless the effective user is root.
 require_root() {
   if [[ ${EUID} -ne 0 ]]; then
     log "error: must be run as root (use sudo)"
@@ -15,7 +9,6 @@ require_root() {
   fi
 }
 
-# Normalize a gs:// URI by stripping trailing slashes.
 normalize_bucket_uri() {
   local uri=$1
   while [[ ${uri} == */ ]]; do
@@ -24,7 +17,6 @@ normalize_bucket_uri() {
   printf '%s\n' "${uri}"
 }
 
-# Validate `gs://<bucket>[/prefix]` using GCS bucket naming rules and safe path segments.
 valid_bucket_uri() {
   local raw=$1
   if [[ ${raw} != gs://* || ${raw} =~ [[:space:]] ]]; then
@@ -52,10 +44,6 @@ valid_bucket_uri() {
   return 0
 }
 
-# Render non-secret runtime environment for /etc/forecast-data/config.env.
-# Lists the classic-snap gcloud bin dirs ahead of /snap/bin (and after /usr/bin)
-# so systemd services with NoNewPrivileges=true invoke gcloud directly without
-# going through setuid snap-confine, while still preferring a native /usr/bin/gcloud.
 render_config_env() {
   local bucket_uri
   bucket_uri=$(normalize_bucket_uri "$1")

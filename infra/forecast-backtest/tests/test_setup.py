@@ -1,5 +1,3 @@
-"""Boundary and security-invariant tests for infra/forecast-backtest/setup.sh and systemd units."""
-
 import os
 import re
 import subprocess
@@ -12,7 +10,6 @@ INFRA_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = INFRA_DIR.parents[1]
 SYSTEMD_DIR = INFRA_DIR / "systemd"
 SETUP_SH = INFRA_DIR / "setup.sh"
-README_MD = INFRA_DIR / "README.md"
 DATA_SETUP_SH = REPO_ROOT / "infra" / "forecast-data" / "setup.sh"
 SLICE_PATH = SYSTEMD_DIR / "forecast-backtest.slice"
 SERVICE_TEMPLATE_PATH = SYSTEMD_DIR / "forecast-backtest-runner.service.template"
@@ -29,7 +26,6 @@ def run_setup(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def parse_systemd_unit(path: Path) -> dict[str, dict[str, list[str]]]:
-    """Parse a systemd unit preserving repeated keys (e.g. multiple Environment= lines)."""
     sections: dict[str, dict[str, list[str]]] = {}
     current: dict[str, list[str]] | None = None
     for raw_line in path.read_text(encoding="utf-8").splitlines():
@@ -103,7 +99,6 @@ class SetupIsolationInvariantsTest(unittest.TestCase):
         self.assertNotRegex(code, r"usermod\b.*\b(sudo|forecast-data)\b")
         self.assertNotRegex(code, r"setfacl\b.*DATA_RO_GROUP[^\n]*w")
         self.assertNotIn("/etc/forecast-data", code)
-        # Cross-check that forecast-data/setup.sh keeps /etc/forecast-data/env at 600 forecast-data:forecast-data.
         data_code = self._non_comment_code(DATA_SETUP_SH)
         self.assertIn('chmod 600 "${CONFIG_DIR}/env"', data_code)
         self.assertIn('chown "${SERVICE_USER}:${SERVICE_USER}" "${CONFIG_DIR}/env"', data_code)
@@ -176,18 +171,7 @@ WORKFLOW_YAML = REPO_ROOT / ".github" / "workflows" / "backtest.yml"
 WORKFLOW_SH = REPO_ROOT / "infra" / "workflows" / "backtest.sh"
 
 
-class ReadmeWorkflowSnippetTest(unittest.TestCase):
-    def test_readme_documents_owner_and_maintainer_guides_without_svc_install(self) -> None:
-        readme = README_MD.read_text(encoding="utf-8")
-        self.assertIn("## Consumer / Owner Guide", readme)
-        self.assertIn("## Maintainer Guide", readme)
-        self.assertIn("sudo bash", readme)
-        self.assertIn("forecast-backtest/setup.sh", readme)
-        self.assertIn("systemctl start forecast-backtest-runner.service", readme)
-        self.assertIn("forecast-backtest.slice", readme)
-        self.assertIn(".github/workflows/backtest.yml", readme)
-        self.assertIn("infra/workflows/backtest.sh", readme)
-
+class LiveBacktestWorkflowTest(unittest.TestCase):
     def test_live_workflow_enforces_dispatch_guard_concurrency_and_env_forwarding(self) -> None:
         raw_yaml = WORKFLOW_YAML.read_text(encoding="utf-8")
         non_comment = "\n".join(line for line in raw_yaml.splitlines() if not line.lstrip().startswith("#"))
@@ -209,7 +193,6 @@ class ReadmeWorkflowSnippetTest(unittest.TestCase):
             "end_date", "horizon_seconds", "mc_trials", "resume_run_id",
         ):
             self.assertRegex(non_comment, rf"(?m)^\s+{re.escape(field)}:")
-        # Inputs and event refs must be passed via env: rather than interpolated directly inside shell run: lines.
         for line in non_comment.splitlines():
             if "${{ inputs." in line or "${{ github.event." in line:
                 self.assertRegex(line, r"^\s+BT_[A-Z_]+:\s+\$\{\{\s*(inputs|github\.event)\.")

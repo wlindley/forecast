@@ -1,10 +1,3 @@
-"""Smoke tests for the deploy-only files, which import GCP libraries CI doesn't install.
-
-main.py and gcp_actions.py are the external boundary (Cloud Functions runtime
-and GCP APIs), checked for real by the README self-test after deploy. Here we
-only make sure they compile and that requirements.txt pins what they import.
-"""
-
 import os
 import py_compile
 import unittest
@@ -26,9 +19,8 @@ class EntrypointTest(unittest.TestCase):
         compiled = py_compile.compile(os.path.join(ROOT, "gcp_actions.py"), doraise=True)
         self.assertTrue(compiled and os.path.isfile(compiled))
 
-    def test_main_exposes_entry_point_named_in_readme(self):
+    def test_main_exposes_entry_point(self):
         self.assertIn("def budget_guard(", read("main.py"))
-        self.assertIn("--entry-point=budget_guard", read("README.md"))
 
     def test_requirements_cover_runtime_imports(self):
         requirements = read("requirements.txt")
@@ -36,13 +28,9 @@ class EntrypointTest(unittest.TestCase):
             self.assertIn(package, requirements)
 
     def test_gcp_actions_imports_without_gcp_libraries(self):
-        # Lazy imports keep cold starts for ignored/NONE alerts well below the memory cap.
         import gcp_actions
 
         self.assertTrue(hasattr(gcp_actions, "GcpActions"))
-
-    def test_deploy_memory_is_512mi(self):
-        self.assertIn("--memory=512Mi", read("README.md"))
 
 
 if __name__ == "__main__":

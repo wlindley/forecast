@@ -1,17 +1,3 @@
-"""CI and local verification gate for the `site/` TypeScript/React/Vite SPA.
-
-User docs:
-    Runs automatically as part of `python3 tools/run_tests.py` (and in GitHub
-    Actions `unit-tests` with zero workflow edits) or directly via:
-        python3 tools/run_tests.py site/tests
-
-Maintainer docs:
-    Resolves Node >= 20 (or downloads verified Node 22 LTS into user cache),
-    syncs `site/node_modules` from `package-lock.json` via a SHA-256 stamp,
-    generates a live `status_page` bundle into a temp directory, and runs
-    `tsc --noEmit`, `vitest run` (including the live Python->TS contract test),
-    and `vite build` with base-path safety assertions.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -58,7 +44,6 @@ def _ensure_node_modules(tc: NodeToolchain) -> None:
 
 
 def _seed_code_review_snapshot(history_dir: Path, env: dict[str, str]) -> None:
-    """Emit a real Python `code_review` snapshot into `history_dir` for TS contract testing."""
     script = (
         "from datetime import datetime, timezone; from pathlib import Path; "
         "from code_review import DIMENSION_IDS, DimensionScore, Finding, ModuleProxies, ModuleReview, Polarity, QuotaUsage, load_default_rubric; "
@@ -79,7 +64,6 @@ def _seed_code_review_snapshot(history_dir: Path, env: dict[str, str]) -> None:
 
 
 def _seed_mutation_snapshot(history_dir: Path, env: dict[str, str]) -> None:
-    """Emit a real Python `mutation` snapshot into `history_dir` for TS contract testing."""
     script = (
         "from datetime import datetime, timezone; from pathlib import Path; "
         "from mutation_testing import ModuleMutationRecord, MutationToolInfo, SurvivingMutant, build_mutation_snapshot; "
@@ -94,7 +78,6 @@ def _seed_mutation_snapshot(history_dir: Path, env: dict[str, str]) -> None:
 
 
 def _seed_active_model_snapshot(tmp_dir: Path, history_dir: Path, env: dict[str, str]) -> None:
-    """Emit a real `forecasting` active_model snapshot and import via `status_page import-external`."""
     raw_json = tmp_dir / "active_model_raw.json"
     script = (
         "import json; from datetime import datetime, timezone; from pathlib import Path; "
@@ -150,7 +133,6 @@ _MODELS_SEED_SCRIPT = (
 
 
 def _seed_models_snapshot(tmp_dir: Path, history_dir: Path, env: dict[str, str]) -> None:
-    """Emit a real `backtesting.snapshot` models payload and import via `status_page import-external`."""
     raw_json = tmp_dir / "models_raw.json"
     out_dir = tmp_dir / "bt_run"
     _run_checked(
@@ -199,7 +181,6 @@ _OPS_HARNESS_SEED_SCRIPT = "\n".join((
 
 
 def _seed_ops_harness_snapshot(history_dir: Path, env: dict[str, str]) -> None:
-    """Emit a real Python `ops_harness` snapshot into `history_dir` for TS contract testing."""
     _run_checked(
         [sys.executable, "-c", _OPS_HARNESS_SEED_SCRIPT, str(history_dir)],
         cwd=_REPO_ROOT, env=env, label="seed ops_harness snapshot",
@@ -233,7 +214,6 @@ _PIPELINE_HEALTH_SEED_SCRIPT = "\n".join((
 
 
 def _seed_pipeline_health_snapshot(tmp_dir: Path, history_dir: Path, env: dict[str, str]) -> None:
-    """Emit a real `forecast_data` pipeline_health snapshot and import via `status_page import-external`."""
     raw_json = tmp_dir / "pipeline_health_raw.json"
     data_dir = tmp_dir / "fd_data"
     _run_checked(
@@ -264,14 +244,12 @@ class SiteBuildAndTestSuite(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bundle_dir = Path(tmp) / "bundle"
             history_dir = Path(tmp) / "history"
-            # Seed live Python-emitted snapshots so contract.test.ts validates them end-to-end.
             _seed_code_review_snapshot(history_dir, env)
             _seed_mutation_snapshot(history_dir, env)
             _seed_active_model_snapshot(Path(tmp), history_dir, env)
             _seed_models_snapshot(Path(tmp), history_dir, env)
             _seed_ops_harness_snapshot(history_dir, env)
             _seed_pipeline_health_snapshot(Path(tmp), history_dir, env)
-            # Why set recursion guard: prevents status_page build -> run_tests -> site/tests loop.
             build_env = {**env, "STATUS_PAGE_SKIP_CODE_QUALITY_TESTS": "1"}
             _run_checked(
                 [

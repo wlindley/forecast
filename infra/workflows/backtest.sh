@@ -1,21 +1,4 @@
 #!/usr/bin/env bash
-# Workflow entrypoint for `.github/workflows/backtest.yml`.
-#
-# User docs:
-#   Subcommands:
-#     bash infra/workflows/backtest.sh run
-#       Prepares the isolated venv, fetches the prior `models` snapshot from
-#       `status-data`, runs incremental (on `push`) or full/dispatch backtests,
-#       stages `snapshots/models/latest.json`, writes `$GITHUB_STEP_SUMMARY`,
-#       and emits `out_dir`, `snap_dir`, `summary_md`, `has_results` outputs.
-#     bash infra/workflows/backtest.sh publish
-#       Pushes the staged `models` snapshot to `status-data` and comments the
-#       markdown summary on the merged PR when `BT_EVENT_NAME=push`.
-#
-# Maintainer docs:
-#   Split into `run` and `publish` so `actions/upload-artifact@v4` executes
-#   between them in the workflow YAML. Runs on the self-hosted
-#   `forecast-backtest` runner.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

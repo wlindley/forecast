@@ -1,14 +1,3 @@
-"""Assemble `SectionSnapshot` and `HistoryPoint` payloads for `snapshots/mutation/`.
-
-User docs:
-    Call `build_mutation_snapshot(...)` to construct the canonical `mutation`
-    `SectionSnapshot` and compact `HistoryPoint` persisted by
-    `FileSystemHistoryStore` and read by `CodeQualityCollector`.
-
-Maintainer docs:
-    Depends on `forecast_common.clock`, `status_page` public facade,
-    `mutation_testing.boundaries.runner`, and `mutation_testing.models`.
-"""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -31,7 +20,6 @@ DEFAULT_MUTATION_FRESHNESS_SECONDS = 48 * 3600
 
 
 def load_existing_records(snapshot: SectionSnapshot | None) -> dict[str, ModuleMutationRecord]:
-    """Decode cached `ModuleMutationRecord`s from a prior `mutation` snapshot."""
     if snapshot is None:
         return {}
     raw_modules = snapshot.payload.get("modules")
@@ -76,7 +64,6 @@ def build_mutation_snapshot(
     modules_skipped_fresh: int, elapsed_seconds: float, time_budget_seconds: int,
     time_budget_reached: bool, history: Sequence[HistoryPoint],
 ) -> tuple[SectionSnapshot, HistoryPoint]:
-    """Build the persisted `mutation` `SectionSnapshot` and `HistoryPoint`."""
     ordered = _sort_records(records)
     killed, survived, timeout, total_mutants, overall = _aggregate_counts(ordered)
     common: dict[str, Any] = {

@@ -1,15 +1,3 @@
-"""Hand-written boundary and domain-ABC fakes for forecast_data tests.
-
-User docs:
-    Import `FakeHttpClient`, `FakeObjectStore`, and `FakeDataSource` in unit
-    tests to control HTTP responses, GCS object storage, and synthetic data
-    sources deterministically without network or subprocess I/O. Use
-    `forecast_common.testing.FakeClock` for UTC time.
-
-Maintainer docs:
-    Keep fakes minimal and faithful to their corresponding ABCs in
-    `forecast_data.boundaries` and `forecast_data.sources.base`.
-"""
 from __future__ import annotations
 
 import pathlib
@@ -40,7 +28,6 @@ class RecordedHttpGet:
 
 
 def make_http_error(status_code: int, url: str = "https://example.invalid") -> requests.HTTPError:
-    """Build a realistic `requests.HTTPError` with an attached status code."""
     resp = requests.Response()
     resp.status_code = status_code
     resp.url = url
@@ -48,7 +35,6 @@ def make_http_error(status_code: int, url: str = "https://example.invalid") -> r
 
 
 class FakeHttpClient(HttpClient):
-    """Minimal deterministic `HttpClient` fake backed by a route map or handler."""
 
     def __init__(
         self,
@@ -94,7 +80,6 @@ def _missing_object_error(uri: str) -> subprocess.CalledProcessError:
 
 
 class FakeObjectStore(ObjectStore):
-    """In-memory `ObjectStore` fake faithful to `gcloud storage` `rsync`/`cp`/`ls`."""
 
     def __init__(self, initial: Mapping[str, bytes] | None = None) -> None:
         self.objects: dict[str, bytes] = dict(initial or {})
@@ -164,7 +149,6 @@ class FakeObjectStore(ObjectStore):
 
 
 class FakeDataSource(DataSource):
-    """Minimal fake `DataSource` proving `IngestService` is source-agnostic."""
 
     def __init__(
         self,

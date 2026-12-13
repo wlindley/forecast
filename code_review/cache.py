@@ -1,14 +1,3 @@
-"""Persistent content-hash cache, 30-day flip-rate audit log, and spend ledger.
-
-User docs:
-    Call `load_cache(cache_path)` and `save_cache(cache_path, state)` to persist
-    `snapshots/code_review/cache.json` across nightly runs so unchanged modules
-    incur zero LLM calls and preserve their original `evaluatedSha` permalinks.
-
-Maintainer docs:
-    Depends on `code_review.models`, `code_review.telemetry`, `forecast_common`,
-    and `status_page.canonical_json`. Writes atomically via `atomic_write_text`.
-"""
 from __future__ import annotations
 
 import json
@@ -34,7 +23,6 @@ _SPEND_RETENTION_DAYS = 90
 
 @dataclass(frozen=True)
 class CachedEvaluation:
-    """One cached module review bound to its exact 5-tuple `CacheKey`."""
 
     key: CacheKey
     review: ModuleReview
@@ -49,7 +37,6 @@ class CachedEvaluation:
 
 @dataclass(frozen=True)
 class ReviewCacheState:
-    """Immutable persisted cache, flip-rate audit history, spend ledger, and grounding totals."""
 
     entries: Mapping[str, CachedEvaluation] = MappingProxyType({})
     audits: tuple[AuditRecord, ...] = ()
@@ -65,14 +52,12 @@ class ReviewCacheState:
         require_non_neg_int(self.total_citations, "total_citations")
 
     def lookup(self, path: str, expected_key: CacheKey) -> ModuleReview | None:
-        """Return cached `ModuleReview` only if its stored 5-tuple key matches `expected_key`."""
         entry = self.entries.get(path)
         if entry is None or entry.key != expected_key:
             return None
         return entry.review
 
     def monthly_spend_usd(self, now_utc: datetime) -> float:
-        """Sum estimated USD spend for the current UTC calendar month."""
         now = require_utc(now_utc, "now_utc")
         total = sum(
             s.estimated_usd for s in self.spend
@@ -81,7 +66,6 @@ class ReviewCacheState:
         return round(total, 4)
 
     def flip_rate_30d(self, now_utc: datetime) -> tuple[float | None, int]:
-        """Return `(flip_rate_pct, comparisons)` across rolling 30-day audit records."""
         cutoff = require_utc(now_utc, "now_utc") - timedelta(days=_FLIP_WINDOW_DAYS)
         recent = [a for a in self.audits if a.timestamp >= cutoff]
         if not recent:
@@ -90,7 +74,6 @@ class ReviewCacheState:
         return round((flips / len(recent)) * 100.0, 1), len(recent)
 
     def pruned(self, now_utc: datetime) -> ReviewCacheState:
-        """Drop audit and spend records older than retention horizon."""
         now = require_utc(now_utc, "now_utc")
         audit_cut = now - timedelta(days=_AUDIT_RETENTION_DAYS)
         spend_cut = now - timedelta(days=_SPEND_RETENTION_DAYS)
@@ -128,7 +111,6 @@ class ReviewCacheState:
 
 
 def load_cache(cache_path: Path) -> ReviewCacheState:
-    """Load `cache.json` from disk, returning an empty `ReviewCacheState` if absent."""
     path = Path(cache_path)
     if not path.is_file():
         return ReviewCacheState()
@@ -139,5 +121,4 @@ def load_cache(cache_path: Path) -> ReviewCacheState:
 
 
 def save_cache(cache_path: Path, state: ReviewCacheState) -> None:
-    """Atomically write `state` as canonical JSON to `cache_path`."""
     atomic_write_text(Path(cache_path), canonical_json(state.to_dict()) + "\n")

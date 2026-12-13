@@ -1,4 +1,3 @@
-"""Shared `DataSource` contract tests for built-in and synthetic 3rd adapters + `SourceRegistry`."""
 from __future__ import annotations
 
 import json
@@ -40,7 +39,6 @@ SYNTH_SPEC = SourceSpec(
 
 
 class SyntheticIsoSource(DataSource):
-    """Minimal 3rd `DataSource` proving plug-and-play ABC conformance."""
 
     @property
     def spec(self) -> SourceSpec:

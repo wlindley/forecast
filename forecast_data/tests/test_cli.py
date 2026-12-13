@@ -1,4 +1,3 @@
-"""Boundary tests for `forecast_data.cli` subcommand dispatch and exit codes."""
 from __future__ import annotations
 
 import io
@@ -42,7 +41,6 @@ _DISPATCH_CSV = (
 
 
 class _FailingObjectStore(ObjectStore):
-    """Minimal `ObjectStore` fake that raises a configured subprocess error on upload."""
 
     def __init__(self, error: subprocess.CalledProcessError) -> None:
         self._error = error
@@ -127,7 +125,6 @@ class CliTest(unittest.TestCase):
         self.assertGreaterEqual(json.loads(out)["observations_compacted"], 1)
 
     def test_reconcile_returns_exit_code_one_when_catalog_refresh_fails(self) -> None:
-        # Clock is 2026-12-03T12:00Z = 2026-12-04T01:00+13:00 (NZ), so days_back=1 reconciles 2026-12-03.
         d_rec = date(2026, 12, 3)
         rec_csv = (
             "TradingDate,TradingPeriod,IntervalDateTime,CaseTypeCode,PointOfConnectionCode,"

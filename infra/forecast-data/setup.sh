@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Idempotent setup for the isolated `forecast-data` pipeline on `agents-vm`.
-#
-# Usage: sudo bash infra/forecast-data/setup.sh gs://<bucket>[/prefix]
-# Idempotent: safe to re-run after `git pull`; preserves `/etc/forecast-data/env`.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -50,7 +46,6 @@ ensure_dirs() {
   install -d -o "${SERVICE_USER}" -g "${SERVICE_USER}" -m 750 "${DATA_DIR}"
   install -d -o root -g "${SERVICE_USER}" -m 750 "${CONFIG_DIR}"
   install -d -o root -g root -m 755 "${ROOT_DIR}" "${ROOT_DIR}/releases" "${ROOT_DIR}/venvs"
-  # Preserve an existing /etc/forecast-data/env containing NZ_EMI_API_KEY.
   if [[ ! -f ${CONFIG_DIR}/env ]]; then
     install -o "${SERVICE_USER}" -g "${SERVICE_USER}" -m 600 /dev/null "${CONFIG_DIR}/env"
   else

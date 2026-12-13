@@ -1,4 +1,3 @@
-"""Hand-written boundary fakes for `site/tests`."""
 from __future__ import annotations
 
 import subprocess
@@ -13,7 +12,6 @@ from boundaries import CommandEnvironment  # noqa: E402
 
 
 class FakeEnv(CommandEnvironment):
-    """Deterministic `CommandEnvironment` fake mapping binaries to `(rc, stdout)`."""
 
     def __init__(self, bins: dict[str, str], versions: dict[str, tuple[int, str]]) -> None:
         self._bins = bins

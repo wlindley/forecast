@@ -1,14 +1,3 @@
-"""Frozen telemetry, quota, token-usage, and audit-record models for `code_review`.
-
-User docs:
-    Import `TokenUsage`, `QuotaUsage`, `SpendEntry`, and `AuditRecord` from
-    `code_review` (public facade) or `code_review.telemetry`.
-
-Maintainer docs:
-    Depends on `code_review.proxies` and `forecast_common` (stdlib-only).
-    Separates judge-health / quota / spend telemetry records from core review
-    score models so `pricing.py` and `boundaries/judge.py` stay lightweight.
-"""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -28,7 +17,6 @@ from forecast_common.validation import (
 
 @dataclass(frozen=True)
 class QuotaUsage:
-    """Live account quota usage percentages reported by `agy usage --json`."""
 
     claude_weekly_used_pct: float | None
     claude_five_hour_used_pct: float | None
@@ -54,7 +42,6 @@ class QuotaUsage:
 
 @dataclass(frozen=True)
 class SpendEntry:
-    """One timestamped LLM token/USD spend ledger entry."""
 
     timestamp: datetime
     model_id: str
@@ -89,7 +76,6 @@ class SpendEntry:
 
 @dataclass(frozen=True)
 class AuditRecord:
-    """One longitudinal flip-rate audit comparison on an unchanged module."""
 
     timestamp: datetime
     path: str

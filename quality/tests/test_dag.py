@@ -1,13 +1,3 @@
-"""Boundary tests for `quality.analyzers.dag` graph and boundary rules.
-
-User docs:
-    Run with `python3 -m unittest discover -v -s quality/tests -t .`.
-
-Maintainer docs:
-    Constructs synthetic multi-package repos in temp directories to verify
-    Tarjan SCC cycles, layer violations, deep imports, relative imports,
-    thin-entrypoint rules, and `__all__` export counts.
-"""
 from __future__ import annotations
 
 import tempfile

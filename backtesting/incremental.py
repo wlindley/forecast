@@ -1,21 +1,3 @@
-"""Incremental model selection and canonical window pinning for automated backtests.
-
-User docs:
-    Call `collect_changed_files(repo_root, diff_range)` and
-    `plan_incremental_run(mode, forecaster_registry, candidate_registry, ...)`
-    to select only forecasters that are missing from `candidates.json` (new or
-    version-bumped), stale relative to the pinned benchmark window, or whose
-    source module changed in git, while pinning incremental evaluations to the
-    latest canonical `[subset_start_utc, subset_end_utc]` window. Call
-    `format_incremental_skip_markdown(plan)` when zero models need evaluation.
-
-Maintainer docs:
-    Sits just above `backtesting.specs` in the strict one-way `backtesting` DAG
-    (depends only on stdlib, `forecast_common`, `forecast_data`, public
-    `forecasting`, and `backtesting.specs`). External git invocations are
-    injected via `forecast_common.subprocess_util.RunCommand` and fail closed
-    on non-zero exit codes.
-"""
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
@@ -55,7 +37,6 @@ __all__ = [
 
 @dataclass(frozen=True)
 class SelectedModelReason:
-    """One model selected for an incremental backtest run with audit reasons."""
 
     spec: ModelCandidateSpec
     model_version: str
@@ -87,7 +68,6 @@ class SelectedModelReason:
 
 @dataclass(frozen=True)
 class IncrementalPlan:
-    """Immutable selection and window-pinning plan for `--models changed`."""
 
     mode: RunMode
     selected: tuple[SelectedModelReason, ...]
@@ -147,7 +127,6 @@ def collect_changed_files(
     *,
     run_cmd: RunCommand = subprocess.run,
 ) -> frozenset[str]:
-    """Return normalized repo-relative paths modified across `diff_range`."""
     if not isinstance(repo_root, Path):
         raise TypeError(f"repo_root must be Path, got {type(repo_root).__name__}")
     rev = _validate_diff_range(diff_range)
@@ -168,7 +147,6 @@ def resolve_model_source_path(
     kind: ModelKind,
     repo_root: Path,
 ) -> str | None:
-    """Resolve a registered model's repo-relative Python source file path, or `None` if external."""
     instance: object = registry.create_trainable(name) if kind is ModelKind.TRAINABLE else registry.create(name)
     try:
         src = inspect.getsourcefile(type(instance)) or inspect.getfile(type(instance))
@@ -211,7 +189,6 @@ def resolve_pinned_window(
     horizon_seconds: int = CANONICAL_HORIZON_SECONDS,
     target_quantile: float = CANONICAL_TARGET_QUANTILE,
 ) -> tuple[int, int] | None:
-    """Return the latest `(subset_start_utc, subset_end_utc)` benchmark window in `candidate_registry`."""
     if candidate_registry is not None and not isinstance(candidate_registry, CandidateRegistry):
         raise TypeError(f"candidate_registry must be CandidateRegistry or None, got {type(candidate_registry).__name__}")
     req_ids, horizon, q = _validate_slice_inputs(series_ids, horizon_seconds, target_quantile)
@@ -220,7 +197,6 @@ def resolve_pinned_window(
     matching = [c for c in candidate_registry.candidates if _matches_slice_config(c, req_ids, horizon, q)]
     if not matching:
         return None
-    # Prefer the freshest benchmark end timestamp so historical backfills do not pull the pinned window backward.
     latest = max(matching, key=lambda c: (c.subset_end_utc, c.evaluated_at_utc, c.subset_start_utc))
     return (latest.subset_start_utc, latest.subset_end_utc)
 
@@ -298,7 +274,6 @@ def plan_incremental_run(
     target_quantile: float = CANONICAL_TARGET_QUANTILE, changed_files: Collection[str] = (),
     repo_root: Path | None = None,
 ) -> IncrementalPlan:
-    """Select only new, version-bumped, window-stale, or source-modified models for `mode`."""
     valid_mode, reg, req_ids, horizon, q = _validate_plan_inputs(
         mode, forecaster_registry, series_ids, horizon_seconds, target_quantile,
     )
@@ -322,7 +297,6 @@ def plan_incremental_run(
 
 
 def format_incremental_skip_markdown(plan: IncrementalPlan) -> str:
-    """Render a concise Markdown notice when an incremental backtest selects zero models."""
     if not isinstance(plan, IncrementalPlan):
         raise TypeError(f"plan must be IncrementalPlan, got {type(plan).__name__}")
     skipped_str = ", ".join(f"`{name}`" for name in plan.skipped_models) if plan.skipped_models else "(none registered)"

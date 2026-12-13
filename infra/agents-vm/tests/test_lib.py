@@ -1,5 +1,3 @@
-"""Boundary tests for infra/agents-vm/lib.sh (pure helpers, no root needed)."""
-
 import os
 import subprocess
 import unittest
@@ -9,7 +7,6 @@ LIB = os.path.join(os.path.dirname(HERE), "lib.sh")
 
 
 def call(function, *args):
-    """Source lib.sh in a fresh bash and call one function with args."""
     script = 'source "$0"; "$@"'
     return subprocess.run(["bash", "-c", script, LIB, function, *args],
                           capture_output=True, text=True)

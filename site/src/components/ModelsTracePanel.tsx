@@ -1,16 +1,3 @@
-/**
- * Local-time SVG Forecast vs. Actual trace panel for `ModelsPage` (`#/models`).
- *
- * User docs:
- *   Renders either the 5-minute `detailTail` (with optional persistence baseline
- *   and exceedance markers) or the `hourly` min–max envelope + peak actual vs.
- *   paired forecast + explicit exceedance markers, with a truncation notice
- *   whenever `exceedancesTruncated` is true.
- *
- * Maintainer docs:
- *   Depends on `./modelsLeaderboard`, `./modelsTraceModel`, and
- *   `../data/{timeFormat,types}`. Uses `:root` CSS custom properties exclusively.
- */
 import type { ReactElement } from "react";
 import { normalizeTimeZone } from "../data/timeFormat";
 import type { ModelsTrace } from "../data/types";

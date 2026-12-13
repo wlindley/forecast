@@ -1,20 +1,3 @@
-"""Pure domain policy for PR shepherding: eligibility, markers, and escalation text.
-
-User docs:
-    Build `PullRequestState` and `ReviewDecision` values, call
-    `classify_pr(pr, trust)` to decide whether a PR is `ELIGIBLE` for
-    shepherding, `DEFER_TO_WORKER`, `NOT_APPROVED`, `PAUSED_FOR_REREVIEW`, or
-    `INELIGIBLE`, and format re-review comments with
-    `format_escalation_comment(...)`.
-
-Maintainer docs:
-    Depends only on `issue_agent.thread` and `forecast_common` (zero I/O).
-    Eligibility enforces owner-only approval via REST `ReviewDecision` state,
-    unanswered owner comment precedence (`DEFER_TO_WORKER`), and escalation
-    pausing keyed off trusted marked comments carrying
-    `ESCALATION_MARKER_PREFIX` so unmarked bot/third-party noise cannot pause
-    or approve a PR.
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -88,7 +71,6 @@ class PullRequestState:
 
 
 def latest_owner_approval(pr: PullRequestState, owner: str) -> ReviewDecision | None:
-    """Return the owner's latest state-changing review iff it is APPROVED."""
     owner_reviews = [r for r in pr.reviews if r.author == owner]
     if not owner_reviews:
         return None
@@ -97,7 +79,6 @@ def latest_owner_approval(pr: PullRequestState, owner: str) -> ReviewDecision | 
 
 
 def latest_escalation_at(thread: Thread, trust: Trust) -> datetime | None:
-    """Return the timestamp of the newest trusted shepherd re-review comment."""
     stamps = [
         e.created_at
         for e in thread.trusted_entries(trust)
@@ -107,7 +88,6 @@ def latest_escalation_at(thread: Thread, trust: Trust) -> datetime | None:
 
 
 def classify_pr(pr: PullRequestState, trust: Trust) -> Eligibility:
-    """Classify whether `pr` is eligible for automated shepherding."""
     if pr.is_draft or pr.is_cross_repo or pr.base_ref != "main":
         return Eligibility.INELIGIBLE
     if pr.thread.needs_response(trust):
@@ -122,7 +102,6 @@ def classify_pr(pr: PullRequestState, trust: Trust) -> Eligibility:
 
 
 def is_workflow_path(path: str) -> bool:
-    """Return True if `path` touches `.github/workflows/`."""
     norm = path.lstrip("/")
     while norm.startswith("./"):
         norm = norm[2:]
@@ -137,7 +116,6 @@ def format_escalation_comment(
     summary: str,
     changed_files: Sequence[str],
 ) -> str:
-    """Build a marked shepherd comment pausing automation until re-approval."""
     require_pos_int(pr_number, "pr_number")
     require_non_empty_str(head_oid, "head_oid")
     require_non_empty_str(title, "title")

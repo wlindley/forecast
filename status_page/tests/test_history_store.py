@@ -1,4 +1,3 @@
-"""Boundary unit tests for `status_page.history_store`."""
 from __future__ import annotations
 
 import json

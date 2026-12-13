@@ -1,4 +1,3 @@
-"""Boundary tests for `backtesting.candidates` extraction and GCS candidate publishing."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -145,7 +144,6 @@ class ExtractCanonicalCandidatesTest(unittest.TestCase):
         filtered_run = _make_run((cand,), slices, calendar_filter=CalendarFilter(months=(12,)))
         self.assertEqual(extract_canonical_candidates(filtered_run), ())
 
-        # An explicit all-empty CalendarFilter is equivalent to unfiltered.
         empty_filter_run = _make_run((cand,), slices, calendar_filter=CalendarFilter())
         self.assertEqual(len(extract_canonical_candidates(empty_filter_run)), 1)
 
@@ -165,7 +163,6 @@ class ExtractCanonicalCandidatesTest(unittest.TestCase):
         )
         self.assertEqual(extract_canonical_candidates(wrong_hq), ())
 
-        # Multi-horizon + extra non-canonical series still extracts strictly canonical targets.
         mixed = _make_run(
             (cand,),
             (
@@ -328,7 +325,6 @@ class PublishCandidatesTest(unittest.TestCase):
             self.assertEqual(len(loaded.candidates), 2)
             self.assertEqual({c.forecaster_id for c in loaded.candidates}, {"seasonal_quantile@1", "art_local@1"})
 
-            # Second publish sees manifest.json already in GCS and skips redundant rsync.
             obj_store.calls.clear()
             summary2 = publish_candidates(
                 run, gcs_store, FakeClock(NOW), forecaster_store=art_store, object_store=obj_store,

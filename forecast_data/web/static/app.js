@@ -1,4 +1,3 @@
-/* UI controller for the Electrical Load Explorer (no build step, pure ES6). */
 (function () {
   "use strict";
 
@@ -113,7 +112,6 @@
     $("node-picker-wrap").classList.toggle("hidden", !needPicker);
     if (!needPicker || !state.catalog || !lvl) return;
     if (lvl.name === "entity") {
-      // Sort most recently active entities first so the default selection has live/recent data.
       const sorted = [...state.catalog.entities].sort(
         (a, b) => (b.last_seen_utc ?? -1) - (a.last_seen_utc ?? -1) || a.entity_id.localeCompare(b.entity_id)
       );

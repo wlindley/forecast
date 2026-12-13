@@ -1,17 +1,3 @@
-"""External boundary protocols for the `issue_agent` harness.
-
-User docs:
-    Import boundary protocols (`AgentRunner`, `SubprocessExec`, `GhRunner`,
-    `GitRunner`, `WorkspaceFactory`, `ThreadSource`, `MonotonicClock`) and
-    `RunResult` when typing production adapters or writing hand-written fakes.
-
-Maintainer docs:
-    Depends only on `issue_agent.conflict_check`, `issue_agent.shepherd_policy`,
-    `issue_agent.thread`, and Python stdlib so every higher module
-    (`agy_runner`, `github_source`, `workspace`, `model_policy`, `shepherd_git`,
-    `shepherd_github`, `shepherd`, `smoke`, `dispatch`) and `tests/fakes.py`
-    share one acyclic boundary contract layer.
-"""
 from __future__ import annotations
 
 import subprocess

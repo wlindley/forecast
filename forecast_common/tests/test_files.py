@@ -1,4 +1,3 @@
-"""Boundary tests for `forecast_common.files`."""
 from __future__ import annotations
 
 import hashlib
@@ -21,7 +20,6 @@ class FilesTest(unittest.TestCase):
             self.assertEqual(target.read_text(encoding="utf-8"), '{"v":2}\n')
             self.assertEqual([p.name for p in target.parent.iterdir()], ["data.json"])
 
-            # Writing a non-str fails during write and cleans up its temp file.
             with self.assertRaises(TypeError):
                 atomic_write_text(target, 123)  # type: ignore[arg-type]
             self.assertEqual(target.read_text(encoding="utf-8"), '{"v":2}\n')
@@ -46,7 +44,6 @@ class FilesTest(unittest.TestCase):
             self.assertEqual((live / "v.txt").read_text(encoding="utf-8"), "v2")
             self.assertEqual([p.name for p in root.iterdir()], ["live"])
 
-            # Failing replace (missing staging dir) restores original live dir cleanly.
             with self.assertRaises(OSError):
                 swap_directory_atomic(root / ".missing-stage", live, backup_prefix=".bak-")
             self.assertEqual((live / "v.txt").read_text(encoding="utf-8"), "v2")

@@ -1,9 +1,3 @@
-"""Boundary tests for the agents-vm entry scripts.
-
-The scripts change the host, so tests cover only what runs before any
-change: static checks (bash -n, shellcheck) and argument/root validation.
-"""
-
 import os
 import subprocess
 import unittest

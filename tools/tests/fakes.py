@@ -1,4 +1,3 @@
-"""Hand-written boundary fakes for `tools/tests`."""
 from __future__ import annotations
 
 import subprocess
@@ -9,7 +8,6 @@ from boundaries import SubprocessRunner
 
 
 class FakeRunner(SubprocessRunner):
-    """Minimal fake subprocess.run boundary returning scripted CompletedProcess values."""
 
     def __init__(self, responses: dict[str, tuple[int, str]]) -> None:
         self._responses = responses

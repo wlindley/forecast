@@ -1,21 +1,3 @@
-"""Zero-fit KNN trajectory-analog forecaster and versioned JSON codec.
-
-User docs:
-    Construct `KnnTrajectoryAnalogForecaster(KnnTrajectoryAnalogConfig(...))`
-    (or via `default_registry().create("knn_trajectory_analog", params)`) to
-    match the pre-origin load trajectory against historical local time-of-day
-    analogs and emit calibrated quantile forecasts (with heavy-tailed
-    Student-t extrapolation for extreme quantiles such as `q = 0.999`).
-    Persist instances via `KnnTrajectoryAnalogCodec` and `ForecasterStore`.
-
-Maintainer docs:
-    Depends on stdlib, `numpy`, `scipy.special`, `forecast_common.validation`,
-    `forecast_data`, `forecasting.models`, and `forecasting.base`. Candidate
-    timestamps are resolved per calendar day in `zoneinfo.ZoneInfo` (fast path
-    on standard days, fold-checked round-trips on DST transition days) and
-    trajectory distances are computed in vectorized `numpy` with strict zero
-    lookahead (`s + effective_horizon <= context.as_of_utc`).
-"""
 from __future__ import annotations
 
 import json
@@ -65,7 +47,6 @@ def _require_distance_metric(value: object) -> DistanceMetric:
 
 @dataclass(frozen=True)
 class KnnTrajectoryAnalogConfig:
-    """Validated immutable hyperparameters for `KnnTrajectoryAnalogForecaster`."""
 
     lookback_seconds: int = 5_184_000
     window_seconds: int = 10_800
@@ -146,7 +127,6 @@ def _extract_raw_series(
     points: tuple[HistoryPoint, ...], min_utc: int, anchor_utc: int, normalize: bool,
 ) -> NDArray[np.float64]:
     n_steps = (anchor_utc - min_utc) // INTERVAL_SECONDS + 1
-    # Fast path when points already form a contiguous 5-minute grid covering [min_utc, anchor_utc].
     if points and (points[-1].timestamp_utc - points[0].timestamp_utc) == (len(points) - 1) * INTERVAL_SECONDS:
         lo = (min_utc - points[0].timestamp_utc) // INTERVAL_SECONDS
         hi = lo + n_steps
@@ -234,7 +214,6 @@ def _day_candidates(day: date, tods: tuple[int, ...], tz: ZoneInfo) -> list[int]
     end_dt = datetime(next_day.year, next_day.month, next_day.day, 0, 0, tzinfo=tz, fold=0)
     start_off = start_dt.utcoffset()
     alt_off = datetime(day.year, day.month, day.day, 0, 0, tzinfo=tz, fold=1).utcoffset()
-    # Non-DST days have constant UTC offset across the whole day, avoiding per-slot ZoneInfo lookups.
     if start_off == end_dt.utcoffset() and start_off == alt_off:
         midnight_utc = int(start_dt.timestamp())
         return [midnight_utc + tod for tod in tods]
@@ -302,7 +281,6 @@ def _masked_scaled_distance(
     safe_counts = np.where(valid, counts, 1)
     raw = np.sqrt((err * err).sum(axis=1) / safe_counts) if metric == "l2" else np.abs(err).sum(axis=1) / safe_counts
     if not bool(valid.all()):
-        # Avoid giving candidates with zero overlapping diff pairs an artificial zero-distance bonus.
         raw = np.where(valid, raw, float(np.median(raw[valid])))
     finite_vals = cand[np.isfinite(cand)]
     scale = float(np.std(finite_vals)) if finite_vals.size > 1 else 0.0
@@ -330,7 +308,6 @@ def _compute_trajectory_distances(
 def _rbf_weights(distances: NDArray[np.float64]) -> NDArray[np.float64]:
     tau = float(np.median(distances))
     if tau <= 1e-12:
-        # Exact tau -> 0+ limit: uniform weight across exact trajectory matches.
         exact = distances <= 1e-12
         return exact.astype(np.float64) / float(exact.sum())
     logits = -0.5 * (distances / tau) ** 2
@@ -363,7 +340,6 @@ def _predict_delta_quantile(
         2.0 * float(special.stdtrit(df, 0.75))
     )
     t_q0 = float(special.stdtrit(df, q0))
-    # Anchor heavy-tailed Student-t at Q_emp(q0) so extreme quantiles stay monotonic and calibrated for small K.
     if q > q0:
         q_hi = float(np.interp(q0, cdf, sd))
         scale = max(max(0.0, q_hi - q_med) / t_q0, s_std, s_iqr)
@@ -374,7 +350,6 @@ def _predict_delta_quantile(
 
 
 class KnnTrajectoryAnalogForecaster(Forecaster):
-    """Training-free KNN trajectory-analog forecaster with heavy-tail quantiles."""
 
     def __init__(self, config: KnnTrajectoryAnalogConfig | None = None) -> None:
         if config is None:
@@ -382,7 +357,6 @@ class KnnTrajectoryAnalogForecaster(Forecaster):
         elif not isinstance(config, KnnTrajectoryAnalogConfig):
             raise TypeError(f"config must be KnnTrajectoryAnalogConfig, got {type(config).__name__}")
         self._config = config
-        # Fetch lookback + window + origin slot so the oldest analog has a complete pre-origin window.
         total_lookback = config.lookback_seconds + config.window_seconds + INTERVAL_SECONDS
         self._spec = ForecasterSpec(
             name=KNN_ANALOG_MODEL_NAME,
@@ -456,7 +430,6 @@ class KnnTrajectoryAnalogForecaster(Forecaster):
 
 
 class KnnTrajectoryAnalogCodec(ForecasterCodec):
-    """Versioned UTF-8 JSON codec for `KnnTrajectoryAnalogForecaster` (never pickle)."""
 
     @property
     def model_name(self) -> str:

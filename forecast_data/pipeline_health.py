@@ -1,19 +1,3 @@
-"""Status-page `pipeline_health` SectionSnapshot JSON builder.
-
-User docs:
-    Call `build_pipeline_health_snapshot(analytics, clock, live_enabled_sources=...)`
-    to emit a schema-v1 `SectionSnapshot`-compatible JSON dictionary covering
-    per-source freshness & lag, 5-minute completeness (`24h`/`7d`/`30d`),
-    30-day daily completeness trends, reconciliation parity, privacy-sanitized
-    recent ingest runs, and redacted GCS backup status.
-
-Maintainer docs:
-    Depends only on stdlib, `forecast_common`, and `forecast_data` modules —
-    never imports `status_page` (preserving `quality/contract/layers.json`).
-    Redacts GCS bucket URIs (exposing only a 12-char SHA-256 prefix) and strips
-    raw `ingest_runs.detail` exception messages so public `status-data` commits
-    stay secret- and stack-trace-free.
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -60,7 +44,6 @@ SHA256_PREFIX_LEN: Final[int] = 12
 
 
 def evaluate_lag_status(lag_seconds: int | None, warn_after: int, stale_after: int) -> str:
-    """Classify lag seconds into `pending`, `ok`, `warn`, or `stale`."""
     if lag_seconds is None:
         return "pending"
     if lag_seconds > stale_after:
@@ -213,7 +196,6 @@ def _summarize_runs(runs: Sequence[IngestRun], cutoff_utc: int) -> dict[str, int
 
 def _serialize_ingest_run(run: IngestRun) -> dict[str, Any]:
     duration = None if run.finished_utc is None else max(0, run.finished_utc - run.started_utc)
-    # Intentionally omit `run.detail` so raw exception stacks/URLs never leak onto public `status-data`.
     return {
         "runId": run.run_id,
         "command": run.command,
@@ -235,7 +217,6 @@ def _build_ingest_runs_payload(runs: Sequence[IngestRun], now_utc: int) -> dict[
 
 
 def _serialize_backup(record: BackupRecord, now_utc: int) -> dict[str, Any]:
-    # Intentionally omit `record.bucket_uri` so private bucket names/paths never appear publicly.
     return {
         "snapshotId": record.snapshot_id,
         "createdUtc": record.created_utc,
@@ -373,7 +354,6 @@ def build_pipeline_health_snapshot(
     live_enabled_sources: frozenset[str] | None = None,
     history_days: int = 30,
 ) -> dict[str, Any]:
-    """Build a schema-v1 `SectionSnapshot`-compatible dict for `pipeline_health`."""
     days = require_pos_int(history_days, "history_days")
     active_clock = analytics.clock if clock is None else clock
     now_dt = require_utc(active_clock.now_utc(), "clock.now_utc()")

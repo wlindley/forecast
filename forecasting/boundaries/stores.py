@@ -1,16 +1,3 @@
-"""Abstract store boundaries and immutable records for active-forecaster state.
-
-User docs:
-    Construct `ActiveForecasterEntry` and `IssuedForecastRecord` records and
-    program against `ForecasterScheduleStore` and `ForecastLogStore` ABCs for
-    recording weekend-only forecaster switches and write-once issued forecasts.
-
-Maintainer docs:
-    Depends only on stdlib, `forecast_common.validation`, `forecast_data`,
-    `forecasting.canonical`, and `forecasting.models` (zero SQLite or DuckDB
-    imports). Every record validates invariants at construction so weekdays,
-    unaligned timestamps, non-finite floats, and malformed IDs cannot exist.
-"""
 from __future__ import annotations
 
 import math
@@ -44,7 +31,6 @@ _MAX_REASON_LEN = 240
 
 
 def validate_forecaster_id(value: object) -> str:
-    """Validate a path-safe forecaster identifier (e.g. `persistence@1`, <= 128 chars)."""
     if not isinstance(value, str) or ".." in value or not _FORECASTER_ID_RE.match(value):
         raise ValueError(
             f"forecaster_id must match ^[A-Za-z0-9][A-Za-z0-9._@-]{{0,127}}$ with no '..', got {value!r}"
@@ -63,7 +49,6 @@ def _validate_param_value(key: str, value: object) -> ParamValue:
 
 
 def normalize_params(pairs: object) -> tuple[tuple[str, ParamValue], ...]:
-    """Validate and deterministically sort `(key, scalar_value)` parameter pairs."""
     if not isinstance(pairs, tuple):
         raise ValueError(f"params must be a tuple of (key, value) pairs, got {type(pairs).__name__}")
     seen: set[str] = set()
@@ -91,7 +76,6 @@ def _validate_reason(value: object) -> str:
 
 @dataclass(frozen=True)
 class ActiveForecasterEntry:
-    """One append-only Pacific-weekend transition in the global active-forecaster timeline."""
 
     effective_from_utc: int
     forecaster_id: str
@@ -115,7 +99,6 @@ class ActiveForecasterEntry:
 
     @property
     def identity_key(self) -> tuple[str, str, tuple[tuple[str, ParamValue], ...], str | None]:
-        """Identity tuple shared with `CandidateRecord` to detect active-model equality."""
         return (self.model_name, self.model_version, self.params, self.artifact_id)
 
     @property
@@ -162,7 +145,6 @@ class ActiveForecasterEntry:
 
 
 class ForecasterScheduleStore(ABC):
-    """Append-only persistence boundary for Pacific-weekend active-forecaster transitions."""
 
     @abstractmethod
     def list_entries(self) -> tuple[ActiveForecasterEntry, ...]: ...
@@ -179,7 +161,6 @@ class ForecasterScheduleStore(ABC):
 
 @dataclass(frozen=True, slots=True)
 class IssuedForecastRecord:
-    """Immutable write-once record of one forecast emitted at `origin_utc` for `target_utc`."""
 
     series_id: str
     origin_utc: int
@@ -216,7 +197,6 @@ class IssuedForecastRecord:
 
 
 class ForecastLogStore(ABC):
-    """Write-once persistence boundary for issued point/quantile forecasts."""
 
     @abstractmethod
     def record_many(self, records: Sequence[IssuedForecastRecord]) -> int: ...
