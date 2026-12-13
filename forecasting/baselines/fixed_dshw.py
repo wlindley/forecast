@@ -286,6 +286,155 @@ def _initialize_dshw_state(
     return _DshwState(l0, 0.0, d.tolist(), w.tolist(), init_steps - 1 - last_valid_pos)
 
 
+def _damped_trend_sum(phi: float, h_steps: int) -> float:
+    if phi == 0.0:
+        return 0.0
+    return phi * (1.0 - phi**h_steps) / (1.0 - phi)
+
+
+def _build_filter_plan(cfg: FixedDshwConfig, n: int, h_steps: int) -> _FilterPlan:
+    burn_in = cfg.burn_in_seconds // INTERVAL_SECONDS
+    init_steps = min(_SLOTS_PER_WEEK, burn_in)
+    stride = cfg.calibration_stride_seconds // INTERVAL_SECONDS
+    max_missing = cfg.max_staleness_seconds // INTERVAL_SECONDS
+    max_orig = n - 1 - h_steps
+    first_s = (burn_in + ((max_orig - burn_in) % stride)) if max_orig >= burn_in else n
+    return _FilterPlan(
+        cfg.alpha, cfg.phi, cfg.alpha * cfg.beta, cfg.delta_1 * (1.0 - cfg.alpha), cfg.delta_2 * (1.0 - cfg.alpha),
+        _damped_trend_sum(cfg.phi, h_steps), h_steps, init_steps, stride, max_missing, max_orig, first_s,
+    )
+
+
+def _append_calibration_residual(
+    y_list: list[float], tod_list: list[int], tow_list: list[int], tgt: int, n: int,
+    l: float, b: float, d: list[float], w: list[float], phi_sum: float,
+    errs: list[float], etods: list[int], eages: list[int],
+) -> None:
+    y_tgt = y_list[tgt]
+    if y_tgt != y_tgt:
+        return
+    k1t = tod_list[tgt]
+    errs.append(y_tgt - (l + phi_sum * b + d[k1t] + w[tow_list[tgt]]))
+    etods.append(k1t)
+    eages.append(n - 1 - tgt)
+
+
+def _run_dshw_filter(
+    y_list: list[float], tod_list: list[int], tow_list: list[int], init: _DshwState, plan: _FilterPlan,
+) -> _FilterResult:
+    l, b, d, w, missing_run = init.level, init.trend, init.daily, init.weekly, init.missing_run
+    alpha, phi, ab, d1s, d2s, phi_sum = plan.alpha, plan.phi, plan.ab, plan.d1_step, plan.d2_step, plan.phi_sum
+    n, max_orig, stride, h_steps, max_miss, next_s = len(y_list), plan.max_orig, plan.stride, plan.h_steps, plan.max_missing, plan.first_s
+    errs: list[float] = []
+    etods: list[int] = []
+    eages: list[int] = []
+    for i in range(plan.init_steps, n):
+        k1, k2, yt = tod_list[i], tow_list[i], y_list[i]
+        pb = phi * b
+        if yt == yt:
+            lp = l + pb
+            e = yt - (lp + d[k1] + w[k2])
+            l, b = lp + alpha * e, pb + ab * e
+            d[k1] += d1s * e
+            w[k2] += d2s * e
+            missing_run = 0
+        else:
+            l, b = l + pb, pb
+            missing_run += 1
+        if i == next_s:
+            next_s = next_s + stride if next_s + stride <= max_orig else n
+            if missing_run <= max_miss:
+                _append_calibration_residual(y_list, tod_list, tow_list, i + h_steps, n, l, b, d, w, phi_sum, errs, etods, eages)
+    return _FilterResult(l, b, d, w, np.asarray(errs, dtype=np.float64), np.asarray(etods, dtype=np.intp), np.asarray(eages, dtype=np.float64))
+
+
+def _row_medians_and_counts(mat: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.intp]]:
+    sorted_m = np.sort(mat, axis=1)
+    counts = np.sum(~np.isnan(sorted_m), axis=1, dtype=np.intp)
+    rows = np.arange(mat.shape[0], dtype=np.intp)
+    lo = np.maximum(counts - 1, 0) // 2
+    hi = np.minimum(counts // 2, mat.shape[1] - 1)
+    meds = np.where(counts > 0, 0.5 * (sorted_m[rows, lo] + sorted_m[rows, hi]), np.nan)
+    return meds, counts
+
+
+def _compute_tod_sigma(errs: NDArray[np.float64], err_tods: NDArray[np.intp], stride_steps: int) -> NDArray[np.float64]:
+    med_all = float(np.median(errs))
+    sigma_global = _MAD_TO_SIGMA * float(np.median(np.abs(errs - med_all)))
+    if sigma_global <= _VOL_MIN_EPS:
+        return np.ones(_SLOTS_PER_DAY, dtype=np.float64)
+    n_buckets = 48 if stride_steps <= 6 else 24
+    width = _SLOTS_PER_DAY // n_buckets
+    buckets = err_tods // width
+    counts = np.bincount(buckets, minlength=n_buckets)
+    max_c = int(counts.max())
+    order = np.argsort(buckets, kind="mergesort")
+    bs, es = buckets[order], errs[order]
+    starts = np.empty(n_buckets, dtype=np.intp)
+    starts[0] = 0
+    np.cumsum(counts[:-1], out=starts[1:])
+    grid = np.full(n_buckets * max_c, np.nan, dtype=np.float64)
+    grid[bs * max_c + (np.arange(es.size, dtype=np.intp) - starts[bs])] = es
+    g2 = grid.reshape(n_buckets, max_c)
+    neigh = np.concatenate((np.roll(g2, 1, axis=0), g2, np.roll(g2, -1, axis=0)), axis=1)
+    nmed, ncnt = _row_medians_and_counts(neigh)
+    mad, _ = _row_medians_and_counts(np.abs(neigh - nmed[:, None]))
+    bucket_sigma = np.where(ncnt >= _MIN_BUCKET_SAMPLES, _MAD_TO_SIGMA * mad, sigma_global)
+    floor = max(_VOL_MIN_EPS, _VOL_FLOOR_RATIO * sigma_global)
+    return np.repeat(np.maximum(bucket_sigma, floor), width)
+
+
+def _pwm_gpd_upper_quantile(
+    u_sorted: NDArray[np.float64], w_sorted: NDArray[np.float64], cdf: NDArray[np.float64],
+    target_quantile: float, cfg: FixedDshwConfig,
+) -> float | None:
+    q0 = cfg.tail_threshold_quantile
+    idx0 = min(int(np.searchsorted(cdf, q0, side="left")), u_sorted.size - 1)
+    u0 = float(u_sorted[idx0])
+    mask = u_sorted > u0
+    z = u_sorted[mask] - u0
+    if z.size < _MIN_TAIL_EXCEEDANCES:
+        return None
+    wz = w_sorted[mask]
+    wz_sum = float(np.sum(wz))
+    if wz_sum <= 0.0:
+        return None
+    p = (np.cumsum(wz) - 0.5 * wz) / wz_sum
+    a0 = float(np.sum(wz * z)) / wz_sum
+    a1 = float(np.sum(wz * (1.0 - p) * z)) / wz_sum
+    denom = a0 - 2.0 * a1
+    if a0 <= 1e-12 or denom <= 1e-12:
+        return None
+    xi = min(cfg.max_gpd_shape, max(_MIN_GPD_SHAPE, 2.0 - a0 / denom))
+    sigma = a0 * (1.0 - xi)
+    p_tail = (1.0 - target_quantile) / (1.0 - q0)
+    if abs(xi) < 1e-6:
+        return u0 - sigma * math.log(p_tail)
+    return u0 + (sigma / xi) * (p_tail ** (-xi) - 1.0)
+
+
+def _calibrate_residual_quantile(
+    errs: NDArray[np.float64], err_tods: NDArray[np.intp], err_ages: NDArray[np.float64],
+    target_quantile: float, cfg: FixedDshwConfig,
+) -> tuple[NDArray[np.float64], float, float, str]:
+    sigma_tod = _compute_tod_sigma(errs, err_tods, cfg.calibration_stride_seconds // INTERVAL_SECONDS)
+    u = errs / sigma_tod[err_tods]
+    decay = -math.log(2.0) * INTERVAL_SECONDS / (cfg.weight_half_life_days * _SECONDS_PER_DAY)
+    weights = np.exp(err_ages * decay)
+    w_sum = float(np.sum(weights))
+    n_eff = (w_sum * w_sum) / float(np.sum(weights * weights))
+    q_adj = min(1.0, target_quantile * (1.0 + 1.0 / n_eff))
+    order = np.argsort(u, kind="mergesort")
+    u_s, w_s = u[order], weights[order]
+    cdf = np.cumsum(w_s) / w_sum
+    cdf[-1] = 1.0
+    q_conf = float(u_s[min(int(np.searchsorted(cdf, q_adj, side="left")), u_s.size - 1)])
+    if cfg.tail_method == "conformal" or target_quantile <= cfg.tail_threshold_quantile:
+        return sigma_tod, q_conf, n_eff, "conformal"
+    q_gpd = _pwm_gpd_upper_quantile(u_s, w_s, cdf, target_quantile, cfg)
+    if q_gpd is None or not math.isfinite(q_gpd):
+        return sigma_tod, q_conf, n_eff, "conformal_fallback"
+    return sigma_tod, max(q_conf, q_gpd), n_eff, "pwm_gpd"
 
 
 def _resolve_config(config: FixedDshwConfig | None, overrides: Mapping[str, object]) -> FixedDshwConfig:
