@@ -320,10 +320,10 @@ class CliRunEndToEndTest(unittest.TestCase):
             payload = json.loads(stdout)
             self.assertEqual(
                 sorted({r["model_alias"] for r in payload["results"]}),
-                ["persistence", "seasonal_quantile"],
+                ["persistence", "persistence_residual_quantile", "seasonal_quantile"],
             )
-            self.assertEqual(payload["candidate_publish"]["published_count"], 2)
-            self.assertEqual(payload["candidate_publish"]["registry_size"], 2)
+            self.assertEqual(payload["candidate_publish"]["published_count"], 3)
+            self.assertEqual(payload["candidate_publish"]["registry_size"], 3)
 
             # --no-publish-candidates skips publishing to GCS completely.
             obj_store_noop = RecordingObjectStore()
@@ -354,7 +354,7 @@ class CliRunEndToEndTest(unittest.TestCase):
             )
             self.assertEqual(tcode, 0, terr)
             self.assertIn("quantile_margin", tout)
-            self.assertIn("candidates=published 1 (total=3)", tout)
+            self.assertIn("candidates=published 1 (total=4)", tout)
 
             # Non-canonical single-series run prints candidates=skipped without touching GCS.
             obj_store_skip = RecordingObjectStore()
