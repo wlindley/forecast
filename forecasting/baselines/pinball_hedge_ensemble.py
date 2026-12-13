@@ -187,3 +187,161 @@ def _resolve_members(
     return tuple(resolved), frozenset(fast_names)
 
 
+def _validate_injected_members(
+    config: PinballHedgeEnsembleConfig, member_forecasters: Sequence[Forecaster]
+) -> tuple[Forecaster, ...]:
+    if isinstance(member_forecasters, (str, bytes)) or not member_forecasters:
+        raise ValueError("member_forecasters must be a non-empty sequence of Forecaster")
+    out: list[Forecaster] = []
+    for item in member_forecasters:
+        if not isinstance(item, Forecaster):
+            raise TypeError(f"member_forecasters elements must be Forecaster, got {type(item).__name__}")
+        out.append(item)
+    names = tuple(m.spec.name for m in out)
+    if names != config.members:
+        raise ValueError(f"member_forecasters names {names!r} must match config.members {config.members!r}")
+    return tuple(out)
+
+
+def _merge_history_specs(members: tuple[Forecaster, ...], eval_window_seconds: int) -> HistorySpec:
+    lookback = max(m.spec.history.lookback_seconds for m in members) + eval_window_seconds
+    covariates = tuple(dict.fromkeys(c for m in members for c in m.spec.history.covariates))
+    include_children = any(m.spec.history.include_children for m in members)
+    child_lb: int | None = None
+    if include_children:
+        raw_child = max(m.spec.history.effective_children_lookback_seconds for m in members) + eval_window_seconds
+        child_lb = min(lookback, raw_child)
+    return HistorySpec(
+        lookback_seconds=lookback,
+        covariates=covariates,
+        include_children=include_children,
+        children_lookback_seconds=child_lb,
+    )
+
+
+def _select_eval_origins(
+    hist: SharedHistory, config: PinballHedgeEnsembleConfig, horizon_seconds: int
+) -> tuple[NDArray[np.int32], NDArray[np.int64], NDArray[np.float64]]:
+    h_steps = horizon_seconds // INTERVAL_SECONDS
+    s_max = (hist.dense_load.size - 1) - h_steps
+    if s_max < 0:
+        return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64)
+    stride = config.eval_stride_seconds // INTERVAL_SECONDS
+    win_steps = config.eval_window_seconds // INTERVAL_SECONDS
+    s_min = max(0, (hist.dense_load.size - 1) - win_steps)
+    count = (s_max - s_min) // stride + 1
+    idx = (s_max - np.arange(count - 1, -1, -1, dtype=np.int32) * stride)
+    actuals = hist.dense_load[idx + h_steps]
+    ok = np.isfinite(actuals)
+    idx, actuals = idx[ok], actuals[ok]
+    origins = hist.ts_start + idx.astype(np.int64) * INTERVAL_SECONDS
+    return idx, origins, actuals
+
+
+def _vectorized_pinball(
+    preds: NDArray[np.float64], actuals: NDArray[np.float64], quantile: float
+) -> NDArray[np.float64]:
+    if preds.size == 1 and np.isfinite(preds.item()):
+        return np.array(pinball_loss(float(preds.item()), float(actuals.item()), quantile=quantile), dtype=np.float64)
+    diff = actuals - preds
+    return np.where(diff > 0.0, quantile * diff, np.where(diff < 0.0, (1.0 - quantile) * (-diff), 0.0))
+
+
+def _score_active_members(
+    eval_preds: NDArray[np.float64],
+    actuals: NDArray[np.float64],
+    pers_preds: NDArray[np.float64],
+    eval_origins: NDArray[np.int64],
+    as_of_utc: int,
+    horizon_seconds: int,
+    quantile: float,
+    decay_half_life_days: float,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    n_active, n_eval = eval_preds.shape
+    if n_eval == 0:
+        return np.full(n_active, np.nan, dtype=np.float64), np.empty((n_active, 0), dtype=np.float64)
+    dt_days = (as_of_utc - (eval_origins + horizon_seconds)).astype(np.float64) / _SECONDS_PER_DAY
+    w_time = np.power(2.0, -dt_days / decay_half_life_days)
+    pers_loss = np.where(np.isfinite(pers_preds), _vectorized_pinball(pers_preds, actuals, quantile), np.nan)
+    raw_loss = np.where(np.isfinite(eval_preds), _vectorized_pinball(eval_preds, actuals[None, :], quantile), np.nan)
+    slot_losses = np.where(np.isfinite(raw_loss), raw_loss, pers_loss[None, :])
+    valid = np.isfinite(slot_losses)
+    w_sum = np.sum(np.where(valid, w_time[None, :], 0.0), axis=1)
+    l_sum = np.sum(np.where(valid, slot_losses * w_time[None, :], 0.0), axis=1)
+    mean_losses = np.where(w_sum > 0.0, l_sum / np.where(w_sum > 0.0, w_sum, 1.0), np.nan)
+    return mean_losses, slot_losses
+
+
+def _compute_hedge_weights(
+    mean_losses: NDArray[np.float64], slot_losses: NDArray[np.float64], eta: float
+) -> tuple[NDArray[np.float64], float]:
+    n = mean_losses.size
+    if n == 1:
+        return np.ones(1, dtype=np.float64), 0.0
+    finite = np.isfinite(mean_losses)
+    if not bool(finite.any()):
+        return np.full(n, 1.0 / n, dtype=np.float64), 0.0
+    losses = np.where(finite, mean_losses, float(np.max(mean_losses[finite])))
+    min_l = float(np.min(losses))
+    spread = float(np.max(losses)) - min_l
+    if spread <= 0.0:
+        return np.full(n, 1.0 / n, dtype=np.float64), 0.0
+    med_l = float(np.median(losses))
+    valid_slots = slot_losses[np.isfinite(slot_losses)]
+    mad_l = _MAD_SCALE * float(np.median(np.abs(valid_slots - float(np.median(valid_slots))))) if valid_slots.size else 0.0
+    scale = max(med_l, mad_l)
+    if scale <= 0.0:
+        scale = spread
+    logits = -eta * (losses - min_l) / scale
+    exp_w = np.exp(np.maximum(logits, -700.0))
+    return exp_w / float(np.sum(exp_w)), scale
+
+
+def _eval_fast_member(
+    name: str,
+    hist: SharedHistory,
+    profiles: CausalProfiles | None,
+    eval_idx: NDArray[np.int32],
+    request: ForecastRequest,
+) -> tuple[NDArray[np.float64], float | None]:
+    if name == "persistence":
+        return eval_persistence(hist, eval_idx, request.origin_utc)
+    if name == "diurnal_ratio":
+        assert profiles is not None
+        return eval_diurnal_ratio(hist, profiles, eval_idx, request)
+    if name == "ramp_blended_seasonal":
+        assert profiles is not None
+        return eval_ramp_blended_seasonal(hist, profiles, eval_idx, request)
+    if name == "persistence_residual_quantile":
+        return eval_persistence_residual_quantile(hist, eval_idx, request)
+    return eval_seasonal_quantile(hist, eval_idx, request)
+
+
+def _build_metadata(
+    member_names: tuple[str, ...],
+    active_idx: list[int],
+    weights: NDArray[np.float64],
+    mean_losses: NDArray[np.float64],
+    n_eval: int,
+    loss_scale: float,
+) -> tuple[tuple[str, str], ...]:
+    weight_map = {member_names[active_idx[i]]: float(weights[i]) for i in range(len(active_idx))}
+    loss_map = {member_names[active_idx[i]]: float(mean_losses[i]) for i in range(len(active_idx))}
+    items: list[tuple[str, str]] = [
+        ("active_members", ",".join(member_names[i] for i in active_idx)),
+        ("eval_origins", str(n_eval)),
+        ("loss_scale_kw", f"{loss_scale:.6f}"),
+    ]
+    for name in member_names:
+        items.append((f"weight_{name}", f"{weight_map.get(name, 0.0):.6f}"))
+    for name in member_names:
+        loss_val = loss_map.get(name)
+        if loss_val is None:
+            items.append((f"loss_{name}", "abstained"))
+        elif math.isfinite(loss_val):
+            items.append((f"loss_{name}", f"{loss_val:.6f}"))
+        else:
+            items.append((f"loss_{name}", "none"))
+    return tuple(items)
+
+
