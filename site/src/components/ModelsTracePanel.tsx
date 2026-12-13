@@ -4,7 +4,7 @@ import type { ModelsTrace } from "../data/types";
 import { formatHorizonLabel } from "./modelsLeaderboard";
 import {
   TRACE_H, TRACE_PAD_B, TRACE_PAD_L, TRACE_PAD_R, TRACE_PAD_T, TRACE_W,
-  buildOverlayTraceChartModel, buildTraceChartModel, seriesColorForIndex,
+  buildOverlayTraceChartModel, buildTraceChartModel, seriesColorForIndex, seriesTintBgForIndex,
   type OverlayTraceChartModel, type TraceChartModel, type TraceViewMode,
 } from "./modelsTraceModel";
 
@@ -42,6 +42,12 @@ function OverlayTraceSvg({ model, title }: { readonly model: OverlayTraceChartMo
           <text x={TRACE_PAD_L - 6} y={t.pos + 3} textAnchor="end" fontSize="10" fill="var(--muted)">{t.label}</text>
         </g>
       ))}
+      {model.peakRefY !== null && (
+        <line
+          x1={TRACE_PAD_L} y1={model.peakRefY} x2={TRACE_W - TRACE_PAD_R} y2={model.peakRefY}
+          stroke="var(--muted)" strokeWidth="0.9" strokeDasharray="4 4" opacity="0.55" data-peak-ref="1"
+        />
+      )}
       <line x1={TRACE_PAD_L} y1={TRACE_PAD_T} x2={TRACE_PAD_L} y2={TRACE_H - TRACE_PAD_B} stroke="var(--border)" strokeWidth="1" />
       {model.curves.map((curve) => (
         <g key={curve.seriesId} data-overlay-series={curve.seriesId}>
@@ -103,14 +109,16 @@ function OverlayLegend({
 }): ReactElement {
   return (
     <div className="chart-legend meta">
-      {seriesIds.map((sid) => {
+      {seriesIds.map((sid, idx) => {
         const hidden = hiddenSeries.has(sid);
         const color = colorBySeries.get(sid) ?? "var(--accent)";
+        const tintBg = seriesTintBgForIndex(idx);
         return (
           <button
             key={sid}
             type="button"
             className={`series-chip ${hidden ? "series-chip--muted" : ""}`}
+            style={hidden ? undefined : { background: tintBg, borderColor: color }}
             aria-pressed={!hidden}
             data-overlay-toggle={sid}
             onClick={() => onToggleSeries(sid)}
@@ -121,7 +129,7 @@ function OverlayLegend({
           </button>
         );
       })}
-      <span className="legend-item"><span className="legend-dot legend-dot--err" />Exceedance</span>
+      <span className="pill pill--err"><span className="legend-dot legend-dot--err" />Exceedance</span>
     </div>
   );
 }
