@@ -75,7 +75,8 @@ class DeployPathsAndModelsTest(unittest.TestCase):
 
     def test_health_config_rejects_non_positive_or_non_localhost(self) -> None:
         cfg = HealthConfig()
-        self.assertEqual(cfg.url, "http://127.0.0.1:8080/api/health")
+        self.assertEqual(cfg.url, "http://127.0.0.1:8080/api/health?mode=liveness")
+        self.assertEqual(cfg.request_timeout_seconds, 15.0)
         for kwargs in (
             {"timeout_seconds": 0},
             {"interval_seconds": -1},

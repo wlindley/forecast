@@ -106,13 +106,22 @@ class FakeCommandRunner(CommandRunner):
 class FakeHttpClient(HttpClient):
     """Scripted `HttpClient` yielding queued `HttpResponse`s or raising `OSError`s."""
 
-    def __init__(self, responses: Sequence[HttpResponse | Exception]) -> None:
+    def __init__(
+        self,
+        responses: Sequence[HttpResponse | Exception],
+        *,
+        on_get: Callable[[str, float], None] | None = None,
+    ) -> None:
         self._queue: list[HttpResponse | Exception] = list(responses)
+        self._on_get = on_get
         self.urls: list[str] = []
+        self.timeouts: list[float] = []
 
     def get(self, url: str, *, timeout: float) -> HttpResponse:
-        del timeout
         self.urls.append(url)
+        self.timeouts.append(timeout)
+        if self._on_get is not None:
+            self._on_get(url, timeout)
         item = self._queue.pop(0) if len(self._queue) > 1 else self._queue[0]
         if isinstance(item, Exception):
             raise item
