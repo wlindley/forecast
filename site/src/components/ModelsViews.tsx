@@ -63,10 +63,10 @@ export function LatestRunSummaryCard({
         <span className="pill mono">Run: {run.runId}</span>
         <span className="pill">Spec: {run.specName}</span>
         <span className="pill mono">SHA: {run.specSha256.slice(0, 10)}</span>
+        <span className="pill">{run.seriesIds.length} series</span>
         <span className="pill">Persistence baseline: {run.includePersistenceBaseline ? "on" : "off"}</span>
       </div>
       <div className="filter-bar">
-        <FilterRow label="Series" options={run.seriesIds} selected={filter.seriesId} formatOption={(s) => s} onSelect={(seriesId) => onFilterChange({ ...filter, seriesId })} />
         <FilterRow label="Horizons" options={run.horizonsSeconds} selected={filter.horizonSeconds} formatOption={formatHorizonLabel} onSelect={(horizonSeconds) => onFilterChange({ ...filter, horizonSeconds })} />
         <FilterRow label="Quantiles" options={run.targetQuantiles} selected={filter.targetQuantile} formatOption={(q) => `τ=${q}`} onSelect={(targetQuantile) => onFilterChange({ ...filter, targetQuantile })} />
       </div>

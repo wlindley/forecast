@@ -1,10 +1,11 @@
-import type { ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import { normalizeTimeZone } from "../data/timeFormat";
 import type { ModelsTrace } from "../data/types";
 import { formatHorizonLabel } from "./modelsLeaderboard";
 import {
   TRACE_H, TRACE_PAD_B, TRACE_PAD_L, TRACE_PAD_R, TRACE_PAD_T, TRACE_W,
-  buildTraceChartModel, type TraceChartModel, type TraceViewMode,
+  buildOverlayTraceChartModel, buildTraceChartModel, seriesColorForIndex,
+  type OverlayTraceChartModel, type TraceChartModel, type TraceViewMode,
 } from "./modelsTraceModel";
 
 function TraceSvg({ model, title }: { readonly model: TraceChartModel; readonly title: string }): ReactElement {
@@ -32,32 +33,208 @@ function TraceSvg({ model, title }: { readonly model: TraceChartModel; readonly 
   );
 }
 
-export function ModelsTracePanel({
-  trace, viewMode, onViewModeChange, timeZone,
+function OverlayTraceSvg({ model, title }: { readonly model: OverlayTraceChartModel; readonly title: string }): ReactElement {
+  return (
+    <svg className="forecast-svg" viewBox={`0 0 ${TRACE_W} ${TRACE_H}`} role="img" aria-label={title} data-overlay-chart="1">
+      {model.yTicks.map((t, i) => (
+        <g key={`y-${i}`}>
+          <line x1={TRACE_PAD_L} y1={t.pos} x2={TRACE_W - TRACE_PAD_R} y2={t.pos} stroke="var(--border)" strokeWidth="0.7" strokeDasharray={i === 0 ? undefined : "2 3"} />
+          <text x={TRACE_PAD_L - 6} y={t.pos + 3} textAnchor="end" fontSize="10" fill="var(--muted)">{t.label}</text>
+        </g>
+      ))}
+      <line x1={TRACE_PAD_L} y1={TRACE_PAD_T} x2={TRACE_PAD_L} y2={TRACE_H - TRACE_PAD_B} stroke="var(--border)" strokeWidth="1" />
+      {model.curves.map((curve) => (
+        <g key={curve.seriesId} data-overlay-series={curve.seriesId}>
+          {curve.actualPath && <path d={curve.actualPath} fill="none" stroke={curve.color} strokeWidth="1.8" />}
+          {curve.forecastPath && <path d={curve.forecastPath} fill="none" stroke={curve.color} strokeWidth="1.6" strokeDasharray="5 3" opacity="0.85" />}
+          {curve.exceedances.map((pt) => (
+            <circle key={pt.key} cx={pt.x} cy={pt.y} r="3.1" fill="var(--err)" data-exceedance-marker="1"><title>{pt.tooltip}</title></circle>
+          ))}
+        </g>
+      ))}
+      {model.xTicks.map((t, i) => (
+        <text key={`x-${i}`} x={t.pos} y={TRACE_H - 12} textAnchor={i === 0 ? "start" : i === model.xTicks.length - 1 ? "end" : "middle"} fontSize="10" fill="var(--muted)">{t.label}</text>
+      ))}
+      <text x={TRACE_PAD_L - 6} y={TRACE_PAD_T - 8} textAnchor="end" fontSize="9" fill="var(--muted)">% peak</text>
+    </svg>
+  );
+}
+
+function SeriesPicker({
+  seriesIds, selectedSeriesId, onSelectSeries,
 }: {
-  readonly trace: ModelsTrace | null;
+  readonly seriesIds: readonly string[];
+  readonly selectedSeriesId: string | null;
+  readonly onSelectSeries: (seriesId: string | null) => void;
+}): ReactElement | null {
+  if (seriesIds.length <= 1) return null;
+  return (
+    <div className="segmented" role="group" aria-label="Trace series">
+      <button
+        type="button"
+        className={`seg-btn ${selectedSeriesId === null ? "seg-btn--active" : ""}`}
+        aria-pressed={selectedSeriesId === null}
+        onClick={() => onSelectSeries(null)}
+      >
+        All Series (Overlay)
+      </button>
+      {seriesIds.map((sid) => (
+        <button
+          key={sid}
+          type="button"
+          className={`seg-btn mono ${selectedSeriesId === sid ? "seg-btn--active" : ""}`}
+          aria-pressed={selectedSeriesId === sid}
+          onClick={() => onSelectSeries(sid)}
+        >
+          {sid}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function OverlayLegend({
+  seriesIds, colorBySeries, hiddenSeries, onToggleSeries,
+}: {
+  readonly seriesIds: readonly string[];
+  readonly colorBySeries: ReadonlyMap<string, string>;
+  readonly hiddenSeries: ReadonlySet<string>;
+  readonly onToggleSeries: (seriesId: string) => void;
+}): ReactElement {
+  return (
+    <div className="chart-legend meta">
+      {seriesIds.map((sid) => {
+        const hidden = hiddenSeries.has(sid);
+        const color = colorBySeries.get(sid) ?? "var(--accent)";
+        return (
+          <button
+            key={sid}
+            type="button"
+            className={`series-chip ${hidden ? "series-chip--muted" : ""}`}
+            aria-pressed={!hidden}
+            data-overlay-toggle={sid}
+            onClick={() => onToggleSeries(sid)}
+          >
+            <span className="legend-dot" style={{ background: color }} />
+            <span className="mono">{sid}</span>
+            <span>(solid actual / dashed forecast)</span>
+          </button>
+        );
+      })}
+      <span className="legend-item"><span className="legend-dot legend-dot--err" />Exceedance</span>
+    </div>
+  );
+}
+
+export function ModelsTracePanel({
+  traces, selectedSeriesId, onSelectSeries, viewMode, onViewModeChange, timeZone,
+}: {
+  readonly traces: readonly ModelsTrace[];
+  readonly selectedSeriesId: string | null;
+  readonly onSelectSeries: (seriesId: string | null) => void;
   readonly viewMode: TraceViewMode;
   readonly onViewModeChange: (mode: TraceViewMode) => void;
   readonly timeZone?: string;
 }): ReactElement | null {
-  if (!trace) return null;
+  const [hiddenSeries, setHiddenSeries] = useState<ReadonlySet<string>>(() => new Set());
+  if (traces.length === 0) return null;
+
   const tz = normalizeTimeZone(timeZone);
-  const model = buildTraceChartModel(trace, viewMode, tz);
-  const title = `Forecast vs. Actual — ${trace.modelAlias} (${trace.seriesId})`;
+  const sortedTraces = [...traces].sort((a, b) => a.seriesId.localeCompare(b.seriesId));
+  const seriesIds = [...new Set(sortedTraces.map((t) => t.seriesId))];
+  const colorBySeries = new Map(seriesIds.map((sid, i) => [sid, seriesColorForIndex(i)]));
+  const isOverlay = seriesIds.length > 1 && selectedSeriesId === null;
+  const activeTrace = sortedTraces.find((t) => t.seriesId === selectedSeriesId) ?? sortedTraces[0];
+  const title = isOverlay
+    ? `Forecast vs. Actual — ${activeTrace.modelAlias}`
+    : `Forecast vs. Actual — ${activeTrace.modelAlias} (${activeTrace.seriesId})`;
+
+  const toggleSeries = (sid: string): void => {
+    setHiddenSeries((prev) => {
+      const next = new Set(prev);
+      if (next.has(sid)) next.delete(sid);
+      else next.add(sid);
+      return next;
+    });
+  };
+
   return (
     <section className="card">
       <div className="card-head">
         <div>
           <h2>{title}</h2>
           <p className="meta">
-            {formatHorizonLabel(trace.horizonSeconds)} · τ={trace.targetQuantile} · Axis in local time ({tz})
+            {formatHorizonLabel(activeTrace.horizonSeconds)} · τ={activeTrace.targetQuantile}
+            {isOverlay ? " · Normalized (% of series max actual)" : ""} · Axis in local time ({tz})
           </p>
         </div>
-        <div className="segmented" role="group" aria-label="Trace resolution">
-          <button type="button" className={`seg-btn ${viewMode === "detail" ? "seg-btn--active" : ""}`} aria-pressed={viewMode === "detail"} onClick={() => onViewModeChange("detail")}>5m Detail</button>
-          <button type="button" className={`seg-btn ${viewMode === "hourly" ? "seg-btn--active" : ""}`} aria-pressed={viewMode === "hourly"} onClick={() => onViewModeChange("hourly")}>Hourly Envelope</button>
+        <div className="filter-bar">
+          <SeriesPicker seriesIds={seriesIds} selectedSeriesId={selectedSeriesId} onSelectSeries={onSelectSeries} />
+          <div className="segmented" role="group" aria-label="Trace resolution">
+            <button type="button" className={`seg-btn ${viewMode === "detail" ? "seg-btn--active" : ""}`} aria-pressed={viewMode === "detail"} onClick={() => onViewModeChange("detail")}>5m Detail</button>
+            <button type="button" className={`seg-btn ${viewMode === "hourly" ? "seg-btn--active" : ""}`} aria-pressed={viewMode === "hourly"} onClick={() => onViewModeChange("hourly")}>Hourly Envelope</button>
+          </div>
         </div>
       </div>
+      {isOverlay ? (
+        <OverlayTraceBody
+          traces={sortedTraces.filter((t) => !hiddenSeries.has(t.seriesId))}
+          seriesIds={seriesIds}
+          colorBySeries={colorBySeries}
+          hiddenSeries={hiddenSeries}
+          onToggleSeries={toggleSeries}
+          viewMode={viewMode}
+          title={title}
+          timeZone={tz}
+        />
+      ) : (
+        <SingleTraceBody trace={activeTrace} viewMode={viewMode} title={title} timeZone={tz} />
+      )}
+    </section>
+  );
+}
+
+function OverlayTraceBody({
+  traces, seriesIds, colorBySeries, hiddenSeries, onToggleSeries, viewMode, title, timeZone,
+}: {
+  readonly traces: readonly ModelsTrace[];
+  readonly seriesIds: readonly string[];
+  readonly colorBySeries: ReadonlyMap<string, string>;
+  readonly hiddenSeries: ReadonlySet<string>;
+  readonly onToggleSeries: (seriesId: string) => void;
+  readonly viewMode: TraceViewMode;
+  readonly title: string;
+  readonly timeZone: string;
+}): ReactElement {
+  const model = buildOverlayTraceChartModel(traces, viewMode, colorBySeries, timeZone);
+  return (
+    <>
+      <OverlayLegend
+        seriesIds={seriesIds}
+        colorBySeries={colorBySeries}
+        hiddenSeries={hiddenSeries}
+        onToggleSeries={onToggleSeries}
+      />
+      {!model.hasData ? (
+        <p className="meta">No trace points available in this view mode.</p>
+      ) : (
+        <OverlayTraceSvg model={model} title={title} />
+      )}
+    </>
+  );
+}
+
+function SingleTraceBody({
+  trace, viewMode, title, timeZone,
+}: {
+  readonly trace: ModelsTrace;
+  readonly viewMode: TraceViewMode;
+  readonly title: string;
+  readonly timeZone: string;
+}): ReactElement {
+  const model = buildTraceChartModel(trace, viewMode, timeZone);
+  return (
+    <>
       <div className="chart-legend meta">
         <span className="legend-item"><span className="legend-line legend-line--actual" />{viewMode === "detail" ? "5m Actual" : "Hourly Peak Actual"}</span>
         <span className="legend-item"><span className="legend-line legend-line--forecast" />Forecast</span>
@@ -75,6 +252,6 @@ export function ModelsTracePanel({
       ) : (
         <TraceSvg model={model} title={title} />
       )}
-    </section>
+    </>
   );
 }
