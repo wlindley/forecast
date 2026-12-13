@@ -178,6 +178,156 @@ class TotoConfigAndCodecTest(unittest.TestCase):
                 codec.deserialize(bad_payload, manifest)
 
 
+class TotoExtrapolationAndForecastTest(unittest.TestCase):
+    def test_heavy_tail_student_t_recovery_monotonicity_skew_and_crossing(self) -> None:
+        mu, sigma, df = 120.0, 15.0, 4.0
+        exact_t = np.array([mu + sigma * float(special.stdtrit(df, q)) for q in NATIVE_QUANTILES], dtype=np.float64)
+
+        q999, is_tail = extrapolate_toto_quantile(exact_t, 0.999, df)
+        self.assertTrue(is_tail)
+        self.assertAlmostEqual(q999, mu + sigma * float(special.stdtrit(df, 0.999)), places=9)
+
+        gauss_sigma = (exact_t[8] - exact_t[4]) / float(special.ndtri(0.9))
+        gauss_q999 = exact_t[8] + gauss_sigma * (float(special.ndtri(0.999)) - float(special.ndtri(0.9)))
+        self.assertGreater(q999, gauss_q999)
+
+        q001, is_low_tail = extrapolate_toto_quantile(exact_t, 0.001, df)
+        self.assertTrue(is_low_tail)
+        self.assertAlmostEqual(q001, mu + sigma * float(special.stdtrit(df, 0.001)), places=9)
+
+        q50, mid_tail = extrapolate_toto_quantile(exact_t, 0.5, df)
+        self.assertFalse(mid_tail)
+        self.assertAlmostEqual(q50, mu, places=9)
+
+        q85, mid_tail2 = extrapolate_toto_quantile(exact_t, 0.85, df)
+        self.assertFalse(mid_tail2)
+        self.assertAlmostEqual(q85, 0.5 * (exact_t[7] + exact_t[8]), places=9)
+
+        grid_q = [0.001, 0.05, 0.1, 0.25, 0.5, 0.8, 0.9, 0.95, 0.99, 0.999]
+        vals = [extrapolate_toto_quantile(exact_t, q, df)[0] for q in grid_q]
+        self.assertEqual(vals, sorted(vals))
+        self.assertAlmostEqual(extrapolate_toto_quantile(exact_t, 0.9 + 1e-12, df)[0], exact_t[8], places=6)
+
+        skewed = np.array([80.0, 85.0, 90.0, 95.0, 100.0, 102.0, 104.0, 106.0, 130.0], dtype=np.float64)
+        q999_skew, _ = extrapolate_toto_quantile(skewed, 0.999, df)
+        t_80, t_90, t_999 = float(special.stdtrit(df, 0.8)), float(special.stdtrit(df, 0.9)), float(special.stdtrit(df, 0.999))
+        expected_skew = 130.0 + ((130.0 - 106.0) / (t_90 - t_80)) * (t_999 - t_90)
+        self.assertAlmostEqual(q999_skew, expected_skew, places=9)
+
+        crossed = exact_t[::-1].copy()
+        self.assertAlmostEqual(extrapolate_toto_quantile(crossed, 0.999, df)[0], q999, places=9)
+
+        const_q = np.full(9, 42.0, dtype=np.float64)
+        self.assertEqual(extrapolate_toto_quantile(const_q, 0.999, df), (42.0, True))
+        self.assertEqual(extrapolate_toto_quantile(const_q, 0.001, df), (42.0, True))
+
+        with self.assertRaises(ValueError):
+            extrapolate_toto_quantile(np.ones(8, dtype=np.float64), 0.999, df)
+        with self.assertRaises(ValueError):
+            extrapolate_toto_quantile(np.array([math.nan] + [1.0] * 8, dtype=np.float64), 0.999, df)
+
+    def test_grid_masking_clamping_staleness_and_entity_normalization(self) -> None:
+        vals: list[float | None] = [None, None] + [100.0 + i for i in range(40)]
+        vals[20] = None
+        vals[21] = None
+        vals[-1] = None
+        vals[-2] = None
+        ents = [0 if v is None else (2 if i < 25 else 4) for i, v in enumerate(vals)]
+        ctx = _build_context(REF_HP, T0, vals, ents)
+        origin = ctx.as_of_utc
+        fixed = np.array([18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0, 25.0, 27.0], dtype=np.float64)
+        backend = FakeTotoBackend(fixed_quantiles=fixed)
+        cfg = TotoConfig(context_steps=30, min_valid_points=10, tail_df=4.0, decode_block_size=256)
+        model = TotoForecaster(cfg, backend=backend)
+
+        fc = model.predict(ctx, ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.999))
+        assert fc is not None
+        self.assertEqual(len(backend.calls), 1)
+        call = backend.calls[0]
+        self.assertEqual(call.values.size, 30)
+        self.assertTrue(bool(call.valid_mask[0]))
+        self.assertTrue(bool(call.valid_mask[-1]))
+        self.assertFalse(bool(call.valid_mask[10]))
+        self.assertFalse(bool(call.valid_mask[11]))
+        self.assertEqual(float(call.values[10]), 0.0)
+        self.assertEqual(float(call.values[11]), 0.0)
+        self.assertEqual(call.horizon_steps, 14)
+        self.assertEqual(call.checkpoint_id, DEFAULT_CHECKPOINT_ID)
+        self.assertEqual(call.decode_block_size, 256)
+        self.assertAlmostEqual(float(call.values[-1]), float(vals[-3] or 0.0) / 4.0, places=5)
+
+        expected_unit, _ = extrapolate_toto_quantile(fixed, 0.999, 4.0)
+        self.assertAlmostEqual(fc.predicted_kw, expected_unit * 4.0, places=6)
+        meta = fc.metadata_dict
+        self.assertEqual(meta["staleness_seconds"], "600")
+        self.assertEqual(meta["tail_extrapolated"], "1")
+        self.assertEqual(meta["anchor_active_entities"], "4")
+        self.assertEqual(meta["checkpoint_id"], DEFAULT_CHECKPOINT_ID)
+
+        lead_ctx = _build_context(REF_HP, T0, [None, None, None] + [50.0] * 14)
+        lead_backend = FakeTotoBackend(fixed_quantiles=fixed)
+        TotoForecaster(TotoConfig(context_steps=30, min_valid_points=10), backend=lead_backend).predict(
+            lead_ctx, ForecastRequest(lead_ctx.as_of_utc)
+        )
+        self.assertEqual(lead_backend.calls[0].values.size, 14)
+        self.assertTrue(bool(lead_backend.calls[0].valid_mask.all()))
+
+        long_ctx = _build_context(REF_HP, T0, [20.0 + (i % 10) for i in range(MAX_CONTEXT_STEPS + 100)])
+        long_backend = FakeTotoBackend(fixed_quantiles=fixed)
+        TotoForecaster(backend=long_backend).predict(long_ctx, ForecastRequest(long_ctx.as_of_utc))
+        self.assertEqual(long_backend.calls[0].values.size, MAX_CONTEXT_STEPS)
+
+        raw_backend = FakeTotoBackend(fixed_quantiles=fixed)
+        raw_model = TotoForecaster(
+            TotoConfig(context_steps=30, min_valid_points=10, normalize_by_active_entities=False),
+            backend=raw_backend,
+        )
+        fc_raw = raw_model.predict(ctx, ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.5))
+        assert fc_raw is not None
+        self.assertAlmostEqual(fc_raw.predicted_kw, 22.0, places=6)
+        self.assertEqual(fc_raw.metadata_dict["tail_extrapolated"], "0")
+        self.assertAlmostEqual(float(raw_backend.calls[0].values[-1]), float(vals[-3] or 0.0), places=5)
+
+        neg_ctx = _build_context(REF_NZ, T0, [-50.0 - i for i in range(15)], [5] * 15)
+        neg_backend = FakeTotoBackend()
+        fc_neg = TotoForecaster(TotoConfig(min_valid_points=10), backend=neg_backend).predict(
+            neg_ctx, ForecastRequest(neg_ctx.as_of_utc, 3600, 0.5)
+        )
+        assert fc_neg is not None
+        self.assertLess(fc_neg.predicted_kw, 0.0)
+
+    def test_abstentions_lookahead_and_backend_output_guards(self) -> None:
+        backend = FakeTotoBackend()
+        model = TotoForecaster(TotoConfig(max_staleness_seconds=600, min_valid_points=10), backend=backend)
+
+        empty_ctx = _build_context(REF_HP, T0, [None, None, None])
+        self.assertIsNone(model.predict(empty_ctx, ForecastRequest(empty_ctx.as_of_utc)))
+
+        short_ctx = _build_context(REF_HP, T0, [10.0] * 9)
+        self.assertIsNone(model.predict(short_ctx, ForecastRequest(short_ctx.as_of_utc)))
+
+        stale_ctx = _build_context(REF_HP, T0, [10.0] * 12 + [None, None, None])
+        self.assertIsNone(model.predict(stale_ctx, ForecastRequest(stale_ctx.as_of_utc)))
+
+        valid_ctx = _build_context(REF_HP, T0, [10.0 + i for i in range(15)])
+        with self.assertRaises(ValueError):
+            model.predict(valid_ctx, ForecastRequest(valid_ctx.as_of_utc - INTERVAL_SECONDS))
+        self.assertEqual(backend.calls, [])
+
+        nan_model = TotoForecaster(
+            TotoConfig(min_valid_points=5),
+            backend=FakeTotoBackend(fixed_quantiles=np.array([math.nan] + [1.0] * 8, dtype=np.float64)),
+        )
+        self.assertIsNone(nan_model.predict(valid_ctx, ForecastRequest(valid_ctx.as_of_utc)))
+
+        bad_shape_model = TotoForecaster(
+            TotoConfig(min_valid_points=5),
+            backend=FakeTotoBackend(fixed_quantiles=np.ones((5, 12), dtype=np.float64)),
+        )
+        with self.assertRaises(RuntimeError):
+            bad_shape_model.predict(valid_ctx, ForecastRequest(valid_ctx.as_of_utc))
+
+
 
 if __name__ == "__main__":
     unittest.main()
