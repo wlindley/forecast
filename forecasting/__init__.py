@@ -14,7 +14,8 @@ User docs:
     model artifact stores (`LocalForecasterStore`, `InMemoryForecasterStore`),
     baseline forecasters (`PersistenceForecaster`,
     `PersistenceResidualQuantileForecaster`, `SeasonalQuantileForecaster`,
-    `RampBlendedSeasonalForecaster`), and `ForecasterRegistry`.
+    `RampBlendedSeasonalForecaster`, `DiurnalRatioForecaster`), and
+    `ForecasterRegistry`.
 
 Maintainer docs:
     Top-level package with strict one-way dependency `forecasting -> forecast_data`.
@@ -36,6 +37,11 @@ from forecasting.base import (
     history_window_bounds,
     validate_fit_inputs,
     validate_predict_inputs,
+)
+from forecasting.baselines.diurnal_ratio import (
+    DiurnalRatioCodec,
+    DiurnalRatioConfig,
+    DiurnalRatioForecaster,
 )
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
 from forecasting.baselines.persistence_residual_quantile import (
@@ -160,6 +166,9 @@ __all__ = [
     "CodecLookup",
     "ContextLoader",
     "CovariatePoint",
+    "DiurnalRatioCodec",
+    "DiurnalRatioConfig",
+    "DiurnalRatioForecaster",
     "DuckDbContextLoader",
     "EvaluatedSlot",
     "Forecast",

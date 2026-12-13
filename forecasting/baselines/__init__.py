@@ -1,10 +1,11 @@
-"""Baseline forecaster implementations (`PersistenceForecaster`, `PersistenceResidualQuantileForecaster`, `SeasonalQuantileForecaster`, `RampBlendedSeasonalForecaster`, and codecs).
+"""Baseline forecaster implementations (`PersistenceForecaster`, `PersistenceResidualQuantileForecaster`, `SeasonalQuantileForecaster`, `RampBlendedSeasonalForecaster`, `DiurnalRatioForecaster`, and codecs).
 
 User docs:
     Import `PersistenceForecaster`, `PersistenceCodec`,
     `PersistenceResidualQuantileForecaster`, `PersistenceResidualQuantileCodec`,
     `SeasonalQuantileForecaster`, `SeasonalQuantileCodec`,
-    `RampBlendedSeasonalForecaster`, and `RampBlendedSeasonalCodec` from
+    `RampBlendedSeasonalForecaster`, `RampBlendedSeasonalCodec`,
+    `DiurnalRatioConfig`, `DiurnalRatioForecaster`, and `DiurnalRatioCodec` from
     `forecasting.baselines` (or via `forecasting`) for reference baseline models.
 
 Maintainer docs:
@@ -13,6 +14,11 @@ Maintainer docs:
 """
 from __future__ import annotations
 
+from forecasting.baselines.diurnal_ratio import (
+    DiurnalRatioCodec,
+    DiurnalRatioConfig,
+    DiurnalRatioForecaster,
+)
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
 from forecasting.baselines.persistence_residual_quantile import (
     PersistenceResidualQuantileCodec,
@@ -22,6 +28,9 @@ from forecasting.baselines.ramp_blended_seasonal import RampBlendedSeasonalCodec
 from forecasting.baselines.seasonal_quantile import SeasonalQuantileCodec, SeasonalQuantileForecaster
 
 __all__ = [
+    "DiurnalRatioCodec",
+    "DiurnalRatioConfig",
+    "DiurnalRatioForecaster",
     "PersistenceCodec",
     "PersistenceForecaster",
     "PersistenceResidualQuantileCodec",
