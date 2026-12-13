@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import unittest
 
 import numpy as np
+from scipy.stats import t as student_t
 
 from forecast_data import INTERVAL_SECONDS
+from forecasting.artifact_store import InMemoryForecasterStore
 from forecasting.baselines._flowstate_backend import extract_flowstate_quantiles
 from forecasting.baselines.flowstate import (
     FLOWSTATE_DEFAULT_MODEL_ID,
@@ -14,11 +17,22 @@ from forecasting.baselines.flowstate import (
     FLOWSTATE_MODEL_NAME,
     FLOWSTATE_OPTIONAL_DEPS,
     FLOWSTATE_QUANTILES,
+    FlowStateCodec,
     FlowStateConfig,
     FlowStateForecaster,
     GraniteFlowStateBackend,
 )
-from forecasting.models import ForecastContext, ForecastRequest, HistoryPoint, SeriesHistory, SeriesRef
+from forecasting.baselines.persistence import PersistenceForecaster
+from forecasting.models import (
+    ArtifactManifest,
+    ArtifactProvenance,
+    ForecastContext,
+    ForecastRequest,
+    HistoryPoint,
+    HistorySpec,
+    SeriesHistory,
+    SeriesRef,
+)
 from forecasting.registry import default_registry
 from forecasting.tests.fakes import FakeFlowStateBackend
 
@@ -181,6 +195,127 @@ class FlowStateGridAndAbstentionTest(unittest.TestCase):
         self.assertIsNone(model.predict(_make_context(()), ForecastRequest(T0, 3600, 0.50)))
         none_model = FlowStateForecaster(backend=FakeFlowStateBackend(return_none=True))
         self.assertIsNone(none_model.predict(_make_context(_dense_points(30)), ForecastRequest(T0 + 29 * 300, 3600, 0.50)))
+
+
+class FlowStateTailNormalizationAndCodecTest(unittest.TestCase):
+    def test_linear_interpolation_and_exact_student_t_tail_recovery(self) -> None:
+        df, mu, sigma = 4.0, 200.0, 12.5
+        t_vals = np.asarray([mu + sigma * float(student_t.ppf(q, df)) for q in FLOWSTATE_QUANTILES], dtype=np.float64)
+        backend = FakeFlowStateBackend(custom_fn=lambda _v, _h, _s: (FLOWSTATE_QUANTILES, t_vals))
+        model = FlowStateForecaster(backend=backend, normalize_by_active_entities=False, tail_df=df)
+        pts = _dense_points(30, base_kw=mu)
+        ctx = _make_context(pts)
+        origin = pts[-1].timestamp_utc
+
+        fc_mid = model.predict(ctx, ForecastRequest(origin, 3600, 0.75))
+        assert fc_mid is not None
+        self.assertAlmostEqual(fc_mid.predicted_kw, 0.5 * (t_vals[6] + t_vals[7]), places=9)
+        self.assertEqual(fc_mid.metadata_dict["tail_extrapolated"], "false")
+
+        for q in (0.95, 0.99, 0.999, 0.05, 0.01):
+            fc = model.predict(ctx, ForecastRequest(origin, 3600, q))
+            assert fc is not None
+            self.assertAlmostEqual(fc.predicted_kw, mu + sigma * float(student_t.ppf(q, df)), places=6)
+            self.assertEqual(fc.metadata_dict["tail_extrapolated"], "true")
+
+    def test_tail_df_monotonicity_steep_slope_crossing_and_degenerate_constant(self) -> None:
+        pts = _dense_points(30, base_kw=100.0)
+        ctx = _make_context(pts)
+        origin = pts[-1].timestamp_utc
+        steep = np.array([80.0, 85.0, 90.0, 95.0, 100.0, 104.0, 108.0, 112.0, 130.0], dtype=np.float64)
+        preds_by_df: list[float] = []
+        for df in (3.5, 4.0, 4.5):
+            model = FlowStateForecaster(
+                backend=FakeFlowStateBackend(custom_fn=lambda _v, _h, _s: (FLOWSTATE_QUANTILES, steep)),
+                normalize_by_active_entities=False, tail_df=df,
+            )
+            fc = model.predict(ctx, ForecastRequest(origin, 3600, 0.999))
+            assert fc is not None
+            preds_by_df.append(fc.predicted_kw)
+        self.assertGreater(preds_by_df[0], preds_by_df[1])
+        self.assertGreater(preds_by_df[1], preds_by_df[2])
+
+        crossed = np.array([10.0, 12.0, 11.0, 14.0, 15.0, 16.0, 18.0, 17.0, 20.0], dtype=np.float64)
+        m_cross = FlowStateForecaster(
+            backend=FakeFlowStateBackend(custom_fn=lambda _v, _h, _s: (FLOWSTATE_QUANTILES, crossed)),
+            normalize_by_active_entities=False,
+        )
+        qs = (0.05, 0.10, 0.50, 0.80, 0.90, 0.95, 0.999)
+        vals = [m_cross.predict(ctx, ForecastRequest(origin, 3600, q)) for q in qs]
+        self.assertTrue(all(v is not None for v in vals))
+        nums = [v.predicted_kw for v in vals if v is not None]
+        self.assertEqual(nums, sorted(nums))
+
+        const_q = np.full(9, 42.0, dtype=np.float64)
+        m_const = FlowStateForecaster(
+            backend=FakeFlowStateBackend(custom_fn=lambda _v, _h, _s: (FLOWSTATE_QUANTILES, const_q)),
+            normalize_by_active_entities=False,
+        )
+        fc_const = m_const.predict(ctx, ForecastRequest(origin, 3600, 0.999))
+        assert fc_const is not None
+        self.assertEqual(fc_const.predicted_kw, 42.0)
+
+    def test_active_entities_normalization_signed_loads_and_zero_lookahead(self) -> None:
+        pts = tuple(
+            HistoryPoint(T0 + i * INTERVAL_SECONDS, 20.0 * (5 if i < 15 else 10), 5 if i < 15 else 10)
+            for i in range(30)
+        )
+        origin = pts[-1].timestamp_utc
+        backend = FakeFlowStateBackend(offsets=(0.0,) * 9)
+        m_norm = FlowStateForecaster(backend=backend, normalize_by_active_entities=True)
+        fc_norm = m_norm.predict(_make_context(pts), ForecastRequest(origin, 3600, 0.999))
+        assert fc_norm is not None
+        np.testing.assert_allclose(backend.calls[0][0], np.full(30, 20.0))
+        self.assertAlmostEqual(fc_norm.predicted_kw, 200.0, places=9)
+        self.assertEqual(fc_norm.metadata_dict["scale_active_entities"], "10")
+
+        neg_pts = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, -15.0 - 0.1 * i, 1) for i in range(30))
+        neg_backend = FakeFlowStateBackend(offsets=tuple(-2.0 + 0.5 * i for i in range(9)))
+        m_raw = FlowStateForecaster(backend=neg_backend, normalize_by_active_entities=False)
+        fc_neg = m_raw.predict(_make_context(neg_pts, series=REF_NZ), ForecastRequest(neg_pts[-1].timestamp_utc, 3600, 0.50))
+        assert fc_neg is not None
+        self.assertLess(fc_neg.predicted_kw, 0.0)
+        self.assertEqual(fc_neg.metadata_dict["scale_active_entities"], "none")
+
+        future_ctx = _make_context(pts, as_of_utc=origin + INTERVAL_SECONDS)
+        with self.assertRaises(ValueError):
+            m_norm.predict(future_ctx, ForecastRequest(origin, 3600, 0.999))
+
+    def test_codec_utf8_json_roundtrip_and_strict_rejections(self) -> None:
+        cfg = FlowStateConfig(
+            model_id="ibm-granite/granite-timeseries-flowstate-r1", revision="r1.1",
+            context_steps=512, min_valid_steps=16, max_staleness_seconds=1800,
+            max_missing_fraction=0.15, max_gap_steps=6, normalize_by_active_entities=False,
+            scale_factor=0.1, tail_df=3.75, device="cpu",
+        )
+        model = FlowStateForecaster(config=cfg)
+        codec = FlowStateCodec()
+        raw = codec.serialize(model)
+        parsed = json.loads(raw.decode("utf-8"))
+        self.assertEqual(parsed["format_version"], "1")
+        self.assertEqual(parsed["config"], cfg.to_dict())
+
+        store = InMemoryForecasterStore(default_registry())
+        store.save(model, ArtifactProvenance("fs-art-1", (REF_HP,), T0, 3600, 0.999, T0))
+        loaded = store.load("fs-art-1").forecaster
+        assert isinstance(loaded, FlowStateForecaster)
+        self.assertEqual(loaded.config, cfg)
+
+        with self.assertRaises(TypeError):
+            codec.serialize(PersistenceForecaster())
+        good_manifest = ArtifactManifest(
+            "fs-art-1", FLOWSTATE_MODEL_NAME, "1", "1", (REF_HP,), T0, 3600, 0.999,
+            HistorySpec(cfg.lookback_seconds), T0, "0" * 64, len(raw),
+        )
+        bad_manifest = ArtifactManifest(
+            "fs-art-1", FLOWSTATE_MODEL_NAME, "1", "2", (REF_HP,), T0, 3600, 0.999,
+            HistorySpec(cfg.lookback_seconds), T0, "0" * 64, len(raw),
+        )
+        with self.assertRaises(ValueError):
+            codec.deserialize(raw, bad_manifest)
+        for bad_bytes in (b"\xff\xfe", b"{bad", b"[]", b'{"format_version":"2","config":{}}', b'{"format_version":"1"}'):
+            with self.subTest(bad_bytes=bad_bytes), self.assertRaises(ValueError):
+                codec.deserialize(bad_bytes, good_manifest)
 
 
 if __name__ == "__main__":
