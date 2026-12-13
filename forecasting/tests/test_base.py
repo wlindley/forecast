@@ -134,6 +134,8 @@ class BaseAbcsAndGuardsTest(unittest.TestCase):
                 reg_cls(spec=spec, factory=good_factory, codecs=[codec])  # type: ignore[arg-type]
             with self.assertRaises(TypeError):
                 reg_cls(spec=spec, factory=good_factory, codecs=("bad",))  # type: ignore[arg-type]
+            with self.assertRaises(TypeError):
+                reg_cls(spec=spec, factory=good_factory, availability_check="bad")  # type: ignore[arg-type]
 
         validate_param_keys({}, frozenset({"a", "b"}), "dummy")
         validate_param_keys({"a": 1}, frozenset({"a", "b"}), "dummy")
