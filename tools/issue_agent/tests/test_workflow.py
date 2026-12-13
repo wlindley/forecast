@@ -30,9 +30,11 @@ class IssueAgentWorkflowTest(unittest.TestCase):
         self.assertIsNotNone(re.search(r"^    concurrency:", self.text, re.MULTILINE))
 
     def test_uses_app_token_not_persisted_github_token(self):
+        script = (WORKFLOW.parents[2] / "infra" / "workflows" / "issue-agent.sh").read_text()
         self.assertIn("persist-credentials: false", self.text)
-        self.assertIn("--app-config tools/issue_agent/app.json", self.text)
-        self.assertIn("--agent-login forecast-agent[bot]", self.text)
+        self.assertIn("bash infra/workflows/issue-agent.sh", self.text)
+        self.assertIn("--app-config tools/issue_agent/app.json", script)
+        self.assertIn('--agent-login "forecast-agent[bot]"', script)
 
 
 if __name__ == "__main__":

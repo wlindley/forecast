@@ -171,14 +171,11 @@ class RunnerServiceTemplateTest(unittest.TestCase):
         self.assertNotIn("sudo", sup_groups)
 
 
-class ReadmeWorkflowSnippetTest(unittest.TestCase):
-    def _extract_workflow_yaml(self) -> str:
-        readme = README_MD.read_text(encoding="utf-8")
-        match = re.search(r"```yaml\n(.*?)\n```", readme, re.DOTALL)
-        self.assertIsNotNone(match, "README.md must include a fenced ```yaml workflow snippet")
-        assert match is not None
-        return match.group(1)
+WORKFLOW_YAML = REPO_ROOT / ".github" / "workflows" / "backtest.yml"
+WORKFLOW_SH = REPO_ROOT / "infra" / "workflows" / "backtest.sh"
 
+
+class ReadmeWorkflowSnippetTest(unittest.TestCase):
     def test_readme_documents_owner_and_maintainer_guides_without_svc_install(self) -> None:
         readme = README_MD.read_text(encoding="utf-8")
         self.assertIn("## Consumer / Owner Guide", readme)
@@ -187,79 +184,49 @@ class ReadmeWorkflowSnippetTest(unittest.TestCase):
         self.assertIn("forecast-backtest/setup.sh", readme)
         self.assertIn("systemctl start forecast-backtest-runner.service", readme)
         self.assertIn("forecast-backtest.slice", readme)
+        self.assertIn(".github/workflows/backtest.yml", readme)
+        self.assertIn("infra/workflows/backtest.sh", readme)
 
-    def test_workflow_snippet_enforces_dispatch_guard_concurrency_inputs_and_outputs(self) -> None:
-        raw_yaml = self._extract_workflow_yaml()
+    def test_live_workflow_enforces_dispatch_guard_concurrency_and_env_forwarding(self) -> None:
+        raw_yaml = WORKFLOW_YAML.read_text(encoding="utf-8")
         non_comment = "\n".join(line for line in raw_yaml.splitlines() if not line.lstrip().startswith("#"))
-        self.assertIn("workflow_dispatch:", non_comment)
-        self.assertIn("push:", non_comment)
-        self.assertIn("branches: [main]", non_comment)
-        self.assertIn('"forecasting/**"', non_comment)
-        self.assertIn("schedule:", non_comment)
-        self.assertIn('cron: "0 11 * * 0"', non_comment)
         self.assertNotRegex(non_comment, r"\bpull_request(_target)?\b")
-        for guard in (
+        for expected in (
+            "workflow_dispatch:", "push:", "branches: [main]", '"forecasting/**"',
+            "schedule:", 'cron: "0 11 * * 0"', "ref: main", "fetch-depth: 0",
+            "runs-on: [self-hosted, forecast-backtest]", "group: forecast-backtest",
+            "cancel-in-progress: false", "actions/upload-artifact@",
+            "options: [verify, train_and_verify, monte_carlo]", 'default: "verify"',
+            "bash infra/workflows/backtest.sh run", "bash infra/workflows/backtest.sh publish",
             "(github.event_name == 'workflow_dispatch' && github.actor == 'wlindley')",
             "(github.event_name == 'push' && github.ref == 'refs/heads/main')",
             "(github.event_name == 'schedule' && github.ref == 'refs/heads/main')",
         ):
-            self.assertIn(guard, non_comment)
-        self.assertIn("ref: main", non_comment)
-        self.assertIn("fetch-depth: 0", non_comment)
-        self.assertIn("runs-on: [self-hosted, forecast-backtest]", non_comment)
-        self.assertIn("group: forecast-backtest", non_comment)
-        self.assertIn("cancel-in-progress: false", non_comment)
+            self.assertIn(expected, non_comment)
         for field in (
             "spec_path", "mode", "models", "series", "start_date",
             "end_date", "horizon_seconds", "mc_trials", "resume_run_id",
         ):
             self.assertRegex(non_comment, rf"(?m)^\s+{re.escape(field)}:")
-        self.assertIn("actions/upload-artifact@", non_comment)
-        self.assertIn("infra/status-page/push_history.sh", non_comment)
-        self.assertIn("snapshots/models/latest.json", non_comment)
-        self.assertIn("options: [verify, train_and_verify, monte_carlo]", non_comment)
-        self.assertIn('default: "verify"', non_comment)
-        for flag in (
-            "--artifacts-dir", "--artifact-bucket", "--lock-path",
-            "--snapshot-out", "--previous-snapshot", "--models changed",
-            "--changed-since", "--merge-leaderboard", "--summary-md",
-            "status_page import-external",
-        ):
-            self.assertIn(flag, non_comment)
-        for fallback in (
-            'mode="${BT_MODE:-verify}"',
-            'models="${BT_MODELS:-all}"',
-            'series="${BT_SERIES:-heatpump/fleet_total,nz_emi/total/NZ}"',
-            'horizon_seconds="${BT_HORIZON_SECONDS:-3600}"',
-            'mc_trials="${BT_MC_TRIALS:-0}"',
-        ):
-            self.assertIn(fallback, non_comment)
         # Inputs and event refs must be passed via env: rather than interpolated directly inside shell run: lines.
         for line in non_comment.splitlines():
             if "${{ inputs." in line or "${{ github.event." in line:
                 self.assertRegex(line, r"^\s+BT_[A-Z_]+:\s+\$\{\{\s*(inputs|github\.event)\.")
 
-    def test_workflow_snippet_shell_blocks_pass_bash_syntax_check(self) -> None:
-        raw_yaml = self._extract_workflow_yaml() + "\n"
-        blocks = re.findall(r"        run: \|\n((?:          .*\n|\n)+)", raw_yaml)
-        self.assertGreaterEqual(len(blocks), 5)
-        for idx, raw_block in enumerate(blocks):
-            script = "\n".join(line[10:] if line.startswith("          ") else line for line in raw_block.splitlines())
-            proc = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True, check=False)
-            self.assertEqual(proc.returncode, 0, f"bash -n failed on workflow run block #{idx}:\n{proc.stderr}")
-
-    def test_workflow_snippet_run_step_parses_with_bash_syntax_check(self) -> None:
-        raw_yaml = self._extract_workflow_yaml()
-        match = re.search(
-            r"name: Run backtest and stage model snapshot.*?run: \|\n(.*?)\n      - name:",
-            raw_yaml,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(match, "Could not locate Run backtest shell block in README workflow snippet")
-        assert match is not None
-        script = "\n".join(line[10:] if line.startswith("          ") else line for line in match.group(1).splitlines())
-        proc = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True, check=False)
-        self.assertEqual(proc.returncode, 0, f"bash -n failed on workflow run block:\n{proc.stderr}")
+    def test_workflow_script_preserves_backtest_flags_fallbacks_and_lint(self) -> None:
+        assert_bash_syntax_and_shellcheck(self, [WORKFLOW_SH], script_dir=WORKFLOW_SH.parent)
+        script = WORKFLOW_SH.read_text(encoding="utf-8")
+        for expected in (
+            "snapshots/models/latest.json", "push_status_data",
+            "--artifacts-dir", "--artifact-bucket", "--lock-path",
+            "--snapshot-out", "--previous-snapshot", "--models changed",
+            "--changed-since", "--merge-leaderboard", "--summary-md",
+            "status_page import-external",
+            '${BT_MODE:-verify}', '${BT_MODELS:-all}',
+            '${BT_SERIES:-heatpump/fleet_total,nz_emi/total/NZ}',
+            '${BT_HORIZON_SECONDS:-3600}', '${BT_MC_TRIALS:-0}',
+        ):
+            self.assertIn(expected, script)
 
 
 if __name__ == "__main__":
