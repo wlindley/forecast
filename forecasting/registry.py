@@ -3,8 +3,9 @@
 User docs:
     Call `default_registry()` to construct a registry pre-populated with
     built-in baselines (`"persistence"`, `"persistence_residual_quantile"`,
-    `"seasonal_quantile"`, `"ramp_blended_seasonal"`) and their versioned JSON
-    codecs. Use `create(name, params)` for prediction-ready `Forecaster`s,
+    `"seasonal_quantile"`, `"ramp_blended_seasonal"`, `"diurnal_ratio"`) and
+    their versioned JSON codecs. Use `create(name, params)` for
+    prediction-ready `Forecaster`s,
     `create_trainable(name, params)` for unfitted `TrainableForecaster`
     blueprints, and pass the registry directly as `codecs` to
     `LocalForecasterStore` / `InMemoryForecasterStore`.
@@ -14,7 +15,8 @@ Maintainer docs:
     modules (`forecasting.baselines.persistence`,
     `forecasting.baselines.persistence_residual_quantile`,
     `forecasting.baselines.seasonal_quantile`,
-    `forecasting.baselines.ramp_blended_seasonal`). Keep concrete model imports
+    `forecasting.baselines.ramp_blended_seasonal`,
+    `forecasting.baselines.diurnal_ratio`). Keep concrete model imports
     isolated here so runners and evaluators stay model-agnostic.
 """
 from __future__ import annotations
@@ -23,6 +25,7 @@ from collections.abc import Callable, Mapping
 from typing import TypeVar
 
 from forecasting.base import CodecLookup, Forecaster, ForecasterCodec, TrainableForecaster
+from forecasting.baselines.diurnal_ratio import DiurnalRatioCodec, DiurnalRatioForecaster
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
 from forecasting.baselines.persistence_residual_quantile import (
     PARAM_KEYS as _PRQ_PARAM_KEYS,
@@ -167,6 +170,12 @@ def _build_ramp_blended_seasonal(params: Mapping[str, object]) -> Forecaster:
     return RampBlendedSeasonalForecaster(**params)  # type: ignore[arg-type]
 
 
+def _build_diurnal_ratio(params: Mapping[str, object]) -> Forecaster:
+    if not params:
+        return DiurnalRatioForecaster()
+    return DiurnalRatioForecaster(None, **params)
+
+
 def default_registry() -> ForecasterRegistry:
     """Build the default registry with all built-in forecasters and codecs."""
     registry = ForecasterRegistry()
@@ -178,4 +187,6 @@ def default_registry() -> ForecasterRegistry:
     registry.register_codec(SeasonalQuantileCodec())
     registry.register(RampBlendedSeasonalForecaster().spec, _build_ramp_blended_seasonal)
     registry.register_codec(RampBlendedSeasonalCodec())
+    registry.register(DiurnalRatioForecaster().spec, _build_diurnal_ratio)
+    registry.register_codec(DiurnalRatioCodec())
     return registry
