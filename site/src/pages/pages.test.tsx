@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { makeSampleActiveModelPayload } from "../data/activeModelValidator.test";
 import { makeSampleCodeQualityPayload } from "../data/codeQualityValidator.test";
 import { makeSampleCodeReviewPayload } from "../data/codeReviewValidator.test";
+import { makeSampleOpsHarnessPayload } from "../data/opsHarnessValidator.test";
 import { makeSamplePipelineHealthPayload } from "../data/pipelineHealthValidator.test";
 import type { SectionSnapshot } from "../data/types";
 import {
@@ -17,6 +18,7 @@ import { ActiveModelPage } from "./ActiveModelPage";
 import { CodeQualityPage } from "./CodeQualityPage";
 import { CodeReviewPage } from "./CodeReviewPage";
 import { ModelsPage } from "./ModelsPage";
+import { OpsHarnessPage } from "./OpsHarnessPage";
 import { DuplicatePageError, PageRegistry, createDefaultPageRegistry } from "./registry";
 import { OverviewPage } from "./OverviewPage";
 import { PipelineHealthPage } from "./PipelineHealthPage";
@@ -63,6 +65,7 @@ describe("PageRegistry and pages", () => {
     expect(registry.resolve("code_quality")).toBe(CodeQualityPage);
     expect(registry.resolve("code_review")).toBe(CodeReviewPage);
     expect(registry.resolve("pipeline_health")).toBe(PipelineHealthPage);
+    expect(registry.resolve("ops_harness")).toBe(OpsHarnessPage);
     expect(registry.resolve("unknown_section")).toBe(SectionPlaceholderPage);
     expect(registry.registeredIds()).toEqual([
       "overview",
@@ -71,6 +74,7 @@ describe("PageRegistry and pages", () => {
       "pipeline_health",
       "code_quality",
       "code_review",
+      "ops_harness",
     ]);
 
     const custom = new PageRegistry([{ sectionId: "overview", Component: OverviewPage }]);
@@ -527,6 +531,59 @@ describe("PageRegistry and pages", () => {
     expect(mcHtml).toContain('data-mc-metric="coverage"');
     expect(mcHtml).toContain("19/20 (95.0%)");
     expect(mcHtml).toContain("14/20 (70.0%)");
+  });
+
+  it("renders OpsHarnessPage pending state and full 4-group operational cockpit", () => {
+    const opsEntry = makeManifestEntry({
+      id: "ops_harness",
+      category: "ops",
+      title: "Ops &amp; Harness",
+      status: "pending",
+      summary: "Awaiting first Ops & Harness snapshot.",
+    });
+    const pendingHtml = renderToStaticMarkup(
+      <OpsHarnessPage
+        manifest={MANIFEST}
+        entry={opsEntry}
+        snapshot={makeSectionSnapshot({
+          sectionId: "ops_harness",
+          category: "ops",
+          title: "Ops & Harness",
+          status: "pending",
+          payload: { awaitingFirstSnapshot: true },
+        })}
+        onNavigate={() => {}}
+        timeZone="America/Los_Angeles"
+      />,
+    );
+    expect(pendingHtml).toContain("Awaiting first Ops");
+
+    const popSnap = makeSectionSnapshot({
+      sectionId: "ops_harness",
+      category: "ops",
+      title: "Ops & Harness",
+      status: "ok",
+      summary: "7d runs: 5 (80.0% ok) · 30d est. $42.00 · Deploy abcdef0",
+      payload: makeSampleOpsHarnessPayload(),
+    });
+    const html = renderToStaticMarkup(
+      <OpsHarnessPage
+        manifest={MANIFEST}
+        entry={{ ...opsEntry, title: "Ops & Harness", status: "ok" }}
+        snapshot={popSnap}
+        onNavigate={() => {}}
+        timeZone="America/Los_Angeles"
+      />,
+    );
+    expect(html).toContain("Issue-Agent");
+    expect(html).toContain("Estimated API-Equivalent $");
+    expect(html).toContain("Claude Weekly Quota");
+    expect(html).toContain("22.5%");
+    expect(html).toContain("Auto-Deploy");
+    expect(html).toContain("abcdef0");
+    expect(html).toContain("Core Workflow Health");
+    expect(html).toContain("Unit Tests");
+    expect(html).toContain("#119");
   });
 
   it("renders PipelineHealthPage pending state and full 5-card populated dashboard", () => {

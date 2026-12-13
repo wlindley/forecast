@@ -13,6 +13,7 @@ import { ActiveModelPage } from "./ActiveModelPage";
 import { CodeQualityPage } from "./CodeQualityPage";
 import { CodeReviewPage } from "./CodeReviewPage";
 import { ModelsPage } from "./ModelsPage";
+import { OpsHarnessPage } from "./OpsHarnessPage";
 import { OverviewPage } from "./OverviewPage";
 import { PipelineHealthPage } from "./PipelineHealthPage";
 import type { PageComponent, PageDefinition } from "./pageProps";
@@ -61,5 +62,6 @@ export function createDefaultPageRegistry(): PageRegistry {
     { sectionId: "pipeline_health", Component: PipelineHealthPage },
     { sectionId: "code_quality", Component: CodeQualityPage },
     { sectionId: "code_review", Component: CodeReviewPage },
+    { sectionId: "ops_harness", Component: OpsHarnessPage },
   ]);
 }
