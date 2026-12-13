@@ -315,7 +315,7 @@ class CliRunEndToEndTest(unittest.TestCase):
             )
             self.assertEqual(code, 0, stderr)
             payload = json.loads(stdout)
-            expected_direct = sorted(default_registry().names)
+            expected_direct = sorted(default_registry().available_names)
             self.assertEqual(
                 sorted({r["model_alias"] for r in payload["results"]}),
                 expected_direct,
@@ -470,7 +470,7 @@ class CliRunEndToEndTest(unittest.TestCase):
                 env=env, object_store=obj_store,
             )
             self.assertEqual(c1, 0, err1)
-            expected_direct = set(default_registry().names)
+            expected_direct = set(default_registry().available_names)
             self.assertEqual(json.loads(out1)["candidate_publish"]["registry_size"], len(expected_direct))
             self.assertIn("Backtest Summary", summary_md.read_text(encoding="utf-8"))
 

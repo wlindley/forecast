@@ -175,7 +175,7 @@ class SourceResolutionAndWindowPinningTest(unittest.TestCase):
 class PlanIncrementalRunTest(unittest.TestCase):
     def test_empty_registry_selects_all_direct_and_skips_when_up_to_date(self) -> None:
         reg = default_registry()
-        direct_names = reg.names
+        direct_names = reg.available_names
         plan0 = plan_incremental_run(RunMode.VERIFY, reg, None, series_ids=CANONICAL_SERIES, repo_root=REPO_ROOT)
         self.assertFalse(plan0.is_empty)
         self.assertIsNone(plan0.pinned_window)
@@ -192,7 +192,7 @@ class PlanIncrementalRunTest(unittest.TestCase):
             repo_root=REPO_ROOT,
         )
         self.assertTrue(plan_noop.is_empty)
-        self.assertEqual(plan_noop.skipped_models, direct_names)
+        self.assertEqual(plan_noop.skipped_models, reg.names)
         self.assertEqual(plan_noop.pinned_window, (W1_START, W1_END))
 
         md = format_incremental_skip_markdown(plan_noop)
@@ -202,7 +202,7 @@ class PlanIncrementalRunTest(unittest.TestCase):
 
     def test_source_modification_version_bump_and_window_mismatch_selection(self) -> None:
         reg = default_registry()
-        direct_names = reg.names
+        direct_names = reg.available_names
         covered = CandidateRegistry(
             updated_at_utc=W1_END,
             candidates=tuple(_make_record(name) for name in direct_names),
@@ -215,7 +215,7 @@ class PlanIncrementalRunTest(unittest.TestCase):
         self.assertEqual([s.spec.name for s in plan_mod.selected], ["seasonal_quantile"])
         self.assertEqual(plan_mod.selected[0].reasons, ("source_modified",))
         self.assertEqual(plan_mod.selected[0].source_path, "forecasting/baselines/seasonal_quantile.py")
-        self.assertEqual(plan_mod.skipped_models, tuple(n for n in direct_names if n != "seasonal_quantile"))
+        self.assertEqual(plan_mod.skipped_models, tuple(n for n in reg.names if n != "seasonal_quantile"))
         self.assertEqual(plan_mod.pinned_window, (W1_START, W1_END))
         self.assertEqual(plan_mod.to_dict()["selected"][0]["name"], "seasonal_quantile")
 
@@ -290,6 +290,17 @@ class PlanIncrementalRunTest(unittest.TestCase):
         many_files = tuple(f"forecasting/f{i}.py" for i in range(12))
         md_many = format_incremental_skip_markdown(IncrementalPlan(RunMode.VERIFY, (), ("persistence",), None, None, many_files))
         self.assertIn("(+2 more)", md_many)
+
+    def test_skips_models_with_missing_optional_dependencies(self) -> None:
+        reg = ForecasterRegistry()
+        reg.register(ForecasterSpec("persistence", "1", HistorySpec(INTERVAL_SECONDS)), lambda _p: _VersionedPersistence())
+        opt_spec = ForecasterSpec(
+            "opt_tsfm", "1", HistorySpec(INTERVAL_SECONDS), optional_dependencies=("_missing_tsfm_dep_xyz",),
+        )
+        reg.register(opt_spec, lambda _p: _VersionedPersistence())
+        plan = plan_incremental_run(RunMode.VERIFY, reg, None, series_ids=CANONICAL_SERIES, repo_root=REPO_ROOT)
+        self.assertEqual([s.spec.name for s in plan.selected], ["persistence"])
+        self.assertEqual(plan.skipped_models, ("opt_tsfm",))
 
 
 if __name__ == "__main__":

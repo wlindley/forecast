@@ -16,6 +16,7 @@ from forecasting import (
     CandidateRecord,
     CandidateRegistry,
     ForecasterRegistry,
+    ForecasterSpec,
     require_aligned_span,
 )
 
@@ -231,8 +232,7 @@ def _covered_model_keys(
 
 def _select_model_if_needed(
     forecaster_registry: ForecasterRegistry,
-    name: str,
-    version: str,
+    spec: ForecasterSpec,
     kind: ModelKind,
     *,
     any_cov: set[tuple[str, str]],
@@ -240,18 +240,20 @@ def _select_model_if_needed(
     changed_set: frozenset[str],
     root: Path,
 ) -> SelectedModelReason | None:
-    key = (name, version)
+    if not spec.is_available:
+        return None
+    key = (spec.name, spec.version)
     reasons: list[str] = []
     if key not in any_cov:
         reasons.append("missing_from_candidates")
     elif key not in pin_cov:
         reasons.append("window_mismatch")
-    src = resolve_model_source_path(forecaster_registry, name, kind, root) if changed_set else None
+    src = resolve_model_source_path(forecaster_registry, spec.name, kind, root) if changed_set else None
     if src is not None and src in changed_set:
         reasons.append("source_modified")
     if not reasons:
         return None
-    return SelectedModelReason(ModelCandidateSpec(name, name, kind), version, tuple(reasons), src)
+    return SelectedModelReason(ModelCandidateSpec(spec.name, spec.name, kind), spec.version, tuple(reasons), src)
 
 
 def _validate_plan_inputs(
@@ -287,7 +289,7 @@ def plan_incremental_run(
     skipped: list[str] = []
     for spec in specs:
         picked = _select_model_if_needed(
-            reg, spec.name, spec.version, kind, any_cov=any_cov, pin_cov=pin_cov, changed_set=changed_set, root=root,
+            reg, spec, kind, any_cov=any_cov, pin_cov=pin_cov, changed_set=changed_set, root=root,
         )
         (selected.append(picked) if picked is not None else skipped.append(spec.name))
     return IncrementalPlan(
