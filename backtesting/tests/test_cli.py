@@ -594,6 +594,21 @@ class CliRunEndToEndTest(unittest.TestCase):
             self.assertNotEqual(cfail, 0)
             self.assertIn("Error:", efail)
 
+            # 6. GCS subprocess failure surfaces stderr detail in CLI output.
+            failing_store = RecordingObjectStore(
+                fail_ls=subprocess.CalledProcessError(1, ["gcloud", "storage", "ls"], stderr="snap-confine denied\n"),
+            )
+            cgcs, _, egcs = _invoke(
+                [
+                    "run", "--mode", "verify", "--models", "changed",
+                    "--series", "heatpump/fleet_total,nz_emi/total/NZ",
+                    "--out-dir", str(root / "fail_gcs"),
+                ],
+                env=env, object_store=failing_store,
+            )
+            self.assertEqual(cgcs, 1)
+            self.assertIn("snap-confine denied", egcs)
+
 
 if __name__ == "__main__":
     unittest.main()
