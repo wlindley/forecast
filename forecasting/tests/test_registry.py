@@ -158,6 +158,32 @@ class ForecasterRegistryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             reg.register_codec(codec)
 
+    def test_optional_dependency_availability_filtering(self) -> None:
+        reg = ForecasterRegistry()
+        spec_ok = ForecasterSpec("ok_opt", "1", HistorySpec(300), optional_dependencies=("json",))
+        spec_missing = ForecasterSpec(
+            "missing_opt", "1", HistorySpec(300), optional_dependencies=("_nonexistent_pkg_xyz.sub",),
+        )
+        tr_ok = ForecasterSpec("tr_ok", "1", HistorySpec(300), optional_dependencies=("math",))
+        tr_missing = ForecasterSpec("tr_missing", "1", HistorySpec(300), optional_dependencies=("_nonexistent_pkg_xyz",))
+        reg.register(spec_ok, _make_persistence)
+        reg.register(spec_missing, _make_persistence)
+        reg.register_trainable(tr_ok, _make_stub_trainable)
+        reg.register_trainable(tr_missing, _make_stub_trainable)
+
+        self.assertEqual(reg.names, ("ok_opt", "missing_opt"))
+        self.assertEqual(reg.available_names, ("ok_opt",))
+        self.assertEqual(reg.available_specs, (spec_ok,))
+        self.assertTrue(reg.is_available("ok_opt"))
+        self.assertFalse(reg.is_available("missing_opt"))
+        self.assertEqual(reg.trainable_names, ("tr_ok", "tr_missing"))
+        self.assertEqual(reg.available_trainable_names, ("tr_ok",))
+        self.assertEqual(reg.available_trainable_specs, (tr_ok,))
+        self.assertTrue(reg.is_available("tr_ok", trainable=True))
+        self.assertFalse(reg.is_available("tr_missing", trainable=True))
+        with self.assertRaises(KeyError):
+            reg.is_available("unknown")
+
     def test_public_exports_and_end_to_end_loader_predict_persist(self) -> None:
         for symbol in forecasting.__all__:
             self.assertTrue(hasattr(forecasting, symbol), symbol)

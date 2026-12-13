@@ -22,6 +22,7 @@ from forecast_data import (
 
 MANIFEST_SCHEMA_VERSION = 2
 _VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+_MODULE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 
 
 def validate_artifact_id(value: object) -> str:
@@ -404,6 +405,19 @@ class Forecast:
         return dict(self.metadata)
 
 
+def _validate_optional_dependencies(deps: object) -> tuple[str, ...]:
+    if not isinstance(deps, tuple):
+        raise ValueError(f"optional_dependencies must be a tuple of module names, got {deps!r}")
+    seen: set[str] = set()
+    for dep in deps:
+        if not isinstance(dep, str) or not _MODULE_NAME_RE.match(dep):
+            raise ValueError(f"Invalid optional dependency module name: {dep!r}")
+        if dep in seen:
+            raise ValueError(f"Duplicate optional dependency: {dep!r}")
+        seen.add(dep)
+    return deps
+
+
 @dataclass(frozen=True)
 class ForecasterSpec:
 
@@ -411,6 +425,7 @@ class ForecasterSpec:
     version: str
     history: HistorySpec
     description: str = ""
+    optional_dependencies: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         validate_identifier(self.name, "name")
@@ -419,6 +434,7 @@ class ForecasterSpec:
             raise ValueError(f"history must be HistorySpec, got {self.history!r}")
         if not isinstance(self.description, str):
             raise ValueError(f"description must be str, got {self.description!r}")
+        _validate_optional_dependencies(self.optional_dependencies)
 
 
 def _validate_series_tuple(series: object, name: str = "series") -> tuple[SeriesRef, ...]:

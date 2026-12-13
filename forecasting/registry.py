@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 import importlib
+import importlib.util
 import pkgutil
 from types import ModuleType
 from typing import TypeVar
@@ -21,6 +22,16 @@ from forecasting.models import ForecasterSpec
 
 _TModel = TypeVar("_TModel", Forecaster, TrainableForecaster)
 _BUILTIN_PACKAGES: tuple[str, ...] = ("forecasting.baselines",)
+
+
+def _dependencies_available(deps: tuple[str, ...]) -> bool:
+    for dep in deps:
+        try:
+            if importlib.util.find_spec(dep) is None:
+                return False
+        except (ImportError, ValueError):
+            return False
+    return True
 
 
 def _register_entry(
@@ -69,6 +80,18 @@ class ForecasterRegistry(CodecLookup):
     def specs(self) -> tuple[ForecasterSpec, ...]:
         return tuple(self._specs.values())
 
+    @property
+    def available_names(self) -> tuple[str, ...]:
+        return tuple(name for name, spec in self._specs.items() if _dependencies_available(spec.optional_dependencies))
+
+    @property
+    def available_specs(self) -> tuple[ForecasterSpec, ...]:
+        return tuple(spec for spec in self._specs.values() if _dependencies_available(spec.optional_dependencies))
+
+    def is_available(self, name: str, *, trainable: bool = False) -> bool:
+        spec = self._trainable_specs[name] if trainable else self._specs[name]
+        return _dependencies_available(spec.optional_dependencies)
+
     def get_spec(self, name: str) -> ForecasterSpec:
         return self._specs[name]
 
@@ -85,6 +108,18 @@ class ForecasterRegistry(CodecLookup):
     @property
     def trainable_specs(self) -> tuple[ForecasterSpec, ...]:
         return tuple(self._trainable_specs.values())
+
+    @property
+    def available_trainable_names(self) -> tuple[str, ...]:
+        return tuple(
+            name for name, spec in self._trainable_specs.items() if _dependencies_available(spec.optional_dependencies)
+        )
+
+    @property
+    def available_trainable_specs(self) -> tuple[ForecasterSpec, ...]:
+        return tuple(
+            spec for spec in self._trainable_specs.values() if _dependencies_available(spec.optional_dependencies)
+        )
 
     def get_trainable_spec(self, name: str) -> ForecasterSpec:
         return self._trainable_specs[name]

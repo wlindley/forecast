@@ -209,6 +209,11 @@ class RequestForecastAndSpecTest(unittest.TestCase):
             ForecasterSpec("BAD", "1", HistorySpec())
         with self.assertRaises(ValueError):
             ForecasterSpec("ok", "1", "not_a_spec")  # type: ignore[arg-type]
+        opt_spec = ForecasterSpec("opt", "1", HistorySpec(), optional_dependencies=("torch", "chronos.chronos2"))
+        self.assertEqual(opt_spec.optional_dependencies, ("torch", "chronos.chronos2"))
+        for bad_deps in (["torch"], ("",), ("bad-pkg",), ("torch", "torch"), (123,)):
+            with self.subTest(bad_deps=bad_deps), self.assertRaises(ValueError):
+                ForecasterSpec("ok", "1", HistorySpec(), optional_dependencies=bad_deps)  # type: ignore[arg-type]
 
 
 class ArtifactModelsTest(unittest.TestCase):
