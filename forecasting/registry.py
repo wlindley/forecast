@@ -3,7 +3,7 @@
 User docs:
     Call `default_registry()` to construct a registry pre-populated with
     built-in baselines (`"persistence"`, `"persistence_residual_quantile"`,
-    `"seasonal_quantile"`, `"ramp_blended_seasonal"`,
+    `"seasonal_quantile"`, `"ramp_blended_seasonal"`, `"diurnal_ratio"`,
     `"knn_trajectory_analog"`) and their versioned JSON codecs. Use
     `create(name, params)` for prediction-ready `Forecaster`s,
     `create_trainable(name, params)` for unfitted `TrainableForecaster`
@@ -16,6 +16,7 @@ Maintainer docs:
     `forecasting.baselines.persistence_residual_quantile`,
     `forecasting.baselines.seasonal_quantile`,
     `forecasting.baselines.ramp_blended_seasonal`,
+    `forecasting.baselines.diurnal_ratio`,
     `forecasting.baselines.knn_trajectory_analog`). Keep concrete model imports
     isolated here so runners and evaluators stay model-agnostic.
 """
@@ -25,6 +26,7 @@ from collections.abc import Callable, Mapping
 from typing import TypeVar
 
 from forecasting.base import CodecLookup, Forecaster, ForecasterCodec, TrainableForecaster
+from forecasting.baselines.diurnal_ratio import DiurnalRatioCodec, DiurnalRatioForecaster
 from forecasting.baselines.knn_trajectory_analog import (
     KnnTrajectoryAnalogCodec,
     KnnTrajectoryAnalogConfig,
@@ -174,6 +176,12 @@ def _build_ramp_blended_seasonal(params: Mapping[str, object]) -> Forecaster:
     return RampBlendedSeasonalForecaster(**params)  # type: ignore[arg-type]
 
 
+def _build_diurnal_ratio(params: Mapping[str, object]) -> Forecaster:
+    if not params:
+        return DiurnalRatioForecaster()
+    return DiurnalRatioForecaster(None, **params)
+
+
 def _build_knn_trajectory_analog(params: Mapping[str, object]) -> Forecaster:
     return KnnTrajectoryAnalogForecaster(KnnTrajectoryAnalogConfig.from_dict(params))
 
@@ -189,6 +197,8 @@ def default_registry() -> ForecasterRegistry:
     registry.register_codec(SeasonalQuantileCodec())
     registry.register(RampBlendedSeasonalForecaster().spec, _build_ramp_blended_seasonal)
     registry.register_codec(RampBlendedSeasonalCodec())
+    registry.register(DiurnalRatioForecaster().spec, _build_diurnal_ratio)
+    registry.register_codec(DiurnalRatioCodec())
     registry.register(KnnTrajectoryAnalogForecaster().spec, _build_knn_trajectory_analog)
     registry.register_codec(KnnTrajectoryAnalogCodec())
     return registry

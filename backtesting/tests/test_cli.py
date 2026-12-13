@@ -86,6 +86,7 @@ class CliInspectCommandsTest(unittest.TestCase):
         self.assertIn("persistence_residual_quantile (v1)", stdout)
         self.assertIn("seasonal_quantile (v1)", stdout)
         self.assertIn("ramp_blended_seasonal (v1)", stdout)
+        self.assertIn("diurnal_ratio (v1)", stdout)
         self.assertIn("knn_trajectory_analog (v1)", stdout)
         self.assertIn("mstl_block_bootstrap", stdout)
         self.assertIn("empirical_copula", stdout)
@@ -103,6 +104,7 @@ class CliInspectCommandsTest(unittest.TestCase):
                 "persistence_residual_quantile",
                 "seasonal_quantile",
                 "ramp_blended_seasonal",
+                "diurnal_ratio",
                 "knn_trajectory_analog",
             ],
         )
@@ -332,6 +334,7 @@ class CliRunEndToEndTest(unittest.TestCase):
             self.assertEqual(
                 sorted({r["model_alias"] for r in payload["results"]}),
                 [
+                    "diurnal_ratio",
                     "knn_trajectory_analog",
                     "persistence",
                     "persistence_residual_quantile",
@@ -339,8 +342,8 @@ class CliRunEndToEndTest(unittest.TestCase):
                     "seasonal_quantile",
                 ],
             )
-            self.assertEqual(payload["candidate_publish"]["published_count"], 5)
-            self.assertEqual(payload["candidate_publish"]["registry_size"], 5)
+            self.assertEqual(payload["candidate_publish"]["published_count"], 6)
+            self.assertEqual(payload["candidate_publish"]["registry_size"], 6)
 
             # --no-publish-candidates skips publishing to GCS completely.
             obj_store_noop = RecordingObjectStore()
@@ -371,7 +374,7 @@ class CliRunEndToEndTest(unittest.TestCase):
             )
             self.assertEqual(tcode, 0, terr)
             self.assertIn("quantile_margin", tout)
-            self.assertIn("candidates=published 1 (total=6)", tout)
+            self.assertIn("candidates=published 1 (total=7)", tout)
 
             # Non-canonical single-series run prints candidates=skipped without touching GCS.
             obj_store_skip = RecordingObjectStore()
@@ -494,7 +497,7 @@ class CliRunEndToEndTest(unittest.TestCase):
                 env=env, object_store=obj_store,
             )
             self.assertEqual(c1, 0, err1)
-            self.assertEqual(json.loads(out1)["candidate_publish"]["registry_size"], 5)
+            self.assertEqual(json.loads(out1)["candidate_publish"]["registry_size"], 6)
             self.assertIn("Backtest Summary", summary_md.read_text(encoding="utf-8"))
 
             # 2. Incremental run with only docs changed -> 0 models, 0 compute, no snapshot written.
@@ -551,6 +554,7 @@ class CliRunEndToEndTest(unittest.TestCase):
                     "persistence_residual_quantile",
                     "seasonal_quantile",
                     "ramp_blended_seasonal",
+                    "diurnal_ratio",
                     "knn_trajectory_analog",
                 },
             )
@@ -561,6 +565,7 @@ class CliRunEndToEndTest(unittest.TestCase):
                     "persistence_residual_quantile",
                     "seasonal_quantile",
                     "ramp_blended_seasonal",
+                    "diurnal_ratio",
                     "knn_trajectory_analog",
                 },
             )
@@ -598,6 +603,7 @@ class CliRunEndToEndTest(unittest.TestCase):
                     "persistence_residual_quantile",
                     "seasonal_quantile",
                     "ramp_blended_seasonal",
+                    "diurnal_ratio",
                     "knn_trajectory_analog",
                     "quantile_margin",
                 },
