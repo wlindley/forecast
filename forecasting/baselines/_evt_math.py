@@ -47,8 +47,12 @@ def local_hours(timestamps_utc: NDArray[np.int64], tz: ZoneInfo) -> NDArray[np.i
 
 
 def _mad_sigma(values: NDArray[np.float64]) -> float:
-    med = float(np.median(values))
-    return _MAD_TO_SIGMA * float(np.median(np.abs(values - med)))
+    s = np.sort(values)
+    n = s.size
+    mid = n // 2
+    med = float(s[mid]) if (n & 1) else 0.5 * float(s[mid - 1] + s[mid])
+    dev = np.sort(np.abs(s - med))
+    return _MAD_TO_SIGMA * (float(dev[mid]) if (n & 1) else 0.5 * float(dev[mid - 1] + dev[mid]))
 
 
 def compute_tod_sigma(
@@ -62,12 +66,22 @@ def compute_tod_sigma(
         sigma_global = std_all
     floor = max(_SIGMA_FLOOR_RATIO * sigma_global, _SIGMA_FLOOR)
     hours = local_hours(timestamps_utc, tz)
+    counts = np.bincount(hours, minlength=_HOURS_PER_DAY)
+    order = np.argsort(hours, kind="mergesort")
+    sorted_res = residuals[order]
+    starts = np.zeros(_HOURS_PER_DAY + 1, dtype=np.intp)
+    np.cumsum(counts, out=starts[1:])
     sigma = np.empty(_HOURS_PER_DAY, dtype=np.float64)
     for hour in range(_HOURS_PER_DAY):
-        vals = residuals[hours == hour]
-        if vals.size < _MIN_HOUR_SAMPLES:
-            nbr_mask = (hours == hour) | (hours == (hour - 1) % _HOURS_PER_DAY) | (hours == (hour + 1) % _HOURS_PER_DAY)
-            vals = residuals[nbr_mask]
+        if counts[hour] >= _MIN_HOUR_SAMPLES:
+            vals = sorted_res[starts[hour] : starts[hour + 1]]
+        else:
+            prev_h, next_h = (hour - 1) % _HOURS_PER_DAY, (hour + 1) % _HOURS_PER_DAY
+            vals = np.concatenate((
+                sorted_res[starts[prev_h] : starts[prev_h + 1]],
+                sorted_res[starts[hour] : starts[hour + 1]],
+                sorted_res[starts[next_h] : starts[next_h + 1]],
+            ))
         sigma[hour] = max(_mad_sigma(vals), floor) if vals.size >= _MIN_HOUR_SAMPLES else max(sigma_global, floor)
     return sigma
 
