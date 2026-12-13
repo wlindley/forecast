@@ -337,6 +337,14 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
             with self.subTest(bad_payload=bad_payload), self.assertRaises(ValueError):
                 codec.deserialize(bad_payload, dummy_manifest)
 
+        from forecasting.registry import default_registry
+        reg_prq = default_registry().create(
+            "persistence_residual_quantile", {"tod_window_seconds": 900, "min_samples": 3}
+        )
+        assert isinstance(reg_prq, PersistenceResidualQuantileForecaster)
+        self.assertEqual(reg_prq.tod_window_seconds, 900)
+        self.assertEqual(reg_prq.min_samples, 3)
+
     def test_fast_path_matches_bruteforce_oracle_on_dense_sparse_wrap_and_full_day(self) -> None:
         start = _ts(2025, 11, 10, 0, 0, tz=LA)
         origin = _ts(2025, 11, 20, 0, 10, tz=LA)

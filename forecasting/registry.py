@@ -1,32 +1,26 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+import importlib
+import pkgutil
+from types import ModuleType
 from typing import TypeVar
 
-from forecasting.base import CodecLookup, Forecaster, ForecasterCodec, TrainableForecaster
-from forecasting.baselines.diurnal_ratio import DiurnalRatioCodec, DiurnalRatioForecaster
-from forecasting.baselines.knn_trajectory_analog import (
-    KnnTrajectoryAnalogCodec,
-    KnnTrajectoryAnalogConfig,
-    KnnTrajectoryAnalogForecaster,
+from forecasting.base import (
+    CodecLookup,
+    DirectForecasterRegistration,
+    Forecaster,
+    ForecasterCodec,
+    ForecasterFactory,
+    ForecasterRegistration,
+    TrainableForecaster,
+    TrainableForecasterFactory,
+    TrainableForecasterRegistration,
 )
-from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
-from forecasting.baselines.persistence_residual_quantile import (
-    PARAM_KEYS as _PRQ_PARAM_KEYS,
-    PersistenceResidualQuantileCodec,
-    PersistenceResidualQuantileForecaster,
-)
-from forecasting.baselines.ramp_blended_seasonal import (
-    RAMP_BLENDED_SEASONAL_PARAM_KEYS,
-    RampBlendedSeasonalCodec,
-    RampBlendedSeasonalForecaster,
-)
-from forecasting.baselines.seasonal_quantile import SeasonalQuantileCodec, SeasonalQuantileForecaster
 from forecasting.models import ForecasterSpec
 
-ForecasterFactory = Callable[[Mapping[str, object]], Forecaster]
-TrainableForecasterFactory = Callable[[Mapping[str, object]], TrainableForecaster]
 _TModel = TypeVar("_TModel", Forecaster, TrainableForecaster)
+_BUILTIN_PACKAGES: tuple[str, ...] = ("forecasting.baselines",)
 
 
 def _register_entry(
@@ -114,67 +108,58 @@ class ForecasterRegistry(CodecLookup):
         return self._codecs[(model_name, model_version)]
 
 
-def _build_persistence(params: Mapping[str, object]) -> Forecaster:
-    unknown = set(params) - {"max_staleness_seconds"}
-    if unknown:
-        raise ValueError(f"Unknown parameters for persistence forecaster: {sorted(unknown)!r}")
-    if "max_staleness_seconds" in params:
-        return PersistenceForecaster(max_staleness_seconds=params["max_staleness_seconds"])  # type: ignore[arg-type]
-    return PersistenceForecaster()
+def _extract_module_registrations(module: ModuleType) -> tuple[ForecasterRegistration, ...]:
+    has_single = hasattr(module, "REGISTRATION")
+    has_multi = hasattr(module, "REGISTRATIONS")
+    if has_single and has_multi:
+        raise ValueError(f"Module {module.__name__!r} defines both REGISTRATION and REGISTRATIONS")
+    if not has_single and not has_multi:
+        raise ValueError(f"Module {module.__name__!r} must define REGISTRATION or REGISTRATIONS")
+    raw: object = getattr(module, "REGISTRATIONS") if has_multi else (getattr(module, "REGISTRATION"),)
+    if not isinstance(raw, tuple) or not raw:
+        raise TypeError(f"{module.__name__}.REGISTRATIONS must be a non-empty tuple of ForecasterRegistration")
+    result: list[ForecasterRegistration] = []
+    for item in raw:
+        if not isinstance(item, (DirectForecasterRegistration, TrainableForecasterRegistration)):
+            raise TypeError(
+                f"{module.__name__} registration must be DirectForecasterRegistration or "
+                f"TrainableForecasterRegistration, got {type(item).__name__}"
+            )
+        result.append(item)
+    return tuple(result)
 
 
-def _build_persistence_residual_quantile(params: Mapping[str, object]) -> Forecaster:
-    unknown = set(params) - _PRQ_PARAM_KEYS
-    if unknown:
-        raise ValueError(f"Unknown parameters for persistence_residual_quantile forecaster: {sorted(unknown)!r}")
-    return PersistenceResidualQuantileForecaster(**params)  # type: ignore[arg-type]
+def discover_registrations(package: ModuleType) -> tuple[ForecasterRegistration, ...]:
+    pkg_path = getattr(package, "__path__", None)
+    if pkg_path is None:
+        raise TypeError(f"package must be a Python package with __path__, got {package!r}")
+    modules = sorted(
+        pkgutil.iter_modules(pkg_path, prefix=f"{package.__name__}."),
+        key=lambda info: info.name,
+    )
+    discovered: list[ForecasterRegistration] = []
+    for modinfo in modules:
+        leaf = modinfo.name.rsplit(".", 1)[-1]
+        if leaf.startswith("_"):
+            continue
+        module = importlib.import_module(modinfo.name)
+        discovered.extend(_extract_module_registrations(module))
+    return tuple(discovered)
 
 
-_SEASONAL_QUANTILE_PARAMS = frozenset({
-    "lookback_seconds",
-    "slot_window",
-    "half_life_days",
-    "min_samples",
-    "normalize_by_active_entities",
-})
-
-
-def _build_seasonal_quantile(params: Mapping[str, object]) -> Forecaster:
-    unknown = set(params) - _SEASONAL_QUANTILE_PARAMS
-    if unknown:
-        raise ValueError(f"Unknown parameters for seasonal_quantile forecaster: {sorted(unknown)!r}")
-    return SeasonalQuantileForecaster(**params)  # type: ignore[arg-type]
-
-
-def _build_ramp_blended_seasonal(params: Mapping[str, object]) -> Forecaster:
-    unknown = set(params) - RAMP_BLENDED_SEASONAL_PARAM_KEYS
-    if unknown:
-        raise ValueError(f"Unknown parameters for ramp_blended_seasonal forecaster: {sorted(unknown)!r}")
-    return RampBlendedSeasonalForecaster(**params)  # type: ignore[arg-type]
-
-
-def _build_diurnal_ratio(params: Mapping[str, object]) -> Forecaster:
-    if not params:
-        return DiurnalRatioForecaster()
-    return DiurnalRatioForecaster(None, **params)
-
-
-def _build_knn_trajectory_analog(params: Mapping[str, object]) -> Forecaster:
-    return KnnTrajectoryAnalogForecaster(KnnTrajectoryAnalogConfig.from_dict(params))
+def _apply_registration(registry: ForecasterRegistry, registration: ForecasterRegistration) -> None:
+    if isinstance(registration, DirectForecasterRegistration):
+        registry.register(registration.spec, registration.factory)
+    else:
+        registry.register_trainable(registration.spec, registration.factory)
+    for codec in registration.codecs:
+        registry.register_codec(codec)
 
 
 def default_registry() -> ForecasterRegistry:
     registry = ForecasterRegistry()
-    registry.register(PersistenceForecaster().spec, _build_persistence)
-    registry.register_codec(PersistenceCodec())
-    registry.register(PersistenceResidualQuantileForecaster().spec, _build_persistence_residual_quantile)
-    registry.register_codec(PersistenceResidualQuantileCodec())
-    registry.register(SeasonalQuantileForecaster().spec, _build_seasonal_quantile)
-    registry.register_codec(SeasonalQuantileCodec())
-    registry.register(RampBlendedSeasonalForecaster().spec, _build_ramp_blended_seasonal)
-    registry.register_codec(RampBlendedSeasonalCodec())
-    registry.register(DiurnalRatioForecaster().spec, _build_diurnal_ratio)
-    registry.register_codec(DiurnalRatioCodec())
-    registry.register(KnnTrajectoryAnalogForecaster().spec, _build_knn_trajectory_analog)
-    registry.register_codec(KnnTrajectoryAnalogCodec())
+    for package_name in _BUILTIN_PACKAGES:
+        package = importlib.import_module(package_name)
+        for registration in discover_registrations(package):
+            _apply_registration(registry, registration)
     return registry

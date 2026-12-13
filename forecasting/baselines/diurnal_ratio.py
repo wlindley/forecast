@@ -13,7 +13,12 @@ from numpy.typing import NDArray
 
 from forecast_common.validation import require_finite_float, require_pos_int
 from forecast_data import INTERVAL_SECONDS
-from forecasting.base import Forecaster, ForecasterCodec, validate_predict_inputs
+from forecasting.base import (
+    DirectForecasterRegistration,
+    Forecaster,
+    ForecasterCodec,
+    validate_predict_inputs,
+)
 from forecasting.models import (
     ArtifactManifest,
     Forecast,
@@ -461,3 +466,16 @@ class DiurnalRatioCodec(ForecasterCodec):
         if not isinstance(data, dict):
             raise ValueError(f"Invalid DiurnalRatioForecaster payload: {data!r}")
         return DiurnalRatioForecaster(config=DiurnalRatioConfig.from_dict(data))
+
+
+def _build_diurnal_ratio(params: Mapping[str, object]) -> Forecaster:
+    if not params:
+        return DiurnalRatioForecaster()
+    return DiurnalRatioForecaster(None, **params)
+
+
+REGISTRATION = DirectForecasterRegistration(
+    spec=DiurnalRatioForecaster().spec,
+    factory=_build_diurnal_ratio,
+    codecs=(DiurnalRatioCodec(),),
+)

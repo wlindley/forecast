@@ -14,7 +14,12 @@ from scipy import special
 
 from forecast_common.validation import require_finite_float, require_non_neg_int, require_pos_int
 from forecast_data import INTERVAL_SECONDS
-from forecasting.base import Forecaster, ForecasterCodec, validate_predict_inputs
+from forecasting.base import (
+    DirectForecasterRegistration,
+    Forecaster,
+    ForecasterCodec,
+    validate_predict_inputs,
+)
 from forecasting.models import (
     ArtifactManifest, Forecast, ForecastContext, ForecasterSpec, ForecastRequest, HistoryPoint, HistorySpec,
     require_aligned_span,
@@ -454,3 +459,14 @@ class KnnTrajectoryAnalogCodec(ForecasterCodec):
         if not isinstance(raw_cfg, dict) or set(raw_cfg) != _CONFIG_KEYS:
             raise ValueError(f"Invalid KnnTrajectoryAnalogConfig payload keys: {raw_cfg!r}")
         return KnnTrajectoryAnalogForecaster(KnnTrajectoryAnalogConfig.from_dict(raw_cfg))
+
+
+def _build_knn_trajectory_analog(params: Mapping[str, object]) -> Forecaster:
+    return KnnTrajectoryAnalogForecaster(KnnTrajectoryAnalogConfig.from_dict(params))
+
+
+REGISTRATION = DirectForecasterRegistration(
+    spec=KnnTrajectoryAnalogForecaster().spec,
+    factory=_build_knn_trajectory_analog,
+    codecs=(KnnTrajectoryAnalogCodec(),),
+)

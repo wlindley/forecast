@@ -36,69 +36,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install Python dependencies
-        run: pip install -r requirements.txt
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: site/package-lock.json
-      - name: Install site dependencies
-        run: npm --prefix site ci --no-audit --no-fund
-      - name: Build static SPA
-        run: npm --prefix site run build
-      - name: Compute SPA bundle version
-        id: app_version
-        run: |
-          # Why content-hash `site/dist` excluding `data/*`: nightly and backend-only
-          # updates keep `appVersion` stable so open tabs hot-swap JSON without reloading.
-          version=$(
-            find site/dist -type f ! -path 'site/dist/data/*' -print0 \
-              | LC_ALL=C sort -z \
-              | xargs -0 sha256sum \
-              | sha256sum \
-              | cut -c1-16
-          )
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
-      - name: Fetch existing status-data history
-        id: history
-        run: |
-          hist_dir="${RUNNER_TEMP}/status-data"
-          rm -rf "${hist_dir}"
-          mkdir -p "${hist_dir}"
-          if git ls-remote --exit-code --heads origin status-data >/dev/null 2>&1; then
-            git fetch --depth 1 origin refs/heads/status-data
-            git archive FETCH_HEAD | tar -x -C "${hist_dir}"
-          fi
-          echo "dir=${hist_dir}" >> "${GITHUB_OUTPUT}"
-      - name: Build status-page data bundle
+      - name: Build, validate, and persist status page
         env:
-          HISTORY_DIR: ${{ steps.history.outputs.dir }}
-          TRIGGER_NAME: ${{ github.event_name }}
-          APP_VERSION: ${{ steps.app_version.outputs.version }}
-        run: >-
-          python3 -m status_page build
-          --repo-dir .
-          --out-dir site/dist
-          --history-dir "${HISTORY_DIR}"
-          --trigger "${TRIGGER_NAME}"
-          --app-version "${APP_VERSION}"
-      - name: Validate emitted data bundle
-        run: python3 -m status_page validate --out-dir site/dist
-      - name: Persist updated history to status-data
-        env:
-          HISTORY_DIR: ${{ steps.history.outputs.dir }}
           TRIGGER_NAME: ${{ github.event_name }}
           GIT_SHA: ${{ github.sha }}
-        run: >-
-          bash infra/status-page/push_history.sh
-          --repo-dir .
-          --history-dir "${HISTORY_DIR}"
-          --branch status-data
-          --remote origin
-          --message "Update status-page history (${TRIGGER_NAME}: ${GIT_SHA})"
-      - name: Disable Jekyll processing
-        run: touch site/dist/.nojekyll
+        run: bash infra/workflows/status-page.sh
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
       - name: Upload Pages artifact

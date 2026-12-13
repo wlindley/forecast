@@ -356,6 +356,10 @@ class DiurnalRatioCalibrationAndContractTest(unittest.TestCase):
         assert fc_full is not None
         self.assertLess(min(timings_ms), 100.0)
 
+        reg_dr = default_registry().create("diurnal_ratio", {"ratio_window_seconds": 1200})
+        assert isinstance(reg_dr, DiurnalRatioForecaster)
+        self.assertEqual(reg_dr.config.ratio_window_seconds, 1200)
+
 
 if __name__ == "__main__":
     unittest.main()

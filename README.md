@@ -16,7 +16,9 @@ Electrical load data ingestion, probabilistic capacity-planning forecasting, wal
 | `status_page/` | Static JSON bundle builder, schema validator, and append-only history store for the public status site |
 | `site/` | TypeScript + React + Vite static SPA published to GitHub Pages |
 | `tools/` | Auto-discovering test runner (`tools/run_tests.py`) and GitHub issue-agent / PR-shepherd harness (`tools/issue_agent/`) |
-| `infra/` | VM provisioning (`setup-vm.sh`, [`VM_SETUP.md`](infra/VM_SETUP.md)), auto-deploy, GitHub ruleset, and Cloud Run spend-cap / webhook functions |
+| `infra/` | VM provisioning (`setup-vm.sh`, [`VM_SETUP.md`](infra/VM_SETUP.md)), thin workflow scripts (`workflows/`), auto-deploy, GitHub ruleset, and Cloud Run spend-cap / webhook functions |
+
+Agent engineering rules live in [`AGENTS.md`](AGENTS.md).
 
 ## Running Tests
 

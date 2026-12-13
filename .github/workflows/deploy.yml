@@ -43,13 +43,5 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
-      - name: Resolve target SHA
-        id: sha
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Deploy release with health check and automatic rollback
-        env:
-          PYTHONPATH: /usr/local/lib/forecast-deploy
-        run: >-
-          /usr/bin/python3 -m forecast_deploy.cli deploy
-          --source "$GITHUB_WORKSPACE"
-          --sha "${{ steps.sha.outputs.sha }}"
+        run: bash infra/workflows/deploy.sh

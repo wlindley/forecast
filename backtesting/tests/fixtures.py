@@ -20,10 +20,12 @@ from forecasting import (
     HistorySpec,
     InMemoryContextLoader,
     InMemorySeriesData,
+    PersistenceCodec,
+    PersistenceForecaster,
     SeriesRef,
     TrainableForecaster,
-    default_registry,
     validate_fit_inputs,
+    validate_param_keys,
     validate_predict_inputs,
 )
 
@@ -171,13 +173,20 @@ class _BlueprintFactory:
         )
 
 
+def _build_persistence(params: Mapping[str, object]) -> Forecaster:
+    validate_param_keys(params, frozenset({"max_staleness_seconds"}), "persistence")
+    return PersistenceForecaster(**params)  # type: ignore[arg-type]
+
+
 def build_test_registry(
     fit_log: list[tuple[int, int, int, int]] | None = None,
     *,
     fit_series_log: list[tuple[str, ...]] | None = None,
     fail_on_call: int | None = None,
 ) -> ForecasterRegistry:
-    reg = default_registry()
+    reg = ForecasterRegistry()
+    reg.register(PersistenceForecaster().spec, _build_persistence)
+    reg.register_codec(PersistenceCodec())
     reg.register_trainable(
         ForecasterSpec("quantile_margin", "1", HistorySpec(3600)),
         _BlueprintFactory(fit_log, fit_series_log, fail_on_call),

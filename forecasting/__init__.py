@@ -4,32 +4,20 @@ from forecasting.artifact_store import InMemoryForecasterStore, LocalForecasterS
 from forecasting.base import (
     CodecLookup,
     ContextLoader,
+    DirectForecasterRegistration,
     Forecaster,
     ForecasterCodec,
+    ForecasterRegistration,
     ForecasterStore,
     LoadedForecaster,
     TrainableForecaster,
+    TrainableForecasterRegistration,
     history_window_bounds,
     validate_fit_inputs,
+    validate_param_keys,
     validate_predict_inputs,
 )
-from forecasting.baselines.diurnal_ratio import (
-    DiurnalRatioCodec,
-    DiurnalRatioConfig,
-    DiurnalRatioForecaster,
-)
-from forecasting.baselines.knn_trajectory_analog import (
-    KnnTrajectoryAnalogCodec,
-    KnnTrajectoryAnalogConfig,
-    KnnTrajectoryAnalogForecaster,
-)
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
-from forecasting.baselines.persistence_residual_quantile import (
-    PersistenceResidualQuantileCodec,
-    PersistenceResidualQuantileForecaster,
-)
-from forecasting.baselines.ramp_blended_seasonal import RampBlendedSeasonalCodec, RampBlendedSeasonalForecaster
-from forecasting.baselines.seasonal_quantile import SeasonalQuantileCodec, SeasonalQuantileForecaster
 from forecasting.boundaries import (
     CANDIDATE_REGISTRY_FILENAME,
     CANDIDATE_REGISTRY_SCHEMA_VERSION,
@@ -90,7 +78,7 @@ from forecasting.promotion import (
     promote_best_forecaster,
     sync_artifact_from_gcs,
 )
-from forecasting.registry import ForecasterRegistry, default_registry
+from forecasting.registry import ForecasterRegistry, default_registry, discover_registrations
 from forecasting.runner import (
     ActiveForecasterService,
     ForecasterResolver,
@@ -146,15 +134,14 @@ __all__ = [
     "CodecLookup",
     "ContextLoader",
     "CovariatePoint",
-    "DiurnalRatioCodec",
-    "DiurnalRatioConfig",
-    "DiurnalRatioForecaster",
+    "DirectForecasterRegistration",
     "DuckDbContextLoader",
     "EvaluatedSlot",
     "Forecast",
     "ForecastContext",
     "Forecaster",
     "ForecasterCodec",
+    "ForecasterRegistration",
     "ForecasterRegistry",
     "ForecasterResolver",
     "ForecasterScheduleStore",
@@ -175,34 +162,27 @@ __all__ = [
     "InMemorySeriesData",
     "IssueRunSummary",
     "IssuedForecastRecord",
-    "KnnTrajectoryAnalogCodec",
-    "KnnTrajectoryAnalogConfig",
-    "KnnTrajectoryAnalogForecaster",
     "LoadedForecaster",
     "LocalForecasterStore",
     "ParamValue",
     "PersistenceCodec",
     "PersistenceForecaster",
-    "PersistenceResidualQuantileCodec",
-    "PersistenceResidualQuantileForecaster",
     "PromotionDecision",
     "PromotionOutcome",
     "PromotionPolicy",
-    "RampBlendedSeasonalCodec",
-    "RampBlendedSeasonalForecaster",
     "ScheduleRuleError",
-    "SeasonalQuantileCodec",
-    "SeasonalQuantileForecaster",
     "SeriesHistory",
     "SeriesRef",
     "SqliteForecasterScheduleStore",
     "SqliteForecastLogStore",
     "TrainableForecaster",
+    "TrainableForecasterRegistration",
     "WindowScoreSummary",
     "build_active_model_snapshot",
     "compute_trailing_windows",
     "default_registry",
     "derive_artifact_bucket_uri",
+    "discover_registrations",
     "evaluate_candidates",
     "evaluate_slots",
     "format_pacific_iso",
@@ -221,5 +201,6 @@ __all__ = [
     "validate_fit_inputs",
     "validate_forecaster_id",
     "validate_gcs_uri",
+    "validate_param_keys",
     "validate_predict_inputs",
 ]

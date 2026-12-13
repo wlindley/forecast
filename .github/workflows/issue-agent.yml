@@ -36,22 +36,5 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # add-agent.sh installs agy per user into ~/.local/bin, which the runner service's PATH lacks.
-      - name: Put agy on PATH
-        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Configure bot git identity and gh credential helper
-        run: |
-          git config --local user.name "forecast-agent[bot]"
-          git config --local user.email "6053044+forecast-agent[bot]@users.noreply.github.com"
-          git config --local credential.https://github.com.helper '!gh auth git-credential'
-      - name: agy version
-        run: agy --version || echo "agy --version unsupported"
       - name: Dispatch pending owner threads
-        env:
-          PYTHONPATH: tools
-        run: >-
-          python3 -m issue_agent.dispatch
-          --repo wlindley/forecast
-          --owner wlindley
-          --agent-login forecast-agent[bot]
-          --app-config tools/issue_agent/app.json
+        run: bash infra/workflows/issue-agent.sh

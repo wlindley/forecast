@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 import json
@@ -12,7 +13,13 @@ from numpy.typing import NDArray
 
 from forecast_common.validation import require_finite_float
 from forecast_data import INTERVAL_SECONDS
-from forecasting.base import Forecaster, ForecasterCodec, validate_predict_inputs
+from forecasting.base import (
+    DirectForecasterRegistration,
+    Forecaster,
+    ForecasterCodec,
+    validate_param_keys,
+    validate_predict_inputs,
+)
 from forecasting.models import (
     ArtifactManifest, Forecast, ForecastContext, ForecasterSpec, ForecastRequest, HistorySpec, SeriesHistory,
     require_aligned_span,
@@ -408,3 +415,15 @@ class RampBlendedSeasonalCodec(ForecasterCodec):
         if not isinstance(data, dict) or set(data) != RAMP_BLENDED_SEASONAL_PARAM_KEYS:
             raise ValueError(f"Invalid RampBlendedSeasonalForecaster payload: {data!r}")
         return RampBlendedSeasonalForecaster(**data)
+
+
+def _build_ramp_blended_seasonal(params: Mapping[str, object]) -> Forecaster:
+    validate_param_keys(params, RAMP_BLENDED_SEASONAL_PARAM_KEYS, RAMP_BLENDED_SEASONAL_MODEL_NAME)
+    return RampBlendedSeasonalForecaster(**params)  # type: ignore[arg-type]
+
+
+REGISTRATION = DirectForecasterRegistration(
+    spec=RampBlendedSeasonalForecaster().spec,
+    factory=_build_ramp_blended_seasonal,
+    codecs=(RampBlendedSeasonalCodec(),),
+)

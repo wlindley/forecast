@@ -334,6 +334,12 @@ class SeasonalQuantileForecasterTest(unittest.TestCase):
         avg_ms = (time.perf_counter() - t0) * 1000.0 / 50.0
         self.assertLess(avg_ms, 5.0)
 
+        from forecasting.registry import default_registry
+        reg_sq = default_registry().create("seasonal_quantile", {"slot_window": 2, "half_life_days": None})
+        assert isinstance(reg_sq, SeasonalQuantileForecaster)
+        self.assertEqual(reg_sq.slot_window, 2)
+        self.assertIsNone(reg_sq.half_life_days)
+
 
 if __name__ == "__main__":
     unittest.main()

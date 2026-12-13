@@ -1,9 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 import json
 
 from forecast_data import INTERVAL_SECONDS
-from forecasting.base import Forecaster, ForecasterCodec, validate_predict_inputs
+from forecasting.base import (
+    DirectForecasterRegistration,
+    Forecaster,
+    ForecasterCodec,
+    validate_param_keys,
+    validate_predict_inputs,
+)
 from forecasting.models import (
     ArtifactManifest,
     Forecast,
@@ -85,3 +92,18 @@ class PersistenceCodec(ForecasterCodec):
         if not isinstance(data, dict) or "max_staleness_seconds" not in data:
             raise ValueError(f"Invalid PersistenceForecaster payload: {data!r}")
         return PersistenceForecaster(max_staleness_seconds=data["max_staleness_seconds"])
+
+
+_PARAM_KEYS = frozenset({"max_staleness_seconds"})
+
+
+def _build_persistence(params: Mapping[str, object]) -> Forecaster:
+    validate_param_keys(params, _PARAM_KEYS, PERSISTENCE_MODEL_NAME)
+    return PersistenceForecaster(**params)  # type: ignore[arg-type]
+
+
+REGISTRATION = DirectForecasterRegistration(
+    spec=PersistenceForecaster().spec,
+    factory=_build_persistence,
+    codecs=(PersistenceCodec(),),
+)

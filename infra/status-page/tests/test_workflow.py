@@ -52,42 +52,50 @@ class StatusPageWorkflowContractTest(unittest.TestCase):
         self.assertGreaterEqual(self.text.count("timeout-minutes:"), 2)
 
     def test_build_validate_history_push_and_pages_deploy_order(self) -> None:
-        required_fragments = [
-            "npm --prefix site ci",
-            "npm --prefix site run build",
-            "site/dist/data/*",
-            "python3 -m status_page build",
-            "--out-dir site/dist",
-            "python3 -m status_page validate --out-dir site/dist",
-            "bash infra/status-page/push_history.sh",
-            "--branch status-data",
-            "site/dist/.nojekyll",
+        script_text = _strip_comments((REPO_ROOT / "infra" / "workflows" / "status-page.sh").read_text(encoding="utf-8"))
+        wf_fragments = [
+            "bash infra/workflows/status-page.sh",
             "actions/upload-pages-artifact@v3",
             "actions/deploy-pages@v4",
             "name: github-pages",
         ]
-        positions = []
-        for fragment in required_fragments:
+        wf_pos = {}
+        for fragment in wf_fragments:
             idx = self.text.find(fragment)
             self.assertNotEqual(idx, -1, f"Missing expected workflow fragment: {fragment!r}")
-            positions.append((fragment, idx))
-        pos = dict(positions)
-        self.assertLess(pos["python3 -m status_page build"], pos["python3 -m status_page validate --out-dir site/dist"])
-        self.assertLess(pos["python3 -m status_page validate --out-dir site/dist"], pos["bash infra/status-page/push_history.sh"])
-        self.assertLess(pos["bash infra/status-page/push_history.sh"], pos["actions/upload-pages-artifact@v3"])
-        self.assertLess(pos["actions/upload-pages-artifact@v3"], pos["actions/deploy-pages@v4"])
+            wf_pos[fragment] = idx
+        self.assertLess(wf_pos["bash infra/workflows/status-page.sh"], wf_pos["actions/upload-pages-artifact@v3"])
+        self.assertLess(wf_pos["actions/upload-pages-artifact@v3"], wf_pos["actions/deploy-pages@v4"])
 
-    def test_full_git_history_and_python_deps_installed_before_build(self) -> None:
-        build_idx = self.text.find("python3 -m status_page build")
+        script_fragments = [
+            "pip install -r requirements.txt",
+            "npm --prefix site ci",
+            "npm --prefix site run build",
+            "data/*",
+            "fetch_status_data",
+            "python3 -m status_page build",
+            "--out-dir site/dist",
+            "python3 -m status_page validate --out-dir site/dist",
+            "push_status_data",
+            "site/dist/.nojekyll",
+        ]
+        sc_pos = {}
+        for fragment in script_fragments:
+            idx = script_text.find(fragment)
+            self.assertNotEqual(idx, -1, f"Missing expected script fragment: {fragment!r}")
+            sc_pos[fragment] = idx
+        self.assertLess(sc_pos["pip install -r requirements.txt"], sc_pos["python3 -m status_page build"])
+        self.assertLess(sc_pos["python3 -m status_page build"], sc_pos["python3 -m status_page validate --out-dir site/dist"])
+        self.assertLess(sc_pos["python3 -m status_page validate --out-dir site/dist"], sc_pos["push_status_data"])
+
+    def test_full_git_history_and_python_setup_precede_workflow_script(self) -> None:
+        run_idx = self.text.find("bash infra/workflows/status-page.sh")
         depth_idx = self.text.find("fetch-depth: 0")
         setup_py_idx = self.text.find("actions/setup-python@")
-        pip_idx = self.text.find("pip install -r requirements.txt")
         self.assertNotEqual(depth_idx, -1, "Missing fetch-depth: 0 on checkout")
         self.assertNotEqual(setup_py_idx, -1, "Missing actions/setup-python step")
-        self.assertNotEqual(pip_idx, -1, "Missing pip install -r requirements.txt step")
-        self.assertLess(depth_idx, build_idx)
-        self.assertLess(setup_py_idx, pip_idx)
-        self.assertLess(pip_idx, build_idx)
+        self.assertLess(depth_idx, run_idx)
+        self.assertLess(setup_py_idx, run_idx)
 
 
 def _run_checked(case: unittest.TestCase, cmd: list[str], *, cwd: Path | None = None) -> None:
