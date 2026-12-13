@@ -34,6 +34,47 @@ class DummyForecaster(Forecaster):
         return None
 
 
+class StubOffsetForecaster(Forecaster):
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        offset_kw: float = 0.0,
+        scale_mult: float = 1.0,
+        lookback_seconds: int = 3600,
+        abstain_origins: frozenset[int] = frozenset(),
+        abstain_all: bool = False,
+        seen_as_of: list[tuple[int, int]] | None = None,
+    ) -> None:
+        self._offset_kw = float(offset_kw)
+        self._scale_mult = float(scale_mult)
+        self._abstain_origins = abstain_origins
+        self._abstain_all = abstain_all
+        self._seen_as_of = seen_as_of
+        self._spec = ForecasterSpec(name, "1", HistorySpec(lookback_seconds))
+
+    @property
+    def spec(self) -> ForecasterSpec:
+        return self._spec
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        validate_predict_inputs(context, request)
+        if self._seen_as_of is not None:
+            max_pt = max((p.timestamp_utc for p in context.target.points), default=-1)
+            self._seen_as_of.append((request.origin_utc, max_pt))
+        if self._abstain_all or request.origin_utc in self._abstain_origins:
+            return None
+        latest = context.target.latest_valid
+        if latest is None or latest.load_kw is None:
+            return None
+        pred = latest.load_kw * self._scale_mult + self._offset_kw
+        return Forecast(
+            context.series, request.origin_utc, request.horizon_seconds,
+            request.target_quantile, pred, self._spec.name, self._spec.version,
+        )
+
+
 class DummyTrainableForecaster(TrainableForecaster):
 
     def __init__(self, name: str = "trainable_dummy", version: str = "1") -> None:
