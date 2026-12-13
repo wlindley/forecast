@@ -32,6 +32,7 @@ from typing import TextIO
 
 from forecast_common.clock import Clock, SystemClock, parse_iso_utc
 from forecast_common.files import atomic_write_text
+from forecast_common.subprocess_util import format_cli_error
 from forecast_data import (
     DuckDbParquetStore,
     GcsCliObjectStore,
@@ -318,7 +319,7 @@ def main(
         with SqliteForecasterScheduleStore(db_path) as sched, SqliteForecastLogStore(db_path) as flog:
             return _dispatch(args, sched, flog, deps)
     except _CLI_ERRORS as exc:
-        err.write(f"error: {exc}\n")
+        err.write(f"error: {format_cli_error(exc)}\n")
         return 1
 
 

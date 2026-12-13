@@ -18,13 +18,14 @@ Creates non-sudo `forecast-backtest` (`700` home) and `forecast-data-ro`, grants
 Get `<TOKEN>` from GitHub Repo Settings → Actions → Runners → New self-hosted runner → Linux:
 ```bash
 sudo -iu forecast-backtest
+set -a && source /etc/forecast-backtest/config.env && set +a
 cd ~/actions-runner && ./config.sh \
   --url https://github.com/wlindley/forecast --token <TOKEN> \
   --name forecast-backtest --labels forecast-backtest --unattended
 exit
 sudo systemctl start forecast-backtest-runner.service
 ```
-Do **not** run `./svc.sh install`: `forecast-backtest-runner.service` already wraps the runner inside `forecast-backtest.slice` with cgroup v2 caps and systemd hardening.
+Sourcing `/etc/forecast-backtest/config.env` before `./config.sh` (or re-running `setup.sh` after registration) ensures `~/actions-runner/.path` lists classic-snap `gcloud` ahead of `/snap/bin` under `NoNewPrivileges=true`. Do **not** run `./svc.sh install`: `forecast-backtest-runner.service` already wraps the runner inside `forecast-backtest.slice` with cgroup v2 caps and systemd hardening.
 
 ### 3. Verify cgroup v2 limits and least privilege
 ```bash
