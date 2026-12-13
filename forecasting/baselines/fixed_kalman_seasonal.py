@@ -457,6 +457,74 @@ def _horizon_constants(phi: float, level_snr: float, slope_snr: float, h_steps: 
     return a_h, c_h
 
 
+def _pwm_gpd_upper_quantile(z: NDArray[np.float64], target_quantile: float, tail_q: float) -> float:
+    n = z.size
+    emp_val = float(np.quantile(z, min(1.0, target_quantile * (1.0 + 1.0 / n))))
+    if target_quantile <= tail_q:
+        return emp_val
+    eff_tail_q = min(tail_q, max(0.5, 1.0 - _MIN_GPD_EXCEEDANCES / n))
+    if target_quantile <= eff_tail_q:
+        return emp_val
+    u = float(np.quantile(z, eff_tail_q))
+    exc = np.sort(z[z > u] - u)
+    m = exc.size
+    if m < _MIN_GPD_FIT_COUNT:
+        return emp_val
+    a0 = float(np.mean(exc))
+    if a0 <= 1e-12:
+        return emp_val
+    p = (np.arange(1, m + 1, dtype=np.float64) - 0.35) / m
+    a1 = float(np.mean((1.0 - p) * exc))
+    denom = a0 - 2.0 * a1
+    if denom <= 1e-12:
+        return emp_val
+    xi = max(_MIN_GPD_XI, min(_MAX_GPD_XI, 2.0 - a0 / denom))
+    beta = a0 * (1.0 - xi)
+    if beta <= 1e-12:
+        return emp_val
+    r = ((1.0 - target_quantile) * m / (m + 1.0)) / (1.0 - eff_tail_q)
+    gpd_val = u - beta * math.log(r) if abs(xi) < 1e-6 else u + (beta / xi) * (r ** (-xi) - 1.0)
+    return max(emp_val, gpd_val)
+
+
+def _select_calibration_pairs(
+    values: NDArray[np.float64], first_valid: int, h_steps: int, cfg: FixedKalmanSeasonalConfig
+) -> tuple[NDArray[np.intp], NDArray[np.intp]] | None:
+    max_s = values.size - 1 - h_steps
+    min_s = first_valid + cfg.burn_in_seconds // INTERVAL_SECONDS
+    if max_s < min_s:
+        return None
+    stride = cfg.innovation_stride_seconds // INTERVAL_SECONDS
+    count = (max_s - min_s) // stride + 1
+    origins = max_s - np.arange(count - 1, -1, -1, dtype=np.intp) * stride
+    targets = origins + h_steps
+    last_valid = np.maximum.accumulate(np.where(np.isfinite(values), np.arange(values.size, dtype=np.intp), -1))
+    max_stale_steps = cfg.max_staleness_seconds // INTERVAL_SECONDS
+    keep = np.isfinite(values[targets]) & ((origins - last_valid[origins]) <= max_stale_steps)
+    origins, targets = origins[keep], targets[keep]
+    if origins.size < cfg.min_calibration_samples:
+        return None
+    return origins, targets
+
+
+def _calibrate_innovations(
+    values: NDArray[np.float64], buckets: NDArray[np.intp], tod_slots: NDArray[np.intp],
+    seasonal: _SeasonalProfile, trace: _KalmanTrace, sigma: float,
+    h_steps: int, a_h: float, c_h: float, cfg: FixedKalmanSeasonalConfig, target_quantile: float,
+) -> tuple[float, int] | None:
+    selected = _select_calibration_pairs(values, trace.first_valid, h_steps, cfg)
+    if selected is None:
+        return None
+    origins, targets = selected
+    if sigma <= 0.0:
+        return 0.0, int(origins.size)
+    r_targ = values[targets] - _loo_target_seasonal(seasonal, buckets[targets], tod_slots[targets], values[targets])
+    r_hat = trace.levels[origins] + a_h * trace.slopes[origins]
+    p_norm = trace.p00[origins] + 2.0 * a_h * trace.p01[origins] + (a_h * a_h) * trace.p11[origins] + c_h
+    z = (r_targ - r_hat) / (sigma * np.sqrt(np.maximum(p_norm, 1.0)))
+    return _pwm_gpd_upper_quantile(z, target_quantile, cfg.tail_threshold_quantile), int(z.size)
+
+
 def _resolve_config(
     config: FixedKalmanSeasonalConfig | None, overrides: Mapping[str, object]
 ) -> FixedKalmanSeasonalConfig:
@@ -477,6 +545,7 @@ class FixedKalmanSeasonalForecaster(Forecaster):
 
     def __init__(self, config: FixedKalmanSeasonalConfig | None = None, **overrides: object) -> None:
         self._config = _resolve_config(config, overrides)
+        self._kernel = _build_kalman_kernel(self._config.phi, self._config.level_snr, self._config.slope_snr)
         self._spec = ForecasterSpec(
             name=FIXED_KALMAN_SEASONAL_MODEL_NAME,
             version=FIXED_KALMAN_SEASONAL_MODEL_VERSION,
@@ -492,9 +561,58 @@ class FixedKalmanSeasonalForecaster(Forecaster):
     def config(self) -> FixedKalmanSeasonalConfig:
         return self._config
 
+    def _build_forecast(
+        self, context: ForecastContext, request: ForecastRequest, tz: ZoneInfo,
+        seasonal: _SeasonalProfile, trace: _KalmanTrace, sigma: float,
+        a_h: float, c_h: float, z_q: float, n_cal: int,
+        scale: float, source_ts: int, staleness: int,
+    ) -> Forecast:
+        target_bucket, _ = _local_slot_for_ts(request.target_utc, tz)
+        seas_target = float(seasonal.profile[target_bucket])
+        r_hat = float(trace.levels[-1] + a_h * trace.slopes[-1])
+        p_norm = float(trace.p00[-1] + 2.0 * a_h * trace.p01[-1] + (a_h * a_h) * trace.p11[-1] + c_h)
+        pred_std = sigma * math.sqrt(max(p_norm, 1.0))
+        meta = (
+            ("source_timestamp_utc", str(source_ts)), ("staleness_seconds", str(staleness)),
+            ("seasonal_kw", f"{seas_target * scale:.6f}"), ("kalman_residual_kw", f"{r_hat * scale:.6f}"),
+            ("predictive_std_kw", f"{pred_std * scale:.6f}"), ("innovation_quantile", f"{z_q:.6f}"),
+            ("calibration_samples", str(n_cal)), ("sigma_obs_kw", f"{sigma * scale:.6f}"),
+        )
+        return Forecast(
+            context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
+            (seas_target + r_hat + pred_std * z_q) * scale, self._spec.name, self._spec.version, meta,
+        )
+
     def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
         validate_predict_inputs(context, request)
-        return None
+        latest = context.target.latest_valid
+        if latest is None or latest.load_kw is None:
+            return None
+        staleness = request.origin_utc - latest.timestamp_utc
+        if staleness > self._config.max_staleness_seconds:
+            return None
+        use_norm = self._config.normalize_by_active_entities and context.series.level != "per_active_mean"
+        scale = float(latest.active_entities) if use_norm else 1.0
+        win_start, values = _extract_dense_window(
+            context.target, context.as_of_utc, self._config.lookback_seconds, use_norm
+        )
+        tz = ZoneInfo(context.timezone)
+        buckets, tod_slots = _local_slots_grid(win_start, values.size, tz)
+        seasonal = _build_seasonal_profile(buckets, tod_slots, values)
+        residuals = values - seasonal.profile[buckets]
+        sigma = _estimate_obs_sigma(residuals)
+        trace = _run_kalman_filter(residuals, self._kernel)
+        h_eff = (request.target_utc - context.as_of_utc) // INTERVAL_SECONDS
+        a_h, c_h = _horizon_constants(self._config.phi, self._config.level_snr, self._config.slope_snr, h_eff)
+        calibrated = _calibrate_innovations(
+            values, buckets, tod_slots, seasonal, trace, sigma, h_eff, a_h, c_h, self._config, request.target_quantile
+        )
+        if calibrated is None:
+            return None
+        z_q, n_cal = calibrated
+        return self._build_forecast(
+            context, request, tz, seasonal, trace, sigma, a_h, c_h, z_q, n_cal, scale, latest.timestamp_utc, staleness
+        )
 
 
 class FixedKalmanSeasonalCodec(ForecasterCodec):
