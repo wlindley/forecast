@@ -358,3 +358,183 @@ def _fit_gpd_quantile(
     return u + sigma * math.log(tail_ratio) if abs(xi) < 1e-6 else u + (sigma / xi) * (tail_ratio**xi - 1.0)
 
 
+def _weighted_tail_quantile(
+    residuals: NDArray[np.float64],
+    weights: NDArray[np.float64],
+    target_q: float,
+    overlap: float,
+    q0: float,
+) -> tuple[float, float, str]:
+    order = np.argsort(residuals, kind="mergesort")
+    r_sorted = residuals[order]
+    w_sorted = weights[order]
+    w_sum = float(np.sum(w_sorted))
+    w_norm = w_sorted / w_sum
+    cdf = np.cumsum(w_norm)
+    cdf[-1] = 1.0
+    n_eff_raw = (w_sum * w_sum) / float(np.sum(w_sorted * w_sorted))
+    n_eff = max(1.0, n_eff_raw / max(1.0, overlap))
+    q_adj = target_q * (1.0 + 1.0 / n_eff)
+    emp_idx = min(int(np.searchsorted(cdf, min(1.0, q_adj), side="left")), r_sorted.size - 1)
+    q_emp = float(r_sorted[emp_idx])
+    if target_q <= q0 or q_adj < 1.0:
+        return q_emp, n_eff, "empirical"
+    q_gpd = _fit_gpd_quantile(r_sorted, w_norm, cdf, target_q, q0)
+    if q_gpd is None or not math.isfinite(q_gpd):
+        return q_emp, n_eff, "empirical"
+    return max(q_emp, q_gpd), n_eff, "gpd"
+
+
+def _calibrate_residuals(
+    remainder: NDArray[np.float64],
+    h_steps: int,
+    decay: float,
+    target_q: float,
+    cfg: FourierHarmonicConfig,
+) -> tuple[float, int, float, str] | None:
+    n = remainder.size
+    max_s = (n - 1) - h_steps
+    if max_s < 0:
+        return None
+    stride_steps = cfg.residual_stride_seconds // INTERVAL_SECONDS
+    origins = np.arange(max_s % stride_steps, max_s + 1, stride_steps, dtype=np.intp)
+    targets = origins + h_steps
+    valid = np.isfinite(remainder[origins]) & np.isfinite(remainder[targets])
+    origins, targets = origins[valid], targets[valid]
+    if origins.size < cfg.min_residual_samples:
+        return None
+    residuals = remainder[targets] - decay * remainder[origins]
+    decay_rate = math.log(2.0) * INTERVAL_SECONDS / (cfg.residual_half_life_days * float(_SECONDS_PER_DAY))
+    weights = np.exp(-((n - 1) - targets) * decay_rate)
+    overlap = max(1.0, h_steps / float(stride_steps))
+    q_res, n_eff, tail_mode = _weighted_tail_quantile(
+        residuals, weights, target_q, overlap, cfg.tail_threshold_quantile
+    )
+    return q_res, int(residuals.size), n_eff, tail_mode
+
+
+def _resolve_config(
+    config: FourierHarmonicConfig | None, overrides: Mapping[str, object]
+) -> FourierHarmonicConfig:
+    if config is not None and not isinstance(config, FourierHarmonicConfig):
+        raise TypeError(f"config must be FourierHarmonicConfig, got {type(config).__name__}")
+    base = config if config is not None else FourierHarmonicConfig()
+    if not overrides:
+        return base
+    unknown = set(overrides) - _CONFIG_KEYS
+    if unknown:
+        raise ValueError(f"Unknown FourierHarmonicConfig parameters: {sorted(unknown)!r}")
+    merged = base.to_dict()
+    merged.update(overrides)
+    return FourierHarmonicConfig.from_dict(merged)
+
+
+class FourierHarmonicForecaster(Forecaster):
+
+    def __init__(self, config: FourierHarmonicConfig | None = None, **overrides: object) -> None:
+        self._config = _resolve_config(config, overrides)
+        lookback = max(
+            self._config.n_weeks * _SECONDS_PER_WEEK,
+            self._config.max_staleness_seconds + INTERVAL_SECONDS,
+        )
+        self._spec = ForecasterSpec(
+            name=FOURIER_HARMONIC_MODEL_NAME,
+            version=FOURIER_HARMONIC_MODEL_VERSION,
+            history=HistorySpec(lookback_seconds=lookback),
+            description="Truncated diurnal+weekly FFT seasonal model with AR(1) remainder decay and GPD tail calibration.",
+        )
+
+    @property
+    def spec(self) -> ForecasterSpec:
+        return self._spec
+
+    @property
+    def config(self) -> FourierHarmonicConfig:
+        return self._config
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        validate_predict_inputs(context, request)
+        latest = context.target.latest_valid
+        if latest is None or latest.load_kw is None:
+            return None
+        staleness = request.origin_utc - latest.timestamp_utc
+        if staleness > self._config.max_staleness_seconds:
+            return None
+        win = _extract_window(context, latest, self._config)
+        if win is None:
+            return None
+        tz = ZoneInfo(context.timezone)
+        seasonal_out = _compute_seasonal(win, context.as_of_utc, request.target_utc, tz, self._config)
+        if seasonal_out is None:
+            return None
+        seasonal_utc, s_target = seasonal_out
+        remainder = win.raw - seasonal_utc
+        h_eff_steps = (request.target_utc - latest.timestamp_utc) // INTERVAL_SECONDS
+        decay = self._config.phi**h_eff_steps
+        cal = _calibrate_residuals(remainder, h_eff_steps, decay, request.target_quantile, self._config)
+        if cal is None:
+            return None
+        return self._build_forecast(context, request, latest, win, s_target, decay * float(remainder[win.anchor_idx]), staleness, cal)
+
+    def _build_forecast(
+        self, context: ForecastContext, request: ForecastRequest, latest: HistoryPoint,
+        win: _WindowData, s_target: float, ar1_norm: float, staleness: int, cal: tuple[float, int, float, str],
+    ) -> Forecast:
+        q_res, n_res, n_eff, tail_mode = cal
+        predicted_kw = (s_target + ar1_norm + q_res) * win.scale
+        metadata = (
+            ("source_timestamp_utc", str(latest.timestamp_utc)), ("staleness_seconds", str(staleness)),
+            ("weeks_used", str(win.eff_weeks)), ("missing_fraction", f"{win.missing_frac:.6f}"),
+            ("seasonal_kw", f"{s_target * win.scale:.6f}"), ("ar1_component_kw", f"{ar1_norm * win.scale:.6f}"),
+            ("residual_quantile_kw", f"{q_res * win.scale:.6f}"), ("residual_samples", str(n_res)),
+            ("effective_samples", f"{n_eff:.2f}"), ("tail_mode", tail_mode),
+        )
+        return Forecast(
+            context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
+            predicted_kw, self._spec.name, self._spec.version, metadata=metadata,
+        )
+
+
+class FourierHarmonicCodec(ForecasterCodec):
+
+    @property
+    def model_name(self) -> str:
+        return FOURIER_HARMONIC_MODEL_NAME
+
+    @property
+    def model_version(self) -> str:
+        return FOURIER_HARMONIC_MODEL_VERSION
+
+    @property
+    def format_version(self) -> str:
+        return FOURIER_HARMONIC_FORMAT_VERSION
+
+    def serialize(self, forecaster: Forecaster) -> bytes:
+        if not isinstance(forecaster, FourierHarmonicForecaster):
+            raise TypeError(f"Expected FourierHarmonicForecaster, got {type(forecaster).__name__}")
+        payload = {"format_version": FOURIER_HARMONIC_FORMAT_VERSION, "config": forecaster.config.to_dict()}
+        return json.dumps(payload, sort_keys=True).encode("utf-8")
+
+    def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> FourierHarmonicForecaster:
+        if manifest.format_version != FOURIER_HARMONIC_FORMAT_VERSION:
+            raise ValueError(f"Unsupported manifest format_version: {manifest.format_version!r}")
+        data = json.loads(payload.decode("utf-8"))
+        if not isinstance(data, dict) or data.get("format_version") != FOURIER_HARMONIC_FORMAT_VERSION:
+            raise ValueError(f"Invalid FourierHarmonicForecaster payload: {data!r}")
+        raw_cfg = data.get("config")
+        if not isinstance(raw_cfg, dict):
+            raise ValueError(f"Invalid FourierHarmonicConfig payload: {raw_cfg!r}")
+        return FourierHarmonicForecaster(config=FourierHarmonicConfig.from_dict(raw_cfg))
+
+
+def _build_fourier_harmonic(params: Mapping[str, object]) -> Forecaster:
+    if not params:
+        return FourierHarmonicForecaster()
+    return FourierHarmonicForecaster(None, **params)
+
+
+REGISTRATION = DirectForecasterRegistration(
+    spec=FourierHarmonicForecaster().spec,
+    factory=_build_fourier_harmonic,
+    codecs=(FourierHarmonicCodec(),),
+)
