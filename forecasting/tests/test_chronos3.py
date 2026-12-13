@@ -171,6 +171,141 @@ class Chronos3ForecasterPredictionTest(unittest.TestCase):
         self.assertAlmostEqual(float(raw_backend.calls[0].target[-1]), 160.0)
         self.assertAlmostEqual(fc_raw.predicted_kw, 160.0 + 0.5 * 12 + 10.0 * 0.999, places=9)
 
+    def test_calendar_covariates_dst_safety_and_disable_toggle(self) -> None:
+        tz_name = "Europe/London"
+        tz = ZoneInfo(tz_name)
+        dst_day_start = int(datetime(2025, 3, 29, 22, 0, tzinfo=timezone.utc).timestamp())
+        ctx = _make_context(72, start_utc=dst_day_start, series=HP_SERIES, tz=tz_name)
+        backend = FakeChronos3Backend()
+        model = Chronos3Forecaster(Chronos3Config(min_valid_points=10), backend=backend)
+        req = ForecastRequest(origin_utc=ctx.as_of_utc, horizon_seconds=3600, target_quantile=0.999)
+        fc = model.predict(ctx, req)
+        self.assertIsNotNone(fc)
+        call = backend.calls[0]
+        expected_keys = {"tod_sin", "tod_cos", "dow_sin", "dow_cos", "is_weekend"}
+        self.assertEqual(set(call.past_covariates), expected_keys)
+        self.assertEqual(set(call.future_covariates), expected_keys)
+        for key in expected_keys:
+            self.assertEqual(call.past_covariates[key].shape, (72,))
+            self.assertEqual(call.future_covariates[key].shape, (12,))
+        first_future_dt = datetime.fromtimestamp(req.origin_utc + INTERVAL_SECONDS, tz)
+        expected_tod = (first_future_dt.hour * 3600 + first_future_dt.minute * 60) / 86_400.0
+        self.assertAlmostEqual(float(call.future_covariates["tod_sin"][0]), math.sin(2.0 * math.pi * expected_tod), places=9)
+        self.assertAlmostEqual(float(call.future_covariates["tod_cos"][0]), math.cos(2.0 * math.pi * expected_tod), places=9)
+        self.assertEqual(float(call.future_covariates["is_weekend"][0]), 1.0 if first_future_dt.weekday() >= 5 else 0.0)
+
+        no_cov_backend = FakeChronos3Backend()
+        no_cov_model = Chronos3Forecaster(
+            Chronos3Config(min_valid_points=10, use_calendar_covariates=False), backend=no_cov_backend
+        )
+        self.assertIsNotNone(no_cov_model.predict(ctx, req))
+        self.assertEqual(no_cov_backend.calls[0].past_covariates, {})
+        self.assertEqual(no_cov_backend.calls[0].future_covariates, {})
+
+    def test_quantile_interpolation_clamping_and_horizon_indexing(self) -> None:
+        def handler(
+            _t: NDArray[np.float64],
+            _pc: Mapping[str, NDArray[np.float64]],
+            _fc: Mapping[str, NDArray[np.float64]],
+            pred_len: int,
+            levels: tuple[float, ...],
+        ) -> NDArray[np.float64]:
+            steps = np.arange(1, pred_len + 1, dtype=np.float64)[:, None]
+            qs = np.array(levels, dtype=np.float64)[None, :]
+            return 100.0 * steps + 1000.0 * qs
+
+        backend = FakeChronos3Backend(handler=handler)
+        model = Chronos3Forecaster(
+            Chronos3Config(min_valid_points=10, normalize_by_active_entities=False), backend=backend
+        )
+        ctx = _make_context(30)
+
+        fc_interp = model.predict(ctx, ForecastRequest(ctx.as_of_utc, horizon_seconds=1800, target_quantile=0.997))
+        assert fc_interp is not None
+        self.assertEqual(backend.calls[-1].quantile_levels, (0.995, 0.999))
+        self.assertEqual(fc_interp.metadata_dict["quantile_mode"], "interpolated")
+        self.assertAlmostEqual(fc_interp.predicted_kw, 100.0 * 6 + 1000.0 * 0.997, places=9)
+
+        fc_low = model.predict(ctx, ForecastRequest(ctx.as_of_utc, horizon_seconds=300, target_quantile=0.0005))
+        assert fc_low is not None
+        self.assertEqual(backend.calls[-1].quantile_levels, (0.001,))
+        self.assertEqual(fc_low.metadata_dict["quantile_mode"], "clamped")
+        self.assertAlmostEqual(fc_low.predicted_kw, 100.0 + 1000.0 * 0.001, places=9)
+
+        fc_high = model.predict(ctx, ForecastRequest(ctx.as_of_utc, horizon_seconds=300, target_quantile=0.9995))
+        assert fc_high is not None
+        self.assertEqual(backend.calls[-1].quantile_levels, (0.999,))
+        self.assertEqual(fc_high.metadata_dict["quantile_mode"], "clamped")
+        self.assertAlmostEqual(fc_high.predicted_kw, 100.0 + 1000.0 * 0.999, places=9)
+
+        fc_mid = model.predict(ctx, ForecastRequest(ctx.as_of_utc, horizon_seconds=300, target_quantile=0.5))
+        assert fc_mid is not None
+        self.assertEqual(backend.calls[-1].quantile_levels, (0.5,))
+        self.assertEqual(fc_mid.metadata_dict["quantile_mode"], "native")
+
+        fc_near = model.predict(ctx, ForecastRequest(ctx.as_of_utc, horizon_seconds=300, target_quantile=0.5 + 1e-10))
+        assert fc_near is not None
+        self.assertEqual(backend.calls[-1].quantile_levels, (0.5,))
+        self.assertEqual(fc_near.metadata_dict["quantile_mode"], "native")
+
+    def test_gap_padding_abstentions_zero_lookahead_and_bad_backend_output(self) -> None:
+        backend = FakeChronos3Backend()
+        model = Chronos3Forecaster(
+            Chronos3Config(lookback_seconds=30 * INTERVAL_SECONDS, max_staleness_seconds=900, min_valid_points=12),
+            backend=backend,
+        )
+        ctx = _make_context(25)
+
+        req_gap = ForecastRequest(origin_utc=ctx.as_of_utc + 600, horizon_seconds=3600, target_quantile=0.999)
+        fc_gap = model.predict(ctx, req_gap)
+        self.assertIsNotNone(fc_gap)
+        self.assertEqual(backend.calls[-1].target.size, 27)
+        self.assertTrue(np.isnan(backend.calls[-1].target[-1]))
+        self.assertTrue(np.isnan(backend.calls[-1].target[-2]))
+
+        calls_before = len(backend.calls)
+        stale_req = ForecastRequest(origin_utc=ctx.as_of_utc + 1200, horizon_seconds=3600)
+        self.assertIsNone(model.predict(ctx, stale_req))
+        self.assertIsNone(model.predict(_make_context(10), ForecastRequest(T0 + 9 * INTERVAL_SECONDS, 3600)))
+        self.assertIsNone(
+            model.predict(_make_context(15, missing_indices=frozenset(range(15))), ForecastRequest(T0 + 14 * INTERVAL_SECONDS, 3600))
+        )
+        self.assertEqual(len(backend.calls), calls_before)
+
+        with self.assertRaises(ValueError):
+            model.predict(ctx, ForecastRequest(origin_utc=ctx.as_of_utc - INTERVAL_SECONDS, horizon_seconds=3600))
+
+        nan_backend = FakeChronos3Backend(handler=lambda _t, _p, _f, h, q: np.full((h, len(q)), np.nan))
+        self.assertIsNone(
+            Chronos3Forecaster(Chronos3Config(min_valid_points=10), backend=nan_backend).predict(
+                ctx, ForecastRequest(ctx.as_of_utc, 3600)
+            )
+        )
+        bad_shape_backend = FakeChronos3Backend(handler=lambda _t, _p, _f, _h, _q: np.zeros((2, 2)))
+        with self.assertRaises(ValueError):
+            Chronos3Forecaster(Chronos3Config(min_valid_points=10), backend=bad_shape_backend).predict(
+                ctx, ForecastRequest(ctx.as_of_utc, 3600)
+            )
+
+    def test_zero_lookahead_invariance_with_context_loader(self) -> None:
+        base_pts = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, 50.0 + i, 5) for i in range(40))
+        origin = T0 + 29 * INTERVAL_SECONDS
+        future_mutated = base_pts[:30] + tuple(
+            HistoryPoint(T0 + i * INTERVAL_SECONDS, 99_999.0, 5) for i in range(30, 40)
+        )
+        loader_a = InMemoryContextLoader((InMemorySeriesData(NZ_SERIES, "Pacific/Auckland", base_pts),))
+        loader_b = InMemoryContextLoader((InMemorySeriesData(NZ_SERIES, "Pacific/Auckland", future_mutated),))
+        backend_a, backend_b = FakeChronos3Backend(), FakeChronos3Backend()
+        cfg = Chronos3Config(lookback_seconds=30 * INTERVAL_SECONDS, min_valid_points=10)
+        model_a = Chronos3Forecaster(cfg, backend=backend_a)
+        model_b = Chronos3Forecaster(cfg, backend=backend_b)
+        ctx_a = loader_a.load_context(NZ_SERIES, origin, model_a.spec.history)
+        ctx_b = loader_b.load_context(NZ_SERIES, origin, model_b.spec.history)
+        req = ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.999)
+        self.assertEqual(model_a.predict(ctx_a, req), model_b.predict(ctx_b, req))
+        np.testing.assert_array_equal(backend_a.calls[0].target, backend_b.calls[0].target)
+
+
 
 
 if __name__ == "__main__":
