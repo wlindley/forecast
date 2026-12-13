@@ -176,15 +176,20 @@ def validate_fit_inputs(
 
 ForecasterFactory = Callable[[Mapping[str, object]], Forecaster]
 TrainableForecasterFactory = Callable[[Mapping[str, object]], TrainableForecaster]
+AvailabilityCheck = Callable[[], bool]
 
 
-def _validate_registration_fields(spec: object, factory: object, codecs: object) -> None:
+def _validate_registration_fields(
+    spec: object, factory: object, codecs: object, is_available: object
+) -> None:
     if not isinstance(spec, ForecasterSpec):
         raise TypeError(f"spec must be ForecasterSpec, got {type(spec).__name__}")
     if not callable(factory):
         raise TypeError(f"factory must be callable, got {type(factory).__name__}")
     if not isinstance(codecs, tuple) or not all(isinstance(c, ForecasterCodec) for c in codecs):
         raise TypeError("codecs must be a tuple of ForecasterCodec instances")
+    if is_available is not None and not callable(is_available):
+        raise TypeError(f"is_available must be callable or None, got {type(is_available).__name__}")
 
 
 @dataclass(frozen=True)
@@ -193,9 +198,10 @@ class DirectForecasterRegistration:
     spec: ForecasterSpec
     factory: ForecasterFactory
     codecs: tuple[ForecasterCodec, ...] = ()
+    is_available: AvailabilityCheck | None = None
 
     def __post_init__(self) -> None:
-        _validate_registration_fields(self.spec, self.factory, self.codecs)
+        _validate_registration_fields(self.spec, self.factory, self.codecs, self.is_available)
 
 
 @dataclass(frozen=True)
@@ -204,9 +210,10 @@ class TrainableForecasterRegistration:
     spec: ForecasterSpec
     factory: TrainableForecasterFactory
     codecs: tuple[ForecasterCodec, ...] = ()
+    is_available: AvailabilityCheck | None = None
 
     def __post_init__(self) -> None:
-        _validate_registration_fields(self.spec, self.factory, self.codecs)
+        _validate_registration_fields(self.spec, self.factory, self.codecs, self.is_available)
 
 
 ForecasterRegistration = DirectForecasterRegistration | TrainableForecasterRegistration

@@ -291,6 +291,17 @@ class PlanIncrementalRunTest(unittest.TestCase):
         md_many = format_incremental_skip_markdown(IncrementalPlan(RunMode.VERIFY, (), ("persistence",), None, None, many_files))
         self.assertIn("(+2 more)", md_many)
 
+        opt_reg = ForecasterRegistry()
+        opt_reg.register(PersistenceForecaster().spec, lambda _p: PersistenceForecaster())
+        opt_reg.register(
+            ForecasterSpec("opt_missing", "1", HistorySpec(INTERVAL_SECONDS)),
+            lambda _p: PersistenceForecaster(),
+            is_available=lambda: False,
+        )
+        plan_opt = plan_incremental_run(RunMode.VERIFY, opt_reg, None, series_ids=CANONICAL_SERIES, repo_root=REPO_ROOT)
+        self.assertEqual([s.spec.name for s in plan_opt.selected], ["persistence"])
+        self.assertEqual(plan_opt.skipped_models, ("opt_missing",))
+
 
 if __name__ == "__main__":
     unittest.main()

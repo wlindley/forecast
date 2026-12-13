@@ -158,6 +158,34 @@ class ForecasterRegistryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             reg.register_codec(codec)
 
+    def test_optional_availability_filtering_for_direct_and_trainable(self) -> None:
+        reg = ForecasterRegistry()
+        spec_ok = ForecasterSpec("persistence", "1", HistorySpec(300))
+        spec_opt = ForecasterSpec("opt_direct", "1", HistorySpec(300))
+        spec_tr_ok = ForecasterSpec("tr_ok", "1", HistorySpec(300))
+        spec_tr_opt = ForecasterSpec("tr_opt", "1", HistorySpec(300))
+        reg.register(spec_ok, _make_persistence)
+        reg.register(spec_opt, _make_persistence, is_available=lambda: False)
+        reg.register_trainable(spec_tr_ok, _make_stub_trainable)
+        reg.register_trainable(spec_tr_opt, _make_stub_trainable, is_available=lambda: False)
+
+        self.assertEqual(reg.names, ("persistence", "opt_direct"))
+        self.assertTrue(reg.is_available("persistence"))
+        self.assertFalse(reg.is_available("opt_direct"))
+        self.assertEqual(reg.available_names, ("persistence",))
+        self.assertEqual(reg.available_specs, (spec_ok,))
+        self.assertEqual(reg.trainable_names, ("tr_ok", "tr_opt"))
+        self.assertTrue(reg.is_trainable_available("tr_ok"))
+        self.assertFalse(reg.is_trainable_available("tr_opt"))
+        self.assertEqual(reg.available_trainable_names, ("tr_ok",))
+        self.assertEqual(reg.available_trainable_specs, (spec_tr_ok,))
+        with self.assertRaises(KeyError):
+            reg.is_available("missing")
+        with self.assertRaises(KeyError):
+            reg.is_trainable_available("missing")
+        with self.assertRaises(TypeError):
+            reg.register(ForecasterSpec("bad_probe", "1", HistorySpec(300)), _make_persistence, is_available=123)  # type: ignore[arg-type]
+
     def test_public_exports_and_end_to_end_loader_predict_persist(self) -> None:
         for symbol in forecasting.__all__:
             self.assertTrue(hasattr(forecasting, symbol), symbol)
