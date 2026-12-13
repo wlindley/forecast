@@ -440,12 +440,141 @@ class CliRunEndToEndTest(unittest.TestCase):
                 ["run", "--spec", str(SMOKE_PRESET), "--run-id", "a", "--resume-run-id", "b", "--data-dir", str(self.data_dir), "--out-dir", str(root / "e9")],
                 ["run", "--spec", str(SMOKE_PRESET), "--artifact-bucket", "gs://b/p", "--data-dir", str(self.data_dir), "--out-dir", str(root / "e10")],
                 ["run", "--models", "unknown_model", "--series", "heatpump/fleet_total", "--data-dir", str(self.data_dir), "--out-dir", str(root / "e11")],
+                ["run", "--models", "changed,persistence", "--series", "heatpump/fleet_total", "--data-dir", str(self.data_dir), "--out-dir", str(root / "e12")],
+                ["run", "--models", "persistence", "--changed-since", "HEAD~1..HEAD", "--series", "heatpump/fleet_total", "--data-dir", str(self.data_dir), "--out-dir", str(root / "e13")],
+                ["run", "--mode", "monte_carlo", "--models", "changed", "--series", "heatpump/fleet_total", "--data-dir", str(self.data_dir), "--out-dir", str(root / "e14")],
+                ["run", "--spec", str(SMOKE_PRESET), "--merge-leaderboard", "--data-dir", str(self.data_dir), "--out-dir", str(root / "e15")],
+                ["run", "--spec", str(SMOKE_PRESET), "--changed-since", "HEAD~1..HEAD", "--data-dir", str(self.data_dir), "--out-dir", str(root / "e16")],
             ]
             for argv in bad_cases:
                 with self.subTest(argv=argv):
                     ecode, _, eerr = _invoke(argv)
                     self.assertNotEqual(ecode, 0)
                     self.assertIn("Error:", eerr)
+
+    def test_run_incremental_changed_pins_window_merges_leaderboard_and_skips_noops(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            env = {
+                "FORECAST_DATA_DIR": str(self.data_dir),
+                "FORECAST_BACKTEST_DIR": str(root / "bt"),
+                "FORECAST_ARTIFACT_BUCKET": "gs://test-bucket/backtest-artifacts",
+            }
+            obj_store = RecordingObjectStore()
+            snap1, snap2, snap3 = root / "snap1.json", root / "snap2.json", root / "snap3.json"
+            summary_md = root / "summary.md"
+
+            # 1. Initial full canonical run populates candidates.json and snap1.json.
+            c1, out1, err1 = _invoke(
+                [
+                    "run", "--mode", "verify", "--models", "all",
+                    "--series", "heatpump/fleet_total,nz_emi/total/NZ",
+                    "--start-date", "2025-12-01", "--end-date", "2025-12-07",
+                    "--initial-train-days", "4", "--stride-seconds", "3600",
+                    "--out-dir", str(root / "full"), "--snapshot-out", str(snap1),
+                    "--summary-md", str(summary_md), "--json",
+                ],
+                env=env, object_store=obj_store,
+            )
+            self.assertEqual(c1, 0, err1)
+            self.assertEqual(json.loads(out1)["candidate_publish"]["registry_size"], 2)
+            self.assertIn("Backtest Summary", summary_md.read_text(encoding="utf-8"))
+
+            # 2. Incremental run with only docs changed -> 0 models, 0 compute, no snapshot written.
+            def fake_docs_diff(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(["git"], 0, stdout="forecasting/README.md\n", stderr="")
+
+            snap_skip = root / "snap_skip.json"
+            calls_before = len(obj_store.calls)
+            c_skip, out_skip, err_skip = _invoke(
+                [
+                    "run", "--mode", "verify", "--models", "changed", "--changed-since", "HEAD~1..HEAD",
+                    "--series", "heatpump/fleet_total,nz_emi/total/NZ",
+                    "--initial-train-days", "4", "--stride-seconds", "3600",
+                    "--out-dir", str(root / "skip_out"), "--snapshot-out", str(snap_skip),
+                    "--previous-snapshot", str(snap1), "--merge-leaderboard",
+                    "--summary-md", str(summary_md), "--json",
+                ],
+                env=env, object_store=obj_store, run_cmd=fake_docs_diff,
+            )
+            self.assertEqual(c_skip, 0, err_skip)
+            skip_payload = json.loads(out_skip)
+            self.assertTrue(skip_payload["skipped"])
+            self.assertEqual(skip_payload["skip_reason"], "no_models_selected")
+            self.assertFalse(snap_skip.exists())
+            self.assertFalse((root / "skip_out" / "run_result.json").exists())
+            self.assertEqual([c[0] for c in obj_store.calls[calls_before:]], ["ls", "cp"])
+            self.assertIn("Incremental Backtest Skipped", summary_md.read_text(encoding="utf-8"))
+
+            # 3. Source edit to seasonal_quantile -> runs ONLY seasonal_quantile on pinned window and merges snapshot.
+            def fake_sq_diff(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(["git"], 0, stdout="forecasting/baselines/seasonal_quantile.py\n", stderr="")
+
+            c2, out2, err2 = _invoke(
+                [
+                    "run", "--mode", "verify", "--models", "changed", "--changed-since", "HEAD~1..HEAD",
+                    "--series", "heatpump/fleet_total,nz_emi/total/NZ",
+                    "--initial-train-days", "4", "--stride-seconds", "3600",
+                    "--out-dir", str(root / "incr_sq"), "--snapshot-out", str(snap2),
+                    "--previous-snapshot", str(snap1), "--merge-leaderboard",
+                    "--summary-md", str(summary_md), "--json",
+                ],
+                env=env, object_store=obj_store, run_cmd=fake_sq_diff,
+            )
+            self.assertEqual(c2, 0, err2)
+            p2 = json.loads(out2)
+            self.assertEqual({r["model_alias"] for r in p2["results"]}, {"seasonal_quantile"})
+            self.assertEqual(p2["incremental"]["pinned_start_utc"], T0)
+            self.assertEqual(p2["incremental"]["pinned_end_utc"], T0 + 6 * 86400)
+            parsed_snap2 = SectionSnapshot.from_dict(json.loads(snap2.read_text(encoding="utf-8")))
+            self.assertEqual({r["modelAlias"] for r in parsed_snap2.payload["leaderboard"]}, {"persistence", "seasonal_quantile"})
+            self.assertEqual({t["modelAlias"] for t in parsed_snap2.payload["traces"]}, {"persistence", "seasonal_quantile"})
+
+            # 4. Trainable incremental pass: empty default registry skips cleanly; test registry runs quantile_margin & merges.
+            c_empty, out_empty, err_empty = _invoke(
+                [
+                    "run", "--mode", "train_and_verify", "--models", "changed",
+                    "--series", "heatpump/fleet_total,nz_emi/total/NZ",
+                    "--initial-train-days", "4", "--stride-seconds", "3600",
+                    "--out-dir", str(root / "empty_tr"),
+                ],
+                env=env, object_store=obj_store,
+            )
+            self.assertEqual(c_empty, 0, err_empty)
+            self.assertIn("Incremental backtest skipped", out_empty)
+
+            c3, out3, err3 = _invoke(
+                [
+                    "run", "--mode", "train_and_verify", "--models", "changed",
+                    "--series", "heatpump/fleet_total,nz_emi/total/NZ",
+                    "--initial-train-days", "4", "--stride-seconds", "3600",
+                    "--out-dir", str(root / "incr_tr"), "--snapshot-out", str(snap3),
+                    "--previous-snapshot", str(snap2), "--merge-leaderboard", "--json",
+                ],
+                env=env, forecaster_registry=build_test_registry(), object_store=obj_store,
+            )
+            self.assertEqual(c3, 0, err3)
+            self.assertEqual({r["model_alias"] for r in json.loads(out3)["results"]}, {"quantile_margin"})
+            parsed_snap3 = SectionSnapshot.from_dict(json.loads(snap3.read_text(encoding="utf-8")))
+            self.assertEqual(
+                {r["modelAlias"] for r in parsed_snap3.payload["leaderboard"]},
+                {"persistence", "seasonal_quantile", "quantile_margin"},
+            )
+
+            # 5. Failed git diff fails closed with non-zero exit.
+            def fake_fail_diff(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(["git"], 128, stdout="", stderr="bad rev")
+
+            cfail, _, efail = _invoke(
+                [
+                    "run", "--mode", "verify", "--models", "changed", "--changed-since", "HEAD~1..HEAD",
+                    "--series", "heatpump/fleet_total,nz_emi/total/NZ",
+                    "--out-dir", str(root / "fail_diff"),
+                ],
+                env=env, object_store=obj_store, run_cmd=fake_fail_diff,
+            )
+            self.assertNotEqual(cfail, 0)
+            self.assertIn("Error:", efail)
 
 
 if __name__ == "__main__":

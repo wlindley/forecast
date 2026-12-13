@@ -2,12 +2,14 @@
 
 User docs:
     Call `build_models_snapshot(run_result, clock, predictions_csv_path=...,
-    previous_snapshot=...)` to emit a compact, schema-v1 `SectionSnapshot`-
-    compatible JSON dict for the `"models"` section, containing the sorted
-    leaderboard, optional streaming forecast-vs-actual traces (`detailTail`,
-    `hourly`, bounded `exceedances`), Monte Carlo trial distributions, bounded
+    previous_snapshot=..., merge_leaderboard=...)` to emit a compact, schema-v1
+    `SectionSnapshot`-compatible JSON dict for the `"models"` section,
+    containing the sorted (optionally window-matched merged) leaderboard,
+    optional streaming forecast-vs-actual traces (`detailTail`, `hourly`,
+    bounded `exceedances`), Monte Carlo trial distributions, bounded
     `recentRuns` history, and a single `HistoryPoint`. Persist atomically via
-    `write_models_snapshot(snapshot, path)`.
+    `write_models_snapshot(snapshot, path)` and render a concise GFM summary
+    table via `format_run_markdown(run_result)`.
 
 Maintainer docs:
     Depends strictly on stdlib, `forecast_common`, `forecast_data`, public
@@ -18,10 +20,10 @@ Maintainer docs:
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import csv
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 import heapq
 import json
 import math
@@ -36,6 +38,7 @@ from forecasting import CANONICAL_TIMEZONE, format_pacific_iso
 from backtesting.engine import BacktestRunResult, SavedArtifactRecord, SeriesModelResult
 from backtesting.metrics import MetricQuantiles, TrialDistributionSummary
 from backtesting.runner import PREDICTION_CSV_COLUMNS
+from backtesting.specs import RunMode
 
 MODELS_SCHEMA_VERSION: Final[int] = 1
 MODELS_SECTION_ID: Final[str] = "models"
@@ -56,6 +59,7 @@ __all__ = [
     "MODELS_SECTION_ID",
     "MODELS_TITLE",
     "build_models_snapshot",
+    "format_run_markdown",
     "write_models_snapshot",
 ]
 
@@ -187,6 +191,7 @@ def _serialize_latest_run(run_result: BacktestRunResult, series_ids: Sequence[st
         "mode": spec.mode.value, "startedUtc": run_result.started_utc, "completedUtc": run_result.completed_utc,
         "startedPacific": format_pacific_iso(run_result.started_utc),
         "completedPacific": format_pacific_iso(run_result.completed_utc),
+        "subsetStartUtc": spec.subset.start_utc, "subsetEndUtc": spec.subset.end_utc,
         "seriesIds": list(series_ids), "horizonsSeconds": list(spec.horizons_seconds),
         "targetQuantiles": list(spec.target_quantiles),
         "includePersistenceBaseline": spec.include_persistence_baseline,
@@ -233,11 +238,12 @@ def _merge_recent_runs(
     return merged
 
 
-def _best_pinball_by_series(sorted_results: Sequence[SeriesModelResult]) -> dict[str, float | None]:
+def _best_pinball_by_series(rows: Sequence[Mapping[str, Any]]) -> dict[str, float | None]:
     best: dict[str, float | None] = {}
-    for res in sorted_results:
-        sid = res.series.canonical_id
-        pb = res.overall.mean_pinball_kw
+    for row in rows:
+        sid = str(row["seriesId"])
+        raw_pb = row.get("meanPinballKw")
+        pb = float(raw_pb) if isinstance(raw_pb, (int, float)) and not isinstance(raw_pb, bool) else None
         if sid not in best:
             best[sid] = pb
         else:
@@ -247,33 +253,46 @@ def _best_pinball_by_series(sorted_results: Sequence[SeriesModelResult]) -> dict
     return best
 
 
+def _best_leaderboard_row(rows: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+    if not rows:
+        return None
+    return min(
+        rows,
+        key=lambda r: (
+            r.get("meanPinballKw") is None,
+            0.0 if r.get("meanPinballKw") is None else float(r["meanPinballKw"]),
+            str(r["seriesId"]), int(r["horizonSeconds"]), float(r["targetQuantile"]), str(r["modelAlias"]),
+        ),
+    )
+
+
 def _build_history_point(
-    run_result: BacktestRunResult, now_dt: datetime, sorted_results: Sequence[SeriesModelResult],
+    run_result: BacktestRunResult, now_dt: datetime, leaderboard: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     return {
         "pointId": f"{run_result.run_id}-{MODELS_SECTION_ID}",
         "timestamp": format_iso_utc(now_dt),
         "metrics": {
             "runId": run_result.run_id, "mode": run_result.spec.mode.value,
-            "specName": run_result.spec.name, "modelCount": len({r.model_alias for r in sorted_results}),
-            "bestPinballBySeries": _best_pinball_by_series(sorted_results),
+            "specName": run_result.spec.name, "modelCount": len({str(r["modelAlias"]) for r in leaderboard}),
+            "bestPinballBySeries": _best_pinball_by_series(leaderboard),
         },
     }
 
 
 def _build_summary_text(
-    run_result: BacktestRunResult, sorted_results: Sequence[SeriesModelResult], best: SeriesModelResult | None,
+    run_result: BacktestRunResult, leaderboard: Sequence[Mapping[str, Any]],
 ) -> str:
+    best = _best_leaderboard_row(leaderboard)
     if best is None:
         return f"Run {run_result.run_id} ({run_result.spec.mode.value}): no evaluated results."
-    model_count = len({r.model_alias for r in sorted_results})
-    pb = best.overall.mean_pinball_kw
-    cov = best.overall.coverage_pct
-    pb_str = "n/a" if pb is None else f"{pb:.3f} kW"
-    cov_str = "n/a" if cov is None else f"{cov:.1f}%"
+    model_count = len({str(r["modelAlias"]) for r in leaderboard})
+    pb, cov = best.get("meanPinballKw"), best.get("coveragePct")
+    pb_str = "n/a" if pb is None else f"{float(pb):.3f} kW"
+    cov_str = "n/a" if cov is None else f"{float(cov):.1f}%"
     return (
         f"Run {run_result.run_id} ({run_result.spec.mode.value}) · "
-        f"{model_count} models · best: {best.model_alias} (pinball {pb_str}, cov {cov_str})"
+        f"{model_count} models · best: {best['modelAlias']} (pinball {pb_str}, cov {cov_str})"
     )
 
 
@@ -458,7 +477,7 @@ def _extract_traces_from_csv(path: Path | None) -> list[dict[str, Any]]:
 
 
 def _validate_snapshot_inputs(
-    run_result: object, clock: object, previous_snapshot: object,
+    run_result: object, clock: object, previous_snapshot: object, merge_leaderboard: object,
 ) -> datetime:
     if not isinstance(run_result, BacktestRunResult):
         raise TypeError(f"run_result must be BacktestRunResult, got {type(run_result).__name__}")
@@ -466,39 +485,160 @@ def _validate_snapshot_inputs(
         raise TypeError(f"clock must be Clock, got {type(clock).__name__}")
     if previous_snapshot is not None and not isinstance(previous_snapshot, Mapping):
         raise TypeError(f"previous_snapshot must be Mapping or None, got {type(previous_snapshot).__name__}")
+    if not isinstance(merge_leaderboard, bool):
+        raise TypeError(f"merge_leaderboard must be bool, got {type(merge_leaderboard).__name__}")
     return require_utc(clock.now_utc(), "clock.now_utc()")
 
 
-def build_models_snapshot(
-    run_result: BacktestRunResult,
-    clock: Clock,
+def _subset_matches_previous(run_result: BacktestRunResult, previous_snapshot: Mapping[str, Any] | None) -> bool:
+    if run_result.spec.mode is RunMode.MONTE_CARLO or previous_snapshot is None:
+        return False
+    prev_payload = previous_snapshot.get("payload")
+    prev_latest = prev_payload.get("latestRun") if isinstance(prev_payload, Mapping) else None
+    if not isinstance(prev_latest, Mapping) or prev_latest.get("mode") == RunMode.MONTE_CARLO.value:
+        return False
+    prev_start, prev_end = prev_latest.get("subsetStartUtc"), prev_latest.get("subsetEndUtc")
+    if isinstance(prev_start, bool) or isinstance(prev_end, bool):
+        return False
+    return prev_start == run_result.spec.subset.start_utc and prev_end == run_result.spec.subset.end_utc
+
+
+def _slice_key_from_dict(item: Mapping[str, Any]) -> _TraceKey | None:
+    sid, alias = item.get("seriesId"), item.get("modelAlias")
+    hz, q = item.get("horizonSeconds"), item.get("targetQuantile")
+    if not (isinstance(sid, str) and sid and isinstance(alias, str) and alias):
+        return None
+    if not isinstance(hz, int) or isinstance(hz, bool) or hz <= 0:
+        return None
+    if not isinstance(q, (int, float)) or isinstance(q, bool) or not math.isfinite(float(q)):
+        return None
+    return (sid, alias, hz, float(q))
+
+
+def _leaderboard_dict_sort_key(row: Mapping[str, Any]) -> tuple[str, int, float, bool, float, str]:
+    pb = row.get("meanPinballKw")
+    pb_val = float(pb) if isinstance(pb, (int, float)) and not isinstance(pb, bool) else None
+    return (
+        str(row["seriesId"]), int(row["horizonSeconds"]), float(row["targetQuantile"]),
+        pb_val is None, 0.0 if pb_val is None else pb_val, str(row["modelAlias"]),
+    )
+
+
+def _trace_dict_sort_key(row: Mapping[str, Any]) -> _TraceKey:
+    return (str(row["seriesId"]), str(row["modelAlias"]), int(row["horizonSeconds"]), float(row["targetQuantile"]))
+
+
+def _merge_by_slice_key(
+    current: Sequence[dict[str, Any]],
+    previous: object,
     *,
+    sort_key: Callable[[Mapping[str, Any]], Any],
+) -> list[dict[str, Any]]:
+    merged: dict[_TraceKey, dict[str, Any]] = {}
+    if isinstance(previous, (list, tuple)):
+        for item in previous:
+            if not isinstance(item, Mapping):
+                continue
+            key = _slice_key_from_dict(item)
+            ok, coerced = _coerce_finite_json(item)
+            if key is not None and ok and isinstance(coerced, dict):
+                merged[key] = coerced
+    for item in current:
+        key = _slice_key_from_dict(item)
+        if key is not None:
+            merged[key] = item
+    return sorted(merged.values(), key=sort_key)
+
+
+def _apply_leaderboard_merge(
+    run_result: BacktestRunResult,
+    previous_snapshot: Mapping[str, Any] | None,
+    series_ids: list[str],
+    leaderboard: list[dict[str, Any]],
+    traces: list[dict[str, Any]],
+) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
+    if previous_snapshot is None or not _subset_matches_previous(run_result, previous_snapshot):
+        return series_ids, leaderboard, traces
+    prev_payload = previous_snapshot["payload"]
+    merged_lb = _merge_by_slice_key(leaderboard, prev_payload.get("leaderboard"), sort_key=_leaderboard_dict_sort_key)
+    merged_tr = _merge_by_slice_key(traces, prev_payload.get("traces"), sort_key=_trace_dict_sort_key)
+    merged_series = list(dict.fromkeys([*series_ids, *(str(r["seriesId"]) for r in merged_lb)]))
+    return merged_series, merged_lb, merged_tr
+
+
+def build_models_snapshot(
+    run_result: BacktestRunResult, clock: Clock, *,
     predictions_csv_path: Path | str | None = None,
-    previous_snapshot: Mapping[str, Any] | None = None,
+    previous_snapshot: Mapping[str, Any] | None = None, merge_leaderboard: bool = False,
 ) -> dict[str, Any]:
     """Build a schema-v1 `SectionSnapshot`-compatible dict for `"models"`."""
-    now_dt = _validate_snapshot_inputs(run_result, clock, previous_snapshot)
-    csv_path = _resolve_predictions_path(predictions_csv_path, run_result)
+    now_dt = _validate_snapshot_inputs(run_result, clock, previous_snapshot, merge_leaderboard)
     sorted_results = sorted(run_result.results, key=_leaderboard_sort_key)
     series_ids = _series_ids_for_run(run_result)
-    best = _best_result(sorted_results)
-    recent_entry = _serialize_recent_run_entry(run_result, series_ids, sorted_results, best)
+    recent_entry = _serialize_recent_run_entry(run_result, series_ids, sorted_results, _best_result(sorted_results))
+    leaderboard = [_serialize_leaderboard_entry(r) for r in sorted_results]
+    traces = _extract_traces_from_csv(_resolve_predictions_path(predictions_csv_path, run_result))
+    if merge_leaderboard:
+        series_ids, leaderboard, traces = _apply_leaderboard_merge(
+            run_result, previous_snapshot, series_ids, leaderboard, traces,
+        )
     payload: dict[str, Any] = {
         "schemaVersion": MODELS_SCHEMA_VERSION, "timezone": CANONICAL_TIMEZONE,
         "latestRun": _serialize_latest_run(run_result, series_ids),
-        "leaderboard": [_serialize_leaderboard_entry(r) for r in sorted_results],
-        "traces": _extract_traces_from_csv(csv_path),
+        "leaderboard": leaderboard, "traces": traces,
         "monteCarloDistributions": [_serialize_mc_distribution(r) for r in sorted_results if r.monte_carlo is not None],
         "recentRuns": _merge_recent_runs(recent_entry, previous_snapshot),
     }
     return {
         "schemaVersion": MODELS_SCHEMA_VERSION, "sectionId": MODELS_SECTION_ID,
         "category": MODELS_CATEGORY, "title": MODELS_TITLE,
-        "generatedAt": format_iso_utc(now_dt), "status": "ok" if sorted_results else "pending",
+        "generatedAt": format_iso_utc(now_dt), "status": "ok" if leaderboard else "pending",
         "freshnessMaxAgeSeconds": MODELS_FRESHNESS_SECONDS,
-        "summary": _build_summary_text(run_result, sorted_results, best),
-        "payload": payload, "history": [_build_history_point(run_result, now_dt, sorted_results)],
+        "summary": _build_summary_text(run_result, leaderboard),
+        "payload": payload, "history": [_build_history_point(run_result, now_dt, leaderboard)],
     }
+
+
+def _fmt_opt(value: float | None, fmt: str) -> str:
+    return "n/a" if value is None else format(value, fmt)
+
+
+def _format_markdown_row(res: SeriesModelResult) -> str:
+    s = res.overall
+    return (
+        f"| `{res.model_alias}` | `{res.series.canonical_id}` | {res.horizon_seconds}s | {res.target_quantile:g} | "
+        f"{_fmt_opt(s.mean_pinball_kw, '.4f')} | {_fmt_opt(s.normalized_pinball_pct, '.3f')} | "
+        f"{_fmt_opt(s.pinball_skill_score, '+.4f')} | {_fmt_opt(s.coverage_pct, '.2f')} | "
+        f"{_fmt_opt(s.max_shortfall_kw, '.2f')} | {_fmt_opt(s.abstention_rate_pct, '.2f')} | {s.compute.predict_seconds:.3f} |"
+    )
+
+
+def format_run_markdown(
+    run_result: BacktestRunResult, *,
+    selected_reasons: Mapping[str, Sequence[str]] | None = None,
+    skipped_models: Sequence[str] = (),
+) -> str:
+    """Render a concise GitHub-Flavored Markdown comparison table for `run_result`."""
+    if not isinstance(run_result, BacktestRunResult):
+        raise TypeError(f"run_result must be BacktestRunResult, got {type(run_result).__name__}")
+    start_iso = format_iso_utc(datetime.fromtimestamp(run_result.spec.subset.start_utc, tz=timezone.utc))
+    end_iso = format_iso_utc(datetime.fromtimestamp(run_result.spec.subset.end_utc, tz=timezone.utc))
+    lines = [
+        f"### Backtest Summary — `{run_result.run_id}` (`{run_result.spec.mode.value}`)", "",
+        f"Window: `{start_iso}` → `{end_iso}` · Spec: `{run_result.spec.name}`",
+    ]
+    if selected_reasons:
+        details = ", ".join(f"`{k}` ({'+'.join(v)})" for k, v in selected_reasons.items())
+        lines.append(f"Selected (incremental): {details}")
+    if skipped_models:
+        lines.append("Skipped (up-to-date): " + ", ".join(f"`{m}`" for m in skipped_models))
+    lines.extend([
+        "",
+        "| Model | Series | Horizon | Quantile | Mean Pinball (kW) | Norm Pinball (%) | Skill vs Persistence | Coverage (%) | Max Shortfall (kW) | Abstention (%) | Predict (s) |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        *(_format_markdown_row(res) for res in sorted(run_result.results, key=_leaderboard_sort_key)),
+    ])
+    return "\n".join(lines) + "\n"
 
 
 def write_models_snapshot(snapshot: Mapping[str, Any], path: Path | str) -> Path:

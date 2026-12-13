@@ -7,6 +7,7 @@ import {
   parseCodeReviewPayload,
   parseManifest,
   parseModelsPayload,
+  parseOpsHarnessPayload,
   parseOverviewPayload,
   parsePipelineHealthPayload,
   parseSectionSnapshot,
@@ -24,6 +25,7 @@ describe("Python-to-TypeScript status_page JSON contract", () => {
     let seenActiveModel = false;
     let seenModels = false;
     let seenPipelineHealth = false;
+    let seenOpsHarness = false;
     for (const entry of manifest.sections) {
       const rawSnap = JSON.parse(readFileSync(join(contractDir, entry.dataPath), "utf8"));
       const snap = parseSectionSnapshot(rawSnap);
@@ -79,9 +81,19 @@ describe("Python-to-TypeScript status_page JSON contract", () => {
         expect(cr.dimensions).toHaveLength(4);
         expect(cr.versionTag.length).toBeGreaterThan(0);
       }
+      if (entry.id === "ops_harness" && snap.status !== "pending") {
+        seenOpsHarness = true;
+        const ops = parseOpsHarnessPayload(snap.payload);
+        expect(ops.schemaVersion).toBe(1);
+        expect(ops.spendBasis).toBe("estimated_api_equivalent_usd");
+        expect(ops.agentThroughput.windows["7d"].totalRuns).toBeGreaterThanOrEqual(1);
+        expect(ops.spendAndQuota.quota.available).toBe(true);
+        expect(ops.workflowHealth.length).toBeGreaterThanOrEqual(7);
+      }
     }
     expect(seenActiveModel).toBe(true);
     expect(seenModels).toBe(true);
     expect(seenPipelineHealth).toBe(true);
+    expect(seenOpsHarness).toBe(true);
   });
 });
