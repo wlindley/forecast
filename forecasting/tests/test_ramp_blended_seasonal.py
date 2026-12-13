@@ -290,7 +290,7 @@ class RampBlendedSeasonalCalibrationAndCodecTest(unittest.TestCase):
         reg = ForecasterRegistry()
         reg.register_codec(codec)
         store = InMemoryForecasterStore(reg)
-        manifest = store.save(model, ArtifactProvenance("rbs-1", SERIES, T0, 3600, 0.999, T0))
+        manifest = store.save(model, ArtifactProvenance("rbs-1", (SERIES,), T0, 3600, 0.999, T0))
         loaded = store.load("rbs-1").forecaster
         assert isinstance(loaded, RampBlendedSeasonalForecaster)
         self.assertEqual(loaded.params_dict(), model.params_dict())

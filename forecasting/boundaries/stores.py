@@ -62,7 +62,8 @@ def _validate_param_value(key: str, value: object) -> ParamValue:
     raise ValueError(f"params[{key!r}] must be bool|int|float|str, got {type(value).__name__}")
 
 
-def _normalize_params(pairs: object) -> tuple[tuple[str, ParamValue], ...]:
+def normalize_params(pairs: object) -> tuple[tuple[str, ParamValue], ...]:
+    """Validate and deterministically sort `(key, scalar_value)` parameter pairs."""
     if not isinstance(pairs, tuple):
         raise ValueError(f"params must be a tuple of (key, value) pairs, got {type(pairs).__name__}")
     seen: set[str] = set()
@@ -106,11 +107,16 @@ class ActiveForecasterEntry:
         validate_forecaster_id(self.forecaster_id)
         validate_identifier(self.model_name, "model_name")
         require_version(self.model_version, "model_version")
-        object.__setattr__(self, "params", _normalize_params(self.params))
+        object.__setattr__(self, "params", normalize_params(self.params))
         if self.artifact_id is not None:
             validate_artifact_id(self.artifact_id)
         require_non_neg_int(self.recorded_at_utc, "recorded_at_utc")
         object.__setattr__(self, "reason", _validate_reason(self.reason))
+
+    @property
+    def identity_key(self) -> tuple[str, str, tuple[tuple[str, ParamValue], ...], str | None]:
+        """Identity tuple shared with `CandidateRecord` to detect active-model equality."""
+        return (self.model_name, self.model_version, self.params, self.artifact_id)
 
     @property
     def params_dict(self) -> dict[str, ParamValue]:

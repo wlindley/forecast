@@ -32,12 +32,14 @@ from datetime import date, timedelta
 from typing import TextIO
 
 from forecast_common.clock import Clock, SystemClock
+from forecast_common.files import atomic_write_text
 from forecast_data.analytics import AnalyticsService
 from forecast_data.backup import BackupService, BackupVerificationError
 from forecast_data.boundaries import GcsCliObjectStore, HttpClient, ObjectStore, RequestsHttpClient
 from forecast_data.ingest import IngestService
 from forecast_data.models import SchemaVersionError, align_5m_floor
-from forecast_data.sources import SourceAuthError, SourceRegistry, default_registry
+from forecast_data.pipeline_health import build_pipeline_health_snapshot
+from forecast_data.sources import SourceAuthError, SourceRegistry, default_registry, live_enabled_source_ids
 from forecast_data.state import StateDb
 from forecast_data.storage import DuckDbParquetStore
 from forecast_data.web import ForecastHttpServer, create_server
@@ -50,6 +52,20 @@ def _parse_iso_date(value: str) -> date:
         return date.fromisoformat(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(f"Expected YYYY-MM-DD date, got {value!r}") from exc
+
+
+def _add_serve_and_snapshot_subparsers(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    sv = sub.add_parser("serve", help="Run localhost-only web explorer server")
+    sv.add_argument("--host", default="127.0.0.1")
+    sv.add_argument("--port", type=int, default=8080)
+    sv.add_argument("--memory-limit-mb", type=int, default=256)
+    sv.add_argument("--threads", type=int, default=2)
+    sv.add_argument("--max-concurrent-queries", type=int, default=2)
+    sh = sub.add_parser("snapshot-health", help="Emit pipeline_health SectionSnapshot JSON")
+    sh.add_argument("--out", type=pathlib.Path, default=None, help="Optional output file path")
+    sh.add_argument("--history-days", type=int, default=30, help="Daily completeness window in days")
 
 
 def _add_maintenance_subparsers(
@@ -76,12 +92,7 @@ def _add_maintenance_subparsers(
     rs.add_argument("--days-back", "--nz-days-back", dest="days_back", type=int, default=3)
     rs.add_argument("--workers", type=int, default=None)
     sub.add_parser("verify", help="Verify local SQLite integrity, Parquet readability, and DuckDB views")
-    sv = sub.add_parser("serve", help="Run localhost-only web explorer server")
-    sv.add_argument("--host", default="127.0.0.1")
-    sv.add_argument("--port", type=int, default=8080)
-    sv.add_argument("--memory-limit-mb", type=int, default=256)
-    sv.add_argument("--threads", type=int, default=2)
-    sv.add_argument("--max-concurrent-queries", type=int, default=2)
+    _add_serve_and_snapshot_subparsers(sub)
 
 
 def _build_parser(
@@ -155,7 +166,7 @@ def _dispatch(
             days_back=args.days_back, buffer_hours=args.buffer_hours,
             refresh_catalogs=not args.no_refresh_catalogs, source_ids=targets,
         )
-        return asdict(res), (0 if res.failed_days == 0 else 1)
+        return asdict(res), (0 if res.failed_days == 0 and res.failed_catalogs == 0 else 1)
     cutoff = None if args.older_than_hours <= 0 else align_5m_floor(clock.now_utc()) - args.older_than_hours * 3600
     comp = store.compact_from_sqlite(cutoff_utc=cutoff, only_reconciled=args.only_reconciled, prune_sqlite=True)
     return asdict(comp), 0
@@ -199,8 +210,8 @@ def _execute_backup_cmd(
 
 
 def _run_serve(
-    args: argparse.Namespace, data_dir: pathlib.Path, clk: Clock, registry: SourceRegistry,
-    serve_runner: Callable[[ForecastHttpServer], None] | None,
+    args: argparse.Namespace, data_dir: pathlib.Path, clk: Clock, environ: Mapping[str, str],
+    registry: SourceRegistry, serve_runner: Callable[[ForecastHttpServer], None] | None,
 ) -> tuple[dict[str, object], int]:
     # Bound per-connection DuckDB RAM and concurrency so concurrent UI requests stay safe on small VMs.
     store = DuckDbParquetStore(data_dir, memory_limit_mb=args.memory_limit_mb, threads=args.threads)
@@ -210,6 +221,7 @@ def _run_serve(
         host=args.host,
         port=args.port,
         snapshots_dir=data_dir / "snapshots",
+        live_enabled_sources=live_enabled_source_ids(registry.specs, environ),
         quiet=serve_runner is not None,
     )
     host, port = server.server_address[0], server.server_address[1]
@@ -224,6 +236,23 @@ def _run_serve(
     return {"command": "serve", "host": host, "port": port}, 0
 
 
+def _run_snapshot_health(
+    args: argparse.Namespace, data_dir: pathlib.Path, clk: Clock,
+    environ: Mapping[str, str], registry: SourceRegistry,
+) -> tuple[dict[str, object], int]:
+    store = DuckDbParquetStore(data_dir)
+    analytics = AnalyticsService(store, clk, registry.specs)
+    snap = build_pipeline_health_snapshot(
+        analytics,
+        clk,
+        live_enabled_sources=live_enabled_source_ids(registry.specs, environ),
+        history_days=args.history_days,
+    )
+    if args.out is not None:
+        atomic_write_text(args.out, json.dumps(snap, sort_keys=True) + "\n")
+    return snap, 0
+
+
 def _execute(
     args: argparse.Namespace, client: HttpClient, obj_store: ObjectStore, clk: Clock,
     environ: Mapping[str, str], registry: SourceRegistry,
@@ -231,7 +260,9 @@ def _execute(
 ) -> tuple[dict[str, object], int]:
     data_dir = pathlib.Path(args.data_dir)
     if args.command == "serve":
-        return _run_serve(args, data_dir, clk, registry, serve_runner)
+        return _run_serve(args, data_dir, clk, environ, registry, serve_runner)
+    if args.command == "snapshot-health":
+        return _run_snapshot_health(args, data_dir, clk, environ, registry)
     store = DuckDbParquetStore(data_dir)
     if args.command in ("backup", "restore", "verify"):
         return _execute_backup_cmd(args, store, obj_store, client, clk, environ, registry)

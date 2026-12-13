@@ -2,9 +2,9 @@
  * Model Performance dashboard page (`#/models`).
  *
  * User docs:
- *   Displays the latest backtest or Monte Carlo run summary (Pacific time),
+ *   Displays the latest backtest or Monte Carlo run summary (local time),
  *   series/horizon/quantile filters, sortable model leaderboard with saved-
- *   artifact and GCS badges, Pacific-time Forecast vs. Actual trace panel
+ *   artifact and GCS badges, local-time Forecast vs. Actual trace panel
  *   (`detailTail` 5m / `hourly` envelope toggle + exceedance markers), Monte
  *   Carlo whisker distribution charts with SLA pass-rate badges, and recent
  *   runs history.
@@ -48,7 +48,7 @@ function safeModelsPayload(raw: Readonly<Record<string, unknown>> | undefined): 
   }
 }
 
-export function ModelsPage({ entry, snapshot }: PageProps): ReactElement {
+export function ModelsPage({ entry, snapshot, timeZone }: PageProps): ReactElement {
   const data = safeModelsPayload(snapshot?.payload);
   const [filter, setFilter] = useState<ModelsFilter>({
     seriesId: null, horizonSeconds: null, targetQuantile: null,
@@ -98,7 +98,7 @@ export function ModelsPage({ entry, snapshot }: PageProps): ReactElement {
       <LatestRunSummaryCard
         title={entry.title}
         status={snapshot.status}
-        timezone={data.timezone}
+        timeZone={timeZone}
         run={data.latestRun}
         filter={filter}
         onFilterChange={setFilter}
@@ -116,9 +116,10 @@ export function ModelsPage({ entry, snapshot }: PageProps): ReactElement {
         trace={activeTrace}
         viewMode={resolvedViewMode}
         onViewModeChange={setTraceViewMode}
+        timeZone={timeZone}
       />
       <MonteCarloChart distributions={filteredDistributions} />
-      <RecentRunsCard runs={data.recentRuns} />
+      <RecentRunsCard runs={data.recentRuns} timeZone={timeZone} />
     </div>
   );
 }

@@ -1,0 +1,20 @@
+[Unit]
+Description=Promote best verified Forecaster candidate to active
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=forecast-data
+Group=forecast-data
+WorkingDirectory=/opt/forecast-data/current
+EnvironmentFile=/etc/forecast-data/config.env
+EnvironmentFile=-/etc/forecast-data/env
+ExecStart=/opt/forecast-data/current/venv/bin/python -m forecasting.cli promote
+MemoryMax=512M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/forecast-data
+UMask=0027

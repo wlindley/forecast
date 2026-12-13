@@ -8,10 +8,11 @@
  *   ruler or tool bumps never masquerade as code-quality regressions.
  *
  * Maintainer docs:
- *   Depends only on `../data/types`. Uses `:root` CSS custom properties
- *   exclusively (zero raw color literals).
+ *   Depends only on `../data/{timeFormat,types}`. Uses `:root` CSS custom
+ *   properties exclusively (zero raw color literals).
  */
 import type { ReactElement } from "react";
+import { formatLocalIsoDate } from "../data/timeFormat";
 import type { HistoryPoint } from "../data/types";
 
 export interface TrendSeriesProps {
@@ -23,6 +24,7 @@ export interface TrendSeriesProps {
   readonly yMin?: number;
   readonly yMax?: number;
   readonly formatLatest?: (val: number) => string;
+  readonly timeZone?: string;
 }
 
 interface PlotPoint {
@@ -46,6 +48,7 @@ function toPlotPoints(
   versionKey: string,
   yMin: number,
   yMaxOverride?: number,
+  timeZone?: string,
 ): { readonly points: readonly PlotPoint[]; readonly minY: number; readonly maxY: number } {
   const raw = history
     .map((pt) => ({ pt, val: valueOf(pt.metrics) }))
@@ -62,7 +65,7 @@ function toPlotPoints(
     return {
       x, y, value: row.val,
       versionTag: String(row.pt.metrics[versionKey] ?? ""),
-      label: row.pt.timestamp.slice(0, 10),
+      label: formatLocalIsoDate(row.pt.timestamp, timeZone),
     };
   });
   return { points, minY: yMin, maxY };
@@ -76,9 +79,9 @@ function buildStepPath(points: readonly PlotPoint[]): string {
 }
 
 export function QualityTrendChart({
-  title, unit = "", history, valueOf, versionKey = "toolVersionTag", yMin = 0, yMax, formatLatest,
+  title, unit = "", history, valueOf, versionKey = "toolVersionTag", yMin = 0, yMax, formatLatest, timeZone,
 }: TrendSeriesProps): ReactElement {
-  const { points, minY, maxY } = toPlotPoints(history, valueOf, versionKey, yMin, yMax);
+  const { points, minY, maxY } = toPlotPoints(history, valueOf, versionKey, yMin, yMax, timeZone);
   const latest = points[points.length - 1];
   const latestText = latest ? (formatLatest ? formatLatest(latest.value) : `${latest.value}${unit}`) : "—";
   const versionMarkers = points.filter(

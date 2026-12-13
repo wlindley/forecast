@@ -17,33 +17,13 @@ from datetime import datetime
 from typing import Any
 
 from code_review.proxies import require_pct_or_none, require_rel_path
+from forecast_common import TokenUsage
 from forecast_common.clock import format_iso_utc, parse_iso_utc, require_utc
 from forecast_common.validation import (
     require_finite_float,
     require_non_empty_str,
     require_non_neg_int,
 )
-
-
-@dataclass(frozen=True)
-class TokenUsage:
-    """Token counts reported by a judge invocation."""
-
-    input_tokens: int = 0
-    output_tokens: int = 0
-    cache_read_tokens: int = 0
-
-    def __post_init__(self) -> None:
-        require_non_neg_int(self.input_tokens, "input_tokens")
-        require_non_neg_int(self.output_tokens, "output_tokens")
-        require_non_neg_int(self.cache_read_tokens, "cache_read_tokens")
-
-    def add(self, other: TokenUsage) -> TokenUsage:
-        return TokenUsage(
-            self.input_tokens + other.input_tokens,
-            self.output_tokens + other.output_tokens,
-            self.cache_read_tokens + other.cache_read_tokens,
-        )
 
 
 @dataclass(frozen=True)

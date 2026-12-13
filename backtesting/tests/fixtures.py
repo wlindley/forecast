@@ -32,14 +32,22 @@ from backtesting.metrics import ScoringMetric
 
 T0 = 1_764_547_200  # 2025-12-01T00:00:00Z (5-minute aligned)
 SERIES = SeriesRef("nz_emi", "network", key="VECTOR")
+SERIES_HP = SeriesRef("heatpump", "fleet_total")
+SERIES_NZ = SeriesRef("nz_emi", "total", key="NZ")
 
 
 class QuantileMarginForecaster(Forecaster):
-    """Deterministic test forecaster adding a fitted margin to latest valid load."""
+    """Deterministic test forecaster adding a fitted (optionally per-series) margin to latest valid load."""
 
-    def __init__(self, margin_kw: float, *, abstain_mod: int = 0) -> None:
+    def __init__(
+        self, margin_kw: float, *, abstain_mod: int = 0, series_margins: Mapping[str, float] | None = None
+    ) -> None:
         self.margin_kw = float(margin_kw)
         self.abstain_mod = int(abstain_mod)
+        self.series_margins: tuple[tuple[str, float], ...] = tuple(
+            sorted((str(k), float(v)) for k, v in (series_margins or {}).items())
+        )
+        self._series_margin_map = dict(self.series_margins)
         self._spec = ForecasterSpec("quantile_margin", "1", HistorySpec(3600))
 
     @property
@@ -53,14 +61,15 @@ class QuantileMarginForecaster(Forecaster):
         latest = context.target.latest_valid
         if latest is None or latest.load_kw is None:
             return None
+        margin = self._series_margin_map.get(context.series.canonical_id, self.margin_kw)
         return Forecast(
             context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
-            latest.load_kw + self.margin_kw, self.spec.name, self.spec.version,
+            latest.load_kw + margin, self.spec.name, self.spec.version,
         )
 
 
 class QuantileMarginBlueprint(TrainableForecaster):
-    """Deterministic `TrainableForecaster` recording every `fit()` window for lookahead assertions."""
+    """Deterministic multi-series `TrainableForecaster` recording every `fit()` window for lookahead assertions."""
 
     def __init__(
         self,
@@ -69,6 +78,7 @@ class QuantileMarginBlueprint(TrainableForecaster):
         scale: float = 0.25,
         abstain_mod: int = 0,
         fit_log: list[tuple[int, int, int, int]] | None = None,
+        fit_series_log: list[tuple[str, ...]] | None = None,
         fail_on_call: int | None = None,
     ) -> None:
         self._spec = ForecasterSpec("quantile_margin", "1", HistorySpec(3600))
@@ -76,6 +86,7 @@ class QuantileMarginBlueprint(TrainableForecaster):
         self._scale = float(scale)
         self._abstain_mod = int(abstain_mod)
         self._fit_log = fit_log
+        self._fit_series_log = fit_series_log
         self._fail_on_call = fail_on_call
 
     @property
@@ -86,18 +97,25 @@ class QuantileMarginBlueprint(TrainableForecaster):
     def train_history(self) -> HistorySpec:
         return self._train_history
 
-    def fit(self, training_context: ForecastContext, *, horizon_seconds: int, target_quantile: float = 0.999) -> Forecaster:
-        validate_fit_inputs(training_context, horizon_seconds=horizon_seconds, target_quantile=target_quantile)
-        pts = training_context.target.points
+    def fit(
+        self, training_contexts: Sequence[ForecastContext], *, horizon_seconds: int, target_quantile: float = 0.999
+    ) -> Forecaster:
+        contexts = validate_fit_inputs(training_contexts, horizon_seconds=horizon_seconds, target_quantile=target_quantile)
+        all_pts = [p for ctx in contexts for p in ctx.target.points]
+        if self._fit_series_log is not None:
+            self._fit_series_log.append(tuple(ctx.series.canonical_id for ctx in contexts))
         if self._fit_log is not None:
-            min_ts = pts[0].timestamp_utc if pts else -1
-            max_ts = pts[-1].timestamp_utc if pts else -1
-            self._fit_log.append((training_context.as_of_utc, min_ts, max_ts, len(pts)))
+            min_ts = min((p.timestamp_utc for p in all_pts), default=-1)
+            max_ts = max((p.timestamp_utc for p in all_pts), default=-1)
+            self._fit_log.append((contexts[0].as_of_utc, min_ts, max_ts, len(all_pts)))
             if self._fail_on_call is not None and len(self._fit_log) == self._fail_on_call:
                 raise RuntimeError(f"Simulated crash on fit call #{self._fail_on_call}")
-        vals = [p.load_kw for p in pts if p.load_kw is not None]
-        spread = (max(vals) - min(vals)) if vals else 0.0
-        return QuantileMarginForecaster(spread * self._scale, abstain_mod=self._abstain_mod)
+        per_series: dict[str, float] = {}
+        for ctx in contexts:
+            vals = [p.load_kw for p in ctx.target.points if p.load_kw is not None]
+            per_series[ctx.series.canonical_id] = ((max(vals) - min(vals)) if vals else 0.0) * self._scale
+        mean_margin = sum(per_series.values()) / len(per_series)
+        return QuantileMarginForecaster(mean_margin, abstain_mod=self._abstain_mod, series_margins=per_series)
 
 
 class QuantileMarginCodec(ForecasterCodec):
@@ -117,20 +135,34 @@ class QuantileMarginCodec(ForecasterCodec):
 
     def serialize(self, forecaster: Forecaster) -> bytes:
         assert isinstance(forecaster, QuantileMarginForecaster)
-        payload = {"margin_kw": forecaster.margin_kw, "abstain_mod": forecaster.abstain_mod}
+        payload = {
+            "margin_kw": forecaster.margin_kw,
+            "abstain_mod": forecaster.abstain_mod,
+            "series_margins": dict(forecaster.series_margins),
+        }
         return json.dumps(payload, sort_keys=True).encode("utf-8")
 
     def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> Forecaster:
         del manifest
         data = json.loads(payload.decode("utf-8"))
-        return QuantileMarginForecaster(float(data["margin_kw"]), abstain_mod=int(data["abstain_mod"]))
+        return QuantileMarginForecaster(
+            float(data["margin_kw"]),
+            abstain_mod=int(data["abstain_mod"]),
+            series_margins=data.get("series_margins"),
+        )
 
 
 class _BlueprintFactory:
     """Callable factory binding shared test telemetry without nested closures."""
 
-    def __init__(self, fit_log: list[tuple[int, int, int, int]] | None, fail_on_call: int | None) -> None:
+    def __init__(
+        self,
+        fit_log: list[tuple[int, int, int, int]] | None,
+        fit_series_log: list[tuple[str, ...]] | None,
+        fail_on_call: int | None,
+    ) -> None:
         self._fit_log = fit_log
+        self._fit_series_log = fit_series_log
         self._fail_on_call = fail_on_call
 
     def __call__(self, params: Mapping[str, object]) -> TrainableForecaster:
@@ -139,6 +171,7 @@ class _BlueprintFactory:
             scale=float(params.get("scale", 0.25)),  # type: ignore[arg-type]
             abstain_mod=int(params.get("abstain_mod", 0)),  # type: ignore[call-overload]
             fit_log=self._fit_log,
+            fit_series_log=self._fit_series_log,
             fail_on_call=self._fail_on_call,
         )
 
@@ -146,11 +179,15 @@ class _BlueprintFactory:
 def build_test_registry(
     fit_log: list[tuple[int, int, int, int]] | None = None,
     *,
+    fit_series_log: list[tuple[str, ...]] | None = None,
     fail_on_call: int | None = None,
 ) -> ForecasterRegistry:
     """Return a `ForecasterRegistry` with persistence plus `quantile_margin` trainable + codec."""
     reg = default_registry()
-    reg.register_trainable(ForecasterSpec("quantile_margin", "1", HistorySpec(3600)), _BlueprintFactory(fit_log, fail_on_call))
+    reg.register_trainable(
+        ForecasterSpec("quantile_margin", "1", HistorySpec(3600)),
+        _BlueprintFactory(fit_log, fit_series_log, fail_on_call),
+    )
     reg.register_codec(QuantileMarginCodec())
     return reg
 
@@ -171,10 +208,20 @@ class RecordingObjectStore(ObjectStore):
             self.objects[f"{prefix}{path.relative_to(src_dir).as_posix()}"] = path.read_bytes()
 
     def cp(self, src: str | pathlib.Path, dst: str | pathlib.Path) -> None:
-        self.calls.append(("cp", str(src), str(dst)))
-        self.objects[str(dst)] = pathlib.Path(src).read_bytes()
+        src_s, dst_s = str(src), str(dst)
+        self.calls.append(("cp", src_s, dst_s))
+        if src_s.startswith("gs://") and not dst_s.startswith("gs://"):
+            if src_s not in self.objects:
+                raise FileNotFoundError(f"Missing fake GCS object: {src_s}")
+            pathlib.Path(dst_s).parent.mkdir(parents=True, exist_ok=True)
+            pathlib.Path(dst_s).write_bytes(self.objects[src_s])
+            return
+        self.objects[dst_s] = pathlib.Path(src_s).read_bytes()
 
     def ls(self, remote_prefix: str) -> tuple[str, ...]:
+        self.calls.append(("ls", remote_prefix, ""))
+        if remote_prefix in self.objects:
+            return (remote_prefix,)
         prefix = remote_prefix.rstrip("/") + "/"
         return tuple(sorted(k for k in self.objects if k.startswith(prefix)))
 
@@ -193,6 +240,30 @@ class MaxPredMetric(ScoringMetric):
     def score(self, slots: Sequence[EvaluatedSlot]) -> float | None:
         vals = [s.predicted_kw for s in slots if s.actual_kw is not None and s.predicted_kw is not None]
         return max(vals) if vals else None
+
+
+def make_multi_series_loader(
+    start_utc: int,
+    steps: int,
+    series_specs: Sequence[tuple[SeriesRef, float, float]] = (
+        (SERIES_HP, 50.0, 10.0),
+        (SERIES_NZ, 5000.0, 400.0),
+    ),
+) -> InMemoryContextLoader:
+    """Create a multi-series deterministic `InMemoryContextLoader` with distinct load scales."""
+    records: list[InMemorySeriesData] = []
+    for idx, (ref, base_kw, amp_kw) in enumerate(series_specs):
+        pts = tuple(
+            HistoryPoint(
+                start_utc + i * INTERVAL_SECONDS,
+                round(base_kw + amp_kw * math.sin(2.0 * math.pi * ((i + idx * 36) % 288) / 288.0), 4),
+                1,
+            )
+            for i in range(steps)
+        )
+        tz = "America/Los_Angeles" if ref.source == "heatpump" else "Pacific/Auckland"
+        records.append(InMemorySeriesData(ref, tz, points=pts))
+    return InMemoryContextLoader(tuple(records))
 
 
 def make_diurnal_loader(

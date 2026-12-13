@@ -192,8 +192,20 @@ class ReadmeWorkflowSnippetTest(unittest.TestCase):
         raw_yaml = self._extract_workflow_yaml()
         non_comment = "\n".join(line for line in raw_yaml.splitlines() if not line.lstrip().startswith("#"))
         self.assertIn("workflow_dispatch:", non_comment)
+        self.assertIn("push:", non_comment)
+        self.assertIn("branches: [main]", non_comment)
+        self.assertIn('"forecasting/**"', non_comment)
+        self.assertIn("schedule:", non_comment)
+        self.assertIn('cron: "0 11 * * 0"', non_comment)
         self.assertNotRegex(non_comment, r"\bpull_request(_target)?\b")
-        self.assertIn("github.actor == 'wlindley'", non_comment)
+        for guard in (
+            "(github.event_name == 'workflow_dispatch' && github.actor == 'wlindley')",
+            "(github.event_name == 'push' && github.ref == 'refs/heads/main')",
+            "(github.event_name == 'schedule' && github.ref == 'refs/heads/main')",
+        ):
+            self.assertIn(guard, non_comment)
+        self.assertIn("ref: main", non_comment)
+        self.assertIn("fetch-depth: 0", non_comment)
         self.assertIn("runs-on: [self-hosted, forecast-backtest]", non_comment)
         self.assertIn("group: forecast-backtest", non_comment)
         self.assertIn("cancel-in-progress: false", non_comment)
@@ -209,13 +221,45 @@ class ReadmeWorkflowSnippetTest(unittest.TestCase):
         self.assertIn('default: "verify"', non_comment)
         for flag in (
             "--artifacts-dir", "--artifact-bucket", "--lock-path",
-            "--snapshot-out", "--previous-snapshot", "status_page import-external",
+            "--snapshot-out", "--previous-snapshot", "--models changed",
+            "--changed-since", "--merge-leaderboard", "--summary-md",
+            "status_page import-external",
         ):
             self.assertIn(flag, non_comment)
-        # Inputs must be passed via env: rather than interpolated directly inside shell run: lines.
+        for fallback in (
+            'mode="${BT_MODE:-verify}"',
+            'models="${BT_MODELS:-all}"',
+            'series="${BT_SERIES:-heatpump/fleet_total,nz_emi/total/NZ}"',
+            'horizon_seconds="${BT_HORIZON_SECONDS:-3600}"',
+            'mc_trials="${BT_MC_TRIALS:-0}"',
+        ):
+            self.assertIn(fallback, non_comment)
+        # Inputs and event refs must be passed via env: rather than interpolated directly inside shell run: lines.
         for line in non_comment.splitlines():
-            if "${{ inputs." in line:
-                self.assertRegex(line, r"^\s+BT_[A-Z_]+:\s+\$\{\{\s*inputs\.")
+            if "${{ inputs." in line or "${{ github.event." in line:
+                self.assertRegex(line, r"^\s+BT_[A-Z_]+:\s+\$\{\{\s*(inputs|github\.event)\.")
+
+    def test_workflow_snippet_shell_blocks_pass_bash_syntax_check(self) -> None:
+        raw_yaml = self._extract_workflow_yaml() + "\n"
+        blocks = re.findall(r"        run: \|\n((?:          .*\n|\n)+)", raw_yaml)
+        self.assertGreaterEqual(len(blocks), 5)
+        for idx, raw_block in enumerate(blocks):
+            script = "\n".join(line[10:] if line.startswith("          ") else line for line in raw_block.splitlines())
+            proc = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True, check=False)
+            self.assertEqual(proc.returncode, 0, f"bash -n failed on workflow run block #{idx}:\n{proc.stderr}")
+
+    def test_workflow_snippet_run_step_parses_with_bash_syntax_check(self) -> None:
+        raw_yaml = self._extract_workflow_yaml()
+        match = re.search(
+            r"name: Run backtest and stage model snapshot.*?run: \|\n(.*?)\n      - name:",
+            raw_yaml,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match, "Could not locate Run backtest shell block in README workflow snippet")
+        assert match is not None
+        script = "\n".join(line[10:] if line.startswith("          ") else line for line in match.group(1).splitlines())
+        proc = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True, check=False)
+        self.assertEqual(proc.returncode, 0, f"bash -n failed on workflow run block:\n{proc.stderr}")
 
 
 if __name__ == "__main__":

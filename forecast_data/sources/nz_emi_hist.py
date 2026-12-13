@@ -14,12 +14,17 @@ Maintainer docs:
     exact `Pacific/Auckland` 5m UTC grid (288/276/300 slots). `parse_dispatch_csv`
     uses indexed `csv.reader` and caches `IntervalDateTime -> epoch_utc` per
     file (~288 unique timestamps across ~80k rows/day) to minimize CPU cost.
+    `parse_nsp_csv` validates required headers upfront, maps blank `Island`
+    cells to `Island.UNKNOWN`, and skips isolated malformed rows up to
+    `max(5, 5%)` while failing loudly on broad schema breaks.
 """
 from __future__ import annotations
 
 import csv
 import io
+import logging
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
@@ -38,6 +43,19 @@ DEFAULT_NSP_DIR_URL = (
     "https://www.emi.ea.govt.nz/Wholesale/Datasets/MappingsAndGeospatial/NetworkSupplyPointsTable"
 )
 _NSP_FILENAME_RE = re.compile(r"(\d{8}_NetworkSupplyPointsTable\.csv)")
+_LOGGER = logging.getLogger(__name__)
+_REQUIRED_NSP_COLUMNS = (
+    "POC code",
+    "Network participant",
+    "Island",
+    "Reconciliation type",
+    "Start date",
+    "Network reporting region",
+)
+# Allow isolated upstream row corruption (e.g. a single column-shifted row) while
+# still failing loudly if the NSP table schema breaks broadly.
+_NSP_MAX_SKIP_FLOOR = 5
+_NSP_MAX_SKIP_FRACTION = 0.05
 
 
 def nz_trading_day_grid_utc(trading_date: date) -> tuple[int, ...]:
@@ -155,18 +173,40 @@ def parse_dispatch_csv(raw_csv: str | bytes, *, trading_date: date | None = None
     return acc.build(Quality.RECONCILED, expected_timestamps=expected, trading_date=inferred_date)
 
 
-def _parse_nsp_row(row: dict[str, str]) -> NzHierarchyRow:
-    # Some active NSP entries omit "Network reporting region"; fall back to Zone/Unknown.
-    region = row["Network reporting region"].strip() or row.get("Zone", "").strip() or "Unknown"
-    end_raw = row.get("End date", "").strip()
-    embedded_raw = row.get("Embedded under POC code", "").strip()
+def _nsp_cell(row: Mapping[str | None, object], column: str) -> str:
+    val = row.get(column)
+    return val.strip() if isinstance(val, str) else ""
+
+
+def _is_non_empty_csv_row(row: Mapping[str | None, object]) -> bool:
+    for val in row.values():
+        items = val if isinstance(val, list) else (val,)
+        if any(isinstance(item, str) and item.strip() for item in items):
+            return True
+    return False
+
+
+def _validate_nsp_headers(fieldnames: Sequence[str] | None) -> None:
+    present = set(fieldnames or ())
+    missing = [col for col in _REQUIRED_NSP_COLUMNS if col not in present]
+    if missing:
+        raise ValueError(f"NZ EMI NSP CSV missing required columns: {', '.join(missing)}")
+
+
+def _parse_nsp_row(row: Mapping[str | None, object]) -> NzHierarchyRow:
+    # Newly registered NSPs can omit "Network reporting region" or "Island"; fall back to Zone/Unknown.
+    region = _nsp_cell(row, "Network reporting region") or _nsp_cell(row, "Zone") or "Unknown"
+    island_raw = _nsp_cell(row, "Island")
+    island = Island(island_raw) if island_raw else Island.UNKNOWN
+    end_raw = _nsp_cell(row, "End date")
+    embedded_raw = _nsp_cell(row, "Embedded under POC code")
     return NzHierarchyRow(
-        poc=row["POC code"].strip(),
-        network=row["Network participant"].strip(),
-        island=Island(row["Island"].strip()),
+        poc=_nsp_cell(row, "POC code"),
+        network=_nsp_cell(row, "Network participant"),
+        island=island,
         region=region,
-        reconciliation_type=ReconciliationType(row["Reconciliation type"].strip()),
-        start_date=date.fromisoformat(row["Start date"].strip()),
+        reconciliation_type=ReconciliationType(_nsp_cell(row, "Reconciliation type")),
+        start_date=date.fromisoformat(_nsp_cell(row, "Start date")),
         end_date=date.fromisoformat(end_raw) if end_raw else None,
         embedded_under_poc=embedded_raw or None,
     )
@@ -175,7 +215,22 @@ def _parse_nsp_row(row: dict[str, str]) -> NzHierarchyRow:
 def parse_nsp_csv(raw_csv: str | bytes) -> tuple[NzHierarchyRow, ...]:
     """Parse an NZ EMI `NetworkSupplyPointsTable` CSV into effective-dated rows."""
     reader = csv.DictReader(io.StringIO(decode_utf8_text(raw_csv)))
-    return tuple(_parse_nsp_row(r) for r in reader if any((v or "").strip() for v in r.values()))
+    _validate_nsp_headers(reader.fieldnames)
+    rows: list[NzHierarchyRow] = []
+    non_empty = skipped = 0
+    for line_no, raw_row in enumerate(reader, start=2):
+        if not _is_non_empty_csv_row(raw_row):
+            continue
+        non_empty += 1
+        try:
+            rows.append(_parse_nsp_row(raw_row))
+        except ValueError as exc:
+            skipped += 1
+            _LOGGER.warning("Skipping malformed NZ EMI NSP row at line %d: %s", line_no, exc)
+    max_skipped = max(_NSP_MAX_SKIP_FLOOR, non_empty * _NSP_MAX_SKIP_FRACTION)
+    if non_empty > 0 and (not rows or skipped > max_skipped):
+        raise ValueError(f"NZ EMI NSP CSV rejected: {skipped}/{non_empty} non-empty rows failed validation")
+    return tuple(rows)
 
 
 def find_latest_nsp_url(directory_html: str | bytes, base_url: str = DEFAULT_NSP_DIR_URL) -> str:

@@ -221,9 +221,10 @@ class ArtifactModelsTest(unittest.TestCase):
 
     def test_provenance_and_manifest_roundtrip_and_validation(self) -> None:
         ref = SeriesRef("nz_emi", "network", "VECTOR")
+        ref_hp = SeriesRef("heatpump", "fleet_total")
         prov = ArtifactProvenance(
             artifact_id="vec-2025-12-01",
-            series=ref,
+            series=(ref_hp, ref),
             trained_as_of_utc=T0,
             horizon_seconds=3600,
             target_quantile=0.999,
@@ -231,12 +232,13 @@ class ArtifactModelsTest(unittest.TestCase):
             tags=(("env", "prod"),),
         )
         self.assertEqual(prov.tags_dict, {"env": "prod"})
+        self.assertEqual(prov.series_ids, ("heatpump/fleet_total", "nz_emi/network/VECTOR"))
         manifest = ArtifactManifest(
             artifact_id=prov.artifact_id,
             model_name="persistence",
             model_version="1",
             format_version="1",
-            series=ref,
+            series=(ref_hp, ref),
             trained_as_of_utc=T0,
             horizon_seconds=3600,
             target_quantile=0.999,
@@ -248,16 +250,31 @@ class ArtifactModelsTest(unittest.TestCase):
         )
         self.assertEqual(ArtifactManifest.from_dict(manifest.to_dict()), manifest)
         self.assertEqual(manifest.tags_dict, {"env": "prod"})
+        self.assertEqual(manifest.series_ids, ("heatpump/fleet_total", "nz_emi/network/VECTOR"))
 
+        # Legacy v1 single-series manifest deserializes cleanly into a 1-tuple.
+        v1_dict = manifest.to_dict()
+        v1_dict["manifest_schema_version"] = 1
+        v1_dict["series"] = ref.to_dict()
+        v1_loaded = ArtifactManifest.from_dict(v1_dict)
+        self.assertEqual(v1_loaded.series, (ref,))
+
+        for bad_series in ((), (ref, ref), [ref], ("not-a-ref",)):
+            with self.assertRaises(ValueError):
+                ArtifactProvenance("ok", bad_series, T0, 3600, 0.999, T0)  # type: ignore[arg-type]
         for bad_sha in ("abc", "A" * 64, "g" * 64):
             with self.assertRaises(ValueError):
                 ArtifactManifest(
-                    "ok", "persistence", "1", "1", ref, T0, 3600, 0.999, HistorySpec(), T0, bad_sha, 10
+                    "ok", "persistence", "1", "1", (ref,), T0, 3600, 0.999, HistorySpec(), T0, bad_sha, 10
                 )
         bad_dict = manifest.to_dict()
         bad_dict["manifest_schema_version"] = 99
         with self.assertRaises(ValueError):
             ArtifactManifest.from_dict(bad_dict)
+        bad_v2 = manifest.to_dict()
+        bad_v2["series"] = []
+        with self.assertRaises(ValueError):
+            ArtifactManifest.from_dict(bad_v2)
 
 
 if __name__ == "__main__":

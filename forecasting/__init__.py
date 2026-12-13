@@ -12,7 +12,7 @@ User docs:
     snapshot builder (`build_active_model_snapshot`), point-in-time
     context loaders (`DuckDbContextLoader`, `InMemoryContextLoader`), durable
     model artifact stores (`LocalForecasterStore`, `InMemoryForecasterStore`),
-    baseline forecasters (`PersistenceForecaster`,
+    baseline forecasters (`PersistenceForecaster`, `SeasonalQuantileForecaster`,
     `RampBlendedSeasonalForecaster`), and `ForecasterRegistry`.
 
 Maintainer docs:
@@ -38,14 +38,27 @@ from forecasting.base import (
 )
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
 from forecasting.baselines.ramp_blended_seasonal import RampBlendedSeasonalCodec, RampBlendedSeasonalForecaster
+from forecasting.baselines.seasonal_quantile import SeasonalQuantileCodec, SeasonalQuantileForecaster
 from forecasting.boundaries import (
+    CANDIDATE_REGISTRY_FILENAME,
+    CANDIDATE_REGISTRY_SCHEMA_VERSION,
+    CANDIDATE_RUN_MODES,
     ActiveForecasterEntry,
+    CandidateIdentityKey,
+    CandidateRecord,
+    CandidateRegistry,
+    CandidateRegistryStore,
+    CandidateSeriesScore,
     ForecasterScheduleStore,
     ForecastLogStore,
     IssuedForecastRecord,
     ParamValue,
+    derive_artifact_bucket_uri,
+    normalize_params,
     validate_forecaster_id,
+    validate_gcs_uri,
 )
+from forecasting.candidate_store import GcsCandidateRegistryStore, InMemoryCandidateRegistryStore
 from forecasting.canonical import (
     CANONICAL_BENCHMARK_TARGETS,
     CANONICAL_HORIZON_SECONDS,
@@ -76,6 +89,15 @@ from forecasting.models import (
     SeriesRef,
     require_aligned_span,
     validate_artifact_id,
+)
+from forecasting.promotion import (
+    CandidateEvaluation,
+    PromotionDecision,
+    PromotionOutcome,
+    PromotionPolicy,
+    evaluate_candidates,
+    promote_best_forecaster,
+    sync_artifact_from_gcs,
 )
 from forecasting.registry import ForecasterRegistry, default_registry
 from forecasting.runner import (
@@ -108,6 +130,9 @@ __all__ = [
     "ACTIVE_MODEL_FRESHNESS_SECONDS",
     "ACTIVE_MODEL_SCHEMA_VERSION",
     "ACTIVE_MODEL_SECTION_ID",
+    "CANDIDATE_REGISTRY_FILENAME",
+    "CANDIDATE_REGISTRY_SCHEMA_VERSION",
+    "CANDIDATE_RUN_MODES",
     "CANONICAL_BENCHMARK_TARGETS",
     "CANONICAL_HORIZON_SECONDS",
     "CANONICAL_TARGET_QUANTILE",
@@ -120,6 +145,12 @@ __all__ = [
     "ActiveForecasterService",
     "ArtifactManifest",
     "ArtifactProvenance",
+    "CandidateEvaluation",
+    "CandidateIdentityKey",
+    "CandidateRecord",
+    "CandidateRegistry",
+    "CandidateRegistryStore",
+    "CandidateSeriesScore",
     "CanonicalSeriesTarget",
     "CodecLookup",
     "ContextLoader",
@@ -139,8 +170,10 @@ __all__ = [
     "ForecastLogStore",
     "ForecastRequest",
     "ForecastingSchemaError",
+    "GcsCandidateRegistryStore",
     "HistoryPoint",
     "HistorySpec",
+    "InMemoryCandidateRegistryStore",
     "InMemoryContextLoader",
     "InMemoryForecasterScheduleStore",
     "InMemoryForecasterStore",
@@ -153,9 +186,14 @@ __all__ = [
     "ParamValue",
     "PersistenceCodec",
     "PersistenceForecaster",
+    "PromotionDecision",
+    "PromotionOutcome",
+    "PromotionPolicy",
     "RampBlendedSeasonalCodec",
     "RampBlendedSeasonalForecaster",
     "ScheduleRuleError",
+    "SeasonalQuantileCodec",
+    "SeasonalQuantileForecaster",
     "SeriesHistory",
     "SeriesRef",
     "SqliteForecasterScheduleStore",
@@ -165,18 +203,24 @@ __all__ = [
     "build_active_model_snapshot",
     "compute_trailing_windows",
     "default_registry",
+    "derive_artifact_bucket_uri",
+    "evaluate_candidates",
     "evaluate_slots",
     "format_pacific_iso",
     "history_window_bounds",
     "is_pacific_weekend",
+    "normalize_params",
     "pinball_loss",
     "previous_pacific_saturday_utc",
+    "promote_best_forecaster",
     "require_aligned_span",
     "require_pacific_weekend",
     "summarize_window",
     "switch_active_forecaster",
+    "sync_artifact_from_gcs",
     "validate_artifact_id",
     "validate_fit_inputs",
     "validate_forecaster_id",
+    "validate_gcs_uri",
     "validate_predict_inputs",
 ]
