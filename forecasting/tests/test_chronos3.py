@@ -306,6 +306,88 @@ class Chronos3ForecasterPredictionTest(unittest.TestCase):
         np.testing.assert_array_equal(backend_a.calls[0].target, backend_b.calls[0].target)
 
 
+class Chronos3CodecBoundaryAndRegistryTest(unittest.TestCase):
+    def test_codec_roundtrip_and_corruption_guards(self) -> None:
+        cfg = Chronos3Config(
+            model_id="amazon/chronos-3-tiny",
+            device="cpu",
+            lookback_seconds=7 * 86_400,
+            max_staleness_seconds=1800,
+            min_valid_points=48,
+            normalize_by_active_entities=False,
+            use_calendar_covariates=False,
+        )
+        model = Chronos3Forecaster(cfg)
+        codec = Chronos3Codec()
+        self.assertEqual(codec.model_name, CHRONOS3_TINY_MODEL_NAME)
+        self.assertEqual(codec.model_version, CHRONOS3_MODEL_VERSION)
+        self.assertEqual(codec.format_version, CHRONOS3_FORMAT_VERSION)
+
+        payload = codec.serialize(model)
+        parsed = json.loads(payload.decode("utf-8"))
+        self.assertEqual(parsed["format_version"], CHRONOS3_FORMAT_VERSION)
+
+        store = InMemoryForecasterStore(default_registry())
+        prov = ArtifactProvenance("chronos3-art-1", (NZ_SERIES,), T0, 3600, 0.999, T0)
+        manifest = store.save(model, prov)
+        reloaded = store.load("chronos3-art-1").forecaster
+        self.assertIsInstance(reloaded, Chronos3Forecaster)
+        assert isinstance(reloaded, Chronos3Forecaster)
+        self.assertEqual(reloaded.config, cfg)
+
+        with self.assertRaises(TypeError):
+            codec.serialize(PersistenceForecaster())
+        bad_manifest = ArtifactManifest(
+            "bad-fmt", CHRONOS3_TINY_MODEL_NAME, CHRONOS3_MODEL_VERSION, "99",
+            (NZ_SERIES,), T0, 3600, 0.999, HistorySpec(cfg.lookback_seconds),
+            T0, "0" * 64, 2,
+        )
+        with self.assertRaises(ValueError):
+            codec.deserialize(payload, bad_manifest)
+        for bad_bytes in (
+            b"\xff\xfe",
+            b"not-json",
+            b"[]",
+            b'{"format_version":"2","config":{}}',
+            b'{"format_version":"1","config":"bad"}',
+            b'{"format_version":"1","config":{},"extra":1}',
+        ):
+            with self.subTest(bad_bytes=bad_bytes), self.assertRaises(ValueError):
+                codec.deserialize(bad_bytes, manifest)
+
+    def test_lazy_optional_dependency_boundary_and_output_normalization(self) -> None:
+        reg = default_registry()
+        self.assertIn(CHRONOS3_TINY_MODEL_NAME, reg.names)
+        default_created = reg.create(CHRONOS3_TINY_MODEL_NAME)
+        self.assertIsInstance(default_created, Chronos3Forecaster)
+        created = reg.create(CHRONOS3_TINY_MODEL_NAME, {"lookback_seconds": 86_400, "min_valid_points": 12})
+        self.assertIsInstance(created, Chronos3Forecaster)
+        assert isinstance(created, Chronos3Forecaster)
+        self.assertEqual(created.config.lookback_seconds, 86_400)
+        self.assertIsInstance(created.backend, TorchChronos3Backend)
+        assert isinstance(created.backend, TorchChronos3Backend)
+        self.assertEqual(created.backend.model_id, DEFAULT_MODEL_ID)
+        self.assertEqual(created.backend.device, DEFAULT_DEVICE)
+
+        if not is_chronos3_available():
+            self.assertFalse(reg.is_available(CHRONOS3_TINY_MODEL_NAME))
+            ctx = _make_context(30)
+            with self.assertRaises(ImportError) as err:
+                created.predict(ctx, ForecastRequest(ctx.as_of_utc, 3600))
+            self.assertIn("pip install torch", str(err.exception))
+            self.assertIn("chronos-forecasting>=3.0", str(err.exception))
+
+        arr2d = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+        np.testing.assert_array_equal(normalize_quantile_output(arr2d, 3, 2), arr2d)
+        np.testing.assert_array_equal(normalize_quantile_output((arr2d[None, :, :], arr2d[:, 0]), 3, 2), arr2d)
+        np.testing.assert_array_equal(normalize_quantile_output(([arr2d[None, :, :]], None), 3, 2), arr2d)
+        np.testing.assert_array_equal(normalize_quantile_output(arr2d[None, None, :, :], 3, 2), arr2d)
+        with self.assertRaises(ValueError):
+            normalize_quantile_output(arr2d, 4, 2)
+        with self.assertRaises(ValueError):
+            TorchChronos3Backend(model_id="")
+        with self.assertRaises(ValueError):
+            TorchChronos3Backend(device="")
 
 
 if __name__ == "__main__":
