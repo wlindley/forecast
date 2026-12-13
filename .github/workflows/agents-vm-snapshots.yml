@@ -1,0 +1,77 @@
+# Consolidated daily snapshot publisher running on `agents-vm` (docs/design/issue-119.md).
+# Install once as repo owner via: bash infra/status-page/install-agents-vm-snapshots.sh
+#
+# Security invariants:
+# - Never add pull_request* triggers (runs on self-hosted runner with `contents: write`).
+# - Restricts execution to `refs/heads/main` and loopback HTTP (`127.0.0.1:8080`).
+# - Preserves `forecast-data` / `forecast-agent` Unix user isolation.
+name: Publish Agents-VM Status Snapshots
+
+on:
+  schedule:
+    # 10:30 UTC daily: 30 minutes before the 11:00 UTC GitHub Pages rebuild (`status-page.yml`).
+    - cron: "30 10 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: status-data-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, forecast-agent]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Seed existing status-data history
+        run: |
+          rm -rf "${RUNNER_TEMP}/status-data"
+          mkdir -p "${RUNNER_TEMP}/status-data"
+          if git ls-remote --exit-code --heads origin status-data >/dev/null 2>&1; then
+            git fetch --depth 1 origin refs/heads/status-data
+            git archive FETCH_HEAD | tar -x -C "${RUNNER_TEMP}/status-data"
+          fi
+      - name: Collect active_model, pipeline_health, and ops_harness snapshots
+        id: collect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          failed=""
+          if ! python3 -m status_page import-external \
+            --section active_model \
+            --url http://127.0.0.1:8080/api/snapshots/active_model \
+            --history-dir "${RUNNER_TEMP}/status-data"; then
+            failed="${failed} active_model"
+          fi
+          if ! python3 -m status_page import-external \
+            --section pipeline_health \
+            --url http://127.0.0.1:8080/api/snapshots/pipeline_health \
+            --history-dir "${RUNNER_TEMP}/status-data"; then
+            failed="${failed} pipeline_health"
+          fi
+          if ! python3 -m status_page collect-ops-harness \
+            --history-dir "${RUNNER_TEMP}/status-data" \
+            --repo "${GITHUB_REPOSITORY}"; then
+            failed="${failed} ops_harness"
+          fi
+          echo "failed=${failed# }" >> "${GITHUB_OUTPUT}"
+      - name: Push updated snapshots and history to status-data
+        run: |
+          bash infra/status-page/push_history.sh \
+            --repo-dir . \
+            --history-dir "${RUNNER_TEMP}/status-data" \
+            --branch status-data \
+            --message "Update agents-vm status snapshots"
+      - name: Fail job if any section failed to collect
+        if: steps.collect.outputs.failed != ''
+        run: |
+          echo "Failed to collect section(s): ${{ steps.collect.outputs.failed }}" >&2
+          exit 1

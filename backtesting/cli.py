@@ -32,6 +32,7 @@ import sys
 from typing import Any, TextIO
 
 from forecast_common.clock import Clock, SystemClock
+from forecast_common.subprocess_util import RunCommand
 from forecast_common.validation import require_pos_int
 from forecast_data import INTERVAL_SECONDS, GcsCliObjectStore, ObjectStore
 from forecasting import (
@@ -47,10 +48,16 @@ from forecasting import (
 from backtesting.candidates import CandidatePublishSummary, publish_candidates
 from backtesting.checkpoint import BacktestLockError, CheckpointMismatchError, SqliteCheckpointStore
 from backtesting.engine import BacktestRunResult, SeriesModelResult
+from backtesting.incremental import (
+    IncrementalPlan,
+    collect_changed_files,
+    format_incremental_skip_markdown,
+    plan_incremental_run,
+)
 from backtesting.metrics import MetricRegistry, default_metric_registry
 from backtesting.monte_carlo import SyntheticGeneratorRegistry, default_generator_registry
 from backtesting.runner import BacktestRunner, compute_spec_sha256
-from backtesting.snapshot import build_models_snapshot, write_models_snapshot
+from backtesting.snapshot import build_models_snapshot, format_run_markdown, write_models_snapshot
 from backtesting.specs import (
     ExperimentSpec,
     HistorySubset,
@@ -65,7 +72,8 @@ from backtesting.staging import StagingConfig, open_bounded_duckdb_loader
 
 _AD_HOC_FLAGS: tuple[str, ...] = (
     "mode", "models", "series", "start_date", "end_date", "horizon_seconds",
-    "target_quantile", "mc_trials", "initial_train_days", "stride_seconds", "save_artifact_prefix",
+    "target_quantile", "mc_trials", "initial_train_days", "stride_seconds",
+    "save_artifact_prefix", "changed_since",
 )
 
 
@@ -77,6 +85,7 @@ class _CliDeps:
     generator_registry: SyntheticGeneratorRegistry
     metric_registry: MetricRegistry
     object_store: ObjectStore | None
+    run_cmd: RunCommand
     out: TextIO
 
 
@@ -95,7 +104,7 @@ def _resolve_artifacts_dir(flag: Path | None, env: Mapping[str, str]) -> Path | 
 def _add_run_spec_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--spec", type=Path, default=None, help="Path to JSON/YAML ExperimentSpec.")
     p.add_argument("--mode", choices=("verify", "train_and_verify", "monte_carlo"), default=None)
-    p.add_argument("--models", default=None, help="Comma-separated model names, 'all', or artifact:<id>.")
+    p.add_argument("--models", default=None, help="Comma-separated model names, 'all', 'changed', or artifact:<id>.")
     p.add_argument("--series", default=None, help="Comma-separated source/level[/key] or source:level[:key].")
     p.add_argument("--start-date", default=None, help="UTC start date (YYYY-MM-DD).")
     p.add_argument("--end-date", default=None, help="UTC end date (YYYY-MM-DD).")
@@ -105,6 +114,8 @@ def _add_run_spec_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--initial-train-days", type=int, default=None, help="Initial walk-forward train days.")
     p.add_argument("--stride-seconds", type=int, default=None, help="Evaluation origin stride in seconds.")
     p.add_argument("--save-artifact-prefix", default=None, help="Optional prefix for saved artifacts.")
+    p.add_argument("--changed-since", default=None, help="Git diff range (e.g. HEAD~1..HEAD) for --models changed.")
+    p.add_argument("--repo-root", type=Path, default=None, help="Repository root for --changed-since path mapping.")
 
 
 def _add_run_runtime_args(p: argparse.ArgumentParser) -> None:
@@ -117,6 +128,8 @@ def _add_run_runtime_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--resume-run-id", default=None, help="Resume an existing checkpointed run ID.")
     p.add_argument("--snapshot-out", type=Path, default=None, help="Optional path for models snapshot JSON.")
     p.add_argument("--previous-snapshot", type=Path, default=None, help="Optional prior snapshot JSON.")
+    p.add_argument("--merge-leaderboard", action="store_true", help="Merge leaderboard/traces when snapshot window matches.")
+    p.add_argument("--summary-md", type=Path, default=None, help="Optional path to append a Markdown run summary.")
     p.add_argument("--duckdb-memory-limit-mb", type=int, default=256, help="DuckDB memory cap in MiB.")
     p.add_argument("--duckdb-threads", type=int, default=1, help="DuckDB worker threads.")
     p.add_argument("--chunk-days", type=int, default=14, help="Chunk staging span in days.")
@@ -296,17 +309,61 @@ def _build_adhoc_mc(mode: RunMode, mc_trials: int | None, start_utc: int, end_ut
     return MonteCarloSpec(start_utc, end_utc, min(7 * 86400, end_utc - start_utc), trials=trials)
 
 
+def _is_changed_models(raw_models: str | None) -> bool:
+    if not raw_models:
+        return False
+    tokens = [t.strip() for t in raw_models.split(",")]
+    if "changed" not in tokens:
+        return False
+    if len(tokens) != 1:
+        raise ValueError("Cannot combine 'changed' with other entries in --models")
+    return True
+
+
+def _resolve_adhoc_window(
+    args: argparse.Namespace, clock: Clock, train_days: int, pinned: tuple[int, int] | None,
+) -> tuple[int, int]:
+    if args.start_date is None and args.end_date is None and pinned is not None:
+        return pinned
+    now_day = clock.now_utc().date()
+    default_end = int(datetime(now_day.year, now_day.month, now_day.day, tzinfo=timezone.utc).timestamp())
+    end_utc = _parse_utc_date(args.end_date, "--end-date") if args.end_date else default_end
+    start_utc = _parse_utc_date(args.start_date, "--start-date") if args.start_date else end_utc - max(30, train_days + 7) * 86400
+    return start_utc, end_utc
+
+
+def _plan_if_incremental(
+    args: argparse.Namespace, deps: _CliDeps, artifact_bucket: str | None, obj_store: ObjectStore | None,
+) -> IncrementalPlan | None:
+    if not _is_changed_models(args.models):
+        if args.changed_since is not None:
+            raise ValueError("--changed-since requires --models changed")
+        return None
+    if not args.series:
+        raise ValueError("Ad-hoc run requires --models and --series (or pass --spec)")
+    mode = RunMode(args.mode or "verify")
+    series = tuple(_parse_series_token(t) for t in args.series.split(","))
+    horizon = CANONICAL_HORIZON_SECONDS if args.horizon_seconds is None else args.horizon_seconds
+    quantile = CANONICAL_TARGET_QUANTILE if args.target_quantile is None else args.target_quantile
+    cand_reg = GcsCandidateRegistryStore(obj_store, artifact_bucket).load() if artifact_bucket and obj_store else None
+    repo_root = Path(__file__).resolve().parents[1] if args.repo_root is None else args.repo_root
+    changed = collect_changed_files(repo_root, args.changed_since, run_cmd=deps.run_cmd) if args.changed_since else frozenset()
+    return plan_incremental_run(
+        mode, deps.forecaster_registry, cand_reg, series_ids=[s.canonical_id for s in series],
+        horizon_seconds=horizon, target_quantile=quantile, changed_files=changed, repo_root=repo_root,
+    )
+
+
 def _build_adhoc_spec(
-    args: argparse.Namespace, clock: Clock, reg: ForecasterRegistry, store: LocalForecasterStore | None,
+    args: argparse.Namespace, clock: Clock, reg: ForecasterRegistry, store: LocalForecasterStore | None, *,
+    plan: IncrementalPlan | None = None,
 ) -> ExperimentSpec:
     if not args.models or not args.series:
         raise ValueError("Ad-hoc run requires --models and --series (or pass --spec)")
     mode = RunMode(args.mode or "verify")
     train_days = require_pos_int(7 if args.initial_train_days is None else args.initial_train_days, "--initial-train-days")
-    now_day = clock.now_utc().date()
-    end_utc = _parse_utc_date(args.end_date, "--end-date") if args.end_date else int(datetime(now_day.year, now_day.month, now_day.day, tzinfo=timezone.utc).timestamp())
-    start_utc = _parse_utc_date(args.start_date, "--start-date") if args.start_date else end_utc - max(30, train_days + 7) * 86400
-    models = _parse_model_tokens(args.models, mode, reg, store)
+    start_utc, end_utc = _resolve_adhoc_window(args, clock, train_days, None if plan is None else plan.pinned_window)
+    models = plan.model_specs if plan is not None else _parse_model_tokens(args.models, mode, reg, store)
     series = tuple(_parse_series_token(t) for t in args.series.split(","))
     horizon = CANONICAL_HORIZON_SECONDS if args.horizon_seconds is None else args.horizon_seconds
     quantile = CANONICAL_TARGET_QUANTILE if args.target_quantile is None else args.target_quantile
@@ -321,15 +378,11 @@ def _build_adhoc_spec(
     )
 
 
-def _resolve_spec(
-    args: argparse.Namespace, clock: Clock, reg: ForecasterRegistry, store: LocalForecasterStore | None,
-) -> ExperimentSpec:
-    if args.spec is not None:
-        conflicts = [f"--{k.replace('_', '-')}" for k in _AD_HOC_FLAGS if getattr(args, k) is not None]
-        if conflicts:
-            raise ValueError(f"Cannot combine --spec with ad-hoc flags: {', '.join(conflicts)}")
-        return load_experiment_spec(args.spec)
-    return _build_adhoc_spec(args, clock, reg, store)
+def _load_file_spec(args: argparse.Namespace) -> ExperimentSpec:
+    conflicts = [f"--{k.replace('_', '-')}" for k in _AD_HOC_FLAGS if getattr(args, k) is not None]
+    if conflicts:
+        raise ValueError(f"Cannot combine --spec with ad-hoc flags: {', '.join(conflicts)}")
+    return load_experiment_spec(args.spec)
 
 
 def _resolve_run_id(args: argparse.Namespace, clock: Clock) -> tuple[str, bool]:
@@ -398,9 +451,37 @@ def _write_run_text(
             )
 
 
+def _append_summary_md(path: Path | None, markdown: str) -> None:
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    needs_sep = path.is_file() and path.stat().st_size > 0
+    with path.open("a", encoding="utf-8") as fh:
+        if needs_sep:
+            fh.write("\n")
+        fh.write(markdown)
+
+
+def _write_skipped_incremental(
+    plan: IncrementalPlan, summary_md: Path | None, *, as_json: bool, out: TextIO,
+) -> int:
+    _append_summary_md(summary_md, format_incremental_skip_markdown(plan))
+    if as_json:
+        payload: dict[str, Any] = {
+            "mode": plan.mode.value, "skipped": True, "skip_reason": "no_models_selected",
+            "incremental": plan.to_dict(), "results": [],
+        }
+        out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        return 0
+    skipped = ",".join(plan.skipped_models) if plan.skipped_models else "(none)"
+    out.write(f"Incremental backtest skipped (no models selected; mode={plan.mode.value}, skipped={skipped})\n")
+    return 0
+
+
 def _write_run_output(
     result: BacktestRunResult, out_dir: Path, snapshot_out: Path | None, *,
-    candidate_publish: CandidatePublishSummary | None = None, as_json: bool, out: TextIO,
+    candidate_publish: CandidatePublishSummary | None = None,
+    plan: IncrementalPlan | None = None, as_json: bool, out: TextIO,
 ) -> None:
     rows = [_summary_row(r) for r in result.results]
     if as_json:
@@ -410,6 +491,7 @@ def _write_run_output(
             "out_dir": str(out_dir), "predictions_path": result.predictions_path,
             "snapshot_path": str(snapshot_out) if snapshot_out is not None else None,
             "candidate_publish": None if candidate_publish is None else candidate_publish.to_dict(),
+            "incremental": None if plan is None else plan.to_dict(),
             "results": rows,
         }
         out.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
@@ -430,7 +512,11 @@ def _publish_run_candidates(
     )
 
 
-def _run_backtest(args: argparse.Namespace, deps: _CliDeps) -> int:
+def _resolve_runtime_deps(
+    args: argparse.Namespace, deps: _CliDeps,
+) -> tuple[Path, LocalForecasterStore | None, str | None, Path | None, ObjectStore | None]:
+    if args.merge_leaderboard and args.snapshot_out is None:
+        raise ValueError("--merge-leaderboard requires --snapshot-out")
     data_dir = _resolve_data_dir(args.data_dir, deps.env)
     artifacts_dir = _resolve_artifacts_dir(args.artifacts_dir, deps.env)
     artifact_bucket = args.artifact_bucket or _env_str(deps.env, "FORECAST_ARTIFACT_BUCKET")
@@ -439,11 +525,42 @@ def _run_backtest(args: argparse.Namespace, deps: _CliDeps) -> int:
     forecaster_store = LocalForecasterStore(artifacts_dir, deps.forecaster_registry) if artifacts_dir is not None else None
     if artifact_bucket is not None and forecaster_store is None:
         raise ValueError("--artifact-bucket requires --artifacts-dir (or FORECAST_BACKTEST_DIR)")
+    obj_store = (deps.object_store or GcsCliObjectStore()) if artifact_bucket is not None else None
+    return data_dir, forecaster_store, artifact_bucket, lock_path, obj_store
+
+
+def _finalize_run_outputs(
+    args: argparse.Namespace, deps: _CliDeps, result: BacktestRunResult, *,
+    prev_snapshot: Mapping[str, Any] | None, artifact_bucket: str | None,
+    forecaster_store: LocalForecasterStore | None, obj_store: ObjectStore | None,
+    plan: IncrementalPlan | None,
+) -> None:
+    if args.snapshot_out is not None:
+        snap = build_models_snapshot(result, deps.clock, previous_snapshot=prev_snapshot, merge_leaderboard=args.merge_leaderboard)
+        write_models_snapshot(snap, args.snapshot_out)
+    pub = _publish_run_candidates(
+        result, artifact_bucket, no_publish=args.no_publish_candidates,
+        forecaster_store=forecaster_store, obj_store=obj_store, clock=deps.clock,
+    )
+    reasons = None if plan is None else {item.spec.alias: item.reasons for item in plan.selected}
+    skipped = () if plan is None else plan.skipped_models
+    _append_summary_md(args.summary_md, format_run_markdown(result, selected_reasons=reasons, skipped_models=skipped))
+    _write_run_output(result, args.out_dir, args.snapshot_out, candidate_publish=pub, plan=plan, as_json=args.as_json, out=deps.out)
+
+
+def _run_backtest(args: argparse.Namespace, deps: _CliDeps) -> int:
+    data_dir, forecaster_store, artifact_bucket, lock_path, obj_store = _resolve_runtime_deps(args, deps)
     prev_snapshot = _load_previous_snapshot(args.previous_snapshot, args.snapshot_out)
-    spec = _resolve_spec(args, deps.clock, deps.forecaster_registry, forecaster_store)
+    plan: IncrementalPlan | None = None
+    if args.spec is not None:
+        spec = _load_file_spec(args)
+    else:
+        plan = _plan_if_incremental(args, deps, artifact_bucket, obj_store)
+        if plan is not None and plan.is_empty:
+            return _write_skipped_incremental(plan, args.summary_md, as_json=args.as_json, out=deps.out)
+        spec = _build_adhoc_spec(args, deps.clock, deps.forecaster_registry, forecaster_store, plan=plan)
     run_id, resume = _resolve_run_id(args, deps.clock)
     cfg = StagingConfig(require_pos_int(args.chunk_days, "--chunk-days") * 86400, args.duckdb_threads, args.duckdb_memory_limit_mb)
-    obj_store = (deps.object_store or GcsCliObjectStore()) if artifact_bucket is not None else None
     loader = open_bounded_duckdb_loader(data_dir, config=cfg)
     with SqliteCheckpointStore(args.out_dir / "checkpoints.sqlite") as cp_store:
         runner = BacktestRunner(
@@ -452,13 +569,10 @@ def _run_backtest(args: argparse.Namespace, deps: _CliDeps) -> int:
             object_store=obj_store, artifact_bucket_uri=artifact_bucket, staging_config=cfg, clock=deps.clock,
         )
         result = runner.run(spec, run_id=run_id, out_dir=args.out_dir, lock_path=lock_path, resume=resume)
-    if args.snapshot_out is not None:
-        write_models_snapshot(build_models_snapshot(result, deps.clock, previous_snapshot=prev_snapshot), args.snapshot_out)
-    pub = _publish_run_candidates(
-        result, artifact_bucket, no_publish=args.no_publish_candidates,
-        forecaster_store=forecaster_store, obj_store=obj_store, clock=deps.clock,
+    _finalize_run_outputs(
+        args, deps, result, prev_snapshot=prev_snapshot, artifact_bucket=artifact_bucket,
+        forecaster_store=forecaster_store, obj_store=obj_store, plan=plan,
     )
-    _write_run_output(result, args.out_dir, args.snapshot_out, candidate_publish=pub, as_json=args.as_json, out=deps.out)
     return 0
 
 
@@ -476,7 +590,8 @@ def main(
     argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
     clock: Clock | None = None, forecaster_registry: ForecasterRegistry | None = None,
     generator_registry: SyntheticGeneratorRegistry | None = None, metric_registry: MetricRegistry | None = None,
-    object_store: ObjectStore | None = None, stream: TextIO | None = None, err_stream: TextIO | None = None,
+    object_store: ObjectStore | None = None, run_cmd: RunCommand | None = None,
+    stream: TextIO | None = None, err_stream: TextIO | None = None,
 ) -> int:
     """Execute the `backtesting` CLI and return a POSIX exit code."""
     args = _build_parser().parse_args(argv)
@@ -488,6 +603,7 @@ def main(
         generator_registry if generator_registry is not None else default_generator_registry(),
         metric_registry if metric_registry is not None else default_metric_registry(),
         object_store,
+        subprocess.run if run_cmd is None else run_cmd,
         stream if stream is not None else sys.stdout,
     )
     try:
@@ -495,7 +611,7 @@ def main(
     except BacktestLockError as exc:
         err.write(f"Lock contention: {exc}\n")
         return 1
-    except (CheckpointMismatchError, ValueError, TypeError, KeyError, OSError, subprocess.CalledProcessError) as exc:
+    except (CheckpointMismatchError, ValueError, TypeError, KeyError, OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         err.write(f"Error: {exc}\n")
         return 1
 

@@ -26,6 +26,7 @@ from backtesting.snapshot import (
     MODELS_SECTION_ID,
     MODELS_TITLE,
     build_models_snapshot,
+    format_run_markdown,
     write_models_snapshot,
 )
 from backtesting.specs import (
@@ -509,6 +510,124 @@ class ModelsSnapshotTraceTest(unittest.TestCase):
 
             with self.assertRaises(TypeError):
                 build_models_snapshot(self._dummy_run(), clock, predictions_csv_path=123)  # type: ignore[arg-type]
+
+
+class ModelsSnapshotMergeAndMarkdownTest(unittest.TestCase):
+    def _write_single_row_csv(self, path: Path, alias: str, target_utc: int, pred: float) -> None:
+        with path.open("w", encoding="utf-8", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(PREDICTION_CSV_COLUMNS)
+            w.writerow((alias, SERIES.canonical_id, 3600, 0.999, "fold", 0, target_utc - 3600, target_utc, "100.0", f"{pred:.2f}", "102.0", "true", "0.1"))
+
+    def test_merge_leaderboard_upserts_rows_and_traces_on_matching_window(self) -> None:
+        clock = FakeClock(_NOW)
+        subset = _base_subset(96)
+        spec1 = ExperimentSpec(
+            name="full_run", mode=RunMode.VERIFY,
+            models=(
+                ModelCandidateSpec("persistence", "persistence", ModelKind.DIRECT),
+                ModelCandidateSpec("seasonal_quantile", "seasonal_quantile", ModelKind.DIRECT),
+            ),
+            series=(SERIES,), subset=subset, walk_forward=_base_wf(),
+        )
+        res1 = (
+            SeriesModelResult("persistence", "persistence", "1", ModelKind.DIRECT, SERIES, 3600, 0.999, _make_summary(0.8)),
+            SeriesModelResult("seasonal_quantile", "seasonal_quantile", "1", ModelKind.DIRECT, SERIES, 3600, 0.999, _make_summary(0.4)),
+        )
+        spec2 = ExperimentSpec(
+            name="incr_run", mode=RunMode.VERIFY,
+            models=(
+                ModelCandidateSpec("seasonal_quantile", "seasonal_quantile", ModelKind.DIRECT),
+                ModelCandidateSpec("new_model", "persistence", ModelKind.DIRECT),
+            ),
+            series=(SERIES,), subset=subset, walk_forward=_base_wf(),
+        )
+        res2 = (
+            SeriesModelResult("seasonal_quantile", "seasonal_quantile", "1", ModelKind.DIRECT, SERIES, 3600, 0.999, _make_summary(0.2)),
+            SeriesModelResult("new_model", "persistence", "1", ModelKind.DIRECT, SERIES, 3600, 0.999, _make_summary(0.6)),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            csv1, csv2 = Path(tmp) / "p1.csv", Path(tmp) / "p2.csv"
+            self._write_single_row_csv(csv1, "persistence", T0 + 3600, 105.0)
+            self._write_single_row_csv(csv2, "new_model", T0 + 3600, 104.0)
+            run1 = BacktestRunResult("run-full", spec1, compute_spec_sha256(spec1), T0, T0 + 60, res1, str(csv1))
+            run2 = BacktestRunResult("run-incr", spec2, compute_spec_sha256(spec2), T0 + 100, T0 + 160, res2, str(csv2))
+            snap1 = build_models_snapshot(run1, clock)
+            snap2 = build_models_snapshot(run2, clock, previous_snapshot=snap1, merge_leaderboard=True)
+
+        parsed = SectionSnapshot.from_dict(json.loads(json.dumps(snap2, allow_nan=False)))
+        self.assertEqual(parsed.status, SectionStatus.OK)
+        self.assertEqual(snap2["payload"]["latestRun"]["subsetStartUtc"], subset.start_utc)
+        self.assertEqual(snap2["payload"]["latestRun"]["subsetEndUtc"], subset.end_utc)
+        lb = snap2["payload"]["leaderboard"]
+        self.assertEqual([(r["modelAlias"], r["meanPinballKw"]) for r in lb], [("seasonal_quantile", 0.2), ("new_model", 0.6), ("persistence", 0.8)])
+        self.assertEqual([t["modelAlias"] for t in snap2["payload"]["traces"]], ["new_model", "persistence"])
+        self.assertEqual(snap2["history"][0]["metrics"]["modelCount"], 3)
+        self.assertAlmostEqual(snap2["history"][0]["metrics"]["bestPinballBySeries"][SERIES.canonical_id], 0.2)
+        self.assertIn("3 models · best: seasonal_quantile", snap2["summary"])
+        self.assertEqual(snap2["payload"]["recentRuns"][0]["modelCount"], 2)
+
+    def test_merge_leaderboard_skips_mismatched_legacy_and_monte_carlo_snapshots(self) -> None:
+        clock = FakeClock(_NOW)
+        spec_a = ExperimentSpec(
+            name="a", mode=RunMode.VERIFY, models=(ModelCandidateSpec("m_a", "persistence", ModelKind.DIRECT),),
+            series=(SERIES,), subset=_base_subset(96), walk_forward=_base_wf(),
+        )
+        spec_b = ExperimentSpec(
+            name="b", mode=RunMode.VERIFY, models=(ModelCandidateSpec("m_b", "persistence", ModelKind.DIRECT),),
+            series=(SERIES,), subset=HistorySubset(T0 + 3600, T0 + 96 * INTERVAL_SECONDS + 3600), walk_forward=_base_wf(),
+        )
+        run_a = BacktestRunResult("r-a", spec_a, compute_spec_sha256(spec_a), T0, T0 + 10, (
+            SeriesModelResult("m_a", "persistence", "1", ModelKind.DIRECT, SERIES, 3600, 0.999, _make_summary(0.5)),
+        ))
+        run_b = BacktestRunResult("r-b", spec_b, compute_spec_sha256(spec_b), T0 + 20, T0 + 30, (
+            SeriesModelResult("m_b", "persistence", "1", ModelKind.DIRECT, SERIES, 3600, 0.999, _make_summary(0.4)),
+        ))
+        snap_a = build_models_snapshot(run_a, clock)
+        # Different evaluation window -> must NOT mix m_a and m_b.
+        snap_diff = build_models_snapshot(run_b, clock, previous_snapshot=snap_a, merge_leaderboard=True)
+        self.assertEqual([r["modelAlias"] for r in snap_diff["payload"]["leaderboard"]], ["m_b"])
+
+        # Legacy snapshot without subsetStartUtc/subsetEndUtc -> must NOT merge.
+        legacy = json.loads(json.dumps(snap_a))
+        del legacy["payload"]["latestRun"]["subsetStartUtc"]
+        snap_legacy = build_models_snapshot(run_a, clock, previous_snapshot=legacy, merge_leaderboard=True)
+        self.assertEqual([r["modelAlias"] for r in snap_legacy["payload"]["leaderboard"]], ["m_a"])
+
+        # Monte Carlo previous snapshot -> must NOT merge even if timestamps matched.
+        mc_prev = json.loads(json.dumps(snap_a))
+        mc_prev["payload"]["latestRun"]["mode"] = "monte_carlo"
+        run_c = BacktestRunResult("r-c", spec_a, compute_spec_sha256(spec_a), T0 + 30, T0 + 40, (
+            SeriesModelResult("m_c", "persistence", "1", ModelKind.DIRECT, SERIES, 3600, 0.999, _make_summary(0.3)),
+        ))
+        snap_mc = build_models_snapshot(run_c, clock, previous_snapshot=mc_prev, merge_leaderboard=True)
+        self.assertEqual([r["modelAlias"] for r in snap_mc["payload"]["leaderboard"]], ["m_c"])
+
+        with self.assertRaises(TypeError):
+            build_models_snapshot(run_a, clock, merge_leaderboard="yes")  # type: ignore[arg-type]
+
+    def test_format_run_markdown_renders_table_reasons_and_na_values(self) -> None:
+        spec = ExperimentSpec(
+            name="md_spec", mode=RunMode.VERIFY,
+            models=(ModelCandidateSpec("seasonal_quantile", "seasonal_quantile", ModelKind.DIRECT),),
+            series=(SERIES,), subset=_base_subset(96), walk_forward=_base_wf(),
+        )
+        run = BacktestRunResult("run-md", spec, compute_spec_sha256(spec), T0, T0 + 60, (
+            SeriesModelResult("seasonal_quantile", "seasonal_quantile", "1", ModelKind.DIRECT, SERIES, 3600, 0.999, _make_summary(0.25)),
+            SeriesModelResult("abstained", "persistence", "1", ModelKind.DIRECT, SERIES, 3600, 0.999, _make_summary(None, evaluated=0, abstained=10)),
+        ))
+        md = format_run_markdown(
+            run,
+            selected_reasons={"seasonal_quantile": ("source_modified",)},
+            skipped_models=("persistence",),
+        )
+        self.assertIn("### Backtest Summary — `run-md` (`verify`)", md)
+        self.assertIn("Selected (incremental): `seasonal_quantile` (source_modified)", md)
+        self.assertIn("Skipped (up-to-date): `persistence`", md)
+        self.assertIn("| `seasonal_quantile` | `nz_emi/network/VECTOR` | 3600s | 0.999 | 0.2500 |", md)
+        self.assertIn("| `abstained` | `nz_emi/network/VECTOR` | 3600s | 0.999 | n/a |", md)
+        with self.assertRaises(TypeError):
+            format_run_markdown("bad")  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

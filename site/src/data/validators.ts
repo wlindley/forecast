@@ -164,6 +164,7 @@ export { parseActiveModelPayload } from "./activeModelValidator";
 export { parseCodeQualityPayload } from "./codeQualityValidator";
 export { parseCodeReviewPayload } from "./codeReviewValidator";
 export { parseModelsPayload } from "./modelsValidator";
+export { parseOpsHarnessPayload } from "./opsHarnessValidator";
 export { parsePipelineHealthPayload } from "./pipelineHealthValidator";
 
 export function parseOverviewPayload(raw: unknown): OverviewPayload {

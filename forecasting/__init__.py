@@ -12,7 +12,8 @@ User docs:
     snapshot builder (`build_active_model_snapshot`), point-in-time
     context loaders (`DuckDbContextLoader`, `InMemoryContextLoader`), durable
     model artifact stores (`LocalForecasterStore`, `InMemoryForecasterStore`),
-    baseline forecasters (`PersistenceForecaster`, `SeasonalQuantileForecaster`,
+    baseline forecasters (`PersistenceForecaster`,
+    `PersistenceResidualQuantileForecaster`, `SeasonalQuantileForecaster`,
     `DiurnalRatioForecaster`),
     and `ForecasterRegistry`.
 
@@ -43,6 +44,10 @@ from forecasting.baselines.diurnal_ratio import (
     DiurnalRatioForecaster,
 )
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
+from forecasting.baselines.persistence_residual_quantile import (
+    PersistenceResidualQuantileCodec,
+    PersistenceResidualQuantileForecaster,
+)
 from forecasting.baselines.seasonal_quantile import SeasonalQuantileCodec, SeasonalQuantileForecaster
 from forecasting.boundaries import (
     CANDIDATE_REGISTRY_FILENAME,
@@ -194,6 +199,8 @@ __all__ = [
     "ParamValue",
     "PersistenceCodec",
     "PersistenceForecaster",
+    "PersistenceResidualQuantileCodec",
+    "PersistenceResidualQuantileForecaster",
     "PromotionDecision",
     "PromotionOutcome",
     "PromotionPolicy",

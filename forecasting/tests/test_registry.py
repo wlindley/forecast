@@ -10,6 +10,7 @@ from forecasting.artifact_store import InMemoryForecasterStore, LocalForecasterS
 from forecasting.base import CodecLookup, Forecaster, TrainableForecaster
 from forecasting.baselines.diurnal_ratio import DiurnalRatioForecaster
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
+from forecasting.baselines.persistence_residual_quantile import PersistenceResidualQuantileForecaster
 from forecasting.baselines.seasonal_quantile import SeasonalQuantileForecaster
 from forecasting.models import ArtifactProvenance, ForecasterSpec, HistorySpec, SeriesRef
 from forecasting.registry import ForecasterRegistry, default_registry
@@ -30,10 +31,14 @@ class ForecasterRegistryTest(unittest.TestCase):
     def test_default_registry_creates_persistence_and_resolves_codec(self) -> None:
         reg = default_registry()
         self.assertIsInstance(reg, CodecLookup)
-        self.assertEqual(reg.names, ("persistence", "seasonal_quantile", "diurnal_ratio"))
+        self.assertEqual(reg.names, ("persistence", "persistence_residual_quantile", "seasonal_quantile", "diurnal_ratio"))
         self.assertEqual(reg.trainable_names, ())
-        self.assertEqual(reg.codec_keys, (("persistence", "1"), ("seasonal_quantile", "1"), ("diurnal_ratio", "1")))
+        self.assertEqual(
+            reg.codec_keys,
+            (("persistence", "1"), ("persistence_residual_quantile", "1"), ("seasonal_quantile", "1"), ("diurnal_ratio", "1")),
+        )
         self.assertEqual(reg.get_spec("persistence").name, "persistence")
+        self.assertEqual(reg.get_spec("persistence_residual_quantile").name, "persistence_residual_quantile")
         self.assertEqual(reg.get_spec("seasonal_quantile").name, "seasonal_quantile")
         self.assertEqual(reg.get_spec("diurnal_ratio").name, "diurnal_ratio")
 
@@ -43,6 +48,14 @@ class ForecasterRegistryTest(unittest.TestCase):
         self.assertEqual(model.max_staleness_seconds, 600)
         with self.assertRaises(ValueError):
             reg.create("persistence", {"unknown_param": 1})
+
+        prq = reg.create("persistence_residual_quantile", {"tod_window_seconds": 900, "min_samples": 3})
+        self.assertIsInstance(prq, PersistenceResidualQuantileForecaster)
+        assert isinstance(prq, PersistenceResidualQuantileForecaster)
+        self.assertEqual(prq.tod_window_seconds, 900)
+        self.assertEqual(prq.min_samples, 3)
+        with self.assertRaises(ValueError):
+            reg.create("persistence_residual_quantile", {"unknown_param": 1})
 
         sq = reg.create("seasonal_quantile", {"slot_window": 2, "half_life_days": None})
         self.assertIsInstance(sq, SeasonalQuantileForecaster)
@@ -67,13 +80,17 @@ class ForecasterRegistryTest(unittest.TestCase):
         reloaded = store.load("reg-1").forecaster
         assert isinstance(reloaded, PersistenceForecaster)
         self.assertEqual(reloaded.max_staleness_seconds, 600)
+        store.save(prq, ArtifactProvenance("reg-2", (ref,), T0, 3600, 0.999, T0))
+        reloaded_prq = store.load("reg-2").forecaster
+        assert isinstance(reloaded_prq, PersistenceResidualQuantileForecaster)
+        self.assertEqual(reloaded_prq.tod_window_seconds, 900)
         store.save(sq, ArtifactProvenance("reg-sq-1", (ref,), T0, 3600, 0.999, T0))
         reloaded_sq = store.load("reg-sq-1").forecaster
         assert isinstance(reloaded_sq, SeasonalQuantileForecaster)
         self.assertEqual(reloaded_sq.slot_window, 2)
         self.assertIsNone(reloaded_sq.half_life_days)
-        store.save(diurnal, ArtifactProvenance("reg-2", (ref,), T0, 3600, 0.999, T0))
-        reloaded_dr = store.load("reg-2").forecaster
+        store.save(diurnal, ArtifactProvenance("reg-dr-1", (ref,), T0, 3600, 0.999, T0))
+        reloaded_dr = store.load("reg-dr-1").forecaster
         assert isinstance(reloaded_dr, DiurnalRatioForecaster)
         self.assertEqual(reloaded_dr.config, diurnal.config)
 
