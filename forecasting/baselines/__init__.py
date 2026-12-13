@@ -1,52 +1,16 @@
-"""Baseline forecaster implementations (`PersistenceForecaster`, `PersistenceResidualQuantileForecaster`, `SeasonalQuantileForecaster`, `RampBlendedSeasonalForecaster`, `DiurnalRatioForecaster`, `KnnTrajectoryAnalogForecaster`, and codecs).
+"""Auto-discovered baseline forecaster implementations and versioned codecs.
 
 User docs:
-    Import `PersistenceForecaster`, `PersistenceCodec`,
-    `PersistenceResidualQuantileForecaster`, `PersistenceResidualQuantileCodec`,
-    `SeasonalQuantileForecaster`, `SeasonalQuantileCodec`,
-    `RampBlendedSeasonalForecaster`, `RampBlendedSeasonalCodec`,
-    `DiurnalRatioConfig`, `DiurnalRatioForecaster`, `DiurnalRatioCodec`,
-    `KnnTrajectoryAnalogConfig`, `KnnTrajectoryAnalogForecaster`, and
-    `KnnTrajectoryAnalogCodec` from `forecasting.baselines` (or via
-    `forecasting`) for reference baseline models.
+    Instantiate built-in baselines through `forecasting.default_registry()`
+    (e.g. `default_registry().create("persistence")`), or import a concrete
+    module directly (`forecasting.baselines.<name>`) when needed.
 
 Maintainer docs:
-    Thin facade re-exporting concrete baseline implementations under
-    `forecasting.baselines`.
+    Each non-private submodule in this package exposes a module-level
+    `REGISTRATION` (`DirectForecasterRegistration` or
+    `TrainableForecasterRegistration`) or `REGISTRATIONS` tuple, discovered
+    automatically by `forecasting.registry.default_registry()`. Keep this
+    `__init__.py` free of per-model re-exports so parallel forecaster PRs
+    never conflict here.
 """
 from __future__ import annotations
-
-from forecasting.baselines.diurnal_ratio import (
-    DiurnalRatioCodec,
-    DiurnalRatioConfig,
-    DiurnalRatioForecaster,
-)
-from forecasting.baselines.knn_trajectory_analog import (
-    KnnTrajectoryAnalogCodec,
-    KnnTrajectoryAnalogConfig,
-    KnnTrajectoryAnalogForecaster,
-)
-from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
-from forecasting.baselines.persistence_residual_quantile import (
-    PersistenceResidualQuantileCodec,
-    PersistenceResidualQuantileForecaster,
-)
-from forecasting.baselines.ramp_blended_seasonal import RampBlendedSeasonalCodec, RampBlendedSeasonalForecaster
-from forecasting.baselines.seasonal_quantile import SeasonalQuantileCodec, SeasonalQuantileForecaster
-
-__all__ = [
-    "DiurnalRatioCodec",
-    "DiurnalRatioConfig",
-    "DiurnalRatioForecaster",
-    "KnnTrajectoryAnalogCodec",
-    "KnnTrajectoryAnalogConfig",
-    "KnnTrajectoryAnalogForecaster",
-    "PersistenceCodec",
-    "PersistenceForecaster",
-    "PersistenceResidualQuantileCodec",
-    "PersistenceResidualQuantileForecaster",
-    "RampBlendedSeasonalCodec",
-    "RampBlendedSeasonalForecaster",
-    "SeasonalQuantileCodec",
-    "SeasonalQuantileForecaster",
-]

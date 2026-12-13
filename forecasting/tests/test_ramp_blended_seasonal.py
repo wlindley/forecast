@@ -318,6 +318,12 @@ class RampBlendedSeasonalCalibrationAndCodecTest(unittest.TestCase):
             self.assertIsNotNone(fc)
         self.assertLess(sorted(samples_ms)[len(samples_ms) // 2], 50.0)
 
+        from forecasting.registry import default_registry
+        reg_rbs = default_registry().create("ramp_blended_seasonal", {"phi": 0.85, "tau_ramp_seconds": 1800})
+        assert isinstance(reg_rbs, RampBlendedSeasonalForecaster)
+        self.assertEqual(reg_rbs.params_dict()["phi"], 0.85)
+        self.assertEqual(reg_rbs.params_dict()["tau_ramp_seconds"], 1800)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -19,6 +19,7 @@ Maintainer docs:
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import date, datetime
 from functools import lru_cache
 import json
@@ -31,7 +32,13 @@ from forecast_common.validation import (
     require_pos_int,
 )
 from forecast_data import INTERVAL_SECONDS
-from forecasting.base import Forecaster, ForecasterCodec, validate_predict_inputs
+from forecasting.base import (
+    DirectForecasterRegistration,
+    Forecaster,
+    ForecasterCodec,
+    validate_param_keys,
+    validate_predict_inputs,
+)
 from forecasting.models import (
     ArtifactManifest,
     Forecast,
@@ -391,3 +398,15 @@ class SeasonalQuantileCodec(ForecasterCodec):
             min_samples=data["min_samples"],
             normalize_by_active_entities=data["normalize_by_active_entities"],
         )
+
+
+def _build_seasonal_quantile(params: Mapping[str, object]) -> Forecaster:
+    validate_param_keys(params, _CODEC_KEYS, SEASONAL_QUANTILE_MODEL_NAME)
+    return SeasonalQuantileForecaster(**params)  # type: ignore[arg-type]
+
+
+REGISTRATION = DirectForecasterRegistration(
+    spec=SeasonalQuantileForecaster().spec,
+    factory=_build_seasonal_quantile,
+    codecs=(SeasonalQuantileCodec(),),
+)
