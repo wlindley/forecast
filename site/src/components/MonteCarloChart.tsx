@@ -1,4 +1,4 @@
-import type { ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import type { ModelsMetricQuantiles, ModelsMonteCarloDistribution } from "../data/types";
 
 const SVG_W = 420;
@@ -20,6 +20,59 @@ interface WhiskerItem {
   readonly quantiles: ModelsMetricQuantiles;
 }
 
+interface CombinedMcRow {
+  readonly modelAlias: string;
+  readonly slaPassCount: number;
+  readonly trialCount: number;
+  readonly slaPassRatePct: number;
+  readonly slaTargetCoveragePct: number;
+  readonly wql: ModelsMetricQuantiles;
+  readonly coverage: ModelsMetricQuantiles;
+}
+
+function meanOpt(vals: readonly (number | null)[]): number | null {
+  const valid = vals.filter((v): v is number => v !== null);
+  return valid.length === 0 ? null : valid.reduce((a, b) => a + b, 0) / valid.length;
+}
+
+function combineQuantiles(list: readonly ModelsMetricQuantiles[]): ModelsMetricQuantiles {
+  return {
+    nValid: list.reduce((a, q) => a + q.nValid, 0),
+    mean: meanOpt(list.map((q) => q.mean)),
+    std: meanOpt(list.map((q) => q.std)),
+    min: meanOpt(list.map((q) => q.min)),
+    p05: meanOpt(list.map((q) => q.p05)),
+    p50: meanOpt(list.map((q) => q.p50)),
+    p95: meanOpt(list.map((q) => q.p95)),
+    max: meanOpt(list.map((q) => q.max)),
+  };
+}
+
+export function aggregateMonteCarloByModel(
+  distributions: readonly ModelsMonteCarloDistribution[],
+): readonly CombinedMcRow[] {
+  const byModel = new Map<string, ModelsMonteCarloDistribution[]>();
+  for (const d of distributions) {
+    const list = byModel.get(d.modelAlias) ?? [];
+    list.push(d);
+    byModel.set(d.modelAlias, list);
+  }
+  return [...byModel.entries()].map(([modelAlias, items]) => {
+    const slaPassCount = items.reduce((a, d) => a + d.slaPassCount, 0);
+    const trialCount = items.reduce((a, d) => a + d.trialCount, 0);
+    const slaPassRatePct = items.reduce((a, d) => a + d.slaPassRatePct, 0) / items.length;
+    return {
+      modelAlias,
+      slaPassCount,
+      trialCount,
+      slaPassRatePct,
+      slaTargetCoveragePct: items[0].slaTargetCoveragePct,
+      wql: combineQuantiles(items.map((d) => d.normalizedPinballPct)),
+      coverage: combineQuantiles(items.map((d) => d.coveragePct)),
+    };
+  });
+}
+
 function collectBounds(items: readonly WhiskerItem[], refValue?: number): readonly [number, number] {
   const vals: number[] = [];
   for (const item of items) {
@@ -34,10 +87,6 @@ function collectBounds(items: readonly WhiskerItem[], refValue?: number): readon
   const span = rawMax - rawMin;
   const pad = span > 0 ? span * 0.08 : Math.max(0.1, Math.abs(rawMax) * 0.1);
   return [rawMin >= 0 ? Math.max(0, rawMin - pad) : rawMin - pad, rawMax + pad];
-}
-
-function formatAxisTick(v: number, digits: number, suffix: string): string {
-  return `${v.toFixed(digits)}${suffix}`;
 }
 
 function buildTooltip(label: string, q: ModelsMetricQuantiles, digits: number, suffix: string): string {
@@ -63,7 +112,7 @@ function WhiskerPanel({
   const svgH = PAD_T + Math.max(1, items.length) * ROW_H + PAD_B;
   const ticks = [0, 0.5, 1].map((frac) => {
     const val = minX + (maxX - minX) * frac;
-    return { x: xOf(val), label: formatAxisTick(val, digits, suffix) };
+    return { x: xOf(val), label: `${val.toFixed(digits)}${suffix}` };
   });
 
   return (
@@ -113,22 +162,38 @@ function WhiskerPanel({
 }
 
 export function MonteCarloChart({
-  distributions,
+  distributions, selectedSeriesId, onSelectSeries,
 }: {
   readonly distributions: readonly ModelsMonteCarloDistribution[];
+  readonly selectedSeriesId?: string | null;
+  readonly onSelectSeries?: (seriesId: string | null) => void;
 }): ReactElement | null {
+  const [internalSeries, setInternalSeries] = useState<string | null>(null);
   if (distributions.length === 0) return null;
+
+  const seriesIds = [...new Set(distributions.map((d) => d.seriesId))].sort();
+  const activeSeries = selectedSeriesId !== undefined ? selectedSeriesId : internalSeries;
+  const handleSelectSeries = onSelectSeries ?? setInternalSeries;
+  const isCombined = seriesIds.length > 1 && activeSeries === null;
   const targetCov = distributions[0].slaTargetCoveragePct;
-  const pinballItems: WhiskerItem[] = distributions.map((d) => ({
-    key: `${d.seriesId}-${d.modelAlias}-${d.horizonSeconds}-${d.targetQuantile}`,
-    label: d.modelAlias,
-    quantiles: d.pinballKw,
-  }));
-  const coverageItems: WhiskerItem[] = distributions.map((d) => ({
-    key: `${d.seriesId}-${d.modelAlias}-${d.horizonSeconds}-${d.targetQuantile}`,
-    label: d.modelAlias,
-    quantiles: d.coveragePct,
-  }));
+
+  const combinedRows = isCombined ? aggregateMonteCarloByModel(distributions) : [];
+  const singleRows = isCombined ? [] : distributions.filter((d) => d.seriesId === (activeSeries ?? seriesIds[0]));
+
+  const primaryItems: WhiskerItem[] = isCombined
+    ? combinedRows.map((r) => ({ key: r.modelAlias, label: r.modelAlias, quantiles: r.wql }))
+    : singleRows.map((d) => ({
+      key: `${d.seriesId}-${d.modelAlias}-${d.horizonSeconds}-${d.targetQuantile}`,
+      label: d.modelAlias,
+      quantiles: d.pinballKw,
+    }));
+  const coverageItems: WhiskerItem[] = isCombined
+    ? combinedRows.map((r) => ({ key: r.modelAlias, label: r.modelAlias, quantiles: r.coverage }))
+    : singleRows.map((d) => ({
+      key: `${d.seriesId}-${d.modelAlias}-${d.horizonSeconds}-${d.targetQuantile}`,
+      label: d.modelAlias,
+      quantiles: d.coveragePct,
+    }));
 
   return (
     <section className="card">
@@ -137,23 +202,48 @@ export function MonteCarloChart({
           <h2>Monte Carlo Trial Distributions</h2>
           <p className="meta">
             Synthetic stress trial spread (min – p05 – p50 – p95 – max) · SLA target ≥ {targetCov.toFixed(1)}% coverage
+            {isCombined ? " · equal-weighted across series" : ""}
           </p>
         </div>
-        <span className="pill mono">{distributions[0].trialCount} trials</span>
+        <div className="filter-bar">
+          {seriesIds.length > 1 && (
+            <div className="segmented" role="group" aria-label="Monte Carlo series">
+              <button type="button" className={`seg-btn ${activeSeries === null ? "seg-btn--active" : ""}`} aria-pressed={activeSeries === null} onClick={() => handleSelectSeries(null)}>
+                All Series (Combined)
+              </button>
+              {seriesIds.map((sid) => (
+                <button key={sid} type="button" className={`seg-btn mono ${activeSeries === sid ? "seg-btn--active" : ""}`} aria-pressed={activeSeries === sid} onClick={() => handleSelectSeries(sid)}>
+                  {sid}
+                </button>
+              ))}
+            </div>
+          )}
+          <span className="pill mono">{distributions[0].trialCount} trials</span>
+        </div>
       </div>
       <div className="pill-row">
-        {distributions.map((d) => (
-          <span
-            key={`${d.seriesId}-${d.modelAlias}-${d.horizonSeconds}-${d.targetQuantile}`}
-            className={slaBadgeClass(d.slaPassRatePct)}
-            data-mc-sla-badge="1"
-          >
-            <span className="mono">{d.modelAlias}</span>: {d.slaPassCount}/{d.trialCount} ({d.slaPassRatePct.toFixed(1)}%) SLA ≥ {d.slaTargetCoveragePct.toFixed(1)}%
-          </span>
-        ))}
+        {isCombined
+          ? combinedRows.map((r) => (
+            <span key={r.modelAlias} className={slaBadgeClass(r.slaPassRatePct)} data-mc-sla-badge="1">
+              <span className="mono">{r.modelAlias}</span>: {r.slaPassCount}/{r.trialCount} ({r.slaPassRatePct.toFixed(1)}%) SLA ≥ {r.slaTargetCoveragePct.toFixed(1)}%
+            </span>
+          ))
+          : singleRows.map((d) => (
+            <span
+              key={`${d.seriesId}-${d.modelAlias}-${d.horizonSeconds}-${d.targetQuantile}`}
+              className={slaBadgeClass(d.slaPassRatePct)}
+              data-mc-sla-badge="1"
+            >
+              <span className="mono">{d.modelAlias}</span>: {d.slaPassCount}/{d.trialCount} ({d.slaPassRatePct.toFixed(1)}%) SLA ≥ {d.slaTargetCoveragePct.toFixed(1)}%
+            </span>
+          ))}
       </div>
       <div className="split-grid">
-        <WhiskerPanel title="Pinball Loss (kW)" metricId="pinball" items={pinballItems} digits={3} suffix=" kW" />
+        {isCombined ? (
+          <WhiskerPanel title="Combined wQL (%)" metricId="wql" items={primaryItems} digits={3} suffix="%" />
+        ) : (
+          <WhiskerPanel title="Pinball Loss (kW)" metricId="pinball" items={primaryItems} digits={3} suffix=" kW" />
+        )}
         <WhiskerPanel title="Coverage (%)" metricId="coverage" items={coverageItems} digits={2} suffix="%" refLine={targetCov} refLabel={`SLA ${targetCov.toFixed(1)}%`} />
       </div>
     </section>

@@ -3,90 +3,156 @@ import { describe, expect, it } from "vitest";
 import { makeSampleModelsPayload } from "../testing/fixtures";
 import {
   DEFAULT_SORT_DIR,
+  aggregateLeaderboardByModel,
   filterBySlice,
-  findMatchingTrace,
+  findTracesForModel,
   formatHorizonLabel,
+  resolveSelectedModelAlias,
+  shortSeriesLabel,
   sortLeaderboard,
-  traceKeyOf,
 } from "./modelsLeaderboard";
+import { buildOverlayTraceChartModel, computePeakAbsActual } from "./modelsTraceModel";
 import { ModelsLeaderboardCard, ModelsTracePanel, RecentRunsCard } from "./ModelsViews";
 
 describe("modelsLeaderboard helpers", () => {
   const payload = makeSampleModelsPayload();
 
-  it("filters leaderboard rows by series, horizon, and quantile", () => {
-    const all = filterBySlice(payload.leaderboard, {
-      seriesId: null, horizonSeconds: null, targetQuantile: null,
-    });
+  it("filters rows by horizon and quantile and formats labels", () => {
+    const all = filterBySlice(payload.leaderboard, { horizonSeconds: null, targetQuantile: null });
     expect(all).toHaveLength(3);
 
-    const bySeries = filterBySlice(payload.leaderboard, {
-      seriesId: "nz_emi:total:NZ", horizonSeconds: null, targetQuantile: null,
-    });
-    expect(bySeries).toHaveLength(1);
-    expect(bySeries[0].horizonSeconds).toBe(14400);
-
-    const byHorizon = filterBySlice(payload.leaderboard, {
-      seriesId: null, horizonSeconds: 3600, targetQuantile: 0.999,
-    });
+    const byHorizon = filterBySlice(payload.leaderboard, { horizonSeconds: 3600, targetQuantile: 0.999 });
     expect(byHorizon).toHaveLength(2);
     expect(formatHorizonLabel(3600)).toBe("1h");
     expect(formatHorizonLabel(1800)).toBe("30m");
+    expect(shortSeriesLabel("heatpump:fleet_total")).toBe("HP");
+    expect(shortSeriesLabel("nz_emi:total:NZ")).toBe("NZ");
+    expect(shortSeriesLabel("uk_grid:demand")).toBe("UK");
   });
 
-  it("sorts by pinball, coverage, skill, runtime, and places nulls last in both directions", () => {
-    const withNull = [
-      ...payload.leaderboard.slice(0, 2),
-      { ...payload.leaderboard[0], modelAlias: "abstained_model", meanPinballKw: null, coveragePct: null },
+  it("aggregates model rows with equal-weighted cross-series wQL, skill, coverage, and per-series breakdown", () => {
+    const rows = aggregateLeaderboardByModel(payload.leaderboard);
+    expect(rows).toHaveLength(2);
+    const margin = rows.find((r) => r.modelAlias === "margin_v2")!;
+    expect(margin.normalizedPinballPct).toBeCloseTo((0.038 + 0.049) / 2, 6);
+    expect(margin.pinballSkillScore).toBeCloseTo((0.38 + 0.25) / 2, 6);
+    expect(margin.coveragePct).toBeCloseTo((99.94 + 99.85) / 2, 6);
+    expect(margin.exceedanceCount).toBe(3);
+    expect(margin.seriesBreakdown.map((s) => s.shortLabel)).toEqual(["HP", "NZ"]);
+    expect(margin.savedArtifacts.map((a) => a.artifactId)).toEqual([
+      "nightly-margin_v2-20261211",
+      "nightly-margin_v2-nz",
+    ]);
+  });
+
+  it("sorts by combined wQL, coverage, runtime, and places nulls last in both directions", () => {
+    const rows = [
+      ...aggregateLeaderboardByModel(payload.leaderboard),
+      {
+        ...aggregateLeaderboardByModel(payload.leaderboard)[0],
+        modelAlias: "abstained_model",
+        normalizedPinballPct: null,
+        coveragePct: null,
+      },
     ];
-    const ascPinball = sortLeaderboard(withNull, "meanPinballKw", DEFAULT_SORT_DIR.meanPinballKw);
-    expect(ascPinball.map((r) => r.modelAlias)).toEqual(["margin_v2", "persistence", "abstained_model"]);
+    const ascWql = sortLeaderboard(rows, "normalizedPinballPct", DEFAULT_SORT_DIR.normalizedPinballPct);
+    expect(ascWql.map((r) => r.modelAlias)).toEqual(["margin_v2", "persistence", "abstained_model"]);
 
-    const descPinball = sortLeaderboard(withNull, "meanPinballKw", "desc");
-    expect(descPinball.map((r) => r.modelAlias)).toEqual(["persistence", "margin_v2", "abstained_model"]);
+    const descWql = sortLeaderboard(rows, "normalizedPinballPct", "desc");
+    expect(descWql.map((r) => r.modelAlias)).toEqual(["persistence", "margin_v2", "abstained_model"]);
 
-    const descCov = sortLeaderboard(withNull, "coveragePct", DEFAULT_SORT_DIR.coveragePct);
+    const descCov = sortLeaderboard(rows, "coveragePct", DEFAULT_SORT_DIR.coveragePct);
     expect(descCov.map((r) => r.modelAlias)).toEqual(["margin_v2", "persistence", "abstained_model"]);
 
-    const ascRuntime = sortLeaderboard(payload.leaderboard.slice(0, 2), "runtimeSeconds", "asc");
+    const ascRuntime = sortLeaderboard(rows.slice(0, 2), "runtimeSeconds", "asc");
     expect(ascRuntime.map((r) => r.modelAlias)).toEqual(["persistence", "margin_v2"]);
   });
 
-  it("matches selected trace or falls back to first available trace", () => {
-    const key = traceKeyOf(payload.traces[0]);
-    expect(findMatchingTrace(payload.traces, key)?.modelAlias).toBe("margin_v2");
-    expect(findMatchingTrace(payload.traces, "missing|key|3600|0.999")?.modelAlias).toBe("margin_v2");
-    expect(findMatchingTrace([], key)).toBeNull();
+  it("resolves selected model alias and returns all traces for that model", () => {
+    const rows = aggregateLeaderboardByModel(payload.leaderboard);
+    expect(resolveSelectedModelAlias(rows, payload.traces, "margin_v2")).toBe("margin_v2");
+    expect(resolveSelectedModelAlias(rows, payload.traces, "missing")).toBe("margin_v2");
+    expect(resolveSelectedModelAlias(rows, [], "margin_v2")).toBeNull();
+    expect(findTracesForModel(payload.traces, "margin_v2")).toHaveLength(1);
+    expect(findTracesForModel(payload.traces, null)).toHaveLength(0);
+  });
+});
+
+describe("modelsTraceModel overlay normalization", () => {
+  const payload = makeSampleModelsPayload();
+
+  it("normalizes each series independently by its max absolute actual load", () => {
+    const traceA = payload.traces[0];
+    const traceB = {
+      ...traceA,
+      seriesId: "nz_emi:total:NZ",
+      detailTail: traceA.detailTail.map((p) => ({
+        ...p,
+        actualKw: p.actualKw === null ? null : p.actualKw * 5000,
+        forecastKw: p.forecastKw === null ? null : p.forecastKw * 5000,
+      })),
+    };
+    const peakA = computePeakAbsActual(traceA, "detail");
+    const peakB = computePeakAbsActual(traceB, "detail");
+    expect(peakA).toBeGreaterThan(0);
+    expect(peakB).toBeCloseTo(peakA! * 5000, 3);
+
+    const model = buildOverlayTraceChartModel(
+      [traceA, traceB],
+      "detail",
+      new Map([["heatpump:fleet_total", "var(--series-0)"], ["nz_emi:total:NZ", "var(--series-1)"]]),
+      "America/Los_Angeles",
+    );
+    expect(model.hasData).toBe(true);
+    expect(model.curves).toHaveLength(2);
+    expect(model.curves[0].actualPath).toBe(model.curves[1].actualPath);
+    expect(model.yTicks[model.yTicks.length - 1].label).toContain("%");
   });
 });
 
 describe("ModelsViews components", () => {
   const payload = makeSampleModelsPayload();
 
-  it("renders ModelsLeaderboardCard with sort indicators, artifact IDs, and GCS badges", () => {
-    const traceKeys = new Set(payload.traces.map(traceKeyOf));
+  it("renders ModelsLeaderboardCard with one row per model, per-series pills, and artifact badges", () => {
+    const rows = aggregateLeaderboardByModel(payload.leaderboard);
+    const availableModels = new Set(payload.traces.map((t) => t.modelAlias));
     const html = renderToStaticMarkup(
       <ModelsLeaderboardCard
-        entries={payload.leaderboard}
-        sortKey="meanPinballKw"
+        rows={rows}
+        sortKey="normalizedPinballPct"
         sortDir="asc"
         onSort={() => {}}
-        selectedTraceKey={traceKeyOf(payload.traces[0])}
-        availableTraceKeys={traceKeys}
-        onSelectTrace={() => {}}
+        selectedModelAlias="margin_v2"
+        availableModelAliases={availableModels}
+        onSelectModel={() => {}}
       />,
     );
     expect(html).toContain('aria-sort="ascending"');
+    expect(html).toContain("Combined wQL (%)");
+    expect(html).toContain("Per-Series Coverage");
+    expect(html).toContain('data-model-row="margin_v2"');
+    expect(html).toContain('data-model-row="persistence"');
+    expect(html).toContain('data-series-pill="heatpump:fleet_total"');
+    expect(html).toContain('data-series-pill="nz_emi:total:NZ"');
+    expect(html).toContain("HP 99.94%");
+    expect(html).toContain("NZ 99.85%");
     expect(html).toContain('data-artifact-badge="nightly-margin_v2-20261211"');
     expect(html).toContain('data-gcs-badge="1"');
     expect(html).toContain('data-artifact-badge="nightly-margin_v2-nz"');
     expect(html).toContain("row--selected");
   });
 
-  it("renders ModelsTracePanel in detail and hourly modes in local time with truncation notice", () => {
+  it("renders ModelsTracePanel in single-series kW mode and multi-series normalized overlay mode", () => {
     const trace = payload.traces[0];
     const detailHtml = renderToStaticMarkup(
-      <ModelsTracePanel trace={trace} viewMode="detail" onViewModeChange={() => {}} timeZone="America/New_York" />,
+      <ModelsTracePanel
+        traces={[trace]}
+        selectedSeriesId={null}
+        onSelectSeries={() => {}}
+        viewMode="detail"
+        onViewModeChange={() => {}}
+        timeZone="America/New_York"
+      />,
     );
     expect(detailHtml).toContain("5m Actual");
     expect(detailHtml).toContain("Persistence Baseline");
@@ -94,16 +160,55 @@ describe("ModelsViews components", () => {
     expect(detailHtml).toContain("2026-12-11 14:30 EST");
     expect(detailHtml).not.toContain("Pacific Time");
     expect(detailHtml).toContain('data-exceedance-marker="1"');
-    expect(detailHtml).not.toContain("Showing top");
+    expect(detailHtml).not.toContain("All Series (Overlay)");
 
     const truncTrace = { ...trace, totalExceedances: 312, exceedancesTruncated: true };
     const hourlyHtml = renderToStaticMarkup(
-      <ModelsTracePanel trace={truncTrace} viewMode="hourly" onViewModeChange={() => {}} timeZone="America/Los_Angeles" />,
+      <ModelsTracePanel
+        traces={[truncTrace]}
+        selectedSeriesId={null}
+        onSelectSeries={() => {}}
+        viewMode="hourly"
+        onViewModeChange={() => {}}
+        timeZone="America/Los_Angeles"
+      />,
     );
     expect(hourlyHtml).toContain("Hourly Peak Actual");
     expect(hourlyHtml).toContain("Hourly Min–Max Band");
-    expect(hourlyHtml).toContain("Axis in local time (America/Los_Angeles)");
     expect(hourlyHtml).toContain("Showing top 1 of 312 exceedances by shortfall.");
+
+    const secondSeriesTrace = { ...trace, seriesId: "nz_emi:total:NZ" };
+    const overlayHtml = renderToStaticMarkup(
+      <ModelsTracePanel
+        traces={[trace, secondSeriesTrace]}
+        selectedSeriesId={null}
+        onSelectSeries={() => {}}
+        viewMode="detail"
+        onViewModeChange={() => {}}
+        timeZone="America/Los_Angeles"
+      />,
+    );
+    expect(overlayHtml).toContain("All Series (Overlay)");
+    expect(overlayHtml).toContain("Normalized (% of series max actual)");
+    expect(overlayHtml).toContain('data-overlay-chart="1"');
+    expect(overlayHtml).toContain('data-overlay-series="heatpump:fleet_total"');
+    expect(overlayHtml).toContain('data-overlay-series="nz_emi:total:NZ"');
+    expect(overlayHtml).toContain('data-overlay-toggle="heatpump:fleet_total"');
+    expect(overlayHtml).toContain("% peak");
+
+    const singleFromMultiHtml = renderToStaticMarkup(
+      <ModelsTracePanel
+        traces={[trace, secondSeriesTrace]}
+        selectedSeriesId="nz_emi:total:NZ"
+        onSelectSeries={() => {}}
+        viewMode="detail"
+        onViewModeChange={() => {}}
+        timeZone="America/Los_Angeles"
+      />,
+    );
+    expect(singleFromMultiHtml).toContain("All Series (Overlay)");
+    expect(singleFromMultiHtml).toContain("Forecast vs. Actual — margin_v2 (nz_emi:total:NZ)");
+    expect(singleFromMultiHtml).not.toContain('data-overlay-chart="1"');
   });
 
   it("renders RecentRunsCard with local timestamps, UTC tooltips, and best-model metrics", () => {
