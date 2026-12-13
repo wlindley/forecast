@@ -282,5 +282,155 @@ class FixedKalmanSeasonalBehaviorTest(unittest.TestCase):
                     FixedKalmanSeasonalForecaster(None, **kwargs)
 
 
+class FixedKalmanSeasonalCalibrationAndCodecTest(unittest.TestCase):
+    def test_q999_innovation_calibration_coverage_beats_persistence(self) -> None:
+        rng = np.random.default_rng(42)
+        tz = ZoneInfo("UTC")
+        total_steps = 28 * 288
+        all_pts: list[HistoryPoint] = []
+        level_err = 0.0
+        for i in range(total_steps):
+            ts = T0 + i * INTERVAL_SECONDS
+            level_err = 0.92 * level_err + float(rng.normal(0.0, 1.5))
+            shock = float(rng.standard_t(6)) * 1.8
+            load = _local_diurnal(ts, tz) + level_err + shock
+            all_pts.append(HistoryPoint(ts, load, 1))
+
+        model = FixedKalmanSeasonalForecaster(lookback_seconds=21 * 86_400)
+        pers = PersistenceForecaster()
+        origin_idx = 21 * 288
+        origin = T0 + origin_idx * INTERVAL_SECONDS
+        ctx0 = _make_context(tuple(all_pts[: origin_idx + 1]), start_utc=T0, as_of_utc=origin)
+
+        fc_50 = model.predict(ctx0, ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.5))
+        fc_90 = model.predict(ctx0, ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.9))
+        fc_99 = model.predict(ctx0, ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.99))
+        fc_999 = model.predict(ctx0, ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.999))
+        assert fc_50 is not None and fc_90 is not None and fc_99 is not None and fc_999 is not None
+        self.assertLess(fc_50.predicted_kw, fc_90.predicted_kw)
+        self.assertLess(fc_90.predicted_kw, fc_99.predicted_kw)
+        self.assertLess(fc_99.predicted_kw, fc_999.predicted_kw)
+        self.assertGreater(int(fc_999.metadata_dict["calibration_samples"]), 500)
+
+        covered = 0
+        model_losses: list[float] = []
+        pers_losses: list[float] = []
+        for idx in range(21 * 288, total_steps - 12, 12):
+            orig_ts = T0 + idx * INTERVAL_SECONDS
+            start_idx = max(0, idx - 21 * 288 + 1)
+            ctx = _make_context(
+                tuple(all_pts[start_idx : idx + 1]),
+                start_utc=T0 + start_idx * INTERVAL_SECONDS,
+                as_of_utc=orig_ts,
+            )
+            req = ForecastRequest(origin_utc=orig_ts, horizon_seconds=3600, target_quantile=0.999)
+            fc_m, fc_p = model.predict(ctx, req), pers.predict(ctx, req)
+            actual = all_pts[idx + 12].load_kw
+            assert fc_m is not None and fc_p is not None and actual is not None
+            if fc_m.predicted_kw >= actual:
+                covered += 1
+            model_losses.append(pinball_loss(fc_m.predicted_kw, actual, quantile=0.999))
+            pers_losses.append(pinball_loss(fc_p.predicted_kw, actual, quantile=0.999))
+        self.assertGreaterEqual(covered / len(model_losses), 0.99)
+        self.assertLess(sum(model_losses), sum(pers_losses))
+
+    def test_constant_series_and_delayed_as_of_utc(self) -> None:
+        n_steps = 288
+        pts = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, 42.0, 1) for i in range(n_steps))
+        as_of = T0 + (n_steps - 1) * INTERVAL_SECONDS
+        model = FixedKalmanSeasonalForecaster(lookback_seconds=7 * 86_400)
+        fc_flat = model.predict(
+            _make_context(pts, start_utc=T0, as_of_utc=as_of),
+            ForecastRequest(origin_utc=as_of, horizon_seconds=3600, target_quantile=0.999),
+        )
+        assert fc_flat is not None
+        self.assertAlmostEqual(fc_flat.predicted_kw, 42.0, places=6)
+        self.assertAlmostEqual(float(fc_flat.metadata_dict["predictive_std_kw"]), 0.0, places=6)
+
+        rng = np.random.default_rng(3)
+        noisy_pts = tuple(
+            HistoryPoint(T0 + i * INTERVAL_SECONDS, 50.0 + float(rng.normal(0.0, 2.0)), 1) for i in range(2 * 288)
+        )
+        as_of2 = T0 + (2 * 288 - 1) * INTERVAL_SECONDS
+        ctx2 = _make_context(noisy_pts, start_utc=T0, as_of_utc=as_of2)
+        fc_now = model.predict(ctx2, ForecastRequest(origin_utc=as_of2, horizon_seconds=3600, target_quantile=0.999))
+        fc_delayed = model.predict(
+            ctx2, ForecastRequest(origin_utc=as_of2 + 1800, horizon_seconds=3600, target_quantile=0.999)
+        )
+        assert fc_now is not None and fc_delayed is not None
+        self.assertGreater(
+            float(fc_delayed.metadata_dict["predictive_std_kw"]),
+            float(fc_now.metadata_dict["predictive_std_kw"]),
+        )
+
+    def test_codec_roundtrip_registry_and_cpu_latency(self) -> None:
+        cfg = FixedKalmanSeasonalConfig(
+            lookback_seconds=28 * 86_400,
+            max_staleness_seconds=7_200,
+            phi=0.88,
+            level_snr=0.20,
+            slope_snr=0.015,
+            burn_in_seconds=1_800,
+            innovation_stride_seconds=900,
+            min_calibration_samples=16,
+            tail_threshold_quantile=0.88,
+            normalize_by_active_entities=False,
+        )
+        model = FixedKalmanSeasonalForecaster(config=cfg)
+        self.assertIsInstance(model, Forecaster)
+        codec = FixedKalmanSeasonalCodec()
+        self.assertIsInstance(codec, ForecasterCodec)
+        self.assertEqual(codec.model_name, FIXED_KALMAN_SEASONAL_MODEL_NAME)
+        self.assertEqual(codec.model_version, FIXED_KALMAN_SEASONAL_MODEL_VERSION)
+        self.assertEqual(codec.format_version, FIXED_KALMAN_SEASONAL_FORMAT_VERSION)
+
+        raw = codec.serialize(model)
+        parsed = json.loads(raw.decode("utf-8"))
+        self.assertEqual(parsed, cfg.to_dict())
+
+        reg = ForecasterRegistry()
+        reg.register_codec(codec)
+        store = InMemoryForecasterStore(reg)
+        manifest = store.save(model, ArtifactProvenance("fks-1", (SERIES,), T0, 3600, 0.999, T0))
+        loaded = store.load("fks-1").forecaster
+        assert isinstance(loaded, FixedKalmanSeasonalForecaster)
+        self.assertEqual(loaded.config, cfg)
+
+        with self.assertRaises(TypeError):
+            codec.serialize(PersistenceForecaster())
+        with self.assertRaises(TypeError):
+            FixedKalmanSeasonalForecaster(config=object())  # type: ignore[arg-type]
+        for bad_payload in (b"[]", b"{}", json.dumps({**parsed, "extra": 1}).encode("utf-8")):
+            with self.assertRaises(ValueError):
+                codec.deserialize(bad_payload, manifest)
+
+        default_reg = default_registry()
+        self.assertIn(FIXED_KALMAN_SEASONAL_MODEL_NAME, default_reg.names)
+        created = default_reg.create(FIXED_KALMAN_SEASONAL_MODEL_NAME, {"phi": 0.85, "max_staleness_seconds": 7200})
+        assert isinstance(created, FixedKalmanSeasonalForecaster)
+        self.assertEqual(created.config.phi, 0.85)
+        self.assertEqual(created.config.max_staleness_seconds, 7200)
+
+        n_steps = 35 * 288
+        dst_origin = int(
+            datetime(2026, 4, 10, 12, 0, tzinfo=ZoneInfo("Pacific/Auckland")).astimezone(timezone.utc).timestamp()
+        )
+        dst_start = dst_origin - (n_steps - 1) * INTERVAL_SECONDS
+        pts = tuple(
+            HistoryPoint(dst_start + i * INTERVAL_SECONDS, 100.0 + 18.0 * math.sin(i / 45.0), 5) for i in range(n_steps)
+        )
+        ctx = _make_context(pts, start_utc=dst_start, as_of_utc=dst_origin, tz="Pacific/Auckland")
+        req = ForecastRequest(origin_utc=dst_origin, horizon_seconds=3600, target_quantile=0.999)
+        fast_model = FixedKalmanSeasonalForecaster()
+        self.assertIsNotNone(fast_model.predict(ctx, req))
+        samples_ms: list[float] = []
+        for _ in range(15):
+            t_start = time.perf_counter()
+            fc = fast_model.predict(ctx, req)
+            samples_ms.append((time.perf_counter() - t_start) * 1000.0)
+            self.assertIsNotNone(fc)
+        self.assertLess(sorted(samples_ms)[len(samples_ms) // 2], 50.0)
+
+
 if __name__ == "__main__":
     unittest.main()
