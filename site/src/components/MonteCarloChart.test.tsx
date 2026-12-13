@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { makeSampleMonteCarloModelsPayload } from "../testing/fixtures";
-import { MonteCarloChart } from "./MonteCarloChart";
+import { MonteCarloChart, aggregateMonteCarloByModel } from "./MonteCarloChart";
 
 describe("MonteCarloChart", () => {
   const payload = makeSampleMonteCarloModelsPayload();
@@ -30,6 +30,28 @@ describe("MonteCarloChart", () => {
     expect(html).toContain("SLA ≥ 99.9%");
     expect(html).toContain("pill--ok");
     expect(html).toContain("pill--err");
+  });
+
+  it("aggregates multi-series distributions into Combined wQL (%) and lets users select a single series", () => {
+    const multiSeries = [
+      ...payload.monteCarloDistributions,
+      ...payload.monteCarloDistributions.map((d) => ({ ...d, seriesId: "nz_emi:total:NZ" })),
+    ];
+    const combined = aggregateMonteCarloByModel(multiSeries);
+    expect(combined).toHaveLength(2);
+    expect(combined[0].trialCount).toBe(40);
+
+    const combinedHtml = renderToStaticMarkup(<MonteCarloChart distributions={multiSeries} />);
+    expect(combinedHtml).toContain("All Series (Combined)");
+    expect(combinedHtml).toContain("Combined wQL (%)");
+    expect(combinedHtml).toContain('data-mc-metric="wql"');
+    expect(combinedHtml).toContain("equal-weighted across series");
+
+    const singleHtml = renderToStaticMarkup(
+      <MonteCarloChart distributions={multiSeries} selectedSeriesId="nz_emi:total:NZ" />,
+    );
+    expect(singleHtml).toContain("Pinball Loss (kW)");
+    expect(singleHtml).toContain('data-mc-metric="pinball"');
   });
 
   it("handles distributions with nValid === 0 (all null quantiles) gracefully", () => {
