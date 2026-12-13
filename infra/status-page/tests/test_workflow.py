@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -74,6 +75,7 @@ class StatusPageWorkflowContractTest(unittest.TestCase):
             "data/*",
             "fetch_status_data",
             "python3 -m status_page build",
+            "--write-history-dir",
             "--out-dir site/dist",
             "python3 -m status_page validate --out-dir site/dist",
             "push_status_data",
@@ -134,6 +136,60 @@ class StatusPagePipelineIntegrationTest(unittest.TestCase):
                 ],
             )
             self.assertIn('"schemaVersion":1', git_ok(bare, "show", "status-data:meta.json"))
+
+    def test_build_with_write_history_dir_preserves_concurrent_external_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bare, work = init_repo_pair(root, readme_text="# test\n")
+            read_dir, write_dir, out_dir = root / "read-history", root / "write-history", root / "dist"
+            (read_dir / "snapshots" / "pipeline_health").mkdir(parents=True)
+            (read_dir / "snapshots" / "code_review").mkdir(parents=True)
+            (read_dir / "snapshots" / "pipeline_health" / "latest.json").write_text(
+                '{"category":"pipeline","generatedAt":"2026-12-13T17:55:27Z","history":[],"payload":{},"schemaVersion":1,"sectionId":"pipeline_health","status":"ok","summary":"old","title":"Data Pipeline Health"}\n',
+                encoding="utf-8",
+            )
+            (read_dir / "snapshots" / "code_review" / "cache.json").write_text('{"entries":{"a":1}}\n', encoding="utf-8")
+            _run_checked(
+                self,
+                ["bash", str(PUSH_SCRIPT), "--repo-dir", str(work), "--history-dir", str(read_dir), "--retry-delay", "0"],
+            )
+
+            fresh_dir = root / "fresh-external"
+            (fresh_dir / "snapshots" / "pipeline_health").mkdir(parents=True)
+            (fresh_dir / "snapshots" / "code_review").mkdir(parents=True)
+            (fresh_dir / "snapshots" / "pipeline_health" / "latest.json").write_text(
+                '{"category":"pipeline","generatedAt":"2026-12-13T18:05:47Z","history":[],"payload":{},"schemaVersion":1,"sectionId":"pipeline_health","status":"ok","summary":"fresh","title":"Data Pipeline Health"}\n',
+                encoding="utf-8",
+            )
+            (fresh_dir / "snapshots" / "code_review" / "cache.json").write_text('{"entries":{"a":1,"b":2}}\n', encoding="utf-8")
+            _run_checked(
+                self,
+                ["bash", str(PUSH_SCRIPT), "--repo-dir", str(work), "--history-dir", str(fresh_dir), "--retry-delay", "0"],
+            )
+
+            write_dir.mkdir()
+            _run_checked(
+                self,
+                [
+                    sys.executable, "-m", "status_page", "build",
+                    "--repo-dir", str(work), "--out-dir", str(out_dir),
+                    "--history-dir", str(read_dir), "--write-history-dir", str(write_dir),
+                    "--trigger", "push", "--app-version", "deadbeef01234567",
+                ],
+                cwd=REPO_ROOT,
+            )
+            _run_checked(
+                self,
+                ["bash", str(PUSH_SCRIPT), "--repo-dir", str(work), "--history-dir", str(write_dir), "--retry-delay", "0"],
+            )
+
+            ph = json.loads(git_ok(bare, "show", "status-data:snapshots/pipeline_health/latest.json"))
+            self.assertEqual(ph["summary"], "fresh")
+            self.assertEqual(ph["generatedAt"], "2026-12-13T18:05:47Z")
+            cache = json.loads(git_ok(bare, "show", "status-data:snapshots/code_review/cache.json"))
+            self.assertEqual(cache, {"entries": {"a": 1, "b": 2}})
+            ov = json.loads(git_ok(bare, "show", "status-data:snapshots/overview/latest.json"))
+            self.assertEqual(ov["sectionId"], "overview")
 
 
 if __name__ == "__main__":

@@ -17,19 +17,33 @@ INFRA_DIR = Path(__file__).resolve().parents[1]
 PUSH_SCRIPT = INFRA_DIR / "push_history.sh"
 
 
-def _write_history(history_dir: Path, points: Sequence[Mapping[str, object]], updated_at: str) -> None:
-    snap_dir = history_dir / "snapshots" / "overview"
+def _write_section(
+    history_dir: Path,
+    section_id: str,
+    points: Sequence[Mapping[str, object]],
+    generated_at: str,
+    summary: str = "ok",
+) -> None:
+    snap_dir = history_dir / "snapshots" / section_id
     snap_dir.mkdir(parents=True, exist_ok=True)
-    (history_dir / "meta.json").write_text(
-        json.dumps({"schemaVersion": 1, "updatedAt": updated_at}, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
     (snap_dir / "latest.json").write_text(
-        json.dumps({"sectionId": "overview", "generatedAt": updated_at}, sort_keys=True) + "\n",
+        json.dumps(
+            {"sectionId": section_id, "generatedAt": generated_at, "summary": summary},
+            sort_keys=True,
+        ) + "\n",
         encoding="utf-8",
     )
     lines = [json.dumps(p, sort_keys=True, separators=(",", ":")) for p in points]
     (snap_dir / "history.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _write_history(history_dir: Path, points: Sequence[Mapping[str, object]], updated_at: str) -> None:
+    history_dir.mkdir(parents=True, exist_ok=True)
+    (history_dir / "meta.json").write_text(
+        json.dumps({"schemaVersion": 1, "updatedAt": updated_at}, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    _write_section(history_dir, "overview", points, updated_at)
 
 
 def _run_push(*args: str) -> subprocess.CompletedProcess[str]:
@@ -127,6 +141,44 @@ class PushHistoryBehaviorTest(unittest.TestCase):
             self.assertEqual(ids, ["p1", "p2", "p3"])
             sibling = json.loads(_git_ok(bare, "show", "status-data:snapshots/active_model/latest.json"))
             self.assertEqual(sibling["sectionId"], "active_model")
+
+    def test_push_race_does_not_regress_newer_external_snapshot_or_meta(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bare, work = _init_repo_pair(root)
+            hist = root / "history"
+            ov1 = {"pointId": "ov1", "timestamp": "2026-12-13T17:55:00Z", "metrics": {"n": 1}}
+            ov2 = {"pointId": "ov2", "timestamp": "2026-12-13T18:05:50Z", "metrics": {"n": 2}}
+            ph1 = {"pointId": "ph1", "timestamp": "2026-12-13T17:55:27Z", "metrics": {"ok": 1}}
+            ph2 = {"pointId": "ph2", "timestamp": "2026-12-13T18:05:47Z", "metrics": {"ok": 1}}
+            _write_history(hist, [ov1], "2026-12-13T17:55:27Z")
+            _write_section(hist, "pipeline_health", [ph1], "2026-12-13T17:55:27Z", summary="initial")
+            self.assertEqual(_run_push("--repo-dir", str(work), "--history-dir", str(hist), "--retry-delay", "0").returncode, 0)
+
+            concurrent = root / "concurrent"
+            _git_ok(root, "clone", "--branch", "status-data", str(bare), str(concurrent))
+            _write_section(concurrent, "pipeline_health", [ph1, ph2], "2026-12-13T18:05:47Z", summary="fresh")
+            (concurrent / "meta.json").write_text(
+                json.dumps({"schemaVersion": 1, "updatedAt": "2026-12-13T18:06:00Z"}, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            _git_ok(concurrent, "add", "-A")
+            _git_ok(concurrent, "commit", "-m", "Fresh agents-vm pipeline_health snapshot")
+            _install_race_hook(bare, concurrent, root / "race_triggered")
+
+            _write_history(hist, [ov1, ov2], "2026-12-13T18:05:50Z")
+            res = _run_push("--repo-dir", str(work), "--history-dir", str(hist), "--max-retries", "3", "--retry-delay", "0")
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+            ph_latest = json.loads(_git_ok(bare, "show", "status-data:snapshots/pipeline_health/latest.json"))
+            self.assertEqual(ph_latest["generatedAt"], "2026-12-13T18:05:47Z")
+            self.assertEqual(ph_latest["summary"], "fresh")
+            ph_ids = [json.loads(line)["pointId"] for line in _git_ok(bare, "show", "status-data:snapshots/pipeline_health/history.jsonl").splitlines()]
+            self.assertEqual(ph_ids, ["ph1", "ph2"])
+            ov_latest = json.loads(_git_ok(bare, "show", "status-data:snapshots/overview/latest.json"))
+            self.assertEqual(ov_latest["generatedAt"], "2026-12-13T18:05:50Z")
+            meta = json.loads(_git_ok(bare, "show", "status-data:meta.json"))
+            self.assertEqual(meta["updatedAt"], "2026-12-13T18:06:00Z")
 
     def test_fails_cleanly_when_retries_exhausted(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
