@@ -188,6 +188,12 @@ class RequestForecastAndSpecTest(unittest.TestCase):
         self.assertEqual(fc.metadata_dict, {"staleness_seconds": "0"})
         spec = ForecasterSpec("persistence", "1.0", HistorySpec(3600), "baseline")
         self.assertEqual(spec.name, "persistence")
+        self.assertEqual(spec.optional_dependencies, ())
+        self.assertTrue(spec.is_available)
+        self.assertTrue(ForecasterSpec("opt_ok", "1", HistorySpec(3600), optional_dependencies=("json",)).is_available)
+        self.assertFalse(
+            ForecasterSpec("opt_miss", "1", HistorySpec(3600), optional_dependencies=("_missing_optional_dep_xyz",)).is_available
+        )
 
         bad_overrides: list[dict[str, object]] = [
             {"predicted_kw": math.nan},
@@ -209,6 +215,9 @@ class RequestForecastAndSpecTest(unittest.TestCase):
             ForecasterSpec("BAD", "1", HistorySpec())
         with self.assertRaises(ValueError):
             ForecasterSpec("ok", "1", "not_a_spec")  # type: ignore[arg-type]
+        for bad_deps in (["json"], ("",), ("json", "json"), (" json ",)):
+            with self.subTest(bad_deps=bad_deps), self.assertRaises(ValueError):
+                ForecasterSpec("ok", "1", HistorySpec(), optional_dependencies=bad_deps)  # type: ignore[arg-type]
 
 
 class ArtifactModelsTest(unittest.TestCase):

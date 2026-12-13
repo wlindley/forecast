@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import importlib.util
 import re
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -404,6 +406,29 @@ class Forecast:
         return dict(self.metadata)
 
 
+def _validate_optional_dependencies(value: object) -> tuple[str, ...]:
+    if not isinstance(value, tuple):
+        raise ValueError(f"optional_dependencies must be a tuple of module names, got {value!r}")
+    validated: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        mod = require_non_empty_str(item, "optional_dependency", trimmed=True)
+        if mod in seen:
+            raise ValueError(f"Duplicate optional_dependency: {mod!r}")
+        seen.add(mod)
+        validated.append(mod)
+    return tuple(validated)
+
+
+def _module_is_available(module_name: str) -> bool:
+    if module_name in sys.modules:
+        return sys.modules[module_name] is not None
+    try:
+        return importlib.util.find_spec(module_name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
 @dataclass(frozen=True)
 class ForecasterSpec:
 
@@ -411,6 +436,7 @@ class ForecasterSpec:
     version: str
     history: HistorySpec
     description: str = ""
+    optional_dependencies: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         validate_identifier(self.name, "name")
@@ -419,6 +445,11 @@ class ForecasterSpec:
             raise ValueError(f"history must be HistorySpec, got {self.history!r}")
         if not isinstance(self.description, str):
             raise ValueError(f"description must be str, got {self.description!r}")
+        _validate_optional_dependencies(self.optional_dependencies)
+
+    @property
+    def is_available(self) -> bool:
+        return all(_module_is_available(dep) for dep in self.optional_dependencies)
 
 
 def _validate_series_tuple(series: object, name: str = "series") -> tuple[SeriesRef, ...]:
