@@ -32,7 +32,7 @@ import sys
 from typing import Any, TextIO
 
 from forecast_common.clock import Clock, SystemClock
-from forecast_common.subprocess_util import RunCommand
+from forecast_common.subprocess_util import RunCommand, format_cli_error
 from forecast_common.validation import require_pos_int
 from forecast_data import INTERVAL_SECONDS, GcsCliObjectStore, ObjectStore
 from forecasting import (
@@ -612,7 +612,7 @@ def main(
         err.write(f"Lock contention: {exc}\n")
         return 1
     except (CheckpointMismatchError, ValueError, TypeError, KeyError, OSError, RuntimeError, subprocess.CalledProcessError) as exc:
-        err.write(f"Error: {exc}\n")
+        err.write(f"Error: {format_cli_error(exc)}\n")
         return 1
 
 
