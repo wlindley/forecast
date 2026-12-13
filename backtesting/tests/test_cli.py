@@ -83,6 +83,7 @@ class CliInspectCommandsTest(unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         self.assertIn("Direct forecasters:", stdout)
         self.assertIn("persistence (v1)", stdout)
+        self.assertIn("persistence_residual_quantile (v1)", stdout)
         self.assertIn("seasonal_quantile (v1)", stdout)
         self.assertIn("knn_trajectory_analog (v1)", stdout)
         self.assertIn("mstl_block_bootstrap", stdout)
@@ -96,7 +97,7 @@ class CliInspectCommandsTest(unittest.TestCase):
         payload = json.loads(jout)
         self.assertEqual(
             [m["name"] for m in payload["direct_forecasters"]],
-            ["persistence", "seasonal_quantile", "knn_trajectory_analog"],
+            ["persistence", "persistence_residual_quantile", "seasonal_quantile", "knn_trajectory_analog"],
         )
         self.assertEqual([m["name"] for m in payload["trainable_forecasters"]], ["quantile_margin"])
         self.assertIn("mstl_block_bootstrap", payload["generators"])
@@ -323,10 +324,10 @@ class CliRunEndToEndTest(unittest.TestCase):
             payload = json.loads(stdout)
             self.assertEqual(
                 sorted({r["model_alias"] for r in payload["results"]}),
-                ["knn_trajectory_analog", "persistence", "seasonal_quantile"],
+                ["knn_trajectory_analog", "persistence", "persistence_residual_quantile", "seasonal_quantile"],
             )
-            self.assertEqual(payload["candidate_publish"]["published_count"], 3)
-            self.assertEqual(payload["candidate_publish"]["registry_size"], 3)
+            self.assertEqual(payload["candidate_publish"]["published_count"], 4)
+            self.assertEqual(payload["candidate_publish"]["registry_size"], 4)
 
             # --no-publish-candidates skips publishing to GCS completely.
             obj_store_noop = RecordingObjectStore()
@@ -357,7 +358,7 @@ class CliRunEndToEndTest(unittest.TestCase):
             )
             self.assertEqual(tcode, 0, terr)
             self.assertIn("quantile_margin", tout)
-            self.assertIn("candidates=published 1 (total=4)", tout)
+            self.assertIn("candidates=published 1 (total=5)", tout)
 
             # Non-canonical single-series run prints candidates=skipped without touching GCS.
             obj_store_skip = RecordingObjectStore()
@@ -480,7 +481,7 @@ class CliRunEndToEndTest(unittest.TestCase):
                 env=env, object_store=obj_store,
             )
             self.assertEqual(c1, 0, err1)
-            self.assertEqual(json.loads(out1)["candidate_publish"]["registry_size"], 3)
+            self.assertEqual(json.loads(out1)["candidate_publish"]["registry_size"], 4)
             self.assertIn("Backtest Summary", summary_md.read_text(encoding="utf-8"))
 
             # 2. Incremental run with only docs changed -> 0 models, 0 compute, no snapshot written.
@@ -532,11 +533,11 @@ class CliRunEndToEndTest(unittest.TestCase):
             parsed_snap2 = SectionSnapshot.from_dict(json.loads(snap2.read_text(encoding="utf-8")))
             self.assertEqual(
                 {r["modelAlias"] for r in parsed_snap2.payload["leaderboard"]},
-                {"persistence", "seasonal_quantile", "knn_trajectory_analog"},
+                {"persistence", "persistence_residual_quantile", "seasonal_quantile", "knn_trajectory_analog"},
             )
             self.assertEqual(
                 {t["modelAlias"] for t in parsed_snap2.payload["traces"]},
-                {"persistence", "seasonal_quantile", "knn_trajectory_analog"},
+                {"persistence", "persistence_residual_quantile", "seasonal_quantile", "knn_trajectory_analog"},
             )
 
             # 4. Trainable incremental pass: empty default registry skips cleanly; test registry runs quantile_margin & merges.
@@ -567,7 +568,7 @@ class CliRunEndToEndTest(unittest.TestCase):
             parsed_snap3 = SectionSnapshot.from_dict(json.loads(snap3.read_text(encoding="utf-8")))
             self.assertEqual(
                 {r["modelAlias"] for r in parsed_snap3.payload["leaderboard"]},
-                {"persistence", "seasonal_quantile", "knn_trajectory_analog", "quantile_margin"},
+                {"persistence", "persistence_residual_quantile", "seasonal_quantile", "knn_trajectory_analog", "quantile_margin"},
             )
 
             # 5. Failed git diff fails closed with non-zero exit.

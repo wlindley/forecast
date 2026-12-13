@@ -12,7 +12,8 @@ User docs:
     snapshot builder (`build_active_model_snapshot`), point-in-time
     context loaders (`DuckDbContextLoader`, `InMemoryContextLoader`), durable
     model artifact stores (`LocalForecasterStore`, `InMemoryForecasterStore`),
-    baseline forecasters (`PersistenceForecaster`, `SeasonalQuantileForecaster`,
+    baseline forecasters (`PersistenceForecaster`,
+    `PersistenceResidualQuantileForecaster`, `SeasonalQuantileForecaster`,
     `KnnTrajectoryAnalogForecaster`), and `ForecasterRegistry`.
 
 Maintainer docs:
@@ -42,6 +43,10 @@ from forecasting.baselines.knn_trajectory_analog import (
     KnnTrajectoryAnalogForecaster,
 )
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
+from forecasting.baselines.persistence_residual_quantile import (
+    PersistenceResidualQuantileCodec,
+    PersistenceResidualQuantileForecaster,
+)
 from forecasting.baselines.seasonal_quantile import SeasonalQuantileCodec, SeasonalQuantileForecaster
 from forecasting.boundaries import (
     CANDIDATE_REGISTRY_FILENAME,
@@ -193,6 +198,8 @@ __all__ = [
     "ParamValue",
     "PersistenceCodec",
     "PersistenceForecaster",
+    "PersistenceResidualQuantileCodec",
+    "PersistenceResidualQuantileForecaster",
     "PromotionDecision",
     "PromotionOutcome",
     "PromotionPolicy",
