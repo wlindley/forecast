@@ -1,4 +1,8 @@
-import { formatLocalAxisLabel, formatLocalDateTime, type AxisWindow } from "../data/timeFormat";
+import {
+  formatLocalDateTime,
+  formatLocalShortDate,
+  formatLocalTime,
+} from "../data/timeFormat";
 import type { ModelsTrace } from "../data/types";
 
 export const TRACE_W = 760;
@@ -19,8 +23,21 @@ export const SERIES_COLORS: readonly string[] = [
   "var(--series-5)",
 ];
 
+export const SERIES_TINT_BGS: readonly string[] = [
+  "var(--series-0-bg, var(--panel-alt))",
+  "var(--series-1-bg, var(--panel-alt))",
+  "var(--series-2-bg, var(--panel-alt))",
+  "var(--series-3-bg, var(--panel-alt))",
+  "var(--series-4-bg, var(--panel-alt))",
+  "var(--series-5-bg, var(--panel-alt))",
+];
+
 export function seriesColorForIndex(index: number): string {
   return SERIES_COLORS[index % SERIES_COLORS.length];
+}
+
+export function seriesTintBgForIndex(index: number): string {
+  return SERIES_TINT_BGS[index % SERIES_TINT_BGS.length];
 }
 
 export interface TraceMarker { readonly key: string; readonly x: number; readonly y: number; readonly tooltip: string; }
@@ -48,6 +65,7 @@ export interface OverlaySeriesCurve {
 export interface OverlayTraceChartModel {
   readonly hasData: boolean;
   readonly curves: readonly OverlaySeriesCurve[];
+  readonly peakRefY: number | null;
   readonly yTicks: readonly TraceAxisTick[];
   readonly xTicks: readonly TraceAxisTick[];
 }
@@ -57,22 +75,40 @@ interface Scale {
   readonly endUtc: number;
   readonly minY: number;
   readonly maxY: number;
+  readonly yTickVals: readonly number[];
   readonly xOf: (ts: number) => number;
   readonly yOf: (val: number) => number;
+}
+
+export function computeNiceTicks(rawMin: number, rawMax: number, maxTicks = 6): readonly number[] {
+  const lo = rawMin >= 0 ? 0 : rawMin;
+  const hi = rawMax <= lo ? lo + 1 : rawMax;
+  const rawStep = (hi - lo) / Math.max(1, maxTicks - 1);
+  const mag = 10 ** Math.floor(Math.log10(rawStep));
+  const norm = rawStep / mag;
+  const niceMult = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
+  const step = niceMult * mag;
+  const niceMin = Math.floor(lo / step) * step;
+  const niceMax = Math.ceil(hi / step) * step;
+  const ticks: number[] = [];
+  for (let v = niceMin; v <= niceMax + step * 1e-6; v += step) {
+    ticks.push(Math.abs(v) < 1e-9 ? 0 : Number(v.toPrecision(10)));
+  }
+  return ticks;
 }
 
 function makeScale(startUtc: number, endUtc: number, vals: readonly number[]): Scale {
   const rawMin = vals.length > 0 ? Math.min(...vals) : 0;
   const rawMax = vals.length > 0 ? Math.max(...vals) : 1;
-  const pad = Math.max(1, (rawMax - rawMin) * 0.08);
-  const minY = rawMin >= 0 ? Math.max(0, rawMin - pad) : rawMin - pad;
-  const maxY = rawMax + pad;
+  const yTickVals = computeNiceTicks(rawMin, rawMax, 6);
+  const minY = yTickVals[0];
+  const maxY = yTickVals[yTickVals.length - 1];
   const spanX = Math.max(1, endUtc - startUtc);
   const spanY = Math.max(1e-6, maxY - minY);
   const plotW = TRACE_W - TRACE_PAD_L - TRACE_PAD_R;
   const plotH = TRACE_H - TRACE_PAD_T - TRACE_PAD_B;
   return {
-    startUtc, endUtc, minY, maxY,
+    startUtc, endUtc, minY, maxY, yTickVals,
     xOf: (ts) => TRACE_PAD_L + Math.max(0, Math.min(1, (ts - startUtc) / spanX)) * plotW,
     yOf: (v) => TRACE_PAD_T + plotH - Math.max(0, Math.min(1, (v - minY) / spanY)) * plotH,
   };
@@ -110,23 +146,27 @@ function bandPaths(pts: readonly (readonly [number, number | null, number | null
 
 function formatKwTick(v: number): string {
   if (Math.abs(v) >= 1000) return `${(v / 1000).toFixed(1)}k`;
-  return Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1);
+  return Number.isInteger(v) || Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1);
 }
 
 function formatPctTick(v: number): string {
   return `${Math.round(v)}%`;
 }
 
+export function formatTraceXTick(ts: number, spanSeconds: number, timeZone?: string): string {
+  if (spanSeconds <= 86400) return formatLocalTime(ts, timeZone);
+  if (spanSeconds <= 86400 * 3) return `${formatLocalShortDate(ts, timeZone)} ${formatLocalTime(ts, timeZone)}`;
+  return formatLocalShortDate(ts, timeZone);
+}
+
 function buildAxes(
-  s: Scale, axisWindow: AxisWindow, formatY: (v: number) => string, timeZone?: string,
+  s: Scale, formatY: (v: number) => string, timeZone?: string,
 ): { readonly yTicks: readonly TraceAxisTick[]; readonly xTicks: readonly TraceAxisTick[] } {
-  const yTicks = [0, 1, 2, 3].map((i) => {
-    const val = s.minY + ((s.maxY - s.minY) * i) / 3;
-    return { pos: s.yOf(val), label: formatY(val) };
-  });
+  const yTicks = s.yTickVals.map((val) => ({ pos: s.yOf(val), label: formatY(val) }));
+  const span = s.endUtc - s.startUtc;
   const xTicks = [0, 1, 2, 3, 4].map((i) => {
-    const ts = Math.round(s.startUtc + ((s.endUtc - s.startUtc) * i) / 4);
-    return { pos: s.xOf(ts), label: formatLocalAxisLabel(ts, axisWindow, timeZone) };
+    const ts = Math.round(s.startUtc + (span * i) / 4);
+    return { pos: s.xOf(ts), label: formatTraceXTick(ts, span, timeZone) };
   });
   return { yTicks, xTicks };
 }
@@ -155,13 +195,12 @@ function buildDetailModel(trace: ModelsTrace, timeZone?: string): TraceChartMode
       key: `dexc-${p.tsUtc}`, x: s.xOf(p.tsUtc), y: s.yOf(p.actualKw!),
       tooltip: excTooltip(p.tsUtc, p.actualKw!, p.forecastKw!, p.actualKw! - p.forecastKw!, timeZone),
     }));
-  const axisWindow: AxisWindow = endUtc - startUtc > 86400 ? "7d" : "24h";
   return {
     hasData: vals.length > 0, bandPaths: [],
     actualPath: linePath(pts.map((p) => [p.tsUtc, p.actualKw] as const), s),
     forecastPath: linePath(pts.map((p) => [p.tsUtc, p.forecastKw] as const), s),
     baselinePath: linePath(pts.map((p) => [p.tsUtc, p.baselineKw] as const), s),
-    exceedances, ...buildAxes(s, axisWindow, formatKwTick, timeZone),
+    exceedances, ...buildAxes(s, formatKwTick, timeZone),
   };
 }
 
@@ -181,13 +220,12 @@ function buildHourlyModel(trace: ModelsTrace, timeZone?: string): TraceChartMode
       key: `hexc-${e.tsUtc}`, x: s.xOf(e.tsUtc), y: s.yOf(e.actualKw),
       tooltip: excTooltip(e.tsUtc, e.actualKw, e.forecastKw, e.shortfallKw, timeZone),
     }));
-  const axisWindow: AxisWindow = endUtc - startUtc > 86400 ? "7d" : "24h";
   return {
     hasData: vals.length > 0,
     bandPaths: bandPaths(buckets.map((b) => [mid(b.bucketStartUtc), b.actualMinKw, b.actualMaxKw] as const), s),
     actualPath: linePath(buckets.map((b) => [mid(b.bucketStartUtc), b.actualMaxKw] as const), s),
     forecastPath: linePath(buckets.map((b) => [mid(b.bucketStartUtc), b.forecastAtMaxActualKw] as const), s),
-    baselinePath: "", exceedances, ...buildAxes(s, axisWindow, formatKwTick, timeZone),
+    baselinePath: "", exceedances, ...buildAxes(s, formatKwTick, timeZone),
   };
 }
 
@@ -276,7 +314,7 @@ export function buildOverlayTraceChartModel(
     ...e.forecastPts.map(([, v]) => v),
   ]).filter((v): v is number => v !== null);
   const s = makeScale(startUtc, endUtc, allVals);
-  const axisWindow: AxisWindow = endUtc - startUtc > 86400 ? "7d" : "24h";
+  const peakRefY = s.minY <= 100 && s.maxY >= 100 ? s.yOf(100) : null;
   const curves: OverlaySeriesCurve[] = extracted.map((e) => ({
     seriesId: e.trace.seriesId,
     color: e.color,
@@ -293,6 +331,7 @@ export function buildOverlayTraceChartModel(
   return {
     hasData: allVals.length > 0,
     curves,
-    ...buildAxes(s, axisWindow, formatPctTick, timeZone),
+    peakRefY,
+    ...buildAxes(s, formatPctTick, timeZone),
   };
 }
