@@ -303,6 +303,86 @@ class FixedDshwTailCalibrationTest(unittest.TestCase):
         self.assertLess(elapsed_ms, 250.0)
 
 
+class FixedDshwConfigCodecAndRegistryTest(unittest.TestCase):
+    def test_config_validation_rejects_invalid_values(self) -> None:
+        bad_kwargs: tuple[dict[str, object], ...] = (
+            {"lookback_seconds": 0},
+            {"min_history_seconds": 40 * DAY_SEC},
+            {"burn_in_seconds": 14 * DAY_SEC},
+            {"max_staleness_seconds": 40 * DAY_SEC},
+            {"alpha": 0.0},
+            {"alpha": 1.0},
+            {"beta": -0.01},
+            {"beta": 1.0},
+            {"phi": -0.1},
+            {"phi": 1.0},
+            {"delta_1": 1.0},
+            {"delta_2": -0.1},
+            {"weight_half_life_days": 0.0},
+            {"min_calibration_samples": 0},
+            {"normalize_by_active_entities": 1},
+            {"tail_method": "gaussian"},
+            {"tail_threshold_quantile": 0.5},
+            {"tail_threshold_quantile": 0.995},
+            {"max_gpd_shape": 0.0},
+            {"max_gpd_shape": 0.6},
+            {"unknown_param": 42},
+        )
+        for kwargs in bad_kwargs:
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                FixedDshwForecaster(None, **kwargs)
+        with self.assertRaises(TypeError):
+            FixedDshwForecaster(config="not-a-config")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            FixedDshwConfig.from_dict({"alpha": 0.15})
+
+    def test_codec_round_trip_and_error_handling(self) -> None:
+        model = FixedDshwForecaster(alpha=0.20, beta=0.02, phi=0.88, tail_method="conformal")
+        codec = FixedDshwCodec()
+        self.assertIsInstance(codec, ForecasterCodec)
+        raw = codec.serialize(model)
+        parsed = json.loads(raw.decode("utf-8"))
+        self.assertEqual(parsed["format_version"], "1")
+        self.assertEqual(parsed["config"]["alpha"], 0.20)
+        self.assertEqual(parsed["config"]["tail_method"], "conformal")
+
+        reg = default_registry()
+        store = InMemoryForecasterStore(reg)
+        store.save(model, ArtifactProvenance("dshw-1", (REF_HP,), T0, 3600, 0.999, T0))
+        loaded = store.load("dshw-1").forecaster
+        self.assertIsInstance(loaded, FixedDshwForecaster)
+        assert isinstance(loaded, FixedDshwForecaster)
+        self.assertEqual(loaded.config, model.config)
+
+        n_steps = 21 * SLOTS_PER_DAY
+        as_of = T0 + (n_steps - 1) * INTERVAL_SECONDS
+        ctx = _make_context(T0, n_steps, lambda _ts, dt: _double_seasonal_signal(dt))
+        req = ForecastRequest(origin_utc=as_of, horizon_seconds=3600, target_quantile=0.999)
+        self.assertEqual(loaded.predict(ctx, req), model.predict(ctx, req))
+
+        with self.assertRaises(TypeError):
+            codec.serialize(PersistenceForecaster())
+        bad_manifest = ArtifactManifest(
+            "bad-1", "fixed_dshw", "1", "99", (REF_HP,), T0, 3600, 0.999, HistorySpec(35 * DAY_SEC), T0, "0" * 64, 1,
+        )
+        with self.assertRaises(ValueError):
+            codec.deserialize(raw, bad_manifest)
+        good_manifest = store.get_manifest("dshw-1")
+        for corrupt in (b"[]", b'{"format_version":"2","config":{}}', b'{"format_version":"1","config":{}}'):
+            with self.assertRaises(ValueError):
+                codec.deserialize(corrupt, good_manifest)
+
+    def test_default_registry_discovers_fixed_dshw(self) -> None:
+        reg = default_registry()
+        self.assertIn("fixed_dshw", reg.names)
+        model = reg.create("fixed_dshw", {"alpha": 0.18, "delta_1": 0.12})
+        self.assertIsInstance(model, Forecaster)
+        self.assertIsInstance(model, FixedDshwForecaster)
+        assert isinstance(model, FixedDshwForecaster)
+        self.assertEqual(model.config.alpha, 0.18)
+        self.assertEqual(model.config.delta_1, 0.12)
+        with self.assertRaises(ValueError):
+            reg.create("fixed_dshw", {"not_a_param": 1})
 
 
 if __name__ == "__main__":
