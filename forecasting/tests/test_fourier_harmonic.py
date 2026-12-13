@@ -188,3 +188,163 @@ class FourierHarmonicCoreTest(unittest.TestCase):
                 as_of_utc=origin,
                 target_as_of_utc=origin - 3 * INTERVAL_SECONDS,
             ),
+            ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.5),
+        )
+        assert fc_lag is not None
+        self.assertEqual(fc_lag.metadata_dict["staleness_seconds"], str(3 * INTERVAL_SECONDS))
+
+        sub_week = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, _harmonic_signal(i), 1) for i in range(SLOTS_PER_WEEK - 1))
+        self.assertIsNone(
+            model.predict(
+                _make_context(sub_week, start_utc=T0, as_of_utc=T0 + (SLOTS_PER_WEEK - 2) * INTERVAL_SECONDS),
+                ForecastRequest(origin_utc=T0 + (SLOTS_PER_WEEK - 2) * INTERVAL_SECONDS),
+            )
+        )
+        empty_ctx = _make_context((), start_utc=T0, as_of_utc=origin)
+        self.assertIsNone(model.predict(empty_ctx, ForecastRequest(origin_utc=origin)))
+
+        one_week = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, _harmonic_signal(i), 1) for i in range(SLOTS_PER_WEEK))
+        w1_origin = T0 + (SLOTS_PER_WEEK - 1) * INTERVAL_SECONDS
+        self.assertIsNone(
+            model.predict(
+                _make_context(one_week, start_utc=T0, as_of_utc=w1_origin),
+                ForecastRequest(origin_utc=w1_origin, horizon_seconds=604_800),
+            )
+        )
+
+    def test_active_entities_normalization_and_rescaling(self) -> None:
+        n_steps = 4 * SLOTS_PER_WEEK
+        origin = T0 + (n_steps - 1) * INTERVAL_SECONDS
+        half = n_steps // 2
+        pts = tuple(
+            HistoryPoint(
+                T0 + i * INTERVAL_SECONDS,
+                (_harmonic_signal(i) / 100.0) * (50 if i < half else 100),
+                50 if i < half else 100,
+            )
+            for i in range(n_steps)
+        )
+        ctx = _make_context(pts, start_utc=T0, as_of_utc=origin, series=HP_SERIES)
+        req = ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.5)
+        fc_norm = FourierHarmonicForecaster(normalize_by_active_entities=True).predict(ctx, req)
+        fc_raw = FourierHarmonicForecaster(normalize_by_active_entities=False).predict(ctx, req)
+        assert fc_norm is not None and fc_raw is not None
+
+        expected = _harmonic_signal(n_steps - 1 + 12)
+        self.assertAlmostEqual(fc_norm.predicted_kw, expected, places=5)
+        self.assertGreater(abs(fc_raw.predicted_kw - expected), 5.0)
+        self.assertGreater(abs(float(fc_raw.metadata_dict["seasonal_kw"]) - expected), 100.0)
+
+        mean_series = SeriesRef("heatpump", "per_active_mean")
+        mean_pts = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, _harmonic_signal(i) / 100.0, 50 if i < half else 100) for i in range(n_steps))
+        fc_mean = FourierHarmonicForecaster(normalize_by_active_entities=True).predict(
+            _make_context(mean_pts, start_utc=T0, as_of_utc=origin, series=mean_series),
+            req,
+        )
+        assert fc_mean is not None
+        self.assertAlmostEqual(fc_mean.predicted_kw, expected / 100.0, places=5)
+
+    def test_dst_phase_adjustment_crossing_and_in_window(self) -> None:
+        crossing_cases = (
+            ("America/Los_Angeles", datetime(2026, 3, 7, 12, 0, tzinfo=ZoneInfo("America/Los_Angeles"))),
+            ("Pacific/Auckland", datetime(2026, 4, 4, 12, 0, tzinfo=ZoneInfo("Pacific/Auckland"))),
+        )
+        model = FourierHarmonicForecaster(n_weeks=2, diurnal_harmonics=4, weekly_harmonics=0)
+        for tz_name, origin_local in crossing_cases:
+            with self.subTest(mode="crossing", tz=tz_name):
+                tz = ZoneInfo(tz_name)
+                origin = int(origin_local.astimezone(timezone.utc).timestamp())
+                n_steps = 2 * SLOTS_PER_WEEK
+                start = origin - (n_steps - 1) * INTERVAL_SECONDS
+                pts = tuple(HistoryPoint(start + i * INTERVAL_SECONDS, _local_diurnal(start + i * INTERVAL_SECONDS, tz), 1) for i in range(n_steps))
+                ctx = _make_context(pts, start_utc=start, as_of_utc=origin, tz=tz_name)
+                fc = model.predict(ctx, ForecastRequest(origin_utc=origin, horizon_seconds=86_400, target_quantile=0.5))
+                assert fc is not None
+                expected = _local_diurnal(origin + 86_400, tz)
+                wrong_utc = _local_diurnal(origin, tz)
+                self.assertAlmostEqual(fc.predicted_kw, expected, places=4)
+                self.assertGreater(abs(expected - wrong_utc), 5.0)
+
+        in_window_cases = (
+            ("America/Los_Angeles", datetime(2026, 3, 15, 12, 0, tzinfo=ZoneInfo("America/Los_Angeles"))),
+            ("Pacific/Auckland", datetime(2026, 4, 12, 12, 0, tzinfo=ZoneInfo("Pacific/Auckland"))),
+        )
+        for tz_name, origin_local in in_window_cases:
+            with self.subTest(mode="in_window", tz=tz_name):
+                tz = ZoneInfo(tz_name)
+                origin = int(origin_local.astimezone(timezone.utc).timestamp())
+                n_steps = 2 * SLOTS_PER_WEEK
+                start = origin - (n_steps - 1) * INTERVAL_SECONDS
+                pts = tuple(HistoryPoint(start + i * INTERVAL_SECONDS, _local_diurnal(start + i * INTERVAL_SECONDS, tz), 1) for i in range(n_steps))
+                ctx = _make_context(pts, start_utc=start, as_of_utc=origin, tz=tz_name)
+                fc = model.predict(ctx, ForecastRequest(origin_utc=origin, horizon_seconds=21_600, target_quantile=0.5))
+                assert fc is not None
+                expected = _local_diurnal(origin + 21_600, tz)
+                self.assertLess(abs(fc.predicted_kw - expected), 0.5)
+
+
+class FourierHarmonicCalibrationAndCodecTest(unittest.TestCase):
+    def test_residual_tail_calibration_q999_and_beats_persistence(self) -> None:
+        rng = np.random.default_rng(2026)
+        total_steps = 35 * SLOTS_PER_DAY
+        ar = np.zeros(total_steps, dtype=np.float64)
+        innovations = rng.standard_t(df=5, size=total_steps) * 2.5
+        for i in range(1, total_steps):
+            ar[i] = 0.92 * ar[i - 1] + innovations[i]
+        all_pts = tuple(
+            HistoryPoint(T0 + i * INTERVAL_SECONDS, _harmonic_signal(i) + float(ar[i]), 1)
+            for i in range(total_steps)
+        )
+
+        model = FourierHarmonicForecaster()
+        pers = PersistenceForecaster()
+        base_idx = 4 * SLOTS_PER_WEEK - 1
+        origin0 = T0 + base_idx * INTERVAL_SECONDS
+        ctx0 = _make_context(all_pts[: base_idx + 1], start_utc=T0, as_of_utc=origin0)
+        fc_50 = model.predict(ctx0, ForecastRequest(origin_utc=origin0, horizon_seconds=3600, target_quantile=0.5))
+        fc_90 = model.predict(ctx0, ForecastRequest(origin_utc=origin0, horizon_seconds=3600, target_quantile=0.9))
+        fc_999 = model.predict(ctx0, ForecastRequest(origin_utc=origin0, horizon_seconds=3600, target_quantile=0.999))
+        assert fc_50 is not None and fc_90 is not None and fc_999 is not None
+        self.assertLess(fc_50.predicted_kw, fc_90.predicted_kw)
+        self.assertLess(fc_90.predicted_kw, fc_999.predicted_kw)
+        self.assertEqual(fc_50.metadata_dict["tail_mode"], "empirical")
+        self.assertEqual(fc_999.metadata_dict["tail_mode"], "gpd")
+
+        covered, model_losses, pers_losses = 0, [], []
+        for idx in range(base_idx, total_steps - 12, 12):
+            orig_ts = T0 + idx * INTERVAL_SECONDS
+            start_idx = idx - 4 * SLOTS_PER_WEEK + 1
+            ctx = _make_context(all_pts[start_idx : idx + 1], start_utc=T0 + start_idx * INTERVAL_SECONDS, as_of_utc=orig_ts)
+            req = ForecastRequest(origin_utc=orig_ts, horizon_seconds=3600, target_quantile=0.999)
+            fc_m, fc_p = model.predict(ctx, req), pers.predict(ctx, req)
+            actual = all_pts[idx + 12].load_kw
+            assert fc_m is not None and fc_p is not None and actual is not None
+            if fc_m.predicted_kw >= actual:
+                covered += 1
+            model_losses.append(pinball_loss(fc_m.predicted_kw, actual, quantile=0.999))
+            pers_losses.append(pinball_loss(fc_p.predicted_kw, actual, quantile=0.999))
+        self.assertGreaterEqual(covered / len(model_losses), 0.985)
+        self.assertLess(sum(model_losses), sum(pers_losses))
+
+    def test_zero_lookahead_and_input_validation(self) -> None:
+        n_steps = 2 * SLOTS_PER_WEEK
+        origin = T0 + (n_steps - 1) * INTERVAL_SECONDS
+        base_pts = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, _harmonic_signal(i), 1) for i in range(n_steps))
+        future_pts = base_pts + tuple(
+            HistoryPoint(origin + (j + 1) * INTERVAL_SECONDS, 99_999.0, 1) for j in range(24)
+        )
+        model = FourierHarmonicForecaster(n_weeks=2)
+        loader_a = InMemoryContextLoader((InMemorySeriesData(NZ_SERIES, "UTC", points=base_pts),))
+        loader_b = InMemoryContextLoader((InMemorySeriesData(NZ_SERIES, "UTC", points=future_pts),))
+        req = ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.999)
+        fc_a = model.predict(loader_a.load_context(NZ_SERIES, origin, model.spec.history), req)
+        fc_b = model.predict(loader_b.load_context(NZ_SERIES, origin, model.spec.history), req)
+        self.assertEqual(fc_a, fc_b)
+
+        ctx = _make_context(base_pts, start_utc=T0, as_of_utc=origin)
+        with self.assertRaises(ValueError):
+            model.predict(ctx, ForecastRequest(origin_utc=origin - INTERVAL_SECONDS))
+        with self.assertRaises(TypeError):
+            model.predict("bad", req)  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            model.predict(ctx, "bad")  # type: ignore[arg-type]
