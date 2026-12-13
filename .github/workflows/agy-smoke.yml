@@ -19,12 +19,5 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      # add-agent.sh installs agy per user into ~/.local/bin, which the runner service's PATH lacks.
-      - name: Put agy on PATH
-        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: agy version
-        run: agy --version || echo "agy --version unsupported"
-      - name: Try every configured model
-        env:
-          PYTHONPATH: tools
-        run: python3 -m issue_agent.smoke
+      - name: Run agy smoke check
+        run: bash infra/workflows/agy-smoke.sh

@@ -82,21 +82,6 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
-      - name: Prepare isolated Python venv
-        run: |
-          venv="${FORECAST_BACKTEST_DIR}/venv"
-          [[ -x ${venv}/bin/python ]] || python3 -m venv "${venv}"
-          "${venv}/bin/pip" install --quiet --upgrade -r requirements.txt
-      - name: Fetch previous models snapshot from status-data
-        id: prev
-        run: |
-          prev_snap="${RUNNER_TEMP}/prev-models-latest.json"
-          rm -f "${prev_snap}"
-          if git ls-remote --exit-code --heads origin status-data >/dev/null 2>&1; then
-            git fetch --depth 1 origin refs/heads/status-data
-            git show FETCH_HEAD:snapshots/models/latest.json > "${prev_snap}" 2>/dev/null || rm -f "${prev_snap}"
-          fi
-          echo "prev_snap=${prev_snap}" >> "${GITHUB_OUTPUT}"
       - name: Run backtest and stage model snapshot
         id: run
         env:
@@ -111,70 +96,7 @@ jobs:
           BT_HORIZON_SECONDS: ${{ inputs.horizon_seconds }}
           BT_MC_TRIALS: ${{ inputs.mc_trials }}
           BT_RESUME_RUN_ID: ${{ inputs.resume_run_id }}
-          PREV_SNAP: ${{ steps.prev.outputs.prev_snap }}
-        run: |
-          set -euo pipefail
-          py="${FORECAST_BACKTEST_DIR}/venv/bin/python"
-          run_id="${BT_RESUME_RUN_ID:-gha-${GITHUB_RUN_ID}}"
-          out_dir="${FORECAST_BACKTEST_DIR}/runs/${run_id}"
-          raw_snap="${RUNNER_TEMP}/models-snapshot.json"
-          snap_dir="${RUNNER_TEMP}/status-data"
-          summary_md="${RUNNER_TEMP}/backtest-summary.md"
-          rm -rf "${snap_dir}" "${raw_snap}" "${summary_md}"
-          mkdir -p "${out_dir}" "${snap_dir}"
-          base_args=(
-            -m backtesting run
-            --data-dir "${FORECAST_DATA_DIR}"
-            --artifacts-dir "${FORECAST_BACKTEST_DIR}/artifacts"
-            --lock-path "${FORECAST_BACKTEST_DIR}/run.lock"
-            --snapshot-out "${raw_snap}"
-            --summary-md "${summary_md}"
-          )
-          [[ -n ${FORECAST_ARTIFACT_BUCKET:-} ]] && base_args+=(--artifact-bucket "${FORECAST_ARTIFACT_BUCKET}")
-          if [[ ${BT_EVENT_NAME} == "push" ]]; then
-            diff_range="HEAD~1..HEAD"
-            if [[ -n ${BT_PUSH_BEFORE:-} && ${BT_PUSH_BEFORE} != "0000000000000000000000000000000000000000" ]]; then
-              diff_range="${BT_PUSH_BEFORE}..${GITHUB_SHA}"
-            fi
-            for pass_mode in verify train_and_verify; do
-              pass_prev="${PREV_SNAP}"
-              [[ -s ${raw_snap} ]] && pass_prev="${raw_snap}"
-              args=("${base_args[@]}" --out-dir "${out_dir}/${pass_mode}" --run-id "${run_id}-${pass_mode}" --mode "${pass_mode}" --models changed --changed-since "${diff_range}" --series "heatpump/fleet_total,nz_emi/total/NZ" --horizon-seconds 3600 --merge-leaderboard)
-              [[ -s ${pass_prev} ]] && args+=(--previous-snapshot "${pass_prev}")
-              "${py}" "${args[@]}"
-            done
-          else
-            args=("${base_args[@]}" --out-dir "${out_dir}")
-            [[ -s ${PREV_SNAP} ]] && args+=(--previous-snapshot "${PREV_SNAP}")
-            if [[ -n ${BT_RESUME_RUN_ID} ]]; then
-              args+=(--resume-run-id "${BT_RESUME_RUN_ID}")
-            else
-              args+=(--run-id "${run_id}")
-            fi
-            if [[ -n ${BT_SPEC_PATH} ]]; then
-              args+=(--spec "${BT_SPEC_PATH}")
-            else
-              mode="${BT_MODE:-verify}"
-              models="${BT_MODELS:-all}"
-              series="${BT_SERIES:-heatpump/fleet_total,nz_emi/total/NZ}"
-              horizon_seconds="${BT_HORIZON_SECONDS:-3600}"
-              mc_trials="${BT_MC_TRIALS:-0}"
-              args+=(--mode "${mode}" --models "${models}" --series "${series}" --horizon-seconds "${horizon_seconds}" --mc-trials "${mc_trials}")
-              [[ -n ${BT_START_DATE} ]] && args+=(--start-date "${BT_START_DATE}")
-              [[ -n ${BT_END_DATE} ]] && args+=(--end-date "${BT_END_DATE}")
-            fi
-            "${py}" "${args[@]}"
-          fi
-          has_results="false"
-          if [[ -s ${raw_snap} ]]; then
-            has_results="true"
-            "${py}" -m status_page import-external --section models --file "${raw_snap}" --history-dir "${snap_dir}"
-          fi
-          [[ -s ${summary_md} ]] && cat "${summary_md}" >> "${GITHUB_STEP_SUMMARY}"
-          echo "out_dir=${out_dir}" >> "${GITHUB_OUTPUT}"
-          echo "snap_dir=${snap_dir}" >> "${GITHUB_OUTPUT}"
-          echo "summary_md=${summary_md}" >> "${GITHUB_OUTPUT}"
-          echo "has_results=${has_results}" >> "${GITHUB_OUTPUT}"
+        run: bash infra/workflows/backtest.sh run
       - name: Upload full prediction artifacts
         if: steps.run.outputs.has_results == 'true'
         uses: actions/upload-artifact@v4
@@ -182,25 +104,11 @@ jobs:
           name: backtest-${{ github.run_id }}
           path: ${{ steps.run.outputs.out_dir }}
           retention-days: 30
-      - name: Publish snapshots/models/latest.json to status-data
+      - name: Publish snapshot and comment on merged PR
         if: steps.run.outputs.has_results == 'true'
         env:
-          SNAP_DIR: ${{ steps.run.outputs.snap_dir }}
-        run: |
-          if [[ -s "${SNAP_DIR}/snapshots/models/latest.json" ]]; then
-            bash infra/status-page/push_history.sh \
-              --repo-dir . --history-dir "${SNAP_DIR}" \
-              --branch status-data --remote origin \
-              --message "Update backtest models snapshot (${GITHUB_RUN_ID})"
-          fi
-      - name: Comment backtest summary on merged PR
-        if: github.event_name == 'push' && steps.run.outputs.has_results == 'true'
-        env:
+          BT_EVENT_NAME: ${{ github.event_name }}
           GH_TOKEN: ${{ github.token }}
+          SNAP_DIR: ${{ steps.run.outputs.snap_dir }}
           SUMMARY_MD: ${{ steps.run.outputs.summary_md }}
-        run: |
-          set -euo pipefail
-          pr_num="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" --jq '.[0].number // empty' || true)"
-          if [[ -n ${pr_num} && -s ${SUMMARY_MD} ]]; then
-            gh pr comment "${pr_num}" --body-file "${SUMMARY_MD}"
-          fi
+        run: bash infra/workflows/backtest.sh publish
