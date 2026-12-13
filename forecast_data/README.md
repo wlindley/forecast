@@ -97,15 +97,18 @@ storage/analytics modules use `duckdb` (all pinned in
   SHA-256 + `PRAGMA integrity_check` before atomic swap with full rollback.
 - `analytics` (`AnalyticsService`, `SeriesQuery`, `choose_resolution`,
   `resolve_hierarchy_intervals`): read-only `SourceSpec`-driven DuckDB
-  analytical service over scoped Parquet + SQLite views with fingerprint-cached
-  freshness (`get_health`, `get_source_bounds`), direct SQLite catalog reads
-  (`list_entities`), disjoint pre-resolved hierarchy spans, single-pass
-  `get_stats` (`24h`/`7d`/`selected` default, `windows="all"` for `30d`/`90d`/`1y`),
-  and optional concurrency bounds (`max_concurrent_queries`).
+  analytical service over scoped Parquet + SQLite views with lightweight
+  liveness (`get_liveness`), fingerprint-cached freshness (`get_health`,
+  `get_source_bounds`), direct SQLite catalog reads (`list_entities`), disjoint
+  pre-resolved hierarchy spans, single-pass `get_stats` (`24h`/`7d`/`selected`
+  default, `windows="all"` for `30d`/`90d`/`1y`), and optional concurrency
+  bounds (`max_concurrent_queries`).
 - `web/app` (`create_server`, `ForecastHttpServer`) & `web/static/*`:
   localhost-only (`127.0.0.1:8080`) stdlib `ThreadingHTTPServer` exposing
-  `/api/{sources,health,entities,series,stats,profile}` (with `/api/stats?windows=default|all|<list>`,
-  JSON 500 error handling, and non-finite float sanitization), read-only
+  `/api/{sources,health,entities,series,stats,profile}` (with
+  `/api/health?mode=liveness|full` for zero-scan deploy liveness probes,
+  `/api/stats?windows=default|all|<list>`, JSON 500 error handling, and
+  non-finite float sanitization), read-only
   `/api/snapshots/<section_id>` (serving validated JSON files up to 2 MiB from
   `$FORECAST_DATA_DIR/snapshots/<section_id>/latest.json`), and a zero-build
   metadata-driven Plotly.js explorer with independent progressive panel loading,

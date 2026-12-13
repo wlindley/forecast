@@ -104,6 +104,20 @@ class WebAppTest(unittest.TestCase):
         self.assertEqual(body["sources"]["nz_emi"]["observation_count"], 4)
         self.assertEqual(body["sources"]["caiso_sim"]["observation_count"], 1)
 
+        r_full = requests.get(f"{self.base_url}/api/health", params={"mode": "full"}, timeout=5)
+        self.assertEqual(r_full.status_code, 200)
+        self.assertEqual(r_full.json(), body)
+
+        r_live = requests.get(f"{self.base_url}/api/health", params={"mode": "liveness"}, timeout=5)
+        self.assertEqual(r_live.status_code, 200)
+        self.assertEqual(r_live.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(r_live.headers.get("Cache-Control"), "no-store")
+        self.assertEqual(r_live.json(), {"status": "ok", "now_utc": to_epoch_utc(self.clock.now_utc())})
+
+        r_bad_mode = requests.get(f"{self.base_url}/api/health", params={"mode": "bogus"}, timeout=5)
+        self.assertEqual(r_bad_mode.status_code, 400)
+        self.assertIn("error", r_bad_mode.json())
+
         r_ent = requests.get(f"{self.base_url}/api/entities", params={"source": "nz_emi"}, timeout=5)
         self.assertEqual(r_ent.status_code, 200)
         ent = r_ent.json()
@@ -254,7 +268,7 @@ class WebAppTest(unittest.TestCase):
         self.assertIn("corrupt", r_bad.json()["error"].lower())
 
     def test_unhandled_error_returns_500_json_nan_sanitized_and_explicit_window_skips_bounds(self) -> None:
-        from forecast_data.analytics import NamedSeries, SeriesPoint, SeriesResponse
+        from forecast_data.analytics import LivenessSummary, NamedSeries, SeriesPoint, SeriesResponse
 
         class _EdgeAnalytics:
             def __init__(self, spec: SourceSpec) -> None:
@@ -263,6 +277,9 @@ class WebAppTest(unittest.TestCase):
 
             def get_spec(self, source: str) -> SourceSpec:
                 return self.source_specs[0]
+
+            def get_liveness(self) -> LivenessSummary:
+                return LivenessSummary(status="ok", now_utc=T0 + 600)
 
             def get_health(self) -> object:
                 raise RuntimeError("duckdb OOM simulated")
@@ -284,6 +301,13 @@ class WebAppTest(unittest.TestCase):
             r500 = requests.get(f"http://127.0.0.1:{port}/api/health", timeout=5)
             self.assertEqual(r500.status_code, 500)
             self.assertIn("duckdb OOM simulated", r500.json()["error"])
+
+            r_live = requests.get(f"http://127.0.0.1:{port}/api/health", params={"mode": "liveness"}, timeout=5)
+            self.assertEqual(r_live.status_code, 200)
+            self.assertEqual(r_live.json(), {"status": "ok", "now_utc": T0 + 600})
+
+            r_bad = requests.get(f"http://127.0.0.1:{port}/api/health", params={"mode": "invalid"}, timeout=5)
+            self.assertEqual(r_bad.status_code, 400)
 
             r_ser = requests.get(
                 f"http://127.0.0.1:{port}/api/series",

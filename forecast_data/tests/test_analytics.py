@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from datetime import date, datetime, timezone
 
 from forecast_data.analytics import (
-    AnalyticsService, ResolvedHierarchySpan, SeriesQuery, choose_resolution, resolve_hierarchy_intervals,
+    AnalyticsService, LivenessSummary, ResolvedHierarchySpan, SeriesQuery, choose_resolution, resolve_hierarchy_intervals,
 )
 from forecast_data.models import (
     Covariate, CovariateSpec, Entity, HierarchyEntry, HierarchyLevel,
@@ -44,11 +44,13 @@ class _TrackingStore(DuckDbParquetStore):
     def __init__(self, data_dir: pathlib.Path) -> None:
         super().__init__(data_dir)
         self.freshness_calls = 0
+        self.fp_calls = 0
         self.fp_during_scan = 0
         self.include_dim_args: list[bool] = []
         self._in_scan = False
 
     def fingerprint_observation_store(self) -> tuple[tuple[str, int, int], ...]:
+        self.fp_calls += 1
         overlap = self._in_scan
         fp = super().fingerprint_observation_store()
         if overlap or self._in_scan:
@@ -360,6 +362,17 @@ class AnalyticsServiceTest(unittest.TestCase):
         svc.get_profile(SeriesQuery("nz_emi", T0, T0 + 600, level="total"))
         svc.get_series(SeriesQuery("heatpump", T0, T0 + 600, level="fixed_cohort", cohort_before_utc=T0))
         self.assertEqual(tracked.include_dim_args, [False, False, False, True])
+
+    def test_get_liveness_returns_clock_without_scanning_store(self) -> None:
+        self._seed_nz()
+        tracked = _TrackingStore(self.store.data_dir)
+        svc = AnalyticsService(tracked, self.clock, default_source_specs())
+        live1 = svc.get_liveness()
+        self.assertEqual(live1, LivenessSummary(status="ok", now_utc=to_epoch_utc(self.clock.now_utc())))
+        self.clock.advance(45)
+        live2 = svc.get_liveness()
+        self.assertEqual(live2, LivenessSummary(status="ok", now_utc=live1.now_utc + 45))
+        self.assertEqual((tracked.freshness_calls, tracked.fp_calls), (0, 0))
 
 
 if __name__ == "__main__":
