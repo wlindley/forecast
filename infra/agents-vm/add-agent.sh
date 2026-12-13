@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# Creates (or updates) one isolated agent user on the agents VM.
-#
-# Usage: sudo bash add-agent.sh <agent-name>     e.g. forecast-agent
-# Idempotent: re-run it to repair permissions or update `agy`.
-#
-# Result: a non-sudo Linux user with a private home holding
-#   ~/actions-runner/  (you register the GitHub runner here; design §7 step 8)
-#   ~/logs/agent-runs/ (full agent output; shipped to Cloud Logging, 7-day local expiry)
-#   ~/.config/systemd/user/actions-runner.service (fallback runner unit, not enabled)
-#   ~/.local/bin/agy   (Antigravity CLI, via the official per-user installer)
-# Lingering is enabled so the user's systemd/dbus session (and keyring)
-# exists without an interactive login.
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -69,7 +57,7 @@ main() {
   ensure_dirs "${name}" "${home}"
   write_units "${name}" "${home}"
   install_agy "${name}" "${home}"
-  log "done. Next: sign agy in and register the runner as ${name} (design §7 step 8)"
+  log "done. Next: sign agy in and register the runner as ${name} (see infra/VM_SETUP.md)"
 }
 
 main "$@"

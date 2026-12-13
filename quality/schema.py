@@ -1,14 +1,3 @@
-"""Immutable result schemas and camelCase JSON codecs for `quality`.
-
-User docs:
-    Import these frozen dataclasses when consuming `quality` reports in Python
-    (e.g., Phase 1b `status_page` collectors) or validating emitted JSON.
-
-Maintainer docs:
-    Leaf module of the `quality` DAG (stdlib-only). Every model validates
-    invariants in `__post_init__`, rejects NaN/Inf/negative counts, and
-    exposes symmetric `to_dict()` / `from_dict()` camelCase codecs.
-"""
 from __future__ import annotations
 
 import math
@@ -23,7 +12,6 @@ MAX_TOP_OFFENDERS = 10
 
 
 class ViolationKind(StrEnum):
-    """Canonical conformance violation categories gated by the ratchet."""
 
     IMPORT_CYCLE = "import_cycle"
     LAYER_VIOLATION = "layer_violation"
@@ -33,7 +21,6 @@ class ViolationKind(StrEnum):
     MOCK_IMPORT = "mock_import"
     STRAY_FAKE = "stray_fake"
     FAKE_MISSING_BOUNDARY = "fake_missing_boundary"
-    MISSING_DOC_SECTION = "missing_doc_section"
 
 
 def _req_str(value: Any, name: str) -> str:
@@ -71,7 +58,6 @@ def _req_bool(value: Any, name: str) -> bool:
 
 @dataclass(frozen=True)
 class Violation:
-    """Single deterministic violation emitted by a conformance analyzer."""
 
     kind: ViolationKind
     path: str
@@ -89,7 +75,6 @@ class Violation:
 
     @property
     def key(self) -> str:
-        """Line-independent ratchet identifier (`<kind>:<path>:<symbol>`)."""
         return f"{self.kind.value}:{self.path}:{self.symbol}"
 
     def to_dict(self) -> dict[str, Any]:
@@ -115,7 +100,6 @@ class Violation:
 
 @dataclass(frozen=True)
 class PackageExportMetric:
-    """Goodhart pincer tracking public export breadth per package `__init__.py`."""
 
     package: str
     public_export_count: int
@@ -140,7 +124,6 @@ class PackageExportMetric:
 
 @dataclass(frozen=True)
 class DagNode:
-    """One discovered production module node in the static import DAG."""
 
     module: str
     path: str
@@ -181,7 +164,6 @@ class DagNode:
 
 @dataclass(frozen=True)
 class DagEdge:
-    """Directed static import edge annotated with any matching violation kinds."""
 
     source: str
     target: str
@@ -229,7 +211,6 @@ class DagEdge:
 
 @dataclass(frozen=True)
 class DagReport:
-    """Module import-graph, cycle, boundary, entrypoint, and export metrics."""
 
     module_count: int
     edge_count: int
@@ -294,7 +275,6 @@ class DagReport:
 
 @dataclass(frozen=True)
 class FunctionOffender:
-    """One function exceeding the SLOC threshold in the top-10 offenders list."""
 
     path: str
     symbol: str
@@ -317,7 +297,6 @@ class FunctionOffender:
 
 @dataclass(frozen=True)
 class ModuleDepthMetric:
-    """Ousterhout module depth ratio: `implementation_lloc / sum(1 + params)`."""
 
     path: str
     implementation_lloc: int
@@ -354,7 +333,6 @@ class ModuleDepthMetric:
 
 @dataclass(frozen=True)
 class FunctionDepthReport:
-    """Function size tail (>30 SLOC) paired with shallow-ification pincers."""
 
     max_sloc_limit: int
     total_functions: int
@@ -409,7 +387,6 @@ class FunctionDepthReport:
 
 @dataclass(frozen=True)
 class TestHygieneReport:
-    """Test-double hygiene counts, boundary checks, and Goodhart pincers."""
 
     test_file_count: int
     test_method_count: int
@@ -450,46 +427,7 @@ class TestHygieneReport:
 
 
 @dataclass(frozen=True)
-class DocsReport:
-    """Per-module User/Consumer and Maintainer docstring coverage report."""
-
-    module_count: int
-    documented_count: int
-    missing_user_count: int
-    missing_maintainer_count: int
-    violations: tuple[Violation, ...]
-
-    def __post_init__(self) -> None:
-        _req_int(self.module_count, "module_count")
-        _req_int(self.documented_count, "documented_count")
-        _req_int(self.missing_user_count, "missing_user_count")
-        _req_int(self.missing_maintainer_count, "missing_maintainer_count")
-        if self.documented_count > self.module_count:
-            raise ValueError("documented_count cannot exceed module_count")
-        object.__setattr__(self, "violations", tuple(self.violations))
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "moduleCount": self.module_count,
-            "documentedCount": self.documented_count,
-            "missingUserCount": self.missing_user_count,
-            "missingMaintainerCount": self.missing_maintainer_count,
-            "violations": [v.to_dict() for v in self.violations],
-        }
-
-    @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> DocsReport:
-        violations = tuple(Violation.from_dict(v) for v in _req_list(data["violations"], "violations"))
-        return cls(
-            data["moduleCount"], data["documentedCount"],
-            data["missingUserCount"], data["missingMaintainerCount"], violations,
-        )
-
-
-@dataclass(frozen=True)
 class RatchetResult:
-    """Strict ratchet gate output: new, allowlisted, and stale entries."""
-
     new_violations: tuple[Violation, ...]
     allowlisted_violations: tuple[Violation, ...]
     stale_allowlist_entries: tuple[str, ...]
@@ -522,12 +460,9 @@ class RatchetResult:
 
 @dataclass(frozen=True)
 class QualityReport:
-    """Top-level deterministic conformance report shared with Phase 1b."""
-
     dag: DagReport
     fn_depth: FunctionDepthReport
     tests: TestHygieneReport
-    docs: DocsReport
     ratchet: RatchetResult
     schema_version: int = SCHEMA_VERSION
 
@@ -536,7 +471,7 @@ class QualityReport:
 
     @property
     def all_violations(self) -> tuple[Violation, ...]:
-        combined = (*self.dag.violations, *self.fn_depth.violations, *self.tests.violations, *self.docs.violations)
+        combined = (*self.dag.violations, *self.fn_depth.violations, *self.tests.violations)
         return tuple(sorted(combined, key=lambda v: (v.kind.value, v.path, v.symbol, v.line)))
 
     @property
@@ -544,7 +479,6 @@ class QualityReport:
         return self.ratchet.passed
 
     def summary_metrics(self) -> dict[str, int | float]:
-        """Flat scalar metrics dictionary designed for Phase 1b time-series history."""
         return {
             "cycleCount": self.dag.cycle_count, "layerViolationCount": self.dag.layer_violation_count,
             "deepImportCount": self.dag.deep_import_count, "thinEntrypointCount": self.dag.thin_entrypoint_count,
@@ -555,7 +489,6 @@ class QualityReport:
             "fakeMissingBoundaryCount": self.tests.fake_missing_boundary_count,
             "zeroAssertionTestCount": self.tests.zero_assertion_test_count,
             "privateAttrAccessCount": self.tests.private_attr_access_count,
-            "documentedModuleCount": self.docs.documented_count, "totalModuleCount": self.docs.module_count,
             "newViolationCount": len(self.ratchet.new_violations),
             "allowlistedViolationCount": len(self.ratchet.allowlisted_violations),
             "staleAllowlistCount": len(self.ratchet.stale_allowlist_entries),
@@ -566,7 +499,7 @@ class QualityReport:
             "schemaVersion": self.schema_version, "passed": self.passed,
             "summaryMetrics": self.summary_metrics(), "dag": self.dag.to_dict(),
             "fnDepth": self.fn_depth.to_dict(), "tests": self.tests.to_dict(),
-            "docs": self.docs.to_dict(), "ratchet": self.ratchet.to_dict(),
+            "ratchet": self.ratchet.to_dict(),
         }
 
     @classmethod
@@ -575,7 +508,6 @@ class QualityReport:
             dag=DagReport.from_dict(data["dag"]),
             fn_depth=FunctionDepthReport.from_dict(data["fnDepth"]),
             tests=TestHygieneReport.from_dict(data["tests"]),
-            docs=DocsReport.from_dict(data["docs"]),
             ratchet=RatchetResult.from_dict(data["ratchet"]),
             schema_version=data["schemaVersion"],
         )

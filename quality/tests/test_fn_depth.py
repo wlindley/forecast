@@ -1,12 +1,3 @@
-"""Boundary tests for `quality.analyzers.fn_depth` SLOC tail and depth pincers.
-
-User docs:
-    Run with `python3 -m unittest discover -v -s quality/tests -t .`.
-
-Maintainer docs:
-    Exercises the 30/31 SLOC boundary, docstring/comment/decorator exclusion,
-    top-10 capping, pass-through detection, and Ousterhout module depth ratio.
-"""
 from __future__ import annotations
 
 import tempfile
@@ -36,7 +27,6 @@ class FnDepthAnalyzerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write(root / "pkg" / "__init__.py", "")
-            # 1 def line + 29 body lines = 30 SLOC (allowed); 1 + 30 = 31 SLOC (flagged).
             src = "@staticmethod\n" + _make_fn("ok_30", 29) + "\n"
             for i in range(12):
                 src += _make_fn(f"big_{i:02d}", 30 + (i % 3)) + "\n"

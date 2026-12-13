@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Idempotent one-time setup for automatic `forecast-data` deploys on `agents-vm`.
-#
-# Usage: sudo bash infra/deploy/setup.sh
-# Creates the isolated non-sudo `forecast-deploy` user, installs the GitHub
-# Actions runner binary into `~forecast-deploy/actions-runner`, migrates a legacy
-# `/opt/forecast-data/{app,venv}` install to `/opt/forecast-data/{releases,venvs,current}`,
-# installs the immutable root-owned `forecast-deploy-apply` helper, and writes a
-# `visudo`-validated `/etc/sudoers.d/forecast-deploy` policy.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -44,6 +36,7 @@ ensure_packages() {
   fi
 }
 
+# shellcheck disable=SC2120
 runner_arch() {
   local machine=${1:-}
   [[ -n ${machine} ]] || machine=$(uname -m)
@@ -73,7 +66,6 @@ raise SystemExit(1)
 
 install_runner_tarball() {
   local url=$1 sha=$2 runner_dir=$3
-  # Why: download, verify, and extract unprivileged so root never writes inside a user-owned dir.
   runuser -u "${DEPLOY_USER}" -- bash -euo pipefail -s -- "${url}" "${sha}" "${runner_dir}" <<'EOF'
 tarball=$(mktemp)
 trap 'rm -f "${tarball}"' EXIT
@@ -90,6 +82,7 @@ ensure_runner() {
   if [[ -x ${runner_dir}/config.sh ]]; then
     return 0
   fi
+  # shellcheck disable=SC2119
   arch=$(runner_arch)
   if ! resolved=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest | parse_runner_release "${arch}"); then
     log "error: failed to resolve actions-runner release asset for ${arch}"
@@ -184,7 +177,6 @@ install_helper() {
     "${HERE}/forecast_deploy" "${LIB_DIR}/"
   chown -R root:root "${LIB_DIR}"
   chmod -R a+rX,go-w "${LIB_DIR}"
-  # Why: `-I` isolates Python from PYTHONPATH/PYTHON* env vars when invoked via sudo.
   cat <<'EOF' | install -o root -g root -m 755 /dev/stdin "${APPLY_BIN}"
 #!/usr/bin/python3 -I
 import sys
@@ -226,7 +218,7 @@ next_step_message() {
   if [[ -f ${runner_dir}/.runner ]]; then
     printf 'done. GitHub runner already registered under %s.\n' "${DEPLOY_USER}"
   else
-    printf 'done. Next: register the GitHub runner under %s (see infra/deploy/README.md).\n' "${DEPLOY_USER}"
+    printf 'done. Next: register the GitHub runner under %s (see infra/VM_SETUP.md).\n' "${DEPLOY_USER}"
   fi
 }
 

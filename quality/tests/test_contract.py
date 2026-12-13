@@ -1,12 +1,3 @@
-"""Boundary tests for `quality.contract` layer and allowlist loaders.
-
-User docs:
-    Run with `python3 -m unittest discover -v -s quality/tests -t .`.
-
-Maintainer docs:
-    Exercises valid loads plus fast-fail rejection of dependency cycles,
-    unknown packages, duplicate import roots, malformed keys, and empty reasons.
-"""
 from __future__ import annotations
 
 import json

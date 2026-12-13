@@ -1,15 +1,3 @@
-"""Repository Python file discovery and canonical module-name resolution.
-
-User docs:
-    Call `discover_repo(repo_root, contract)` to enumerate all production and
-    test Python files belonging to packages declared in `layers.json`.
-
-Maintainer docs:
-    Depends on `quality.contract` (stdlib-only). Walks `__init__.py` ancestor
-    chains to derive importable dotted module names for packages and uses
-    path-scoped names plus `local_dir` so flat-script directories (e.g.
-    `infra/budget-guard` vs `infra/webhook-dispatch`) never collide.
-"""
 from __future__ import annotations
 
 import os
@@ -25,7 +13,6 @@ IGNORED_DIRS: frozenset[str] = frozenset(
 
 @dataclass(frozen=True)
 class DiscoveredFile:
-    """One discovered Python source file with resolved package/module identity."""
 
     abs_path: Path
     rel_path: str
@@ -38,7 +25,6 @@ class DiscoveredFile:
 
 @dataclass(frozen=True)
 class DiscoveredRepo:
-    """Partitioned production and test Python files discovered for a repo."""
 
     production_files: tuple[DiscoveredFile, ...]
     test_files: tuple[DiscoveredFile, ...]
@@ -49,7 +35,6 @@ def _should_skip_dir(name: str) -> bool:
 
 
 def resolve_module_name(repo_root: Path, file_path: Path) -> tuple[str, bool]:
-    """Derive canonical dotted module name and `is_package` flag for `file_path`."""
     root = repo_root.resolve()
     target = file_path.resolve()
     is_pkg = target.name == "__init__.py"
@@ -89,7 +74,6 @@ def _scan_package(repo_root: Path, pkg: PackageSpec) -> list[DiscoveredFile]:
 
 
 def discover_repo(repo_root: Path, contract: LayerContract) -> DiscoveredRepo:
-    """Discover all production and test Python files across contracted packages."""
     root = repo_root.resolve()
     prod: list[DiscoveredFile] = []
     tests: list[DiscoveredFile] = []

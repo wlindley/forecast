@@ -1,16 +1,3 @@
-"""In-CI `CodeQualityCollector` publishing conformance, DAG, coverage, and hotspots.
-
-User docs:
-    Registered in `status_page.registry.create_default_registry()` as the live
-    `in_ci` collector for `code_quality` (`data/sections/code_quality.json`),
-    appending tool-version-annotated history points to `HistoryStore`.
-
-Maintainer docs:
-    Depends on the public `quality` facade (`quality/__init__.py` only—zero
-    deep imports), `status_page.boundaries.{git_history,test_runner}`,
-    `status_page.code_quality_models`, `status_page.coverage_metrics`, and
-    `status_page.git_metrics`.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -47,7 +34,7 @@ _HISTORY_SUMMARY_KEYS: tuple[str, ...] = (
     "newViolationCount", "staleAllowlistCount", "cycleCount", "layerViolationCount",
     "deepImportCount", "thinEntrypointCount", "overLimitFunctionCount", "passThroughCount",
     "medianDepthRatio", "mockUsageCount", "strayFakeCount", "fakeMissingBoundaryCount",
-    "zeroAssertionTestCount", "privateAttrAccessCount", "documentedModuleCount", "totalModuleCount",
+    "zeroAssertionTestCount", "privateAttrAccessCount",
 )
 
 
@@ -58,7 +45,6 @@ def _layers_config_hash(layers_path: Path) -> str:
 def _coverage_package_roots(
     repo_dir: Path, contract: LayerContract, coverage_files: Sequence[FileCoverageData]
 ) -> tuple[tuple[str, str], ...]:
-    """Return declared package roots plus any top-level Python packages seen in coverage."""
     roots: list[tuple[str, str]] = [(pkg.name, pkg.root) for pkg in contract.packages]
     known_roots = {root for _name, root in roots}
     for fc in coverage_files:
@@ -67,7 +53,6 @@ def _coverage_package_roots(
             continue
         if any(fc.path == r or fc.path.startswith(r + "/") for r in known_roots):
             continue
-        # Include real top-level packages (e.g. forecast_common before layers.json lists it).
         if (repo_dir / top / "__init__.py").is_file():
             roots.append((top, top))
             known_roots.add(top)
@@ -78,7 +63,7 @@ def _build_conformance_payload(report: QualityReport, allowlist_size: int) -> di
     counts = {kind.value: 0 for kind in ViolationKind}
     for v in report.all_violations:
         counts[v.kind.value] += 1
-    fn, t, d = report.fn_depth, report.tests, report.docs
+    fn, t = report.fn_depth, report.tests
     return {
         "passed": report.passed, "violationCounts": counts, "allowlistSize": allowlist_size,
         "newViolationCount": len(report.ratchet.new_violations),
@@ -95,10 +80,6 @@ def _build_conformance_payload(report: QualityReport, allowlist_size: int) -> di
             "mockUsageCount": t.mock_usage_count, "strayFakeCount": t.stray_fake_count,
             "fakeMissingBoundaryCount": t.fake_missing_boundary_count,
             "zeroAssertionTestCount": t.zero_assertion_test_count, "privateAttrAccessCount": t.private_attr_access_count,
-        },
-        "docs": {
-            "moduleCount": d.module_count, "documentedCount": d.documented_count,
-            "missingUserCount": d.missing_user_count, "missingMaintainerCount": d.missing_maintainer_count,
         },
     }
 
@@ -176,7 +157,6 @@ def _format_summary(report: QualityReport, allowlist_size: int, overall_cov: flo
 
 
 class CodeQualityCollector(SectionCollector):
-    """In-CI collector for the `code_quality` status-page section."""
 
     def __init__(
         self, *, repository: str = "wlindley/forecast",

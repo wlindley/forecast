@@ -1,15 +1,3 @@
-"""Static import-graph, Tarjan SCC cycle, layer, deep-import, and export analyzer.
-
-User docs:
-    Call `analyze_dag(repo, contract)` to detect import cycles, layer violations,
-    cross-package deep imports, thin-entrypoint violations, and per-package
-    `__all__` / re-export counts (Goodhart pincer).
-
-Maintainer docs:
-    Depends on `quality.contract`, `quality.discovery`, and `quality.schema`.
-    Uses stdlib `ast` only. Resolves absolute imports, relative imports, and
-    flat-script sibling imports without executing target code.
-"""
 from __future__ import annotations
 
 import ast
@@ -252,7 +240,6 @@ def _build_dag_edges(
 
 
 def analyze_dag(repo: DiscoveredRepo, contract: LayerContract) -> DagReport:
-    """Build static import graph and check cycles, layers, deep imports, and exports."""
     files = repo.production_files
     by_mod = {f.module_name: f for f in files}
     pkg_modules = {f.module_name for f in files if f.is_package}

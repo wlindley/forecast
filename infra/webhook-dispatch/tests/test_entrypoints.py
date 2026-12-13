@@ -1,4 +1,3 @@
-"""Smoke tests for deploy-only files, README deploy flags, and lazy imports."""
 from __future__ import annotations
 
 import os
@@ -20,18 +19,8 @@ class EntrypointTest(unittest.TestCase):
         compiled = py_compile.compile(os.path.join(ROOT, "main.py"), doraise=True)
         self.assertTrue(compiled and os.path.isfile(compiled))
 
-    def test_main_exposes_entry_point_named_in_readme(self):
+    def test_main_exposes_entry_point(self):
         self.assertIn("def webhook_dispatch(", read("main.py"))
-        self.assertIn("--entry-point=webhook_dispatch", read("README.md"))
-
-    def test_readme_pins_deploy_safety_flags(self):
-        readme = read("README.md")
-        for flag in (
-            "--max-instances=1", "--memory=256Mi", "--timeout=30s",
-            "--set-secrets=", "AGENT_LOGINS=forecast-agent[bot]",
-        ):
-            with self.subTest(flag=flag):
-                self.assertIn(flag, readme)
 
     def test_requirements_cover_runtime_imports(self):
         requirements = read("requirements.txt")
@@ -40,7 +29,6 @@ class EntrypointTest(unittest.TestCase):
                 self.assertIn(package, requirements)
 
     def test_github_dispatch_imports_without_cryptography(self):
-        # Lazy import keeps unit tests stdlib-only and cold starts light for ignored/ping events.
         code = ("import sys; sys.modules['cryptography'] = None; "
                 "import github_dispatch; assert hasattr(github_dispatch, 'GitHubDispatcher')")
         done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True)

@@ -1,12 +1,3 @@
-"""Boundary tests for `quality.cli` and `quality.runner` end-to-end flows.
-
-User docs:
-    Run with `python3 -m unittest discover -v -s quality/tests -t .`.
-
-Maintainer docs:
-    Exercises `check` (exit 0/1/2), `report --json` schema round-trip, text
-    formatting, and error handling against synthetic temporary repositories.
-"""
 from __future__ import annotations
 
 import io
@@ -54,17 +45,17 @@ class CliAndRunnerTest(unittest.TestCase):
             self.assertEqual(rc_rep, 0)
             parsed = QualityReport.from_dict(json.loads(jout.getvalue()))
             self.assertTrue(parsed.passed)
-            self.assertEqual(parsed.docs.documented_count, 1)
 
     def test_check_fails_on_new_violation_and_stale_allowlist_and_bad_contract(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _seed_repo(root, allowlist=[{"key": "deep_import:pkg/x.py:other.y", "reason": "stale"}])
-            _write(root / "pkg" / "undoc.py", "X = 1\n")
+            long_body = "\n".join(f"    x += {i}" for i in range(31))
+            _write(root / "pkg" / "long_fn.py", f"def too_long(x: int) -> int:\n{long_body}\n    return x\n")
             out, err = io.StringIO(), io.StringIO()
             rc = main(["check", "--repo-root", str(root)], stream=out, err_stream=err)
             self.assertEqual(rc, 1)
-            self.assertIn("NEW [missing_doc_section]", out.getvalue())
+            self.assertIn("NEW [function_too_long]", out.getvalue())
             self.assertIn("STALE allowlist entry", out.getvalue())
 
             rc_rep = main(["report", "--repo-root", str(root)], stream=io.StringIO(), err_stream=err)

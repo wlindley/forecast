@@ -1,12 +1,3 @@
-"""Boundary tests for `quality.schema` models, validation, and JSON codecs.
-
-User docs:
-    Run with `python3 -m unittest discover -v -s quality/tests -t .`.
-
-Maintainer docs:
-    Verifies frozen dataclass validation, camelCase round-trips, derived
-    properties, and line-independent `Violation.key` generation.
-"""
 from __future__ import annotations
 
 import math
@@ -18,7 +9,6 @@ from quality.schema import (
     DagEdge,
     DagNode,
     DagReport,
-    DocsReport,
     FunctionDepthReport,
     FunctionOffender,
     ModuleDepthMetric,
@@ -100,24 +90,20 @@ class CoreSchemaTest(unittest.TestCase):
             FunctionDepthReport(30, 20, 11, offenders, 0, 1.0, (), ())
 
     def test_top_level_quality_report_roundtrips_and_computes_summary(self) -> None:
-        v_doc = Violation(ViolationKind.MISSING_DOC_SECTION, "a.py", "a", 1, "missing maintainer")
+        v_len = Violation(ViolationKind.FUNCTION_TOO_LONG, "a.py", "f", 10, "35 > 30")
         tests = TestHygieneReport(2, 5, 0, 1, 0, 1, 2, ())
-        docs = DocsReport(4, 3, 0, 1, (v_doc,))
-        ratchet = RatchetResult((), (v_doc,), ())
+        ratchet = RatchetResult((), (v_len,), ())
         report = QualityReport(
             dag=DagReport(4, 2, (), (), ()),
-            fn_depth=FunctionDepthReport(30, 8, 0, (), 1, 5.25, (), ()),
+            fn_depth=FunctionDepthReport(30, 8, 1, (), 1, 5.25, (), (v_len,)),
             tests=tests,
-            docs=docs,
             ratchet=ratchet,
         )
         self.assertTrue(report.passed)
-        self.assertEqual(report.all_violations, (v_doc,))
+        self.assertEqual(report.all_violations, (v_len,))
         self.assertEqual(report.summary_metrics()["allowlistedViolationCount"], 1)
         self.assertEqual(QualityReport.from_dict(report.to_dict()), report)
         self.assertFalse(RatchetResult((), (), ("stale:a.py:x",)).passed)
-        with self.assertRaises(ValueError):
-            DocsReport(2, 3, 0, 0, ())
 
 
 if __name__ == "__main__":

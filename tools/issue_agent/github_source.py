@@ -1,31 +1,3 @@
-"""GitHub adapter + CLI: list threads awaiting an agent response.
-
-User docs:
-    python3 -m issue_agent.github_source [--repo OWNER/REPO] [--owner LOGIN]
-        [--agent-login BOT_LOGIN ...]
-    (run with `tools/` on PYTHONPATH). Prints a JSON array of
-    {kind, number, title, url} for pending threads; `[]` means nothing to do.
-    `--agent-login` (repeatable, e.g. `forecast-agent[bot]`) names the bot
-    identities the agent posts as; without it the agent is assumed to post as
-    the owner (the legacy harness).
-
-Maintainer docs:
-    Only issues *authored by the owner* are fetched. PRs are listed by any
-    author, then kept only if the body has MARKER and the author is trusted
-    (owner or an agent login), so third-party threads never reach `thread`.
-    Comments and reviews come from the REST API, whose bot logins carry the
-    `[bot]` suffix that no human login can have; gh's GraphQL JSON drops it on
-    comments, which would let a user named like the App pass as the bot.
-    Bot authors from `gh ... list` (`app/<slug>`, is_bot) are mapped to the
-    same REST form. Each entry records its `EntryKind` (and REST comment id)
-    so `acknowledge(thread)` can post idempotent `eyes` reactions to the exact
-    issue or comment endpoint; top-level PR reviews have no reactions API and
-    are skipped. Inline PR review comments also parse `path` and `line` (falling
-    back to `original_line` as outdated) into `CodeLocation` so the worker
-    prompt tells the agent where each comment points. All GitHub I/O lives
-    here, behind the injectable `run` callable (`make_gh_runner` injects
-    per-call env without mutating `os.environ`), keeping `thread` pure.
-"""
 from __future__ import annotations
 
 import argparse
@@ -67,14 +39,12 @@ def make_gh_runner(
     *,
     run: Callable[..., str] = gh,
 ) -> Runner:
-    """Return a `Runner` injecting a fresh environment mapping on every `gh` call."""
     def _run(args: list[str]) -> str:
         return run(args, env=env_factory())
     return _run
 
 
 def _login(author: dict) -> str:
-    """REST-style login: gh list JSON shows Apps as `app/<slug>` with is_bot."""
     login = author.get("login", "")
     return login.removeprefix("app/") + "[bot]" if author.get("is_bot") else login
 
@@ -91,7 +61,6 @@ def _location(raw: dict) -> CodeLocation | None:
     if line is not None:
         start = _pos_int(raw.get("start_line"))
         return CodeLocation(path, line, start if start is not None and start <= line else None)
-    # Outdated diff comments have line=None and carry original_line instead.
     orig = _pos_int(raw.get("original_line"))
     if orig is not None:
         start = _pos_int(raw.get("original_start_line"))
@@ -163,7 +132,6 @@ class GitHubSource:
         return json.loads(out)
 
     def _api(self, path: str) -> list[dict]:
-        # --slurp wraps each page in an outer array; flatten so nothing past page 1 is lost.
         out = self._run(["api", "--paginate", "--slurp", f"repos/{self._repo}/{path}?per_page=100"])
         return [item for page in json.loads(out) for item in page]
 
@@ -185,9 +153,6 @@ class GitHubSource:
                 for r in raws]
 
     def _pr_entries_and_decisions(self, number: int) -> tuple[list[Entry], tuple[ReviewDecision, ...]]:
-        # Drafts (no submitted_at) aren't published; empty-body reviews (bare
-        # approvals carrying inline comments) are omitted from Thread entries
-        # but preserved as ReviewDecision for shepherd approval state.
         raw_reviews = self._api(f"pulls/{number}/reviews")
         review_entries = [_entry(v, EntryKind.REVIEW) for v in raw_reviews
                           if v.get("submitted_at") and v.get("body")]
@@ -200,7 +165,6 @@ class GitHubSource:
         return entries, decisions
 
     def _opened_by_agent(self, raw: dict) -> bool:
-        # Marked, and by the owner (legacy) or an agent login: admits() checks both.
         return MARKER in (raw.get("body") or "") and self._trust.admits(_entry(raw))
 
     def pull_requests(self) -> list[Thread]:
@@ -239,19 +203,16 @@ class GitHubSource:
         )
 
     def pull_request_states(self) -> list[PullRequestState]:
-        """Return open trusted PRs with review decisions and required check status."""
         raws = filter(self._opened_by_agent, self._list("pr", _PR_STATE_FIELDS))
         return [self._build_pr_state(r) for r in raws]
 
     def main_head_oid(self) -> str:
-        """Return the current commit SHA of `refs/heads/main`."""
         return str(self._api_obj("git/ref/heads/main")["object"]["sha"])
 
     def pending(self) -> list[Thread]:
         return pending([*self.issues(), *self.pull_requests()], self._trust)
 
     def acknowledge(self, thread: Thread, reaction: str = SEEN_REACTION) -> None:
-        """Add `reaction` to every unanswered owner request on `thread`."""
         for entry in thread.unanswered_requests(self._trust):
             path = _reaction_path(self._repo, thread, entry)
             if path is not None:
@@ -259,7 +220,7 @@ class GitHubSource:
 
 
 def main(argv: list[str] | None = None, run: Runner = gh) -> None:
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p = argparse.ArgumentParser(description="Find pending GitHub issues and PRs.")
     p.add_argument("--repo", default="wlindley/forecast")
     p.add_argument("--owner", default="wlindley")
     p.add_argument("--agent-login", action="append", default=[], dest="agent_logins")

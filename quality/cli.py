@@ -1,15 +1,3 @@
-"""Thin CLI entrypoint for running conformance checks and emitting JSON reports.
-
-User docs:
-    Verify ratchet gates (exit 0 on pass, 1 on violations/stale allowlist, 2 on error):
-        python3 -m quality check [--repo-root .]
-    Emit the full JSON or text quality report:
-        python3 -m quality report [--json] [--repo-root .]
-
-Maintainer docs:
-    Top-level CLI entrypoint of the `quality` DAG. Imports only from the public
-    `quality` package facade and stdlib (`argparse`, `json`, `sys`).
-"""
 from __future__ import annotations
 
 import argparse
@@ -45,7 +33,6 @@ def _format_text(report: QualityReport) -> str:
         f"  DAG: cycles={m['cycleCount']} layers={m['layerViolationCount']} deep={m['deepImportCount']} entrypoints={m['thinEntrypointCount']}",
         f"  Functions: >{report.fn_depth.max_sloc_limit}SLOC={m['overLimitFunctionCount']} pass_throughs={m['passThroughCount']} median_depth={m['medianDepthRatio']}",
         f"  Tests: mocks={m['mockUsageCount']} stray_fakes={m['strayFakeCount']} unbounded_fakes={m['fakeMissingBoundaryCount']} zero_assert={m['zeroAssertionTestCount']} priv_access={m['privateAttrAccessCount']}",
-        f"  Docs: {m['documentedModuleCount']}/{m['totalModuleCount']} documented",
         f"  Ratchet: new={m['newViolationCount']} allowlisted={m['allowlistedViolationCount']} stale={m['staleAllowlistCount']}",
     ]
     for v in report.ratchet.new_violations:
@@ -56,7 +43,6 @@ def _format_text(report: QualityReport) -> str:
 
 
 def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None, err_stream: TextIO | None = None) -> int:
-    """Execute the `quality` CLI and return a POSIX exit code (0 pass, 1 gate fail, 2 error)."""
     args = _build_parser().parse_args(argv)
     out = stream or sys.stdout
     err = err_stream or sys.stderr

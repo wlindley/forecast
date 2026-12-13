@@ -1,5 +1,3 @@
-"""Boundary and security-invariant tests for infra/forecast-backtest/setup.sh and systemd units."""
-
 import os
 import re
 import subprocess
@@ -12,7 +10,6 @@ INFRA_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = INFRA_DIR.parents[1]
 SYSTEMD_DIR = INFRA_DIR / "systemd"
 SETUP_SH = INFRA_DIR / "setup.sh"
-README_MD = INFRA_DIR / "README.md"
 DATA_SETUP_SH = REPO_ROOT / "infra" / "forecast-data" / "setup.sh"
 SLICE_PATH = SYSTEMD_DIR / "forecast-backtest.slice"
 SERVICE_TEMPLATE_PATH = SYSTEMD_DIR / "forecast-backtest-runner.service.template"
@@ -29,7 +26,6 @@ def run_setup(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def parse_systemd_unit(path: Path) -> dict[str, dict[str, list[str]]]:
-    """Parse a systemd unit preserving repeated keys (e.g. multiple Environment= lines)."""
     sections: dict[str, dict[str, list[str]]] = {}
     current: dict[str, list[str]] | None = None
     for raw_line in path.read_text(encoding="utf-8").splitlines():
@@ -102,7 +98,6 @@ class SetupIsolationInvariantsTest(unittest.TestCase):
         self.assertNotRegex(code, r"usermod\b.*\b(sudo|forecast-data)\b")
         self.assertNotRegex(code, r"setfacl\b.*DATA_RO_GROUP[^\n]*w")
         self.assertNotIn("/etc/forecast-data", code)
-        # Cross-check that forecast-data/setup.sh keeps /etc/forecast-data/env at 600 forecast-data:forecast-data.
         data_code = self._non_comment_code(DATA_SETUP_SH)
         self.assertIn('chmod 600 "${CONFIG_DIR}/env"', data_code)
         self.assertIn('chown "${SERVICE_USER}:${SERVICE_USER}" "${CONFIG_DIR}/env"', data_code)
@@ -171,25 +166,12 @@ class RunnerServiceTemplateTest(unittest.TestCase):
         self.assertNotIn("sudo", sup_groups)
 
 
-class ReadmeWorkflowSnippetTest(unittest.TestCase):
-    def _extract_workflow_yaml(self) -> str:
-        readme = README_MD.read_text(encoding="utf-8")
-        match = re.search(r"```yaml\n(.*?)\n```", readme, re.DOTALL)
-        self.assertIsNotNone(match, "README.md must include a fenced ```yaml workflow snippet")
-        assert match is not None
-        return match.group(1)
+class LiveBacktestWorkflowTest(unittest.TestCase):
+    def _read_workflow_yaml(self) -> str:
+        return (REPO_ROOT / ".github" / "workflows" / "backtest.yml").read_text(encoding="utf-8")
 
-    def test_readme_documents_owner_and_maintainer_guides_without_svc_install(self) -> None:
-        readme = README_MD.read_text(encoding="utf-8")
-        self.assertIn("## Consumer / Owner Guide", readme)
-        self.assertIn("## Maintainer Guide", readme)
-        self.assertIn("sudo bash", readme)
-        self.assertIn("forecast-backtest/setup.sh", readme)
-        self.assertIn("systemctl start forecast-backtest-runner.service", readme)
-        self.assertIn("forecast-backtest.slice", readme)
-
-    def test_workflow_snippet_enforces_dispatch_guard_concurrency_inputs_and_outputs(self) -> None:
-        raw_yaml = self._extract_workflow_yaml()
+    def test_workflow_enforces_dispatch_guard_concurrency_inputs_and_outputs(self) -> None:
+        raw_yaml = self._read_workflow_yaml()
         non_comment = "\n".join(line for line in raw_yaml.splitlines() if not line.lstrip().startswith("#"))
         self.assertIn("workflow_dispatch:", non_comment)
         self.assertIn("push:", non_comment)
@@ -234,13 +216,12 @@ class ReadmeWorkflowSnippetTest(unittest.TestCase):
             'mc_trials="${BT_MC_TRIALS:-0}"',
         ):
             self.assertIn(fallback, non_comment)
-        # Inputs and event refs must be passed via env: rather than interpolated directly inside shell run: lines.
         for line in non_comment.splitlines():
             if "${{ inputs." in line or "${{ github.event." in line:
                 self.assertRegex(line, r"^\s+BT_[A-Z_]+:\s+\$\{\{\s*(inputs|github\.event)\.")
 
-    def test_workflow_snippet_shell_blocks_pass_bash_syntax_check(self) -> None:
-        raw_yaml = self._extract_workflow_yaml() + "\n"
+    def test_workflow_shell_blocks_pass_bash_syntax_check(self) -> None:
+        raw_yaml = self._read_workflow_yaml() + "\n"
         blocks = re.findall(r"        run: \|\n((?:          .*\n|\n)+)", raw_yaml)
         self.assertGreaterEqual(len(blocks), 5)
         for idx, raw_block in enumerate(blocks):
@@ -248,14 +229,14 @@ class ReadmeWorkflowSnippetTest(unittest.TestCase):
             proc = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True, check=False)
             self.assertEqual(proc.returncode, 0, f"bash -n failed on workflow run block #{idx}:\n{proc.stderr}")
 
-    def test_workflow_snippet_run_step_parses_with_bash_syntax_check(self) -> None:
-        raw_yaml = self._extract_workflow_yaml()
+    def test_workflow_run_step_parses_with_bash_syntax_check(self) -> None:
+        raw_yaml = self._read_workflow_yaml()
         match = re.search(
             r"name: Run backtest and stage model snapshot.*?run: \|\n(.*?)\n      - name:",
             raw_yaml,
             re.DOTALL,
         )
-        self.assertIsNotNone(match, "Could not locate Run backtest shell block in README workflow snippet")
+        self.assertIsNotNone(match, "Could not locate Run backtest shell block in backtest.yml")
         assert match is not None
         script = "\n".join(line[10:] if line.startswith("          ") else line for line in match.group(1).splitlines())
         proc = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True, check=False)
