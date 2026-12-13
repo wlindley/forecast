@@ -14,8 +14,8 @@ User docs:
     model artifact stores (`LocalForecasterStore`, `InMemoryForecasterStore`),
     baseline forecasters (`PersistenceForecaster`,
     `PersistenceResidualQuantileForecaster`, `SeasonalQuantileForecaster`,
-    `RampBlendedSeasonalForecaster`, `DiurnalRatioForecaster`), and
-    `ForecasterRegistry`.
+    `RampBlendedSeasonalForecaster`, `DiurnalRatioForecaster`,
+    `KnnTrajectoryAnalogForecaster`), and `ForecasterRegistry`.
 
 Maintainer docs:
     Top-level package with strict one-way dependency `forecasting -> forecast_data`.
@@ -42,6 +42,11 @@ from forecasting.baselines.diurnal_ratio import (
     DiurnalRatioCodec,
     DiurnalRatioConfig,
     DiurnalRatioForecaster,
+)
+from forecasting.baselines.knn_trajectory_analog import (
+    KnnTrajectoryAnalogCodec,
+    KnnTrajectoryAnalogConfig,
+    KnnTrajectoryAnalogForecaster,
 )
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
 from forecasting.baselines.persistence_residual_quantile import (
@@ -195,6 +200,9 @@ __all__ = [
     "InMemorySeriesData",
     "IssueRunSummary",
     "IssuedForecastRecord",
+    "KnnTrajectoryAnalogCodec",
+    "KnnTrajectoryAnalogConfig",
+    "KnnTrajectoryAnalogForecaster",
     "LoadedForecaster",
     "LocalForecasterStore",
     "ParamValue",

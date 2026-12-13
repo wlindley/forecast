@@ -119,16 +119,47 @@ validate_slice_file() {
   fi
 }
 
+# Canonical PATH placing classic-snap gcloud dirs ahead of /snap/bin (after /usr/bin)
+# so NoNewPrivileges=true can invoke gcloud directly without going through setuid snap-confine.
+backtest_runtime_path() {
+  printf '%s\n' '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/google-cloud-cli/current/bin:/snap/google-cloud-sdk/current/bin:/snap/bin'
+}
+
+# Ensure a GitHub Actions runner `.path` resolves classic-snap gcloud ahead of /snap/bin.
+# Why: `./config.sh` snapshots the interactive shell's PATH into `.path`, overriding
+# systemd's EnvironmentFile PATH during workflow runs under NoNewPrivileges=true.
+render_runner_path() {
+  local current=${1:-}
+  if [[ -z ${current} ]]; then
+    backtest_runtime_path
+    return 0
+  fi
+  local -a parts=() out=()
+  local entry seen=0
+  IFS=':' read -r -a parts <<<"${current}"
+  for entry in "${parts[@]}"; do
+    [[ -z ${entry} || ${entry} == /snap/google-cloud-cli/current/bin || ${entry} == /snap/google-cloud-sdk/current/bin ]] && continue
+    if [[ ${entry} == /snap/bin && ${seen} -eq 0 ]]; then
+      out+=(/snap/google-cloud-cli/current/bin /snap/google-cloud-sdk/current/bin)
+      seen=1
+    fi
+    out+=("${entry}")
+  done
+  if [[ ${seen} -eq 0 ]]; then
+    out+=(/snap/google-cloud-cli/current/bin /snap/google-cloud-sdk/current/bin)
+  fi
+  (IFS=':'; printf '%s\n' "${out[*]}")
+}
+
 # Render non-secret runtime environment for /etc/forecast-backtest/config.env.
-# Classic-snap gcloud dirs precede /snap/bin (after /usr/bin) so NoNewPrivileges=true
-# can invoke gcloud directly without going through setuid snap-confine.
 render_config_env() {
   if ! valid_bucket_uri "$1"; then
     log "error: invalid GCS bucket URI '$1'"
     return 1
   fi
-  local artifact_bucket
+  local artifact_bucket runtime_path
   artifact_bucket=$(artifact_bucket_uri "$1")
+  runtime_path=$(backtest_runtime_path)
   local data_dir=${2:-/var/lib/forecast-data} backtest_dir=${3:-/var/lib/forecast-backtest}
   cat <<EOF
 FORECAST_DATA_DIR=${data_dir}
@@ -139,7 +170,7 @@ OMP_NUM_THREADS=1
 OPENBLAS_NUM_THREADS=1
 MKL_NUM_THREADS=1
 NUMEXPR_NUM_THREADS=1
-PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/google-cloud-cli/current/bin:/snap/google-cloud-sdk/current/bin:/snap/bin
+PATH=${runtime_path}
 EOF
 }
 

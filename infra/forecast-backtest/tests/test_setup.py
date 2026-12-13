@@ -94,6 +94,7 @@ class SetupIsolationInvariantsTest(unittest.TestCase):
         self.assertIn('setfacl -m "g:${DATA_RO_GROUP}:r" "${db_file}"', code)
         self.assertIn("validate_slice_file", code)
         self.assertIn("render_runner_service", code)
+        self.assertIn("sync_runner_path", code)
         self.assertIn("systemctl daemon-reload", code)
 
     def test_setup_never_grants_sudo_write_data_or_forecast_data_env_access(self) -> None:

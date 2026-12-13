@@ -152,6 +152,29 @@ class RenderConfigAndServiceTest(unittest.TestCase):
         self.assertNotEqual(call("render_runner_service", str(SERVICE_TEMPLATE), "bad/rel").returncode, 0)
         self.assertNotEqual(call("render_runner_service", "/no/such/template", runner_dir).returncode, 0)
 
+    def test_render_runner_path_places_classic_snap_gcloud_ahead_of_snap_bin(self) -> None:
+        default_path = call("render_runner_path", "").stdout.strip()
+        self.assertEqual(default_path, call("backtest_runtime_path").stdout.strip())
+
+        login_path = "/home/forecast-backtest/.local/bin:/usr/local/bin:/usr/bin:/bin:/snap/bin"
+        fixed = call("render_runner_path", login_path).stdout.strip()
+        entries = fixed.split(":")
+        self.assertEqual(entries[0], "/home/forecast-backtest/.local/bin")
+        self.assertLess(entries.index("/usr/bin"), entries.index("/snap/google-cloud-cli/current/bin"))
+        self.assertLess(entries.index("/snap/google-cloud-cli/current/bin"), entries.index("/snap/bin"))
+        self.assertLess(entries.index("/snap/google-cloud-sdk/current/bin"), entries.index("/snap/bin"))
+        # Idempotent on already-fixed PATH and reorders misordered PATH.
+        self.assertEqual(call("render_runner_path", fixed).stdout.strip(), fixed)
+        misordered = "/usr/bin:/snap/bin:/snap/google-cloud-cli/current/bin"
+        reordered = call("render_runner_path", misordered).stdout.strip().split(":")
+        self.assertLess(reordered.index("/snap/google-cloud-cli/current/bin"), reordered.index("/snap/bin"))
+        # Appends classic-snap dirs when /snap/bin is absent.
+        no_snap = call("render_runner_path", "/usr/local/bin:/usr/bin").stdout.strip().split(":")
+        self.assertEqual(
+            no_snap,
+            ["/usr/local/bin", "/usr/bin", "/snap/google-cloud-cli/current/bin", "/snap/google-cloud-sdk/current/bin"],
+        )
+
 
 class RunnerHelpersTest(unittest.TestCase):
     def test_runner_arch_and_parse_runner_release(self) -> None:

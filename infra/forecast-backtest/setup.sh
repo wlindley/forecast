@@ -124,6 +124,17 @@ ensure_runner() {
   log "installed GitHub Actions runner into ${runner_dir}"
 }
 
+sync_runner_path() {
+  local runner_dir=$1 current="" updated
+  [[ -f ${runner_dir}/.path ]] || return 0
+  current=$(tr -d '\r\n' <"${runner_dir}/.path")
+  updated=$(render_runner_path "${current}")
+  # Why: run unprivileged so root never writes inside a user-owned dir.
+  runuser -u "${SERVICE_USER}" -- bash -euo pipefail -s -- "${runner_dir}/.path" "${updated}" <<'EOF'
+printf '%s\n' "$2" >"$1"
+EOF
+}
+
 install_systemd() {
   local runner_dir=$1
   local slice_src="${HERE}/systemd/forecast-backtest.slice"
@@ -152,6 +163,7 @@ main() {
   home=$(getent passwd "${SERVICE_USER}" | cut -d: -f6)
   runner_dir="${home}/actions-runner"
   ensure_runner "${runner_dir}"
+  sync_runner_path "${runner_dir}"
   install_systemd "${runner_dir}"
   log "$(next_step_message "${runner_dir}")"
 }
