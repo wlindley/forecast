@@ -1,9 +1,10 @@
-"""Baseline forecaster implementations (`PersistenceForecaster`, `PersistenceResidualQuantileForecaster`, `SeasonalQuantileForecaster`, `KnnTrajectoryAnalogForecaster`, and codecs).
+"""Baseline forecaster implementations (`PersistenceForecaster`, `PersistenceResidualQuantileForecaster`, `SeasonalQuantileForecaster`, `RampBlendedSeasonalForecaster`, `KnnTrajectoryAnalogForecaster`, and codecs).
 
 User docs:
     Import `PersistenceForecaster`, `PersistenceCodec`,
     `PersistenceResidualQuantileForecaster`, `PersistenceResidualQuantileCodec`,
     `SeasonalQuantileForecaster`, `SeasonalQuantileCodec`,
+    `RampBlendedSeasonalForecaster`, `RampBlendedSeasonalCodec`,
     `KnnTrajectoryAnalogConfig`, `KnnTrajectoryAnalogForecaster`, and
     `KnnTrajectoryAnalogCodec` from `forecasting.baselines` (or via
     `forecasting`) for reference baseline models.
@@ -24,6 +25,7 @@ from forecasting.baselines.persistence_residual_quantile import (
     PersistenceResidualQuantileCodec,
     PersistenceResidualQuantileForecaster,
 )
+from forecasting.baselines.ramp_blended_seasonal import RampBlendedSeasonalCodec, RampBlendedSeasonalForecaster
 from forecasting.baselines.seasonal_quantile import SeasonalQuantileCodec, SeasonalQuantileForecaster
 
 __all__ = [
@@ -34,6 +36,8 @@ __all__ = [
     "PersistenceForecaster",
     "PersistenceResidualQuantileCodec",
     "PersistenceResidualQuantileForecaster",
+    "RampBlendedSeasonalCodec",
+    "RampBlendedSeasonalForecaster",
     "SeasonalQuantileCodec",
     "SeasonalQuantileForecaster",
 ]

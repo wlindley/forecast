@@ -11,6 +11,7 @@ from forecasting.base import CodecLookup, Forecaster, TrainableForecaster
 from forecasting.baselines.knn_trajectory_analog import KnnTrajectoryAnalogForecaster
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
 from forecasting.baselines.persistence_residual_quantile import PersistenceResidualQuantileForecaster
+from forecasting.baselines.ramp_blended_seasonal import RampBlendedSeasonalForecaster
 from forecasting.baselines.seasonal_quantile import SeasonalQuantileForecaster
 from forecasting.models import ArtifactProvenance, ForecasterSpec, HistorySpec, SeriesRef
 from forecasting.registry import ForecasterRegistry, default_registry
@@ -33,7 +34,13 @@ class ForecasterRegistryTest(unittest.TestCase):
         self.assertIsInstance(reg, CodecLookup)
         self.assertEqual(
             reg.names,
-            ("persistence", "persistence_residual_quantile", "seasonal_quantile", "knn_trajectory_analog"),
+            (
+                "persistence",
+                "persistence_residual_quantile",
+                "seasonal_quantile",
+                "ramp_blended_seasonal",
+                "knn_trajectory_analog",
+            ),
         )
         self.assertEqual(reg.trainable_names, ())
         self.assertEqual(
@@ -42,12 +49,14 @@ class ForecasterRegistryTest(unittest.TestCase):
                 ("persistence", "1"),
                 ("persistence_residual_quantile", "1"),
                 ("seasonal_quantile", "1"),
+                ("ramp_blended_seasonal", "1"),
                 ("knn_trajectory_analog", "1"),
             ),
         )
         self.assertEqual(reg.get_spec("persistence").name, "persistence")
         self.assertEqual(reg.get_spec("persistence_residual_quantile").name, "persistence_residual_quantile")
         self.assertEqual(reg.get_spec("seasonal_quantile").name, "seasonal_quantile")
+        self.assertEqual(reg.get_spec("ramp_blended_seasonal").name, "ramp_blended_seasonal")
         self.assertEqual(reg.get_spec("knn_trajectory_analog").name, "knn_trajectory_analog")
 
         model = reg.create("persistence", {"max_staleness_seconds": 600})
@@ -73,6 +82,13 @@ class ForecasterRegistryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             reg.create("seasonal_quantile", {"unknown_param": 1})
 
+        ramp = reg.create("ramp_blended_seasonal", {"phi": 0.75, "max_staleness_seconds": 900})
+        self.assertIsInstance(ramp, RampBlendedSeasonalForecaster)
+        assert isinstance(ramp, RampBlendedSeasonalForecaster)
+        self.assertEqual(ramp.params_dict()["phi"], 0.75)
+        with self.assertRaises(ValueError):
+            reg.create("ramp_blended_seasonal", {"unknown_param": 1})
+
         knn = reg.create("knn_trajectory_analog", {"k_neighbors": 30, "distance_metric": "l1"})
         self.assertIsInstance(knn, KnnTrajectoryAnalogForecaster)
         assert isinstance(knn, KnnTrajectoryAnalogForecaster)
@@ -80,7 +96,6 @@ class ForecasterRegistryTest(unittest.TestCase):
         self.assertEqual(knn.config.distance_metric, "l1")
         with self.assertRaises(ValueError):
             reg.create("knn_trajectory_analog", {"unknown_param": 1})
-
         # Registry directly satisfies CodecLookup for ForecasterStore!
         store = InMemoryForecasterStore(reg)
         ref = SeriesRef("nz_emi", "network", "VECTOR")
@@ -98,11 +113,15 @@ class ForecasterRegistryTest(unittest.TestCase):
         self.assertEqual(reloaded_sq.slot_window, 2)
         self.assertIsNone(reloaded_sq.half_life_days)
 
+        store.save(ramp, ArtifactProvenance("reg-ramp-1", (ref,), T0, 3600, 0.999, T0))
+        reloaded_ramp = store.load("reg-ramp-1").forecaster
+        assert isinstance(reloaded_ramp, RampBlendedSeasonalForecaster)
+        self.assertEqual(reloaded_ramp.params_dict(), ramp.params_dict())
+
         store.save(knn, ArtifactProvenance("reg-knn-1", (ref,), T0, 3600, 0.999, T0))
         reloaded_knn = store.load("reg-knn-1").forecaster
         assert isinstance(reloaded_knn, KnnTrajectoryAnalogForecaster)
         self.assertEqual(reloaded_knn.config, knn.config)
-
     def test_separate_direct_and_trainable_namespaces_and_strict_return_checks(self) -> None:
         reg = ForecasterRegistry()
         spec = ForecasterSpec("stub_trainable", "1", HistorySpec(300))
