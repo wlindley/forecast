@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import pathlib
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+
+import numpy as np
 
 from forecast_data import ObjectStore
 from forecasting.base import (
@@ -10,6 +12,12 @@ from forecasting.base import (
     TrainableForecaster,
     validate_fit_inputs,
     validate_predict_inputs,
+)
+from forecasting.baselines.timestral import (
+    TIMESTRAL_QUANTILE_LEVELS,
+    TimestralBackend,
+    TimestralInferenceInput,
+    TimestralQuantileForecast,
 )
 from forecasting.models import (
     Forecast,
@@ -161,3 +169,31 @@ class FakeObjectStore(ObjectStore):
                 rest = key[len(prefix):]
                 found.add(f"{prefix}{rest.split('/', 1)[0]}/" if "/" in rest else key)
         return tuple(sorted(found))
+
+
+class FakeTimestralBackend(TimestralBackend):
+
+    def __init__(
+        self,
+        *,
+        fixed_values: tuple[float, ...] | None = None,
+        quantile_levels: tuple[float, ...] = TIMESTRAL_QUANTILE_LEVELS,
+        spread: float = 10.0,
+        response_fn: Callable[[TimestralInferenceInput], TimestralQuantileForecast] | None = None,
+    ) -> None:
+        self.calls: list[TimestralInferenceInput] = []
+        self._fixed_values = fixed_values
+        self._quantile_levels = quantile_levels
+        self._spread = float(spread)
+        self._response_fn = response_fn
+
+    def predict_quantiles(self, inputs: TimestralInferenceInput) -> TimestralQuantileForecast:
+        self.calls.append(inputs)
+        if self._response_fn is not None:
+            return self._response_fn(inputs)
+        if self._fixed_values is not None:
+            return TimestralQuantileForecast(self._quantile_levels, self._fixed_values)
+        finite = inputs.context_values[np.isfinite(inputs.context_values)]
+        center = float(finite[-1]) if finite.size else 0.0
+        vals = tuple(center + self._spread * (q - 0.5) * 2.0 for q in self._quantile_levels)
+        return TimestralQuantileForecast(self._quantile_levels, vals)
