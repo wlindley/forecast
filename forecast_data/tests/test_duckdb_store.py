@@ -56,6 +56,22 @@ TS_DEC = to_epoch_utc(datetime(2026, 12, 2, 0, 0, tzinfo=timezone.utc))
 TS_DEC2 = TS_DEC + 300
 
 
+class _CountingStore(DuckDbParquetStore):
+    def __init__(self, data_dir: pathlib.Path) -> None:
+        super().__init__(data_dir)
+        self.query_con_calls = 0
+
+    def open_query_connection(
+        self, *, source: str | None = None, start_utc: int | None = None,
+        end_utc: int | None = None, include_covariates: bool = True, include_dimensions: bool = True,
+    ) -> ScopedDuckDbConnection:
+        self.query_con_calls += 1
+        return super().open_query_connection(
+            source=source, start_utc=start_utc, end_utc=end_utc,
+            include_covariates=include_covariates, include_dimensions=include_dimensions,
+        )
+
+
 class DuckDbParquetStoreTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -512,6 +528,77 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         self.assertEqual((fresh["heatpump"].earliest_utc, fresh["heatpump"].latest_utc, fresh["heatpump"].observation_count, fresh["heatpump"].entity_count), (TS_DEC, TS_DEC, 1, 1))
         scoped = self.store.inspect_source_freshness(sources=("heatpump",))
         self.assertEqual(set(scoped), {"heatpump"})
+
+    def test_freshness_same_month_disjoint_and_clean_edge_missing_bounds(self) -> None:
+        t_nov_miss = to_epoch_utc(datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc))
+        t_dec01 = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))
+        t_dec10 = to_epoch_utc(datetime(2026, 12, 10, 0, 0, tzinfo=timezone.utc))
+        t_dec12 = to_epoch_utc(datetime(2026, 12, 12, 0, 0, tzinfo=timezone.utc))
+        t_dec15 = to_epoch_utc(datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc))
+        t_dec16 = to_epoch_utc(datetime(2026, 12, 16, 0, 0, tzinfo=timezone.utc))
+        self.store.write_observations([
+            Observation(t_nov_miss, "nz_emi", "OTA", None, True, Quality.RECONCILED),
+            Observation(TS_NOV, "nz_emi", "OTA", 90.0, False, Quality.RECONCILED),
+            Observation(TS_DEC, "nz_emi", "OTA", 100.0, False, Quality.RECONCILED),
+            Observation(t_dec15, "heatpump", "1", 3.0, False, Quality.RECONCILED),
+            Observation(t_dec16, "heatpump", "1", 4.0, False, Quality.RECONCILED),
+        ])
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_observations([
+                Observation(t_dec10, "nz_emi", "OTA", 110.0, False, Quality.LIVE),
+                Observation(t_dec12, "nz_emi", "OTA", None, True, Quality.LIVE),
+                Observation(t_dec01, "heatpump", "1", 2.0, False, Quality.LIVE),
+                Observation(t_dec01, "caiso", "P1", 500.0, False, Quality.LIVE),
+                Observation(t_dec10, "caiso", "P1", None, True, Quality.LIVE),
+            ])
+        counting = _CountingStore(self.data_dir)
+        fresh = counting.inspect_source_freshness()
+        self.assertEqual(counting.query_con_calls, 0)
+        self.assertEqual((fresh["nz_emi"].earliest_utc, fresh["nz_emi"].latest_utc, fresh["nz_emi"].observation_count), (TS_NOV, t_dec10, 3))
+        self.assertEqual((fresh["heatpump"].earliest_utc, fresh["heatpump"].latest_utc, fresh["heatpump"].observation_count), (t_dec01, t_dec16, 3))
+        self.assertEqual((fresh["caiso"].earliest_utc, fresh["caiso"].latest_utc, fresh["caiso"].observation_count), (t_dec01, t_dec01, 1))
+
+    def test_freshness_partial_overlap_precedence_missing_replacement_and_multi_source(self) -> None:
+        t_dec01 = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))
+        t_dec2_b = TS_DEC + 600
+        t_dec04 = to_epoch_utc(datetime(2026, 12, 4, 0, 0, tzinfo=timezone.utc))
+        t_dec05 = to_epoch_utc(datetime(2026, 12, 5, 0, 0, tzinfo=timezone.utc))
+        t_dec06 = to_epoch_utc(datetime(2026, 12, 6, 0, 0, tzinfo=timezone.utc))
+        t_dec10 = to_epoch_utc(datetime(2026, 12, 10, 0, 0, tzinfo=timezone.utc))
+        t_dec11 = to_epoch_utc(datetime(2026, 12, 11, 0, 0, tzinfo=timezone.utc))
+        self.store.write_observations([
+            Observation(t_dec01, "nz_emi", "OTA", 80.0, False, Quality.RECONCILED),
+            Observation(TS_DEC, "nz_emi", "OTA", 100.0, False, Quality.RECONCILED),
+            Observation(TS_DEC2, "nz_emi", "OTA", None, True, Quality.LIVE),
+            Observation(t_dec2_b, "nz_emi", "OTA", None, True, Quality.RECONCILED),
+            Observation(t_dec05, "heatpump", "1", 3.0, False, Quality.LIVE),
+            Observation(t_dec06, "heatpump", "1", 4.0, False, Quality.RECONCILED),
+        ])
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_observations([
+                Observation(TS_DEC, "nz_emi", "OTA", 1.0, False, Quality.LIVE),
+                Observation(TS_DEC2, "nz_emi", "OTA", 115.0, False, Quality.RECONCILED),
+                Observation(t_dec2_b, "nz_emi", "OTA", 50.0, False, Quality.LIVE),
+                Observation(t_dec10, "nz_emi", "OTA", 120.0, False, Quality.LIVE),
+                Observation(t_dec11, "nz_emi", "OTA", None, True, Quality.LIVE),
+                Observation(t_dec04, "heatpump", "1", 2.0, False, Quality.LIVE),
+                Observation(t_dec05, "heatpump", "1", 3.5, False, Quality.LIVE),
+            ])
+        counting = _CountingStore(self.data_dir)
+        fresh = counting.inspect_source_freshness()
+        self.assertEqual(counting.query_con_calls, 0)
+        with self.store.open_query_connection() as con:
+            truth = {
+                str(r[0]): (int(r[1]), int(r[2]), int(r[3]))
+                for r in con.execute(
+                    "SELECT source, MIN(timestamp_utc), MAX(timestamp_utc), COUNT(*) "
+                    "FROM v_observations WHERE NOT is_missing GROUP BY source"
+                ).fetchall()
+            }
+        self.assertEqual((fresh["nz_emi"].earliest_utc, fresh["nz_emi"].latest_utc, fresh["nz_emi"].observation_count), truth["nz_emi"])
+        self.assertEqual((fresh["heatpump"].earliest_utc, fresh["heatpump"].latest_utc, fresh["heatpump"].observation_count), truth["heatpump"])
+        self.assertEqual(truth["nz_emi"], (t_dec01, t_dec10, 4))
+        self.assertEqual(truth["heatpump"], (t_dec04, t_dec06, 3))
 
     def test_concurrent_connections_isolate_temp_dirs_and_skip_unused_sqlite_attach(self) -> None:
         self.store.write_observations([

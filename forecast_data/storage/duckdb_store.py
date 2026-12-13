@@ -671,6 +671,26 @@ class _OverlapSlice:
     pq_has_outside: bool
 
 
+def _read_sqlite_freshness_inputs(
+    db_path: pathlib.Path, wanted: tuple[str, ...] | None = None
+) -> tuple[dict[str, int], dict[tuple[str, int, int], tuple[int, int]]]:
+    if not db_path.is_file():
+        return {}, {}
+    _verify_sqlite_v2(db_path)
+    with contextlib.closing(sqlite3.connect(db_path, timeout=30.0)) as con:
+        ent_counts = {
+            str(r[0]): int(r[1])
+            for r in con.execute("SELECT source, COUNT(entity_id) FROM entities GROUP BY source").fetchall()
+        }
+        if wanted is None:
+            live_ranges = _table_live_ranges(con, "live_observations")
+        else:
+            live_ranges = {}
+            for src in wanted:
+                live_ranges.update(_table_live_ranges(con, "live_observations", source=src))
+    return ent_counts, live_ranges
+
+
 def _read_parquet_footer_stats(
     con: duckdb.DuckDBPyConnection, paths: Sequence[pathlib.Path]
 ) -> dict[pathlib.Path, _ParquetFooterStats]:
@@ -844,40 +864,31 @@ def _accumulate_overlap_slice(
     return _merge_agg_row(bounds, total, ov_row)
 
 
-def _read_sqlite_freshness_inputs(
-    db_path: pathlib.Path,
-) -> tuple[dict[str, int], dict[tuple[str, int, int], tuple[int, int]], dict[tuple[str, int, int], tuple[int, int, int]]]:
-    if not db_path.is_file():
-        return {}, {}, {}
-    _verify_sqlite_v2(db_path)
-    with contextlib.closing(sqlite3.connect(db_path, timeout=30.0)) as con:
-        ent_counts = {str(r[0]): int(r[1]) for r in con.execute("SELECT source, COUNT(entity_id) FROM entities GROUP BY source").fetchall()}
-        live_ranges = _table_live_ranges(con, "live_observations")
-        nm_rows = _group_sqlite_by_month(
-            con, "live_observations", "MIN(timestamp_utc), MAX(timestamp_utc), COUNT(*)", "WHERE is_missing = 0",
-        )
-    live_nm = {(validate_source_id(str(r[0])), int(r[1]), int(r[2])): (int(r[3]), int(r[4]), int(r[5])) for r in nm_rows}
-    return ent_counts, live_ranges, live_nm
-
-
-def _clean_parquet_counts(con: duckdb.DuckDBPyConnection, paths: Sequence[pathlib.Path]) -> dict[pathlib.Path, int]:
-    if not paths:
-        return {}
-    by_str = {str(p): p for p in paths}
-    rows = con.execute(
-        f"SELECT file_name, SUM(row_group_num_rows - stats_null_count), COUNT(*) FILTER (WHERE stats_null_count IS NULL) "
-        f"FROM parquet_metadata({_parquet_list_sql(paths)}) WHERE path_in_schema = 'load_kw' GROUP BY file_name"
-    ).fetchall()
-    counts: dict[pathlib.Path, int] = {}
-    for fname, cnt, missing_stats in rows:
-        p = by_str.get(str(fname))
-        if p is not None and int(missing_stats) == 0 and cnt is not None:
-            counts[p] = int(cnt)
-    for p in paths:
-        if p not in counts:
-            row = con.execute(f"SELECT COUNT(*) FROM read_parquet('{_qpath(p)}') WHERE NOT is_missing").fetchone()
-            counts[p] = 0 if row is None else int(row[0])
-    return counts
+def _run_duckdb_freshness_pass(
+    con: duckdb.DuckDBPyConnection,
+    all_srcs: Sequence[str],
+    all_pq: Sequence[pathlib.Path],
+    by_src: dict[str, list[tuple[tuple[str, int, int], pathlib.Path]]],
+    sqlite_path: pathlib.Path,
+    live_ranges: dict[tuple[str, int, int], tuple[int, int]],
+) -> tuple[dict[str, tuple[int | None, int | None]], dict[str, int], dict[str, list[tuple[int, int]]], set[str]]:
+    footer_stats = _read_parquet_footer_stats(con, all_pq)
+    bounds_map: dict[str, tuple[int | None, int | None]] = {}
+    counts_map: dict[str, int] = {}
+    disjoint_live: dict[str, list[tuple[int, int]]] = {}
+    overlaps: list[_OverlapSlice] = []
+    for src in all_srcs:
+        clean, disj, ovs = _classify_source_slices(src, by_src.get(src, ()), live_ranges, footer_stats)
+        bounds_map[src], counts_map[src] = _accumulate_clean_parquet(con, clean, footer_stats)
+        disjoint_live[src] = disj
+        overlaps.extend(ovs)
+    if overlaps:
+        con.execute(f"ATTACH '{_qpath(sqlite_path)}' AS state_db (TYPE SQLITE, READ_ONLY)")
+        for sl in overlaps:
+            bounds_map[sl.source], counts_map[sl.source] = _accumulate_overlap_slice(
+                con, sl, bounds_map[sl.source], counts_map[sl.source]
+            )
+    return bounds_map, counts_map, disjoint_live, {sl.source for sl in overlaps}
 
 
 def _merge_bounds(
@@ -1481,74 +1492,40 @@ class DuckDbParquetStore:
         load_hier_map(con, spans)
         return spans
 
-    def _inspect_clean_and_live(
-        self, con: duckdb.DuckDBPyConnection | None, src: str, files: list[tuple[tuple[str, int, int], pathlib.Path]],
-        live_ranges: dict[tuple[str, int, int], tuple[int, int]],
-        live_nm: dict[tuple[str, int, int], tuple[int, int, int]],
-    ) -> tuple[tuple[int | None, int | None], int, list[tuple[str, int, int]]]:
-        clean = [(k, p) for k, p in sorted(files) if k not in live_ranges]
-        overlap_keys = [k for k, _ in sorted(files) if k in live_ranges]
-        pq_keys = {k for k, _ in files}
-        bounds: tuple[int | None, int | None] = (None, None)
-        total = 0
-        if clean and con is not None:
-            counts = _clean_parquet_counts(con, [p for _, p in clean])
-            non_empty = [p for _, p in clean if counts.get(p, 0) > 0]
-            total += sum(counts.values())
-            for edge in ({non_empty[0], non_empty[-1]} if non_empty else ()):
-                row = con.execute(
-                    f"SELECT MIN(timestamp_utc), MAX(timestamp_utc) FROM read_parquet('{_qpath(edge)}') WHERE NOT is_missing"
-                ).fetchone()
-                if row is not None:
-                    lo, hi = row
-                    bounds = _merge_bounds(bounds, None if lo is None else int(lo), None if hi is None else int(hi))
-        for k, (lo, hi, cnt) in live_nm.items():
-            if k[0] == src and k not in pq_keys:
-                total += cnt
-                bounds = _merge_bounds(bounds, lo, hi)
-        return bounds, total, overlap_keys
-
-    def _inspect_overlap_months(
-        self, src: str, bounds: tuple[int | None, int | None], total: int, overlap_keys: Sequence[tuple[str, int, int]]
-    ) -> tuple[tuple[int | None, int | None], int]:
-        for _, y, m in overlap_keys:
-            m_start, m_end = _month_bounds_utc(y, m)
-            with self.open_query_connection(
-                source=src, start_utc=m_start, end_utc=m_end, include_covariates=False, include_dimensions=False
-            ) as ocon:
-                row = ocon.execute(
-                    "SELECT MIN(timestamp_utc), MAX(timestamp_utc), COUNT(*) FROM v_observations WHERE NOT is_missing"
-                ).fetchone()
-            if row is not None:
-                lo, hi, cnt = row
-                total += int(cnt)
-                bounds = _merge_bounds(bounds, None if lo is None else int(lo), None if hi is None else int(hi))
-        return bounds, total
-
-    def inspect_source_freshness(self, sources: Sequence[str] | None = None) -> dict[str, SourceFreshnessStats]:
-        """Compute exact per-source bounds and non-missing counts using Parquet footers + boundary/overlap slices."""
-        wanted = None if sources is None else tuple(validate_source_id(s) for s in sources)
-        sqlite_path = self._resolve_readable_sqlite_path() if self.state_db_path.is_file() else self.state_db_path
-        ent_counts, live_ranges, live_nm = _read_sqlite_freshness_inputs(sqlite_path)
+    def _group_observation_partitions(
+        self, wanted: tuple[str, ...] | None
+    ) -> tuple[dict[str, list[tuple[tuple[str, int, int], pathlib.Path]]], list[pathlib.Path]]:
         by_src: dict[str, list[tuple[tuple[str, int, int], pathlib.Path]]] = defaultdict(list)
+        all_pq: list[pathlib.Path] = []
         for p in self._glob_partitions(self.observations_dir, None):
             key = _parse_partition_key(p)
             if key is not None and (wanted is None or key[0] in wanted):
                 by_src[key[0]].append((key, p))
-        all_srcs = sorted(set(wanted) if wanted is not None else (set(by_src) | set(ent_counts) | {k[0] for k in live_nm}))
-        partials: dict[str, tuple[tuple[int | None, int | None], int, list[tuple[str, int, int]]]] = {}
-        # Close the footer connection before opening overlap-month connections so peak RAM stays at 1x limit.
-        if any(by_src.get(s) for s in all_srcs):
+                all_pq.append(p)
+        return by_src, all_pq
+
+    def inspect_source_freshness(self, sources: Sequence[str] | None = None) -> dict[str, SourceFreshnessStats]:
+        """Compute exact per-source bounds and non-missing counts using Parquet footers + scoped slices."""
+        wanted = None if sources is None else tuple(validate_source_id(s) for s in sources)
+        sqlite_path = self._resolve_readable_sqlite_path() if self.state_db_path.is_file() else self.state_db_path
+        ent_counts, live_ranges = _read_sqlite_freshness_inputs(sqlite_path, wanted)
+        by_src, all_pq = self._group_observation_partitions(wanted)
+        all_srcs = sorted(set(wanted) if wanted is not None else (set(by_src) | set(ent_counts) | {k[0] for k in live_ranges}))
+        if not all_srcs:
+            return {}
+        if all_pq:
             with _make_connection_temp_dir(self.data_dir, "fresh_") as fresh_tmp, duckdb.connect(":memory:") as con:
                 _configure_duckdb(con, memory_limit_mb=self._memory_limit_mb, threads=self._threads, temp_dir=pathlib.Path(fresh_tmp))
-                for src in all_srcs:
-                    partials[src] = self._inspect_clean_and_live(con, src, by_src.get(src, []), live_ranges, live_nm)
+                bounds_map, counts_map, disjoint_live, ov_srcs = _run_duckdb_freshness_pass(
+                    con, all_srcs, all_pq, by_src, sqlite_path, live_ranges
+                )
         else:
-            for src in all_srcs:
-                partials[src] = self._inspect_clean_and_live(None, src, [], live_ranges, live_nm)
-        result: dict[str, SourceFreshnessStats] = {}
-        for src in all_srcs:
-            bounds, total, overlap_keys = partials[src]
-            bounds, total = self._inspect_overlap_months(src, bounds, total, overlap_keys)
-            result[src] = SourceFreshnessStats(src, bounds[0], bounds[1], total, ent_counts.get(src, 0))
-        return result
+            bounds_map, counts_map, ov_srcs = {s: (None, None) for s in all_srcs}, {s: 0 for s in all_srcs}, set()
+            disjoint_live = {s: [b for k, b in sorted(live_ranges.items()) if k[0] == s] for s in all_srcs}
+        for src, (lo, hi, cnt) in _query_sqlite_disjoint_non_missing(sqlite_path, disjoint_live, ov_srcs).items():
+            counts_map[src] += cnt
+            bounds_map[src] = _merge_bounds(bounds_map[src], lo, hi)
+        return {
+            src: SourceFreshnessStats(src, bounds_map[src][0], bounds_map[src][1], counts_map[src], ent_counts.get(src, 0))
+            for src in all_srcs
+        }
