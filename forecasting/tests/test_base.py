@@ -7,13 +7,16 @@ from forecast_data.models import INTERVAL_SECONDS
 from forecasting.base import (
     CodecLookup,
     ContextLoader,
+    DirectForecasterRegistration,
     Forecaster,
     ForecasterCodec,
     ForecasterStore,
     LoadedForecaster,
     TrainableForecaster,
+    TrainableForecasterRegistration,
     history_window_bounds,
     validate_fit_inputs,
+    validate_param_keys,
     validate_predict_inputs,
 )
 from forecasting.models import (
@@ -109,6 +112,38 @@ class BaseAbcsAndGuardsTest(unittest.TestCase):
             LoadedForecaster(DummyTrainableForecaster(), manifest)  # type: ignore[arg-type]
         with self.assertRaises(TypeError):
             LoadedForecaster(DummyForecaster(), "bad")  # type: ignore[arg-type]
+
+    def test_registration_descriptors_and_validate_param_keys(self) -> None:
+        from forecasting.baselines.persistence import PersistenceCodec
+
+        spec = ForecasterSpec("dummy", "1", HistorySpec(300))
+        codec = PersistenceCodec()
+        direct = DirectForecasterRegistration(spec=spec, factory=lambda _p: DummyForecaster(), codecs=(codec,))
+        self.assertEqual(direct.spec, spec)
+        self.assertEqual(direct.codecs, (codec,))
+        trainable = TrainableForecasterRegistration(spec=spec, factory=lambda _p: DummyTrainableForecaster())
+        self.assertEqual(trainable.spec, spec)
+        self.assertEqual(trainable.codecs, ())
+
+        for reg_cls, good_factory in (
+            (DirectForecasterRegistration, lambda _p: DummyForecaster()),
+            (TrainableForecasterRegistration, lambda _p: DummyTrainableForecaster()),
+        ):
+            with self.assertRaises(TypeError):
+                reg_cls(spec="bad", factory=good_factory)  # type: ignore[arg-type]
+            with self.assertRaises(TypeError):
+                reg_cls(spec=spec, factory="not_callable")  # type: ignore[arg-type]
+            with self.assertRaises(TypeError):
+                reg_cls(spec=spec, factory=good_factory, codecs=[codec])  # type: ignore[arg-type]
+            with self.assertRaises(TypeError):
+                reg_cls(spec=spec, factory=good_factory, codecs=("bad",))  # type: ignore[arg-type]
+
+        validate_param_keys({}, frozenset({"a", "b"}), "dummy")
+        validate_param_keys({"a": 1}, frozenset({"a", "b"}), "dummy")
+        with self.assertRaises(ValueError):
+            validate_param_keys({"a": 1, "c": 2}, frozenset({"a", "b"}), "dummy")
+        with self.assertRaises(TypeError):
+            validate_param_keys(["a"], frozenset({"a"}), "dummy")  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":
