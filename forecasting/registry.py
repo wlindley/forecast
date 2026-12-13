@@ -7,6 +7,7 @@ from types import ModuleType
 from typing import TypeVar
 
 from forecasting.base import (
+    AvailabilityCheck,
     CodecLookup,
     DirectForecasterRegistration,
     Forecaster,
@@ -24,15 +25,23 @@ _BUILTIN_PACKAGES: tuple[str, ...] = ("forecasting.baselines",)
 
 
 def _register_entry(
-    specs: dict[str, ForecasterSpec], factories: dict[str, Callable[[Mapping[str, object]], _TModel]],
-    spec: ForecasterSpec, factory: Callable[[Mapping[str, object]], _TModel], kind: str,
+    specs: dict[str, ForecasterSpec],
+    factories: dict[str, Callable[[Mapping[str, object]], _TModel]],
+    availability: dict[str, AvailabilityCheck | None],
+    spec: ForecasterSpec,
+    factory: Callable[[Mapping[str, object]], _TModel],
+    is_available: AvailabilityCheck | None,
+    kind: str,
 ) -> None:
     if not isinstance(spec, ForecasterSpec):
         raise TypeError(f"spec must be ForecasterSpec, got {type(spec).__name__}")
+    if is_available is not None and not callable(is_available):
+        raise TypeError(f"is_available must be callable or None, got {type(is_available).__name__}")
     if spec.name in specs:
         raise ValueError(f"Duplicate {kind} registration: {spec.name!r}")
     specs[spec.name] = spec
     factories[spec.name] = factory
+    availability[spec.name] = is_available
 
 
 def _create_entry(
@@ -54,12 +63,20 @@ class ForecasterRegistry(CodecLookup):
     def __init__(self) -> None:
         self._specs: dict[str, ForecasterSpec] = {}
         self._factories: dict[str, ForecasterFactory] = {}
+        self._availability: dict[str, AvailabilityCheck | None] = {}
         self._trainable_specs: dict[str, ForecasterSpec] = {}
         self._trainable_factories: dict[str, TrainableForecasterFactory] = {}
+        self._trainable_availability: dict[str, AvailabilityCheck | None] = {}
         self._codecs: dict[tuple[str, str], ForecasterCodec] = {}
 
-    def register(self, spec: ForecasterSpec, factory: ForecasterFactory) -> None:
-        _register_entry(self._specs, self._factories, spec, factory, "forecaster")
+    def register(
+        self,
+        spec: ForecasterSpec,
+        factory: ForecasterFactory,
+        *,
+        is_available: AvailabilityCheck | None = None,
+    ) -> None:
+        _register_entry(self._specs, self._factories, self._availability, spec, factory, is_available, "forecaster")
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -69,14 +86,42 @@ class ForecasterRegistry(CodecLookup):
     def specs(self) -> tuple[ForecasterSpec, ...]:
         return tuple(self._specs.values())
 
+    def is_available(self, name: str) -> bool:
+        if name not in self._specs:
+            raise KeyError(name)
+        check = self._availability[name]
+        return True if check is None else bool(check())
+
+    @property
+    def available_names(self) -> tuple[str, ...]:
+        return tuple(name for name in self._specs if self.is_available(name))
+
+    @property
+    def available_specs(self) -> tuple[ForecasterSpec, ...]:
+        return tuple(self._specs[name] for name in self._specs if self.is_available(name))
+
     def get_spec(self, name: str) -> ForecasterSpec:
         return self._specs[name]
 
     def create(self, name: str, params: Mapping[str, object] | None = None) -> Forecaster:
         return _create_entry(self._factories, name, params, Forecaster)
 
-    def register_trainable(self, spec: ForecasterSpec, factory: TrainableForecasterFactory) -> None:
-        _register_entry(self._trainable_specs, self._trainable_factories, spec, factory, "trainable forecaster")
+    def register_trainable(
+        self,
+        spec: ForecasterSpec,
+        factory: TrainableForecasterFactory,
+        *,
+        is_available: AvailabilityCheck | None = None,
+    ) -> None:
+        _register_entry(
+            self._trainable_specs,
+            self._trainable_factories,
+            self._trainable_availability,
+            spec,
+            factory,
+            is_available,
+            "trainable forecaster",
+        )
 
     @property
     def trainable_names(self) -> tuple[str, ...]:
@@ -85,6 +130,20 @@ class ForecasterRegistry(CodecLookup):
     @property
     def trainable_specs(self) -> tuple[ForecasterSpec, ...]:
         return tuple(self._trainable_specs.values())
+
+    def is_trainable_available(self, name: str) -> bool:
+        if name not in self._trainable_specs:
+            raise KeyError(name)
+        check = self._trainable_availability[name]
+        return True if check is None else bool(check())
+
+    @property
+    def available_trainable_names(self) -> tuple[str, ...]:
+        return tuple(name for name in self._trainable_specs if self.is_trainable_available(name))
+
+    @property
+    def available_trainable_specs(self) -> tuple[ForecasterSpec, ...]:
+        return tuple(self._trainable_specs[name] for name in self._trainable_specs if self.is_trainable_available(name))
 
     def get_trainable_spec(self, name: str) -> ForecasterSpec:
         return self._trainable_specs[name]
@@ -149,9 +208,9 @@ def discover_registrations(package: ModuleType) -> tuple[ForecasterRegistration,
 
 def _apply_registration(registry: ForecasterRegistry, registration: ForecasterRegistration) -> None:
     if isinstance(registration, DirectForecasterRegistration):
-        registry.register(registration.spec, registration.factory)
+        registry.register(registration.spec, registration.factory, is_available=registration.is_available)
     else:
-        registry.register_trainable(registration.spec, registration.factory)
+        registry.register_trainable(registration.spec, registration.factory, is_available=registration.is_available)
     for codec in registration.codecs:
         registry.register_codec(codec)
 
