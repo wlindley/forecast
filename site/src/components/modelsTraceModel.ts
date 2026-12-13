@@ -10,6 +10,19 @@ export const TRACE_PAD_B = 34;
 
 export type TraceViewMode = "detail" | "hourly";
 
+export const SERIES_COLORS: readonly string[] = [
+  "var(--series-0)",
+  "var(--series-1)",
+  "var(--series-2)",
+  "var(--series-3)",
+  "var(--series-4)",
+  "var(--series-5)",
+];
+
+export function seriesColorForIndex(index: number): string {
+  return SERIES_COLORS[index % SERIES_COLORS.length];
+}
+
 export interface TraceMarker { readonly key: string; readonly x: number; readonly y: number; readonly tooltip: string; }
 export interface TraceAxisTick { readonly pos: number; readonly label: string; }
 export interface TraceChartModel {
@@ -19,6 +32,22 @@ export interface TraceChartModel {
   readonly forecastPath: string;
   readonly baselinePath: string;
   readonly exceedances: readonly TraceMarker[];
+  readonly yTicks: readonly TraceAxisTick[];
+  readonly xTicks: readonly TraceAxisTick[];
+}
+
+export interface OverlaySeriesCurve {
+  readonly seriesId: string;
+  readonly color: string;
+  readonly actualPath: string;
+  readonly forecastPath: string;
+  readonly exceedances: readonly TraceMarker[];
+  readonly peakAbsActualKw: number | null;
+}
+
+export interface OverlayTraceChartModel {
+  readonly hasData: boolean;
+  readonly curves: readonly OverlaySeriesCurve[];
   readonly yTicks: readonly TraceAxisTick[];
   readonly xTicks: readonly TraceAxisTick[];
 }
@@ -84,12 +113,16 @@ function formatKwTick(v: number): string {
   return Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1);
 }
 
+function formatPctTick(v: number): string {
+  return `${Math.round(v)}%`;
+}
+
 function buildAxes(
-  s: Scale, axisWindow: AxisWindow, timeZone?: string,
+  s: Scale, axisWindow: AxisWindow, formatY: (v: number) => string, timeZone?: string,
 ): { readonly yTicks: readonly TraceAxisTick[]; readonly xTicks: readonly TraceAxisTick[] } {
   const yTicks = [0, 1, 2, 3].map((i) => {
     const val = s.minY + ((s.maxY - s.minY) * i) / 3;
-    return { pos: s.yOf(val), label: formatKwTick(val) };
+    return { pos: s.yOf(val), label: formatY(val) };
   });
   const xTicks = [0, 1, 2, 3, 4].map((i) => {
     const ts = Math.round(s.startUtc + ((s.endUtc - s.startUtc) * i) / 4);
@@ -100,6 +133,14 @@ function buildAxes(
 
 function excTooltip(ts: number, actual: number, forecast: number, shortfall: number, timeZone?: string): string {
   return `${formatLocalDateTime(ts, timeZone)} · Actual ${actual.toFixed(1)} kW > Forecast ${forecast.toFixed(1)} kW (shortfall ${shortfall.toFixed(1)} kW)`;
+}
+
+function overlayExcTooltip(
+  seriesId: string, ts: number, actual: number, forecast: number, peak: number, timeZone?: string,
+): string {
+  const aPct = ((actual / peak) * 100).toFixed(1);
+  const fPct = ((forecast / peak) * 100).toFixed(1);
+  return `${seriesId} · ${formatLocalDateTime(ts, timeZone)} · Actual ${actual.toFixed(1)} kW (${aPct}%) > Forecast ${forecast.toFixed(1)} kW (${fPct}%)`;
 }
 
 function buildDetailModel(trace: ModelsTrace, timeZone?: string): TraceChartModel {
@@ -120,7 +161,7 @@ function buildDetailModel(trace: ModelsTrace, timeZone?: string): TraceChartMode
     actualPath: linePath(pts.map((p) => [p.tsUtc, p.actualKw] as const), s),
     forecastPath: linePath(pts.map((p) => [p.tsUtc, p.forecastKw] as const), s),
     baselinePath: linePath(pts.map((p) => [p.tsUtc, p.baselineKw] as const), s),
-    exceedances, ...buildAxes(s, axisWindow, timeZone),
+    exceedances, ...buildAxes(s, axisWindow, formatKwTick, timeZone),
   };
 }
 
@@ -146,7 +187,7 @@ function buildHourlyModel(trace: ModelsTrace, timeZone?: string): TraceChartMode
     bandPaths: bandPaths(buckets.map((b) => [mid(b.bucketStartUtc), b.actualMinKw, b.actualMaxKw] as const), s),
     actualPath: linePath(buckets.map((b) => [mid(b.bucketStartUtc), b.actualMaxKw] as const), s),
     forecastPath: linePath(buckets.map((b) => [mid(b.bucketStartUtc), b.forecastAtMaxActualKw] as const), s),
-    baselinePath: "", exceedances, ...buildAxes(s, axisWindow, timeZone),
+    baselinePath: "", exceedances, ...buildAxes(s, axisWindow, formatKwTick, timeZone),
   };
 }
 
@@ -154,4 +195,104 @@ export function buildTraceChartModel(
   trace: ModelsTrace, viewMode: TraceViewMode, timeZone?: string,
 ): TraceChartModel {
   return viewMode === "detail" ? buildDetailModel(trace, timeZone) : buildHourlyModel(trace, timeZone);
+}
+
+interface NormalizedSeriesData {
+  readonly trace: ModelsTrace;
+  readonly color: string;
+  readonly peak: number | null;
+  readonly actualPts: readonly (readonly [number, number | null])[];
+  readonly forecastPts: readonly (readonly [number, number | null])[];
+  readonly rawExceedances: readonly { readonly ts: number; readonly actual: number; readonly forecast: number }[];
+  readonly startUtc: number | null;
+  readonly endUtc: number | null;
+}
+
+export function computePeakAbsActual(trace: ModelsTrace, viewMode: TraceViewMode): number | null {
+  const actuals = viewMode === "detail"
+    ? trace.detailTail.map((p) => p.actualKw)
+    : trace.hourly.flatMap((b) => [b.actualMaxKw, b.actualMinKw]);
+  const maxActual = actuals.reduce<number>((m, v) => (v === null ? m : Math.max(m, Math.abs(v))), 0);
+  if (maxActual > 0) return maxActual;
+  const forecasts = viewMode === "detail"
+    ? trace.detailTail.map((p) => p.forecastKw)
+    : trace.hourly.map((b) => b.forecastAtMaxActualKw);
+  const maxForecast = forecasts.reduce<number>((m, v) => (v === null ? m : Math.max(m, Math.abs(v))), 0);
+  return maxForecast > 0 ? maxForecast : null;
+}
+
+function normVal(v: number | null, peak: number | null): number | null {
+  if (v === null || peak === null || peak <= 0) return null;
+  return (v / peak) * 100;
+}
+
+function extractNormalizedSeries(
+  trace: ModelsTrace, viewMode: TraceViewMode, color: string,
+): NormalizedSeriesData {
+  const peak = computePeakAbsActual(trace, viewMode);
+  if (viewMode === "detail") {
+    const pts = trace.detailTail;
+    return {
+      trace, color, peak,
+      actualPts: pts.map((p) => [p.tsUtc, normVal(p.actualKw, peak)] as const),
+      forecastPts: pts.map((p) => [p.tsUtc, normVal(p.forecastKw, peak)] as const),
+      rawExceedances: pts
+        .filter((p) => p.isExceedance && p.actualKw !== null && p.forecastKw !== null)
+        .map((p) => ({ ts: p.tsUtc, actual: p.actualKw!, forecast: p.forecastKw! })),
+      startUtc: pts.length > 0 ? pts[0].tsUtc : null,
+      endUtc: pts.length > 0 ? pts[pts.length - 1].tsUtc : null,
+    };
+  }
+  const buckets = trace.hourly;
+  const startUtc = buckets.length > 0 ? buckets[0].bucketStartUtc : null;
+  const endUtc = buckets.length > 0 ? buckets[buckets.length - 1].bucketStartUtc + 3600 : null;
+  const mid = (bStart: number): number => (startUtc !== null && endUtc !== null ? Math.max(startUtc, Math.min(endUtc, bStart + 1800)) : bStart + 1800);
+  return {
+    trace, color, peak,
+    actualPts: buckets.map((b) => [mid(b.bucketStartUtc), normVal(b.actualMaxKw, peak)] as const),
+    forecastPts: buckets.map((b) => [mid(b.bucketStartUtc), normVal(b.forecastAtMaxActualKw, peak)] as const),
+    rawExceedances: trace.exceedances
+      .filter((e) => startUtc !== null && endUtc !== null && e.tsUtc >= startUtc && e.tsUtc <= endUtc)
+      .map((e) => ({ ts: e.tsUtc, actual: e.actualKw, forecast: e.forecastKw })),
+    startUtc, endUtc,
+  };
+}
+
+export function buildOverlayTraceChartModel(
+  traces: readonly ModelsTrace[],
+  viewMode: TraceViewMode,
+  colorBySeries: ReadonlyMap<string, string>,
+  timeZone?: string,
+): OverlayTraceChartModel {
+  const extracted = traces.map((t, idx) =>
+    extractNormalizedSeries(t, viewMode, colorBySeries.get(t.seriesId) ?? seriesColorForIndex(idx)),
+  );
+  const starts = extracted.map((e) => e.startUtc).filter((v): v is number => v !== null);
+  const ends = extracted.map((e) => e.endUtc).filter((v): v is number => v !== null);
+  const startUtc = starts.length > 0 ? Math.min(...starts) : 0;
+  const endUtc = ends.length > 0 ? Math.max(...ends) : 3600;
+  const allVals = extracted.flatMap((e) => [
+    ...e.actualPts.map(([, v]) => v),
+    ...e.forecastPts.map(([, v]) => v),
+  ]).filter((v): v is number => v !== null);
+  const s = makeScale(startUtc, endUtc, allVals);
+  const axisWindow: AxisWindow = endUtc - startUtc > 86400 ? "7d" : "24h";
+  const curves: OverlaySeriesCurve[] = extracted.map((e) => ({
+    seriesId: e.trace.seriesId,
+    color: e.color,
+    actualPath: linePath(e.actualPts, s),
+    forecastPath: linePath(e.forecastPts, s),
+    peakAbsActualKw: e.peak,
+    exceedances: e.peak === null ? [] : e.rawExceedances.map((x) => ({
+      key: `oexc-${e.trace.seriesId}-${x.ts}`,
+      x: s.xOf(x.ts),
+      y: s.yOf((x.actual / e.peak!) * 100),
+      tooltip: overlayExcTooltip(e.trace.seriesId, x.ts, x.actual, x.forecast, e.peak!, timeZone),
+    })),
+  }));
+  return {
+    hasData: allVals.length > 0,
+    curves,
+    ...buildAxes(s, axisWindow, formatPctTick, timeZone),
+  };
 }
