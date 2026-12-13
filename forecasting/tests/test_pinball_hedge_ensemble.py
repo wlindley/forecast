@@ -260,3 +260,139 @@ class PinballHedgeAbstentionAndCausalityTest(unittest.TestCase):
         self.assertTrue(math.isfinite(fc_delayed.predicted_kw))
 
 
+class PinballHedgeLatencyCodecAndEdgeCasesTest(unittest.TestCase):
+    def test_latency_budget_within_cpu_bounds(self) -> None:
+        n_steps = 52 * 288
+        as_of = T0 + (n_steps - 1) * INTERVAL_SECONDS
+        ctx = _make_context(T0, n_steps, lambda ts, dt: _diurnal_wave(ts, dt, spike_mod=53))
+        req = ForecastRequest(origin_utc=as_of, horizon_seconds=3600, target_quantile=0.999)
+        ensemble = PinballHedgeEnsembleForecaster()
+        warm = ensemble.predict(ctx, req)
+        assert warm is not None
+        timings_ms: list[float] = []
+        for _ in range(7):
+            t_start = time.process_time()
+            fc = ensemble.predict(ctx, req)
+            timings_ms.append((time.process_time() - t_start) * 1000.0)
+            assert fc is not None
+        self.assertLess(min(timings_ms), 50.0, f"Min predict CPU latency exceeded budget: {timings_ms}")
+
+    def test_non_utc_dst_missing_gaps_negative_load_and_horizons(self) -> None:
+        dst_start = 1_774_742_400
+        n_steps = 45 * 288
+        as_of = dst_start + (n_steps - 1) * INTERVAL_SECONDS
+
+        def tricky(ts: int, dt: datetime) -> float | None:
+            if (ts - dst_start) % (17 * INTERVAL_SECONDS) == 0 and ts < as_of - 7200:
+                return None
+            return -50.0 + _diurnal_wave(ts, dt, scale=0.4)
+
+        ctx = _make_context(dst_start, n_steps, tricky, tz_name="Pacific/Auckland", ref=REF_NZ)
+        ensemble = PinballHedgeEnsembleForecaster()
+        for horizon in (300, 3600, 10800):
+            for q in (0.5, 0.999):
+                fc = ensemble.predict(ctx, ForecastRequest(origin_utc=as_of, horizon_seconds=horizon, target_quantile=q))
+                assert fc is not None
+                self.assertTrue(math.isfinite(fc.predicted_kw))
+
+        cold_ctx = _make_context(T0, 6, lambda _ts, _dt: 42.0)
+        ens_pers = PinballHedgeEnsembleForecaster(members=("persistence",))
+        fc_cold = ens_pers.predict(cold_ctx, ForecastRequest(origin_utc=cold_ctx.as_of_utc, horizon_seconds=3600))
+        assert fc_cold is not None
+        self.assertAlmostEqual(fc_cold.predicted_kw, 42.0, places=6)
+
+        for days in (2, 3, 5):
+            ctx_mw = _make_context(
+                T0, days * 288, lambda ts, dt: _diurnal_wave(ts, dt, scale=40_000.0, spike_mod=47), ref=REF_NZ
+            )
+            fc_mw = ensemble.predict(ctx_mw, ForecastRequest(origin_utc=ctx_mw.as_of_utc, horizon_seconds=3600, target_quantile=0.999))
+            assert fc_mw is not None
+            self.assertGreater(fc_mw.predicted_kw, 0.0)
+            self.assertLess(fc_mw.predicted_kw, 20_000_000.0)
+
+    def test_codec_round_trip_registry_and_validation(self) -> None:
+        reg = default_registry()
+        self.assertIn(PINBALL_HEDGE_ENSEMBLE_MODEL_NAME, reg.names)
+        model = reg.create(
+            PINBALL_HEDGE_ENSEMBLE_MODEL_NAME,
+            {
+                "members": ["diurnal_ratio", "seasonal_quantile"],
+                "eval_window_seconds": 5 * DAY_SEC,
+                "eval_stride_seconds": 1800,
+                "decay_half_life_days": 2.5,
+                "eta": 4.0,
+            },
+        )
+        assert isinstance(model, PinballHedgeEnsembleForecaster)
+        self.assertEqual(model.config.members, ("diurnal_ratio", "seasonal_quantile"))
+        self.assertEqual(model.config.eval_window_seconds, 5 * DAY_SEC)
+
+        codec = reg.get_codec(PINBALL_HEDGE_ENSEMBLE_MODEL_NAME, PINBALL_HEDGE_ENSEMBLE_MODEL_VERSION)
+        self.assertIsInstance(codec, ForecasterCodec)
+        self.assertIsInstance(codec, PinballHedgeEnsembleCodec)
+        raw = codec.serialize(model)
+        parsed = json.loads(raw.decode("utf-8"))
+        self.assertEqual(parsed["format_version"], PINBALL_HEDGE_ENSEMBLE_FORMAT_VERSION)
+
+        store = InMemoryForecasterStore(reg)
+        prov = ArtifactProvenance("hedge-rt-1", (REF_HP,), T0, 3600, 0.999, T0)
+        store.save(model, prov)
+        reloaded = store.load("hedge-rt-1").forecaster
+        assert isinstance(reloaded, PinballHedgeEnsembleForecaster)
+        self.assertEqual(reloaded.config, model.config)
+
+        ctx = _make_context(T0, 48 * 288, lambda ts, dt: _diurnal_wave(ts, dt))
+        req = ForecastRequest(origin_utc=ctx.as_of_utc, horizon_seconds=3600, target_quantile=0.999)
+        self.assertEqual(model.predict(ctx, req), reloaded.predict(ctx, req))
+
+        with self.assertRaises(TypeError):
+            codec.serialize(PersistenceForecaster())
+        bad_manifest = ArtifactManifest(
+            "bad-1", PINBALL_HEDGE_ENSEMBLE_MODEL_NAME, PINBALL_HEDGE_ENSEMBLE_MODEL_VERSION,
+            "99", (REF_HP,), T0, 3600, 0.999, model.spec.history, T0, "0" * 64, 2,
+        )
+        with self.assertRaises(ValueError):
+            codec.deserialize(raw, bad_manifest)
+        good_manifest = store.get_manifest("hedge-rt-1")
+        with self.assertRaises(ValueError):
+            codec.deserialize(b"{}", good_manifest)
+        with self.assertRaises(ValueError):
+            codec.deserialize(json.dumps({"format_version": "1", "config": {"bad": 1}}).encode("utf-8"), good_manifest)
+
+    def test_config_and_constructor_validation_errors(self) -> None:
+        bad_configs: list[dict[str, object]] = [
+            {"members": ()},
+            {"members": "diurnal_ratio"},
+            {"members": ("diurnal_ratio", "diurnal_ratio")},
+            {"members": ("pinball_hedge_ensemble",)},
+            {"eval_window_seconds": 0},
+            {"eval_window_seconds": 100},
+            {"eval_stride_seconds": 0},
+            {"eval_window_seconds": 3600, "eval_stride_seconds": 7200},
+            {"decay_half_life_days": 0.0},
+            {"decay_half_life_days": math.nan},
+            {"eta": -1.0},
+            {"eta": math.inf},
+        ]
+        for kwargs in bad_configs:
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                PinballHedgeEnsembleConfig(**kwargs)  # type: ignore[arg-type]
+
+        with self.assertRaises(KeyError):
+            PinballHedgeEnsembleForecaster(members=("nonexistent_model",))
+        with self.assertRaises(ValueError):
+            PinballHedgeEnsembleForecaster(unknown_param=123)
+        with self.assertRaises(TypeError):
+            PinballHedgeEnsembleForecaster(config="not_a_config")  # type: ignore[arg-type]
+
+        custom_reg = ForecasterRegistry()
+        custom_reg.register(
+            PersistenceForecaster().spec,
+            lambda _p: PersistenceForecaster(),
+        )
+        ens_reg = PinballHedgeEnsembleForecaster(members=("persistence",), registry=custom_reg)
+        self.assertEqual(ens_reg.config.members, ("persistence",))
+
+
+if __name__ == "__main__":
+    unittest.main()
