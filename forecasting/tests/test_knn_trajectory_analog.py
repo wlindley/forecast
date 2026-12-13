@@ -441,6 +441,12 @@ class KnnTrajectoryAnalogBehaviorTest(unittest.TestCase):
         tiny_ctx = ForecastContext(REF_HP, T0 + 900, "UTC", SeriesHistory(REF_HP, T0, T0 + 900, tiny_pts))
         self.assertIsNone(KnnTrajectoryAnalogForecaster(cfg).predict(tiny_ctx, ForecastRequest(T0 + 900, 3600, 0.5)))
 
+        from forecasting.registry import default_registry
+        reg_knn = default_registry().create("knn_trajectory_analog", {"k_neighbors": 25, "distance_metric": "l1"})
+        assert isinstance(reg_knn, KnnTrajectoryAnalogForecaster)
+        self.assertEqual(reg_knn.config.k_neighbors, 25)
+        self.assertEqual(reg_knn.config.distance_metric, "l1")
+
 
 if __name__ == "__main__":
     unittest.main()

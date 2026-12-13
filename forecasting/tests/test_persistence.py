@@ -80,6 +80,11 @@ class PersistenceForecasterTest(unittest.TestCase):
         assert isinstance(loaded, PersistenceForecaster)
         self.assertEqual(loaded.max_staleness_seconds, 900)
 
+        from forecasting.registry import default_registry
+        reg_model = default_registry().create("persistence", {"max_staleness_seconds": 600})
+        assert isinstance(reg_model, PersistenceForecaster)
+        self.assertEqual(reg_model.max_staleness_seconds, 600)
+
 
 if __name__ == "__main__":
     unittest.main()

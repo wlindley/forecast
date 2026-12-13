@@ -17,7 +17,7 @@ Maintainer docs:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from forecast_data import INTERVAL_SECONDS, validate_5m_timestamp
@@ -199,3 +199,52 @@ def validate_fit_inputs(
     assert as_of_utc is not None
     ForecastRequest(origin_utc=as_of_utc, horizon_seconds=horizon_seconds, target_quantile=target_quantile)
     return tuple(validated)
+
+
+ForecasterFactory = Callable[[Mapping[str, object]], Forecaster]
+TrainableForecasterFactory = Callable[[Mapping[str, object]], TrainableForecaster]
+
+
+def _validate_registration_fields(spec: object, factory: object, codecs: object) -> None:
+    if not isinstance(spec, ForecasterSpec):
+        raise TypeError(f"spec must be ForecasterSpec, got {type(spec).__name__}")
+    if not callable(factory):
+        raise TypeError(f"factory must be callable, got {type(factory).__name__}")
+    if not isinstance(codecs, tuple) or not all(isinstance(c, ForecasterCodec) for c in codecs):
+        raise TypeError("codecs must be a tuple of ForecasterCodec instances")
+
+
+@dataclass(frozen=True)
+class DirectForecasterRegistration:
+    """Declarative bundle registering a direct `Forecaster` factory and its codec(s)."""
+
+    spec: ForecasterSpec
+    factory: ForecasterFactory
+    codecs: tuple[ForecasterCodec, ...] = ()
+
+    def __post_init__(self) -> None:
+        _validate_registration_fields(self.spec, self.factory, self.codecs)
+
+
+@dataclass(frozen=True)
+class TrainableForecasterRegistration:
+    """Declarative bundle registering a `TrainableForecaster` factory and its codec(s)."""
+
+    spec: ForecasterSpec
+    factory: TrainableForecasterFactory
+    codecs: tuple[ForecasterCodec, ...] = ()
+
+    def __post_init__(self) -> None:
+        _validate_registration_fields(self.spec, self.factory, self.codecs)
+
+
+ForecasterRegistration = DirectForecasterRegistration | TrainableForecasterRegistration
+
+
+def validate_param_keys(params: Mapping[str, object], allowed: frozenset[str], model_name: str) -> None:
+    """Reject non-mapping `params` or keys outside `allowed` for a forecaster factory."""
+    if not isinstance(params, Mapping):
+        raise TypeError(f"params must be a Mapping, got {type(params).__name__}")
+    unknown = set(params) - allowed
+    if unknown:
+        raise ValueError(f"Unknown parameters for {model_name} forecaster: {sorted(unknown)!r}")
