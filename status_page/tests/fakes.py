@@ -8,13 +8,19 @@ from pathlib import Path
 
 from forecast_common.clock import require_utc
 from status_page.boundaries import (
+    AgentRunRecord,
+    CodeReviewSpendRecord,
+    DeployReleaseSnapshot,
     GitHistoryReader,
     GitReader,
     HistoryStore,
     HttpFetcher,
     HttpFetchError,
+    OpsDataReader,
+    OpsQuotaSnapshot,
     SubprocessRunner,
     TestSuiteRunner,
+    WorkflowRunRecord,
 )
 from status_page.boundaries.git_history import GitHistorySnapshot
 from status_page.boundaries.test_runner import TestRunSnapshot
@@ -139,3 +145,64 @@ class FakeHttpFetcher(HttpFetcher):
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
+
+
+class FakeOpsDataReader(OpsDataReader):
+    """Deterministic `OpsDataReader` fake returning scripted telemetry."""
+
+    def __init__(
+        self,
+        *,
+        agent_runs: Sequence[AgentRunRecord] = (),
+        code_review_spend: Sequence[CodeReviewSpendRecord] = (),
+        quota: OpsQuotaSnapshot | None = None,
+        release: DeployReleaseSnapshot | None = None,
+        workflow_runs: Mapping[str, Sequence[WorkflowRunRecord] | None] | None = None,
+    ) -> None:
+        self._agent_runs = tuple(agent_runs)
+        self._cr_spend = tuple(code_review_spend)
+        self._quota = quota
+        self._release = release
+        self._workflow_runs = dict(workflow_runs or {})
+
+    def read_agent_runs(self) -> tuple[AgentRunRecord, ...]:
+        return self._agent_runs
+
+    def read_code_review_spend(self) -> tuple[CodeReviewSpendRecord, ...]:
+        return self._cr_spend
+
+    def read_quota(self) -> OpsQuotaSnapshot | None:
+        return self._quota
+
+    def read_deploy_release(self) -> DeployReleaseSnapshot | None:
+        return self._release
+
+    def read_workflow_runs(
+        self, workflow_file: str, *, limit: int = 20
+    ) -> tuple[WorkflowRunRecord, ...] | None:
+        if workflow_file not in self._workflow_runs:
+            return None
+        val = self._workflow_runs[workflow_file]
+        return None if val is None else tuple(val[:limit])
+
+
+class RoutingRunCmd(SubprocessRunner):
+    """Fake `SubprocessRunner` routing responses by command prefix or substring."""
+
+    def __init__(self, handler: Mapping[str, subprocess.CompletedProcess[str] | OSError]) -> None:
+        self._handler = dict(handler)
+        self.calls: list[tuple[str, ...]] = []
+
+    def __call__(
+        self, cmd: Sequence[str], *, cwd: Path | None = None, **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        del cwd
+        argv = tuple(cmd)
+        self.calls.append(argv)
+        joined = " ".join(argv)
+        for key, outcome in self._handler.items():
+            if key in joined:
+                if isinstance(outcome, OSError):
+                    raise outcome
+                return outcome
+        return subprocess.CompletedProcess(argv, 1, "", "not configured")

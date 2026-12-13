@@ -25,6 +25,7 @@ from forecast_data.sources.registry import (
     create_default_sources,
     default_registry,
     default_source_specs,
+    live_enabled_source_ids,
 )
 
 __all__ = [
@@ -39,4 +40,5 @@ __all__ = [
     "create_default_sources",
     "default_registry",
     "default_source_specs",
+    "live_enabled_source_ids",
 ]

@@ -2,8 +2,8 @@
 
 User docs:
     Call `default_registry()` to construct a registry pre-populated with
-    `"persistence"` (`PersistenceCodec`) and `"knn_trajectory_analog"`
-    (`KnnTrajectoryAnalogCodec`). Use `create(name, params)` for
+    `"persistence"`, `"seasonal_quantile"`, `"knn_trajectory_analog"`, and
+    their versioned JSON codecs. Use `create(name, params)` for
     prediction-ready `Forecaster`s, `create_trainable(name, params)` for
     unfitted `TrainableForecaster` blueprints, and pass the registry directly
     as `codecs` to `LocalForecasterStore` / `InMemoryForecasterStore`.
@@ -25,6 +25,7 @@ from forecasting.baselines.knn_trajectory_analog import (
     KnnTrajectoryAnalogForecaster,
 )
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
+from forecasting.baselines.seasonal_quantile import SeasonalQuantileCodec, SeasonalQuantileForecaster
 from forecasting.models import ForecasterSpec
 
 ForecasterFactory = Callable[[Mapping[str, object]], Forecaster]
@@ -127,6 +128,22 @@ def _build_persistence(params: Mapping[str, object]) -> Forecaster:
     return PersistenceForecaster()
 
 
+_SEASONAL_QUANTILE_PARAMS = frozenset({
+    "lookback_seconds",
+    "slot_window",
+    "half_life_days",
+    "min_samples",
+    "normalize_by_active_entities",
+})
+
+
+def _build_seasonal_quantile(params: Mapping[str, object]) -> Forecaster:
+    unknown = set(params) - _SEASONAL_QUANTILE_PARAMS
+    if unknown:
+        raise ValueError(f"Unknown parameters for seasonal_quantile forecaster: {sorted(unknown)!r}")
+    return SeasonalQuantileForecaster(**params)  # type: ignore[arg-type]
+
+
 def _build_knn_trajectory_analog(params: Mapping[str, object]) -> Forecaster:
     return KnnTrajectoryAnalogForecaster(KnnTrajectoryAnalogConfig.from_dict(params))
 
@@ -136,6 +153,8 @@ def default_registry() -> ForecasterRegistry:
     registry = ForecasterRegistry()
     registry.register(PersistenceForecaster().spec, _build_persistence)
     registry.register_codec(PersistenceCodec())
+    registry.register(SeasonalQuantileForecaster().spec, _build_seasonal_quantile)
+    registry.register_codec(SeasonalQuantileCodec())
     registry.register(KnnTrajectoryAnalogForecaster().spec, _build_knn_trajectory_analog)
     registry.register_codec(KnnTrajectoryAnalogCodec())
     return registry

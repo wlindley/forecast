@@ -87,12 +87,22 @@ class BaseAbcsAndGuardsTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             validate_predict_inputs("bad", ForecastRequest(T0))  # type: ignore[arg-type]
 
-        validate_fit_inputs(ctx, horizon_seconds=3600, target_quantile=0.999)
+        ref_b = SeriesRef("heatpump", "fleet_total")
+        ctx_b = ForecastContext(ref_b, T0, "America/Los_Angeles", SeriesHistory(ref_b, T0, T0, (HistoryPoint(T0, 5.0, 1),)))
+        self.assertEqual(validate_fit_inputs((ctx,), horizon_seconds=3600, target_quantile=0.999), (ctx,))
+        self.assertEqual(validate_fit_inputs([ctx, ctx_b], horizon_seconds=3600, target_quantile=0.999), (ctx, ctx_b))
+        for bad_seq in (ctx, "bad", (ctx, "bad")):
+            with self.assertRaises(TypeError):
+                validate_fit_inputs(bad_seq, horizon_seconds=3600)  # type: ignore[arg-type]
+        ctx_late = ForecastContext(ref_b, T0 + 300, "America/Los_Angeles", SeriesHistory(ref_b, T0 + 300, T0 + 300, ()))
+        for bad_val in ((), (ctx, ctx), (ctx, ctx_late)):
+            with self.assertRaises(ValueError):
+                validate_fit_inputs(bad_val, horizon_seconds=3600)
         for kwargs in [dict(horizon_seconds=0), dict(horizon_seconds=150), dict(horizon_seconds=3600, target_quantile=1.0)]:
             with self.assertRaises(ValueError):
-                validate_fit_inputs(ctx, **kwargs)  # type: ignore[arg-type]
+                validate_fit_inputs((ctx,), **kwargs)  # type: ignore[arg-type]
 
-        manifest = ArtifactManifest("m1", "dummy", "1", "1", ref, T0, 3600, 0.999, HistorySpec(300), T0, "0" * 64, 2)
+        manifest = ArtifactManifest("m1", "dummy", "1", "1", (ref,), T0, 3600, 0.999, HistorySpec(300), T0, "0" * 64, 2)
         loaded = LoadedForecaster(DummyForecaster(), manifest)
         self.assertEqual(loaded.manifest, manifest)
         with self.assertRaises(TypeError):

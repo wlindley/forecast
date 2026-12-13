@@ -166,6 +166,89 @@ def _seed_models_snapshot(tmp_dir: Path, history_dir: Path, env: dict[str, str])
     )
 
 
+_OPS_HARNESS_SEED_SCRIPT = "\n".join((
+    "import json, sys",
+    "from datetime import timedelta",
+    "from pathlib import Path",
+    "from forecast_common import TokenUsage",
+    "from forecast_common.clock import SystemClock",
+    "from status_page import (",
+    "    AgentRunRecord, CodeReviewSpendRecord, DeployReleaseSnapshot, FileSystemHistoryStore,",
+    "    OpsDataReader, OpsQuotaSnapshot, WorkflowRunRecord, build_ops_harness_snapshot,",
+    ")",
+    "hist_dir = Path(sys.argv[1])",
+    "clock = SystemClock()",
+    "now = clock.now_utc()",
+    "class _SeedOps(OpsDataReader):",
+    "    def read_agent_runs(self):",
+    "        return (AgentRunRecord(now - timedelta(hours=2), 'issue', 119, None, True, None, 95.0, TokenUsage(50000, 10000, 5000)),)",
+    "    def read_code_review_spend(self):",
+    "        return (CodeReviewSpendRecord(now - timedelta(hours=3), 'claude-opus-5-5-medium', TokenUsage(20000, 4000), 0.6),)",
+    "    def read_quota(self):",
+    "        return OpsQuotaSnapshot(18.5, 4.0, 9.0, 1.5)",
+    "    def read_deploy_release(self):",
+    "        return DeployReleaseSnapshot('20261212T180000Z-abcdef012345', 'abcdef0123456789', '2026-12-12T18:00:00Z', 11)",
+    "    def read_workflow_runs(self, workflow_file, *, limit=20):",
+    "        return (WorkflowRunRecord(501, workflow_file, 'completed', 'success', now - timedelta(hours=1), now - timedelta(minutes=58), 120, 'push', 'https://github.com/wlindley/forecast/actions/runs/501'),)",
+    "snap = build_ops_harness_snapshot(_SeedOps(), clock)",
+    "store = FileSystemHistoryStore(hist_dir)",
+    "store.save_latest(snap)",
+    "for pt in snap.history:",
+    "    store.append_history('ops_harness', pt)",
+))
+
+
+def _seed_ops_harness_snapshot(history_dir: Path, env: dict[str, str]) -> None:
+    """Emit a real Python `ops_harness` snapshot into `history_dir` for TS contract testing."""
+    _run_checked(
+        [sys.executable, "-c", _OPS_HARNESS_SEED_SCRIPT, str(history_dir)],
+        cwd=_REPO_ROOT, env=env, label="seed ops_harness snapshot",
+    )
+
+
+_PIPELINE_HEALTH_SEED_SCRIPT = "\n".join((
+    "import json, sys",
+    "from datetime import date",
+    "from pathlib import Path",
+    "from forecast_common.clock import SystemClock",
+    "from forecast_data import (",
+    "    AnalyticsService, BackupRecord, DuckDbParquetStore, INTERVAL_SECONDS, Observation, Quality,",
+    "    ReconciliationAudit, StateDb, align_5m_floor, build_pipeline_health_snapshot, default_source_specs, to_epoch_utc,",
+    ")",
+    "data_dir, raw_json = Path(sys.argv[1]), Path(sys.argv[2])",
+    "clock = SystemClock()",
+    "now_s = to_epoch_utc(clock.now_utc())",
+    "anchor = align_5m_floor(now_s)",
+    "store = DuckDbParquetStore(data_dir)",
+    "with StateDb(store.state_db_path) as st:",
+    "    st.upsert_observations([Observation(anchor - i * INTERVAL_SECONDS, 'heatpump', 'hp1', 12.0, False, Quality.LIVE) for i in range(1, 13)])",
+    "    st.record_reconciliation_audit(ReconciliationAudit('nz_emi', date(2026, 12, 11), now_s - 3600, 288, 0, 8.0, 2.5))",
+    "    rid = st.start_ingest_run('poll', 'heatpump', now_s - 600)",
+    "    st.finish_ingest_run(rid, now_s - 595, 'ok', 12, 'secret detail')",
+    "    st.record_backup(BackupRecord('20261212T033000Z', now_s - 3600, 'gs://private-bucket/prod', 8, 2048, 'a' * 64))",
+    "analytics = AnalyticsService(store, clock, default_source_specs())",
+    "snap = build_pipeline_health_snapshot(analytics, clock, live_enabled_sources=frozenset({'heatpump'}), history_days=7)",
+    "raw_json.write_text(json.dumps(snap), encoding='utf-8')",
+))
+
+
+def _seed_pipeline_health_snapshot(tmp_dir: Path, history_dir: Path, env: dict[str, str]) -> None:
+    """Emit a real `forecast_data` pipeline_health snapshot and import via `status_page import-external`."""
+    raw_json = tmp_dir / "pipeline_health_raw.json"
+    data_dir = tmp_dir / "fd_data"
+    _run_checked(
+        [sys.executable, "-c", _PIPELINE_HEALTH_SEED_SCRIPT, str(data_dir), str(raw_json)],
+        cwd=_REPO_ROOT, env=env, label="seed pipeline_health snapshot",
+    )
+    _run_checked(
+        [
+            sys.executable, "-m", "status_page", "import-external",
+            "--section", "pipeline_health", "--file", str(raw_json), "--history-dir", str(history_dir),
+        ],
+        cwd=_REPO_ROOT, env=env, label="import-external pipeline_health",
+    )
+
+
 class SiteBuildAndTestSuite(unittest.TestCase):
     _toolchain: NodeToolchain
 
@@ -186,6 +269,8 @@ class SiteBuildAndTestSuite(unittest.TestCase):
             _seed_mutation_snapshot(history_dir, env)
             _seed_active_model_snapshot(Path(tmp), history_dir, env)
             _seed_models_snapshot(Path(tmp), history_dir, env)
+            _seed_ops_harness_snapshot(history_dir, env)
+            _seed_pipeline_health_snapshot(Path(tmp), history_dir, env)
             # Why set recursion guard: prevents status_page build -> run_tests -> site/tests loop.
             build_env = {**env, "STATUS_PAGE_SKIP_CODE_QUALITY_TESTS": "1"}
             _run_checked(

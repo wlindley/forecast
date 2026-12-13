@@ -160,7 +160,7 @@ class KnnTrajectoryAnalogConfigAndCodecTest(unittest.TestCase):
         model = KnnTrajectoryAnalogForecaster(cfg)
         reg = _registry_with_knn()
         mem_store = InMemoryForecasterStore(reg)
-        prov = ArtifactProvenance("knn-1", REF_HP, T0, 3600, 0.999, T0)
+        prov = ArtifactProvenance("knn-1", (REF_HP,), T0, 3600, 0.999, T0)
         manifest = mem_store.save(model, prov)
         reloaded = mem_store.load("knn-1").forecaster
         assert isinstance(reloaded, KnnTrajectoryAnalogForecaster)
@@ -177,7 +177,7 @@ class KnnTrajectoryAnalogConfigAndCodecTest(unittest.TestCase):
             codec.serialize(PersistenceForecaster())
         bad_manifest = ArtifactManifest(
             "knn-2", KNN_ANALOG_MODEL_NAME, KNN_ANALOG_MODEL_VERSION, "2",
-            REF_HP, T0, 3600, 0.999, HistorySpec(3600), T0, manifest.payload_sha256, manifest.payload_bytes,
+            (REF_HP,), T0, 3600, 0.999, HistorySpec(3600), T0, manifest.payload_sha256, manifest.payload_bytes,
         )
         raw = codec.serialize(model)
         with self.assertRaises(ValueError):

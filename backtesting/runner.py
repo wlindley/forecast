@@ -44,7 +44,7 @@ from backtesting.checkpoint import CheckpointStore, CompletedWorkUnit, RunLock, 
 from backtesting.engine import (
     BacktestRunResult, FoldUnitRecord, SeriesModelResult, TrialUnitRecord,
     fit_and_save_final_model, fit_calibration_distribution,
-    run_monte_carlo_candidate, run_walk_forward_candidate,
+    run_monte_carlo_candidate, run_walk_forward_candidate, run_walk_forward_joint_trainable,
 )
 from backtesting.metrics import MetricRegistry, default_metric_registry
 from backtesting.monte_carlo import (
@@ -288,7 +288,7 @@ class BacktestRunner:
         )
         cached = _extract_cached_folds(session.completed, cand.alias, resolved.canonical_id, horizon, quantile)
         base_cache = session.baseline_caches.setdefault((resolved, horizon, quantile), {})
-        res = run_walk_forward_candidate(
+        return run_walk_forward_candidate(
             cand, resolved, spec.subset, spec.walk_forward, self._loader,
             horizon_seconds=horizon, target_quantile=quantile, forecaster_registry=self._forecaster_registry,
             forecaster_store=self._forecaster_store, metric_registry=self._metric_registry,
@@ -296,15 +296,34 @@ class BacktestRunner:
             peak_day_dates_pacific=self._get_peak_days(session, spec, resolved),
             cached_folds=cached, on_fold_complete=recorder.on_fold, baseline_cache=base_cache,
         )
-        if spec.mode is RunMode.TRAIN_AND_VERIFY and cand.kind is ModelKind.TRAINABLE and self._forecaster_store is not None:
+
+    def _run_joint_trainable_group(
+        self, session: _RunSession, spec: ExperimentSpec, run_id: str,
+        cand: ModelCandidateSpec, resolved_series: tuple[SeriesRef, ...], horizon: int, quantile: float,
+    ) -> tuple[SeriesModelResult, ...]:
+        peak_days = {ref: self._get_peak_days(session, spec, ref) for ref in resolved_series}
+        cached = {ref: _extract_cached_folds(session.completed, cand.alias, ref.canonical_id, horizon, quantile) for ref in resolved_series}
+        callbacks = {
+            ref: _UnitRecorder(run_id, cand.alias, ref.canonical_id, horizon, quantile, self._checkpoint_store, session.csv_stream, self._clock).on_fold
+            for ref in resolved_series
+        }
+        base_caches = {ref: session.baseline_caches.setdefault((ref, horizon, quantile), {}) for ref in resolved_series}
+        results = run_walk_forward_joint_trainable(
+            cand, resolved_series, spec.subset, spec.walk_forward, self._loader,
+            horizon_seconds=horizon, target_quantile=quantile, forecaster_registry=self._forecaster_registry,
+            metric_registry=self._metric_registry, include_persistence_baseline=spec.include_persistence_baseline,
+            staging_config=self._staging_config, peak_days_by_series=peak_days,
+            cached_folds_by_series=cached, on_fold_complete_by_series=callbacks, baseline_caches=base_caches,
+        )
+        if spec.mode is RunMode.TRAIN_AND_VERIFY and self._forecaster_store is not None:
             saved = fit_and_save_final_model(
-                cand, resolved, spec.subset, self._loader, self._forecaster_store, run_id=run_id,
-                horizon_seconds=horizon, target_quantile=quantile, overall_summary=res.overall,
+                cand, resolved_series, spec.subset, self._loader, self._forecaster_store, run_id=run_id,
+                horizon_seconds=horizon, target_quantile=quantile, overall_summaries=[r.overall for r in results],
                 forecaster_registry=self._forecaster_registry, save_artifact_prefix=spec.save_artifact_prefix,
                 object_store=self._object_store, artifact_bucket_uri=self._artifact_bucket_uri, clock=self._clock,
             )
-            return replace(res, saved_artifact=saved)
-        return res
+            return tuple(replace(r, saved_artifact=saved) for r in results)
+        return results
 
     def _run_monte_carlo_slice(
         self, session: _RunSession, spec: ExperimentSpec, run_id: str,
@@ -325,17 +344,32 @@ class BacktestRunner:
             cached_trials=cached, on_trial_complete=recorder.on_trial,
         )
 
+    def _run_candidate_slices(
+        self, session: _RunSession, spec: ExperimentSpec, run_id: str,
+        cand: ModelCandidateSpec, resolved_series: tuple[SeriesRef, ...],
+    ) -> list[SeriesModelResult]:
+        if spec.mode is RunMode.TRAIN_AND_VERIFY and cand.kind is ModelKind.TRAINABLE:
+            by_key: dict[tuple[SeriesRef, int, float], SeriesModelResult] = {}
+            for horizon in spec.horizons_seconds:
+                for quantile in spec.target_quantiles:
+                    for res in self._run_joint_trainable_group(session, spec, run_id, cand, resolved_series, horizon, quantile):
+                        by_key[(res.series, horizon, quantile)] = res
+            return [by_key[(ref, h, q)] for ref in resolved_series for h in spec.horizons_seconds for q in spec.target_quantiles]
+        out: list[SeriesModelResult] = []
+        for resolved in resolved_series:
+            for horizon in spec.horizons_seconds:
+                for quantile in spec.target_quantiles:
+                    if spec.mode is RunMode.MONTE_CARLO:
+                        out.append(self._run_monte_carlo_slice(session, spec, run_id, cand, resolved, horizon, quantile))
+                    else:
+                        out.append(self._run_walk_forward_slice(session, spec, run_id, cand, resolved, horizon, quantile))
+        return out
+
     def _execute_spec(self, session: _RunSession, spec: ExperimentSpec, run_id: str) -> tuple[SeriesModelResult, ...]:
+        resolved_series = tuple(self._resolve_series(session, ref) for ref in spec.series)
         results: list[SeriesModelResult] = []
         for cand in spec.models:
-            for ref in spec.series:
-                resolved = self._resolve_series(session, ref)
-                for horizon in spec.horizons_seconds:
-                    for quantile in spec.target_quantiles:
-                        if spec.mode is RunMode.MONTE_CARLO:
-                            results.append(self._run_monte_carlo_slice(session, spec, run_id, cand, resolved, horizon, quantile))
-                        else:
-                            results.append(self._run_walk_forward_slice(session, spec, run_id, cand, resolved, horizon, quantile))
+            results.extend(self._run_candidate_slices(session, spec, run_id, cand, resolved_series))
         return tuple(results)
 
     def run(

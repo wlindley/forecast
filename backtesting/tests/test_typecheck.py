@@ -30,7 +30,18 @@ class BacktestingTypecheckTest(unittest.TestCase):
             "run_walk_forward_candidate",
             "BacktestRunner",
             "compute_spec_sha256",
+            "CandidatePublishSummary",
+            "extract_canonical_candidates",
+            "publish_candidates",
+            "IncrementalPlan",
+            "SelectedModelReason",
+            "collect_changed_files",
+            "format_incremental_skip_markdown",
+            "plan_incremental_run",
+            "resolve_model_source_path",
+            "resolve_pinned_window",
             "build_models_snapshot",
+            "format_run_markdown",
             "write_models_snapshot",
         )
         for symbol in expected:

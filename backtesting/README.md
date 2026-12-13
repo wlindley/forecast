@@ -6,6 +6,8 @@ Validated experiment specs, leak-free walk-forward splitting, bounded DuckDB sta
 
 ### CLI Quickstart (`python3 -m backtesting`)
 
+> **Environment**: `backtesting` requires the dependencies in `requirements.txt`. On a laptop, activate a local virtualenv (`python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt`); on `agents-vm`, invoke `/opt/forecast-data/venv/bin/python -m backtesting ...`.
+
 1. **Validate a spec and print its canonical SHA-256 digest** (using the starter canonical smoke preset):
    ```bash
    python3 -m backtesting validate-spec backtesting/presets/canonical_smoke.yaml
@@ -27,7 +29,7 @@ Validated experiment specs, leak-free walk-forward splitting, bounded DuckDB sta
    ```bash
    python3 -m backtesting run \
      --mode verify \
-     --models persistence \
+     --models all \
      --series heatpump/fleet_total,nz_emi/total/NZ \
      --start-date 2025-12-01 --end-date 2025-12-08 \
      --initial-train-days 1 --stride-seconds 3600 \
@@ -35,7 +37,12 @@ Validated experiment specs, leak-free walk-forward splitting, bounded DuckDB sta
      --data-dir /var/lib/forecast-data \
      --out-dir out/adhoc-verify
    ```
+   - `--models all` expands to all registered direct models in `verify` / `monte_carlo` mode, or all registered trainable models in `train_and_verify` mode (deduplicating when combined with explicit tokens).
+   - **Incremental merge backtesting (`--models changed`)**: compares `default_registry()` against `<artifact-bucket>/candidates.json` (plus optional `--changed-since <git-range>`, e.g. `HEAD~1..HEAD`) and evaluates **only** models that are new, version-bumped, missing from the latest canonical window, or whose source module changed in git. Automatically pins the evaluation window to the latest canonical `[subset_start_utc, subset_end_utc]` in `candidates.json` (when `--start-date`/`--end-date` are omitted) and exits `0` with zero DuckDB/Parquet compute when no models need evaluation.
+   - Pass `--merge-leaderboard` alongside `--snapshot-out` and `--previous-snapshot` to upsert rows and traces into an existing `models` snapshot whenever `[subsetStartUtc, subsetEndUtc]` matches, preserving already-evaluated models on the status page.
+   - Pass `--summary-md <path>` to append a GitHub-Flavored Markdown comparison table (or incremental skip notice) for `$GITHUB_STEP_SUMMARY` or PR comments.
    - Runtime env defaults (overridable via flags): `--data-dir` (`$FORECAST_DATA_DIR`), `--artifacts-dir` (`$FORECAST_BACKTEST_DIR/artifacts`), `--artifact-bucket` (`$FORECAST_ARTIFACT_BUCKET`), `--lock-path` (`$FORECAST_BACKTEST_DIR/run.lock`).
+   - Whenever `--artifact-bucket` / `FORECAST_ARTIFACT_BUCKET` is configured, canonical (`horizon=3600s`, `q=0.999`, both `heatpump/fleet_total` and `nz_emi/total/NZ`, non-Monte-Carlo, unfiltered) runs automatically sync any missing local model artifacts to GCS and upsert candidate scores into `<artifact-bucket>/candidates.json`. Pass `--no-publish-candidates` to opt out.
    - Resume an interrupted run cleanly with `--resume-run-id <run_id>` pointing at the same `--out-dir` (`checkpoints.sqlite` + streaming `predictions.csv`).
    - Pass `--previous-snapshot <path>` alongside `--snapshot-out <path>` so `recentRuns` accumulates across runs.
    - Pass `--json` to any subcommand for machine-readable output.
@@ -55,15 +62,17 @@ from backtesting import (
     SqliteCheckpointStore,
     StagingConfig,
     build_models_snapshot,
+    extract_canonical_candidates,
     load_experiment_spec,
     open_bounded_duckdb_loader,
+    publish_candidates,
     write_models_snapshot,
 )
 ```
 
 - `out_dir/run_result.json` is written atomically and round-trips via `BacktestRunResult.from_dict(...)`.
 - `out_dir/predictions.csv` streams per-slot predictions fold-by-fold or trial-by-trial without buffering full runs in RAM.
-- `RunMode.TRAIN_AND_VERIFY` fits a final `Forecaster` up to `subset.end_utc - 300s`, saves it to `ForecasterStore` with provenance tags, and optionally syncs it to `gs://<bucket>/backtest-artifacts/<artifact_id>` via `ObjectStore.rsync(...)` without touching `active_model`.
+- `RunMode.TRAIN_AND_VERIFY` evaluates each `TRAINABLE` candidate by fitting **one joint `Forecaster` per walk-forward fold across all `spec.series`** (O(1) fitted-model RAM), then fits **one final joint `Forecaster`** across all `spec.series` up to `subset.end_utc - 300s`, persists a single shared artifact to `ForecasterStore` with multi-series `ArtifactProvenance` and provenance tags, attaches that shared `SavedArtifactRecord` to every series slice, and optionally syncs it once to `gs://<bucket>/backtest-artifacts/<artifact_id>` via `ObjectStore.rsync(...)` without touching `active_model`.
 
 Run the package test suite (including `mypy` static type checks):
 
@@ -81,24 +90,27 @@ forecast_common   forecast_data   forecasting
          +--------------+-------------+
                         v
         backtesting.specs   backtesting.checkpoint   backtesting.metrics
-          /      |      \                  |                |
-         v       v       v                 |                |
-    splitter  staging  monte_carlo         |                |
-          \      |      /                  |                |
-           +-----+-----+-------------------+----------------+
-                       v
-              backtesting.engine (result models, walk-forward, save, Monte Carlo)
-                       |
-                       v
-              backtesting.runner (BacktestRunner, RunLock, checkpoints, CSV/JSON export)
-                       |
-                       v
-              backtesting.snapshot (SectionSnapshot JSON builder & streaming CSV traces)
-                       |
-          +------------+------------+
-          v                         v
- backtesting (__init__.py)   backtesting.cli  <--  backtesting.__main__
-    (public facade)            (thin CLI entrypoints in layers.json)
+          /    |    |    \                 |                |
+         v     v    v     v                |                |
+  incremental splitter staging monte_carlo |                |
+         |        \      |      /          |                |
+         |         +-----+-----+-----------+----------------+
+         |                     v
+         |            backtesting.engine (result models, walk-forward, save, Monte Carlo)
+         |                     |
+         |        +------------+------------+
+         |        v                         v
+         | backtesting.candidates  backtesting.runner (BacktestRunner, RunLock, checkpoints, CSV/JSON export)
+         | (GCS candidate publish)          |
+         |        |                         v
+         |        |                backtesting.snapshot (SectionSnapshot JSON builder, merge & Markdown summary)
+         |        |                         |
+         +--------+------------+------------+
+                               v
+                +--------------+--------------+
+                v                             v
+         backtesting (__init__.py)     backtesting.cli  <--  backtesting.__main__
+            (public facade)            (thin CLI entrypoints in layers.json)
 ```
 
 ### Key Invariants

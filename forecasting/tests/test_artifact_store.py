@@ -5,6 +5,7 @@ import json
 import pathlib
 import tempfile
 import unittest
+from collections.abc import Sequence
 
 from forecasting.artifact_store import InMemoryForecasterStore, LocalForecasterStore
 from forecasting.base import (
@@ -85,24 +86,27 @@ class _TrainableBiasModel(TrainableForecaster):
     def train_history(self) -> HistorySpec:
         return self._train_history
 
-    def fit(self, training_context: ForecastContext, *, horizon_seconds: int, target_quantile: float = 0.999) -> Forecaster:
-        validate_fit_inputs(training_context, horizon_seconds=horizon_seconds, target_quantile=target_quantile)
-        vals = [p.load_kw for p in training_context.target.points if p.load_kw is not None]
+    def fit(
+        self, training_contexts: Sequence[ForecastContext], *, horizon_seconds: int, target_quantile: float = 0.999
+    ) -> Forecaster:
+        contexts = validate_fit_inputs(training_contexts, horizon_seconds=horizon_seconds, target_quantile=target_quantile)
+        vals = [p.load_kw for ctx in contexts for p in ctx.target.points if p.load_kw is not None]
         return _FittedBiasModel(max(vals) - min(vals) if vals else 0.0)
 
 
 def _assert_shared_contract(test: unittest.TestCase, store: ForecasterStore) -> None:
     test.assertIsInstance(store, ForecasterStore)
     ref_a, ref_b = SeriesRef("nz_emi", "network", "VECTOR"), SeriesRef("nz_emi", "network", "ORION")
+    ref_c = SeriesRef("heatpump", "fleet_total")
     ctx = ForecastContext(
         ref_a, T0, "Pacific/Auckland",
         SeriesHistory(ref_a, T0 - 300, T0, (HistoryPoint(T0 - 300, 10.0, 1), HistoryPoint(T0, 17.5, 1))),
     )
     trainer = _TrainableBiasModel()
     test.assertIsInstance(trainer, TrainableForecaster)
-    fitted = trainer.fit(ctx, horizon_seconds=3600, target_quantile=0.999)
-    p1 = ArtifactProvenance("art-1", ref_a, T0, 3600, 0.999, T0 + 5, tags=(("env", "test"),))
-    p2 = ArtifactProvenance("art-2", ref_b, T0 + 3600, 86400, 0.999, T0 + 3605)
+    fitted = trainer.fit((ctx,), horizon_seconds=3600, target_quantile=0.999)
+    p1 = ArtifactProvenance("art-1", (ref_a, ref_c), T0, 3600, 0.999, T0 + 5, tags=(("env", "test"),))
+    p2 = ArtifactProvenance("art-2", (ref_b,), T0 + 3600, 86400, 0.999, T0 + 3605)
     m1 = store.save(fitted, p1)
     test.assertEqual(store.get_manifest("art-1"), m1)
     with test.assertRaises(FileExistsError):
@@ -113,6 +117,8 @@ def _assert_shared_contract(test: unittest.TestCase, store: ForecasterStore) -> 
     store.save(fitted, p2)
     test.assertEqual([m.artifact_id for m in store.list_manifests()], ["art-1", "art-2"])
     test.assertEqual([m.artifact_id for m in store.list_manifests(series=ref_a)], ["art-1"])
+    test.assertEqual([m.artifact_id for m in store.list_manifests(series=ref_c)], ["art-1"])
+    test.assertEqual([m.artifact_id for m in store.list_manifests(series=ref_b)], ["art-2"])
     test.assertEqual([m.artifact_id for m in store.list_manifests(horizon_seconds=86400)], ["art-2"])
     test.assertEqual([m.artifact_id for m in store.list_manifests(trained_as_of_max_utc=T0)], ["art-1"])
     store.delete("art-1")
@@ -139,14 +145,14 @@ class ArtifactStoreContractTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             store = LocalForecasterStore(root, _SimpleCodecLookup(_BiasCodec()))
-            m = store.save(_FittedBiasModel(2.0), ArtifactProvenance("chk-1", ref, T0, 3600, 0.999, T0))
+            m = store.save(_FittedBiasModel(2.0), ArtifactProvenance("chk-1", (ref,), T0, 3600, 0.999, T0))
             # Corrupt payload.bin -> get_manifest still works without deserializing, load rejects SHA-256
             (root / "chk-1" / "payload.bin").write_bytes(b'{"bias_kw": 999.0}')
             self.assertEqual(store.get_manifest("chk-1"), m)
             with self.assertRaises(ValueError):
                 store.load("chk-1")
             # Format version mismatch rejected on reload
-            store.save(_FittedBiasModel(2.0), ArtifactProvenance("fmt-1", ref, T0, 3600, 0.999, T0))
+            store.save(_FittedBiasModel(2.0), ArtifactProvenance("fmt-1", (ref,), T0, 3600, 0.999, T0))
             v2_store = LocalForecasterStore(root, _SimpleCodecLookup(_BiasCodec(format_version="2")))
             with self.assertRaises(ValueError):
                 v2_store.load("fmt-1")

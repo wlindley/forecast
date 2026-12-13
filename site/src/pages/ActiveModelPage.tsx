@@ -64,7 +64,7 @@ function SeriesSwitcher({
   );
 }
 
-export function ActiveModelPage({ entry, snapshot }: PageProps): ReactElement {
+export function ActiveModelPage({ entry, snapshot, timeZone }: PageProps): ReactElement {
   const data = safeActiveModelPayload(snapshot?.payload);
   const [selectedSeriesId, setSelectedSeriesId] = useState<string | null>(null);
 
@@ -92,6 +92,7 @@ export function ActiveModelPage({ entry, snapshot }: PageProps): ReactElement {
         status={snapshot.status}
         data={data}
         active={data.activeForecaster}
+        timeZone={timeZone}
       />
       <SeriesSwitcher
         seriesList={data.series}
@@ -104,8 +105,9 @@ export function ActiveModelPage({ entry, snapshot }: PageProps): ReactElement {
         timeline={data.timeline}
         horizonSeconds={data.horizonSeconds}
         asOfUtc={data.asOfUtc}
+        timeZone={timeZone}
       />
-      <TimelineAndExceedancesCards timeline={data.timeline} series={activeSeries} />
+      <TimelineAndExceedancesCards timeline={data.timeline} series={activeSeries} timeZone={timeZone} />
     </div>
   );
 }

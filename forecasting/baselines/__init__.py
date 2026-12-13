@@ -1,7 +1,8 @@
-"""Baseline forecaster implementations (`PersistenceForecaster`, `KnnTrajectoryAnalogForecaster`, and codecs).
+"""Baseline forecaster implementations (`PersistenceForecaster`, `SeasonalQuantileForecaster`, `KnnTrajectoryAnalogForecaster`, and codecs).
 
 User docs:
     Import `PersistenceForecaster`, `PersistenceCodec`,
+    `SeasonalQuantileForecaster`, `SeasonalQuantileCodec`,
     `KnnTrajectoryAnalogConfig`, `KnnTrajectoryAnalogForecaster`, and
     `KnnTrajectoryAnalogCodec` from `forecasting.baselines` (or via
     `forecasting`) for reference baseline models.
@@ -18,6 +19,7 @@ from forecasting.baselines.knn_trajectory_analog import (
     KnnTrajectoryAnalogForecaster,
 )
 from forecasting.baselines.persistence import PersistenceCodec, PersistenceForecaster
+from forecasting.baselines.seasonal_quantile import SeasonalQuantileCodec, SeasonalQuantileForecaster
 
 __all__ = [
     "KnnTrajectoryAnalogCodec",
@@ -25,4 +27,6 @@ __all__ = [
     "KnnTrajectoryAnalogForecaster",
     "PersistenceCodec",
     "PersistenceForecaster",
+    "SeasonalQuantileCodec",
+    "SeasonalQuantileForecaster",
 ]

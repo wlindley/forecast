@@ -35,7 +35,7 @@ from forecast_data import (
 )
 
 
-MANIFEST_SCHEMA_VERSION = 1
+MANIFEST_SCHEMA_VERSION = 2
 _VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 
 
@@ -458,12 +458,39 @@ class ForecasterSpec:
             raise ValueError(f"description must be str, got {self.description!r}")
 
 
+def _validate_series_tuple(series: object, name: str = "series") -> tuple[SeriesRef, ...]:
+    if not isinstance(series, tuple) or not series:
+        raise ValueError(f"{name} must be a non-empty tuple of SeriesRef, got {series!r}")
+    seen: set[str] = set()
+    for item in series:
+        if not isinstance(item, SeriesRef):
+            raise ValueError(f"{name} entries must be SeriesRef, got {item!r}")
+        if item.canonical_id in seen:
+            raise ValueError(f"Duplicate series in {name}: {item.canonical_id!r}")
+        seen.add(item.canonical_id)
+    return series
+
+
+def _parse_manifest_series(raw_series: object, schema_version: object) -> tuple[SeriesRef, ...]:
+    if schema_version == 1:
+        if not isinstance(raw_series, Mapping):
+            raise ValueError(f"v1 manifest series must be a mapping, got {raw_series!r}")
+        return (SeriesRef.from_dict(raw_series),)
+    if schema_version == MANIFEST_SCHEMA_VERSION:
+        if not isinstance(raw_series, (list, tuple)) or not raw_series:
+            raise ValueError(f"v2 manifest series must be a non-empty list, got {raw_series!r}")
+        if any(not isinstance(item, Mapping) for item in raw_series):
+            raise ValueError(f"v2 manifest series entries must be mappings, got {raw_series!r}")
+        return tuple(SeriesRef.from_dict(item) for item in raw_series)
+    raise ValueError(f"Unsupported manifest_schema_version: {schema_version!r}")
+
+
 @dataclass(frozen=True)
 class ArtifactProvenance:
     """Caller-supplied training provenance for persisting a fitted `Forecaster`."""
 
     artifact_id: str
-    series: SeriesRef
+    series: tuple[SeriesRef, ...]
     trained_as_of_utc: int
     horizon_seconds: int
     target_quantile: float
@@ -472,13 +499,16 @@ class ArtifactProvenance:
 
     def __post_init__(self) -> None:
         validate_artifact_id(self.artifact_id)
-        if not isinstance(self.series, SeriesRef):
-            raise ValueError(f"series must be SeriesRef, got {self.series!r}")
+        _validate_series_tuple(self.series)
         validate_5m_timestamp(self.trained_as_of_utc)
         require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
         object.__setattr__(self, "target_quantile", require_quantile(self.target_quantile))
         require_non_neg_int(self.created_utc, "created_utc")
         _require_kv_pairs(self.tags, "tags")
+
+    @property
+    def series_ids(self) -> tuple[str, ...]:
+        return tuple(s.canonical_id for s in self.series)
 
     @property
     def tags_dict(self) -> dict[str, str]:
@@ -493,7 +523,7 @@ class ArtifactManifest:
     model_name: str
     model_version: str
     format_version: str
-    series: SeriesRef
+    series: tuple[SeriesRef, ...]
     trained_as_of_utc: int
     horizon_seconds: int
     target_quantile: float
@@ -508,8 +538,7 @@ class ArtifactManifest:
         validate_identifier(self.model_name, "model_name")
         require_version(self.model_version, "model_version")
         require_version(self.format_version, "format_version")
-        if not isinstance(self.series, SeriesRef):
-            raise ValueError(f"series must be SeriesRef, got {self.series!r}")
+        _validate_series_tuple(self.series)
         validate_5m_timestamp(self.trained_as_of_utc)
         require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
         object.__setattr__(self, "target_quantile", require_quantile(self.target_quantile))
@@ -519,6 +548,10 @@ class ArtifactManifest:
         validate_sha256_hex(self.payload_sha256, "payload_sha256")
         require_non_neg_int(self.payload_bytes, "payload_bytes")
         _require_kv_pairs(self.tags, "tags")
+
+    @property
+    def series_ids(self) -> tuple[str, ...]:
+        return tuple(s.canonical_id for s in self.series)
 
     @property
     def tags_dict(self) -> dict[str, str]:
@@ -531,7 +564,7 @@ class ArtifactManifest:
             "model_name": self.model_name,
             "model_version": self.model_version,
             "format_version": self.format_version,
-            "series": self.series.to_dict(),
+            "series": [s.to_dict() for s in self.series],
             "trained_as_of_utc": self.trained_as_of_utc,
             "horizon_seconds": self.horizon_seconds,
             "target_quantile": self.target_quantile,
@@ -544,8 +577,7 @@ class ArtifactManifest:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, object]) -> ArtifactManifest:
-        if data.get("manifest_schema_version") != MANIFEST_SCHEMA_VERSION:
-            raise ValueError(f"Unsupported manifest_schema_version: {data.get('manifest_schema_version')!r}")
+        parsed_series = _parse_manifest_series(data.get("series"), data.get("manifest_schema_version"))
         raw_tags = data.get("tags", ())
         if not isinstance(raw_tags, (list, tuple)) or any(not isinstance(p, (list, tuple)) or len(p) != 2 for p in raw_tags):
             raise ValueError(f"Invalid tags payload: {raw_tags!r}")
@@ -554,7 +586,7 @@ class ArtifactManifest:
             model_name=data["model_name"],  # type: ignore[arg-type]
             model_version=data["model_version"],  # type: ignore[arg-type]
             format_version=data["format_version"],  # type: ignore[arg-type]
-            series=SeriesRef.from_dict(data["series"]),  # type: ignore[arg-type]
+            series=parsed_series,
             trained_as_of_utc=data["trained_as_of_utc"],  # type: ignore[arg-type]
             horizon_seconds=data["horizon_seconds"],  # type: ignore[arg-type]
             target_quantile=data["target_quantile"],  # type: ignore[arg-type]
