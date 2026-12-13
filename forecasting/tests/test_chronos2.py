@@ -108,6 +108,15 @@ class _PipelineRecord:
         return ([_TensorWrapper(arr)], np.full((1, prediction_length), 20.0, dtype=np.float64))
 
 
+class _CodecLookupAdapter(CodecLookup):
+    def __init__(self, codec: ForecasterCodec) -> None:
+        self._codec = codec
+
+    def get_codec(self, model_name: str, model_version: str) -> ForecasterCodec:
+        assert (model_name, model_version) == (self._codec.model_name, self._codec.model_version)
+        return self._codec
+
+
 class Chronos2LazyImportAndRegistryTest(unittest.TestCase):
     def test_registry_discovery_and_missing_optional_deps_error(self) -> None:
         reg = default_registry()
@@ -338,6 +347,96 @@ class Chronos2QuantileAndTailTest(unittest.TestCase):
         future_ctx = _make_context(T0, 48, lambda i, _ts: 100.0, as_of_utc=T0 + 47 * INTERVAL_SECONDS)
         with self.assertRaises(ValueError):
             model.predict(future_ctx, ForecastRequest(origin_utc=T0 + 46 * INTERVAL_SECONDS))
+
+
+class Chronos2AbstentionConfigAndCodecTest(unittest.TestCase):
+    def test_abstains_on_empty_stale_or_insufficient_valid_points(self) -> None:
+        backend = FakeChronos2Backend()
+        model = Chronos2Forecaster(backend=backend, max_staleness_seconds=600, min_valid_points=10)
+
+        empty = _make_context(T0, 0, lambda _i, _ts: None, as_of_utc=T0)
+        self.assertIsNone(model.predict(empty, ForecastRequest(origin_utc=T0)))
+
+        all_missing = _make_context(T0, 20, lambda _i, _ts: None)
+        self.assertIsNone(model.predict(all_missing, ForecastRequest(origin_utc=all_missing.as_of_utc)))
+
+        stale_ctx = _make_context(T0, 20, lambda i, _ts: 10.0 if i < 15 else None)
+        self.assertIsNone(model.predict(stale_ctx, ForecastRequest(origin_utc=stale_ctx.as_of_utc)))
+
+        too_few = _make_context(T0, 20, lambda i, _ts: 10.0 if i >= 12 else None)
+        self.assertIsNone(model.predict(too_few, ForecastRequest(origin_utc=too_few.as_of_utc)))
+        self.assertEqual(backend.requests, [])
+
+    def test_config_validation_and_constructor_guards(self) -> None:
+        bad_kwargs: list[dict[str, object]] = [
+            {"model_id": ""},
+            {"model_id": "  amazon/chronos-2-small  "},
+            {"device": ""},
+            {"lookback_seconds": 0},
+            {"lookback_seconds": 150},
+            {"lookback_seconds": (MAX_CONTEXT_STEPS + 1) * INTERVAL_SECONDS},
+            {"max_staleness_seconds": -300},
+            {"max_staleness_seconds": 7200, "lookback_seconds": 3600},
+            {"min_valid_points": 0},
+            {"min_valid_points": 13, "lookback_seconds": 3600},
+            {"normalize_by_active_entities": 1},
+            {"use_calendar_covariates": "yes"},
+            {"tail_df": 1.0},
+            {"tail_df": math.nan},
+            {"tail_df": True},
+        ]
+        for kwargs in bad_kwargs:
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                Chronos2Config(**kwargs)  # type: ignore[arg-type]
+
+        with self.assertRaises(TypeError):
+            Chronos2Forecaster(config="bad")  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            Chronos2Forecaster(backend="bad")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            Chronos2Config.from_dict({"model_id": "amazon/chronos-2-small"})
+
+    def test_codec_utf8_json_roundtrip_and_rejection_guards(self) -> None:
+        cfg = Chronos2Config(
+            model_id="amazon/chronos-2-small",
+            lookback_seconds=7 * 86400,
+            max_staleness_seconds=1800,
+            min_valid_points=12,
+            normalize_by_active_entities=False,
+            use_calendar_covariates=False,
+            tail_df=5.0,
+            device="cpu",
+        )
+        model = Chronos2Forecaster(config=cfg)
+        codec = Chronos2Codec()
+        self.assertIsInstance(codec, ForecasterCodec)
+
+        raw = codec.serialize(model)
+        parsed = json.loads(raw.decode("utf-8"))
+        self.assertEqual(parsed["format_version"], CHRONOS2_FORMAT_VERSION)
+        self.assertEqual(parsed["config"], cfg.to_dict())
+
+        store = InMemoryForecasterStore(_CodecLookupAdapter(codec))
+        manifest = store.save(model, ArtifactProvenance("chronos2-1", (REF,), T0, 3600, 0.999, T0))
+        loaded = store.load("chronos2-1").forecaster
+        self.assertIsInstance(loaded, Chronos2Forecaster)
+        assert isinstance(loaded, Chronos2Forecaster)
+        self.assertEqual(loaded.config, cfg)
+        self.assertEqual(loaded.spec, model.spec)
+
+        with self.assertRaises(TypeError):
+            codec.serialize(default_registry().create("persistence"))
+
+        bad_manifest = ArtifactManifest(
+            "chronos2-bad", CHRONOS2_MODEL_NAME, CHRONOS2_MODEL_VERSION, "99",
+            (REF,), T0, 3600, 0.999, HistorySpec(3600), T0, "a" * 64, 2,
+        )
+        with self.assertRaises(ValueError):
+            codec.deserialize(raw, bad_manifest)
+        with self.assertRaises(ValueError):
+            codec.deserialize(b'{"format_version": "2", "config": {}}', manifest)
+        with self.assertRaises(ValueError):
+            codec.deserialize(b'{"format_version": "1", "config": "bad"}', manifest)
 
 
 if __name__ == "__main__":
