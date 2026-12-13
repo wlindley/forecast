@@ -28,22 +28,19 @@ collect_sections() {
   fi
 
   if [[ ${#failed[@]} -gt 0 ]]; then
-    printf '%s\n' "${failed[*]}"
+    echo "Failed to collect section(s): ${failed[*]}" >&2
+    return 1
   fi
 }
 
 main() {
   local history_dir="${RUNNER_TEMP}/status-data"
-  local failed_sections
+  local collect_status=0
 
   fetch_status_data "${history_dir}"
-  failed_sections="$(collect_sections "${history_dir}")"
+  collect_sections "${history_dir}" || collect_status=$?
   push_status_data "${history_dir}" "Update agents-vm status snapshots"
-
-  if [[ -n ${failed_sections} ]]; then
-    echo "Failed to collect section(s): ${failed_sections}" >&2
-    return 1
-  fi
+  return "${collect_status}"
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

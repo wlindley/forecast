@@ -17,6 +17,7 @@ GITHUB_WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 LIB_SH = WORKFLOW_SCRIPTS_DIR / "lib.sh"
 STATUS_PAGE_SH = WORKFLOW_SCRIPTS_DIR / "status-page.sh"
 BACKTEST_SH = WORKFLOW_SCRIPTS_DIR / "backtest.sh"
+AGENTS_VM_SNAPSHOTS_SH = WORKFLOW_SCRIPTS_DIR / "agents-vm-snapshots.sh"
 
 _THIN_RUN_RE = re.compile(r"^bash infra/workflows/([a-z0-9_-]+\.sh)(?: [a-z0-9_-]+)?$")
 
@@ -167,6 +168,69 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
         bad = subprocess.run(["bash", str(BACKTEST_SH), "unknown"], capture_output=True, text=True, check=False)
         self.assertEqual(bad.returncode, 2)
         self.assertIn("usage: backtest.sh <run|publish>", bad.stderr)
+
+    def _run_agents_vm_snapshots(
+        self, tmp: Path, *, fail_sections: tuple[str, ...] = ()
+    ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        log_file = tmp / "calls.log"
+        fails = " ".join(fail_sections)
+        harness = (
+            f'fetch_status_data() {{ mkdir -p "$1"; echo "fetch:$1" >> "{log_file}"; }}; '
+            f'push_status_data() {{ echo "push:$1:$2" >> "{log_file}"; }}; '
+            'python3() { '
+            '  local sec="ops_harness"; '
+            '  [[ "$*" == *"--section active_model"* ]] && sec="active_model"; '
+            '  [[ "$*" == *"--section pipeline_health"* ]] && sec="pipeline_health"; '
+            f'  echo "collect:${{sec}}" >> "{log_file}"; '
+            f'  case " {fails} " in *" ${{sec}} "*) return 1 ;; esac; '
+            '  echo "Imported ${sec} (status=ok)"; '
+            '}; '
+            'main'
+        )
+        res = _source_run(
+            AGENTS_VM_SNAPSHOTS_SH,
+            harness,
+            env={"RUNNER_TEMP": str(tmp), "GITHUB_REPOSITORY": "wlindley/forecast"},
+        )
+        calls = log_file.read_text(encoding="utf-8").splitlines() if log_file.exists() else []
+        return res, calls
+
+    def test_agents_vm_snapshots_succeeds_when_collectors_write_stdout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            res, calls = self._run_agents_vm_snapshots(Path(tmp))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("Imported active_model (status=ok)", res.stdout)
+            self.assertIn("Imported pipeline_health (status=ok)", res.stdout)
+            self.assertIn("Imported ops_harness (status=ok)", res.stdout)
+            self.assertNotIn("Failed to collect", res.stderr)
+            self.assertEqual(
+                calls,
+                [
+                    f"fetch:{tmp}/status-data",
+                    "collect:active_model",
+                    "collect:pipeline_health",
+                    "collect:ops_harness",
+                    f"push:{tmp}/status-data:Update agents-vm status snapshots",
+                ],
+            )
+
+    def test_agents_vm_snapshots_pushes_and_fails_on_partial_collection_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            res, calls = self._run_agents_vm_snapshots(Path(tmp), fail_sections=("pipeline_health",))
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("Imported active_model (status=ok)", res.stdout)
+            self.assertIn("Imported ops_harness (status=ok)", res.stdout)
+            self.assertIn("Failed to collect section(s): pipeline_health", res.stderr)
+            self.assertEqual(
+                calls,
+                [
+                    f"fetch:{tmp}/status-data",
+                    "collect:active_model",
+                    "collect:pipeline_health",
+                    "collect:ops_harness",
+                    f"push:{tmp}/status-data:Update agents-vm status snapshots",
+                ],
+            )
 
 
 if __name__ == "__main__":
