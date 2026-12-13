@@ -446,6 +446,18 @@ class CliRunEndToEndTest(unittest.TestCase):
                     self.assertNotEqual(ecode, 0)
                     self.assertIn("Error:", eerr)
 
+            if not default_registry().is_available("chronos3_tiny"):
+                c_opt, _, e_opt = _invoke([
+                    "run", "--mode", "verify", "--models", "chronos3_tiny",
+                    "--series", "heatpump/fleet_total",
+                    "--start-date", "2025-12-01", "--end-date", "2025-12-07",
+                    "--initial-train-days", "4", "--stride-seconds", "3600",
+                    "--data-dir", str(self.data_dir), "--out-dir", str(root / "opt_dep"),
+                ])
+                self.assertNotEqual(c_opt, 0)
+                self.assertIn("Error:", e_opt)
+                self.assertIn("chronos-forecasting>=3.0", e_opt)
+
     def test_run_incremental_changed_pins_window_merges_leaderboard_and_skips_noops(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
