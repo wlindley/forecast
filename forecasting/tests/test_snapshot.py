@@ -1,4 +1,3 @@
-"""Boundary and schema-contract tests for `forecasting.snapshot`."""
 from __future__ import annotations
 
 import json
@@ -61,7 +60,6 @@ class ActiveModelSnapshotTest(unittest.TestCase):
         sched.append(e1)
         sched.append(e2)
 
-        # Build 400 recent 5m target slots (33.3 hours, crossing _SAT2 switch) so heatpump has 300 exceedances (> 250).
         num_slots = 400
         start_target = _AS_OF - (num_slots - 1) * INTERVAL_SECONDS
         hp_pts: list[HistoryPoint] = []
@@ -71,7 +69,6 @@ class ActiveModelSnapshotTest(unittest.TestCase):
             target_utc = start_target + idx * INTERVAL_SECONDS
             origin_utc = target_utc - CANONICAL_HORIZON_SECONDS
             active = e2 if origin_utc >= _SAT2 else e1
-            # Heatpump: 300 exceedances (indices 0..299 with increasing shortfall), 50 covered, 50 abstained.
             hp_actual = 800.0 + idx * 0.5
             hp_pts.append(HistoryPoint(target_utc, hp_actual, 700))
             if idx < 300:
@@ -84,7 +81,6 @@ class ActiveModelSnapshotTest(unittest.TestCase):
                 _HP.canonical_id, origin_utc, CANONICAL_HORIZON_SECONDS, 0.999,
                 active.forecaster_id, active.model_name, active.model_version, hp_pred, origin_utc,
             ))
-            # NZ: 100% covered (zero exceedances), 5.0 kW excess.
             nz_actual = 5000.0
             nz_pts.append(HistoryPoint(target_utc, nz_actual, 172))
             records.append(IssuedForecastRecord(
@@ -100,7 +96,6 @@ class ActiveModelSnapshotTest(unittest.TestCase):
         ])
 
         snap = build_active_model_snapshot(sched, flog, loader, clock)
-        # Contract round-trip through status_page.models.SectionSnapshot.
         parsed = SectionSnapshot.from_dict(json.loads(json.dumps(snap)))
         self.assertEqual(parsed.status, SectionStatus.OK)
         self.assertEqual(len(parsed.history), 1)
@@ -116,7 +111,6 @@ class ActiveModelSnapshotTest(unittest.TestCase):
         hp = by_id[_HP.canonical_id]
         nz = by_id[_NZ.canonical_id]
 
-        # Heatpump exact 5m metrics + truncation to top 250 worst shortfalls sorted chronologically.
         w30 = hp["windows"]["30d"]
         self.assertEqual((w30["scoredSlots"], w30["evaluatedSlots"], w30["abstainedSlots"]), (400, 350, 50))
         self.assertEqual((w30["coveredSlots"], w30["exceedanceCount"]), (50, 300))
@@ -128,17 +122,13 @@ class ActiveModelSnapshotTest(unittest.TestCase):
         self.assertEqual(len(hp["exceedances30d"]), MAX_EXCEEDANCE_MARKERS)
         exc_ts = [e["tsUtc"] for e in hp["exceedances30d"]]
         self.assertEqual(exc_ts, sorted(exc_ts))
-        # Worst 250 shortfalls are indices 50..299, so minimum shortfall retained is 1.0 + 50 * 0.1 = 6.0.
         self.assertAlmostEqual(min(e["shortfallKw"] for e in hp["exceedances30d"]), 6.0, places=6)
 
-        # 24h detail has exact 288 5-minute points; hourly30d buckets are non-empty and sorted.
         self.assertEqual(len(hp["detail24h"]), 288)
         self.assertTrue(all(b["slotCount"] <= 12 for b in hp["hourly30d"]))
         self.assertEqual([b["bucketStartUtc"] for b in hp["hourly30d"]], sorted(b["bucketStartUtc"] for b in hp["hourly30d"]))
-        # Both forecasters represented across the stitched 30d buckets.
         self.assertEqual({b["forecasterId"] for b in hp["hourly30d"]}, {"persistence@1", "calibrated@2"})
 
-        # NZ: 100% coverage, zero exceedances, not truncated.
         self.assertEqual(nz["totalExceedances30d"], 0)
         self.assertFalse(nz["exceedancesTruncated"])
         self.assertEqual(nz["exceedances30d"], [])

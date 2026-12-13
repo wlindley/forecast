@@ -1,16 +1,3 @@
-"""In-memory and SQLite WAL implementations of `ForecasterScheduleStore`.
-
-User docs:
-    Construct `SqliteForecasterScheduleStore(db_path)` for durable append-only
-    storage of Pacific-weekend active-forecaster transitions, or
-    `InMemoryForecasterScheduleStore()` for fast zero-disk unit tests.
-
-Maintainer docs:
-    Depends on `forecast_data`, `forecasting.boundaries.stores`,
-    `forecasting.canonical`, and `forecasting.sqlite_schema`. Both stores
-    enforce identical append-only monotonicity (`ScheduleRuleError`); SQLite
-    wraps `append()` in `BEGIN IMMEDIATE` to prevent concurrent append races.
-"""
 from __future__ import annotations
 
 import json
@@ -64,7 +51,6 @@ def _row_to_entry(row: tuple[Any, ...]) -> ActiveForecasterEntry:
 
 
 class InMemoryForecasterScheduleStore(ForecasterScheduleStore):
-    """Zero-disk append-only `ForecasterScheduleStore` backed by an ordered list."""
 
     def __init__(self) -> None:
         self._entries: list[ActiveForecasterEntry] = []
@@ -91,7 +77,6 @@ class InMemoryForecasterScheduleStore(ForecasterScheduleStore):
 
 
 class SqliteForecasterScheduleStore(ForecasterScheduleStore):
-    """Durable SQLite WAL `ForecasterScheduleStore` sharing `forecasting.sqlite`."""
 
     def __init__(self, db_path: pathlib.Path | str) -> None:
         self.path = pathlib.Path(db_path)

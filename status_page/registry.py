@@ -1,16 +1,3 @@
-"""Pluggable collector registry and default section wiring for `status_page`.
-
-User docs:
-    Use `create_default_registry()` for the standard `wlindley/forecast` status
-    site, or construct `CollectorRegistry([...])` to register custom sections.
-    Future issues add or replace one entry in `create_default_registry()`
-    without modifying core build plumbing.
-
-Maintainer docs:
-    Depends only on `status_page.collectors.*` and `status_page.models`.
-    Preserves deterministic registration order and rejects duplicate section IDs
-    at registration time.
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -23,11 +10,10 @@ from status_page.models import SectionCategory
 
 
 class DuplicateCollectorError(ValueError):
-    """Raised when two collectors attempt to register the same `section_id`."""
+    pass
 
 
 class CollectorRegistry:
-    """Ordered registry mapping unique `section_id` slugs to `SectionCollector`s."""
 
     def __init__(self, collectors: Sequence[SectionCollector] = ()) -> None:
         self._collectors: dict[str, SectionCollector] = {}
@@ -94,7 +80,6 @@ DEFAULT_CODE_REVIEW_FRESHNESS_SECONDS = 48 * 3600
 
 
 def create_default_registry(*, repository: str = "wlindley/forecast") -> CollectorRegistry:
-    """Create the default `wlindley/forecast` status-page section registry."""
     pre_quality = _DEFAULT_EXTERNAL_SPECS[:3]
     post_quality = _DEFAULT_EXTERNAL_SPECS[3:]
     collectors: list[SectionCollector] = [OverviewCollector(repository=repository)]

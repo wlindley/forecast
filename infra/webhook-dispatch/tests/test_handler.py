@@ -1,4 +1,3 @@
-"""Boundary tests for handler.py (HTTP guards, dispatch wiring, Settings.from_env)."""
 from __future__ import annotations
 
 import hashlib

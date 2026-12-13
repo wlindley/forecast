@@ -1,16 +1,3 @@
-"""Target module discovery, test-suite mapping, and content hashing.
-
-User docs:
-    Call `discover_mutation_targets(repo_dir, contract)` to discover eligible
-    production Python modules across repo packages, map each module to its
-    owning package test suite, and compute deterministic SHA-256 digests for
-    both the module and its test suite.
-
-Maintainer docs:
-    Depends on `quality` and `status_page` public facades plus
-    `mutation_testing.models`. Longest-prefix suite matching handles nested
-    packages such as `tools/issue_agent/` (`PYTHONPATH=.:tools`) cleanly.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -28,12 +15,10 @@ _EXCLUDED_BASENAMES: frozenset[str] = frozenset({"__init__.py", "__main__.py"})
 
 
 def hash_file_sha256(path: Path) -> str:
-    """Return the lowercase SHA-256 hex digest of raw file bytes."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def hash_test_suite_sha256(suite_dir: Path) -> str:
-    """Compute a deterministic SHA-256 digest over all `*.py` files in `suite_dir`."""
     root = suite_dir.resolve()
     digest = hashlib.sha256()
     py_files = sorted(
@@ -101,7 +86,6 @@ def discover_mutation_targets(
     *,
     target_packages: Collection[str] = DEFAULT_TARGET_PACKAGES,
 ) -> tuple[DiscoveredTarget, ...]:
-    """Discover testable production modules with suite mappings and SHA-256 hashes."""
     root, allowed = repo_dir.resolve(), frozenset(target_packages)
     discovered = discover_repo(root, contract)
     suite_dirs = _discover_suite_dirs(root)

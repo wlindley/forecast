@@ -1,4 +1,3 @@
-"""Boundary tests for `issue_agent.conflict_check`."""
 from __future__ import annotations
 
 import json
@@ -69,10 +68,10 @@ class ParseDiff3Test(unittest.TestCase):
 
     def test_malformed_or_nested_markers_fail_closed(self) -> None:
         cases = [
-            f"{M15_L} ours\na\n{M15_E}\nb\n{M15_R} theirs\n",  # missing base marker
-            f"{M15_L} ours\na\n{M15_B} base\n{M15_E}\nb\n",  # unclosed hunk
-            f"{M15_E}\n",  # stray separator
-            f"{M15_R} theirs\n",  # stray closing marker
+            f"{M15_L} ours\na\n{M15_E}\nb\n{M15_R} theirs\n",
+            f"{M15_L} ours\na\n{M15_B} base\n{M15_E}\nb\n",
+            f"{M15_E}\n",
+            f"{M15_R} theirs\n",
             f"{M15_L} ours\n{M15_L} nested\n{M15_B} base\n{M15_E}\n{M15_R} theirs\n",
         ]
         for bad in cases:
@@ -191,28 +190,24 @@ class VerifyTrivialMergeTest(unittest.TestCase):
     def test_rejects_edits_outside_hunk_or_non_conflicted_file_changes(self) -> None:
         diff3 = "keep_me\n" + make_diff3_block("a\n", "", "b\n") + "end\n"
         snap = self._snapshot(diff3)
-        # Edit outside hunk
         r1 = verify_trivial_merge(
             snap,
             {"clean.py": ("100644", "1" * 40), "app.py": ("100644", "2" * 40)},
             {"app.py": b"changed_me\na\nb\nend\n"},
         )
         self.assertFalse(r1.is_trivial)
-        # Non-conflicted file modified
         r2 = verify_trivial_merge(
             snap,
             {"clean.py": ("100644", "9" * 40), "app.py": ("100644", "2" * 40)},
             {"app.py": b"keep_me\na\nb\nend\n"},
         )
         self.assertFalse(r2.is_trivial)
-        # Extra file added
         r3 = verify_trivial_merge(
             snap,
             {"clean.py": ("100644", "1" * 40), "app.py": ("100644", "2" * 40), "new.py": ("100644", "3" * 40)},
             {"app.py": b"keep_me\na\nb\nend\n"},
         )
         self.assertFalse(r3.is_trivial)
-        # Clean file deleted
         r4 = verify_trivial_merge(
             snap,
             {"app.py": ("100644", "2" * 40)},

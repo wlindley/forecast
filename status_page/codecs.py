@@ -1,15 +1,3 @@
-"""Validation, UTC timestamp codecs, JSON freezing, and SHA-256 hashing helpers.
-
-User docs:
-    Provides deterministic canonical JSON serialization and strict input
-    validation used by `status_page.models` to guarantee public-safe,
-    reproducible status-page payloads.
-
-Maintainer docs:
-    Leaf module of `status_page` (stdlib-only, zero sibling imports).
-    Nested JSON containers are frozen recursively into `MappingProxyType` and
-    `tuple` instances so caller mutations never corrupt domain objects.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -26,21 +14,18 @@ _HEX_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 
 
 def validate_section_id(section_id: str) -> str:
-    """Validate a safe lowercase slug suitable for filenames and URL hashes."""
     if not isinstance(section_id, str) or not _SECTION_ID_RE.match(section_id):
         raise ValueError(f"Invalid section_id: {section_id!r}")
     return section_id
 
 
 def validate_hex_sha(value: str, field_name: str) -> str:
-    """Validate a 7..40 character lowercase hexadecimal git SHA."""
     if not isinstance(value, str) or not _HEX_SHA_RE.match(value):
         raise ValueError(f"Invalid {field_name}: {value!r}")
     return value
 
 
 def read_json_object(path: Path, label: str) -> dict[str, Any]:
-    """Read and parse a UTF-8 JSON object file, raising `ValueError` on failure."""
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -51,7 +36,6 @@ def read_json_object(path: Path, label: str) -> dict[str, Any]:
 
 
 def freeze_json(value: Any, path: str = "root") -> Any:
-    """Validate strict JSON compatibility and freeze containers recursively."""
     if value is None or isinstance(value, (bool, str, int)):
         return value
     if isinstance(value, float):
@@ -71,7 +55,6 @@ def freeze_json(value: Any, path: str = "root") -> Any:
 
 
 def thaw_json(value: Any) -> Any:
-    """Convert frozen JSON containers back into plain dicts/lists for `json.dumps`."""
     if isinstance(value, Mapping):
         return {key: thaw_json(item) for key, item in value.items()}
     if isinstance(value, tuple):
@@ -80,7 +63,6 @@ def thaw_json(value: Any) -> Any:
 
 
 def freeze_json_object(value: Any, field_name: str) -> Mapping[str, Any]:
-    """Validate and freeze a JSON object (string-keyed mapping)."""
     if not isinstance(value, Mapping):
         raise ValueError(f"{field_name} must be a JSON object")
     frozen: Mapping[str, Any] = freeze_json(value, field_name)
@@ -88,13 +70,11 @@ def freeze_json_object(value: Any, field_name: str) -> Mapping[str, Any]:
 
 
 def canonical_json(obj: Any) -> str:
-    """Serialize any JSON-compatible value into deterministic compact UTF-8 JSON."""
     frozen = freeze_json(obj)
     return json.dumps(thaw_json(frozen), sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
 def compute_content_hash(obj: Mapping[str, Any]) -> str:
-    """Compute a deterministic SHA-256 hex digest over canonical JSON."""
     if not isinstance(obj, Mapping):
         raise ValueError("content hash input must be a JSON object")
     return hashlib.sha256(canonical_json(obj).encode("utf-8")).hexdigest()

@@ -1,14 +1,3 @@
-/**
- * Idle-deferred reload scheduler for seamless app-bundle upgrades.
- *
- * User docs:
- *   When `RefreshController` detects a newer `appVersion`, `IdleReloadScheduler`
- *   waits for `idleQuietMs` (5s) after the last user interaction before
- *   reloading, capped at `maxDeferMs` (30s) so tabs never stay stale forever.
- *
- * Maintainer docs:
- *   Depends only on `../boundaries/browser`. Zero global timer calls.
- */
 import type { ClockPort, TimerHandle, TimerPort } from "../boundaries/browser";
 
 export class IdleReloadScheduler {

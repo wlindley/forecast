@@ -36,12 +36,9 @@ class NzEmiCommonTest(unittest.TestCase):
         t0 = to_epoch_utc(datetime(2026, 12, 3, 11, 0, tzinfo=timezone.utc))
         t1 = t0 + 300
         acc = NzRtdAccumulator()
-        # Multi-unit POC: generator unit + load unit at same (ts, poc)
         acc.add(t0, " ARI1102 ", load_mw=0.0, gen_mw=20.0, price=None, is_dead=False, is_disconnected=False)
         acc.add(t0, "ARI1102", load_mw=7.461, gen_mw=0.0, price=20.41, is_dead=True, is_disconnected=False)
-        # Signed negative load + disconnected flag
         acc.add(t0, "ABY0111", load_mw=-3.8, gen_mw=None, price=17.5, is_disconnected=True)
-        # Missing load (None) stays is_missing=True
         acc.add(t1, "ABY0111", load_mw=None, gen_mw=None, price=None)
 
         batch = acc.build(Quality.RECONCILED, expected_timestamps=(t0, t1), trading_date=date(2026, 12, 4))

@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Idempotent host isolation setup for `forecast-backtest` on `agents-vm`.
-#
-# Usage: sudo bash infra/forecast-backtest/setup.sh gs://<bucket>[/prefix]
-# Creates the dedicated non-sudo `forecast-backtest` system user (`700` home),
-# grants read-only `forecast-data-ro` ACLs on `/var/lib/forecast-data/{parquet,state.sqlite}`
-# without exposing `/etc/forecast-data/env`, provisions `/var/lib/forecast-backtest/{runs,artifacts}`
-# and `/etc/forecast-backtest/config.env`, installs `forecast-backtest.slice` and the
-# hardened `forecast-backtest-runner.service`, and downloads the GitHub Actions runner binary.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -73,8 +65,6 @@ grant_data_readonly() {
     log "warning: ${DATA_DIR} does not exist yet; re-run setup.sh after infra/forecast-data/setup.sh"
     return 0
   fi
-  # Why POSIX ACLs: grant read-only access to forecast-data-ro without changing
-  # forecast-data:forecast-data ownership or exposing .gcloud or /etc/forecast-data.
   setfacl -m "g:${DATA_RO_GROUP}:rx" "${DATA_DIR}"
   if [[ ! -d ${DATA_DIR}/parquet ]] && id -u "${DATA_USER}" >/dev/null 2>&1; then
     install -d -o "${DATA_USER}" -g "${DATA_USER}" -m 750 "${DATA_DIR}/parquet"
@@ -99,7 +89,6 @@ write_config() {
 
 install_runner_tarball() {
   local url=$1 sha=$2 runner_dir=$3
-  # Why: download, verify, and extract unprivileged so root never writes inside a user-owned dir.
   runuser -u "${SERVICE_USER}" -- bash -euo pipefail -s -- "${url}" "${sha}" "${runner_dir}" <<'EOF'
 tarball=$(mktemp)
 trap 'rm -f "${tarball}"' EXIT

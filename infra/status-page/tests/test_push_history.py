@@ -1,5 +1,3 @@
-"""Boundary tests for infra/status-page/push_history.sh using real local git repos."""
-
 from __future__ import annotations
 
 import json
@@ -91,19 +89,16 @@ class PushHistoryBehaviorTest(unittest.TestCase):
             res = _run_push("--repo-dir", str(work), "--history-dir", str(hist), "--retry-delay", "0")
             self.assertEqual(res.returncode, 0, res.stderr)
 
-            # Verify orphan branch has zero shared ancestry with main and exact content.
             self.assertNotEqual(_git(bare, "merge-base", "main", "status-data").returncode, 0)
             parents = _git_ok(bare, "rev-list", "--parents", "-n", "1", "status-data").split()
             self.assertEqual(len(parents), 1)
             meta = json.loads(_git_ok(bare, "show", "status-data:meta.json"))
             self.assertEqual(meta["updatedAt"], "2026-12-08T01:00:00Z")
 
-            # Verify working clone stays clean on main with no leftover worktrees.
             self.assertEqual(_git_ok(work, "rev-parse", "--abbrev-ref", "HEAD"), "main")
             self.assertEqual(_git_ok(work, "status", "--porcelain"), "")
             self.assertEqual(len(_git_ok(work, "worktree", "list", "--porcelain").split("worktree ")) - 1, 1)
 
-            # Re-running with identical history is a clean no-op (same commit SHA).
             first_sha = _git_ok(bare, "rev-parse", "status-data")
             res2 = _run_push("--repo-dir", str(work), "--history-dir", str(hist), "--retry-delay", "0")
             self.assertEqual(res2.returncode, 0, res2.stderr)

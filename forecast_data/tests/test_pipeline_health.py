@@ -1,4 +1,3 @@
-"""Boundary tests for `forecast_data.pipeline_health`, `/api/snapshots/pipeline_health`, and CLI."""
 from __future__ import annotations
 
 import io

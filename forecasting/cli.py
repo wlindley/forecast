@@ -1,23 +1,3 @@
-"""Thin CLI entrypoint for active-forecaster schedule, live runner, backfill, and snapshots.
-
-User docs:
-    Run `python3 -m forecasting <subcommand> ...` (or `python3 -m forecasting.cli ...`):
-    - `status [--data-dir PATH] [--json]`
-    - `switch --model NAME [--version VER] [--forecaster-id ID] [--params-json '{}']
-      [--artifact-id ID] --effective-from <iso-with-offset|now> [--reason TEXT]`
-    - `backfill [--days 30] [--bootstrap]`
-    - `run [--bootstrap-days 30] [--lookback-minutes 60] [--snapshot-out PATH]`
-    - `snapshot [--days 30] [--out PATH]`
-    - `promote [--artifact-bucket GS_URI] [--dry-run] [--effective-from ISO|now]
-      [--max-abstention-pct 5.0] [--min-improvement-pct 1.0] [--min-evaluated-slots 288]
-      [--max-age-days 30] [--json]`
-
-Maintainer docs:
-    Top of the `forecasting` DAG; never imported by `forecasting/__init__.py`.
-    Accepts `clock`, `registry`, `context_loader`, `artifact_store`,
-    `object_store`, `candidate_store`, `env`, `stdout`, and `stderr` overrides
-    on `main(...)` so CLI boundary tests run deterministically with fakes.
-"""
 from __future__ import annotations
 
 import argparse
@@ -303,7 +283,6 @@ def main(
     object_store: ObjectStore | None = None, candidate_store: CandidateRegistryStore | None = None,
     env: Mapping[str, str] | None = None, stdout: TextIO | None = None, stderr: TextIO | None = None,
 ) -> int:
-    """Parse CLI args, open `forecasting.sqlite`, dispatch subcommand, and return exit code."""
     out, err = stdout or sys.stdout, stderr or sys.stderr
     active_env = os.environ if env is None else env
     args = _build_parser().parse_args(list(argv) if argv is not None else None)

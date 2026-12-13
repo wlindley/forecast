@@ -1,15 +1,3 @@
-"""Single-unit two-call judge evaluation, grounding retry, cap guards, and audit diffing.
-
-User docs:
-    Internal orchestration helper used by `code_review.pipeline` to run Call A
-    (D1/D2/D4) and Call B (D3) with 1-retry quote grounding, Claude quota (<75%)
-    and monthly USD caps, and flip-rate comparison.
-
-Maintainer docs:
-    Depends on `code_review.{boundaries,cache,context_extractor,models,pricing,
-    prompts,rubrics,telemetry,validator}`. Never leaks deterministic proxies
-    into judge prompts; attaches precomputed `ModuleProxies` only after scoring.
-"""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -43,7 +31,6 @@ from status_page import GitMetadata, HotspotEntry
 
 @dataclass
 class RunLedger:
-    """Mutable per-run accumulator converted into immutable cache/health snapshots at finish."""
 
     entries: dict[str, CachedEvaluation]
     audits: list[AuditRecord]
@@ -74,7 +61,6 @@ def check_caps(
     ledger: RunLedger,
     now_utc: datetime,
 ) -> bool:
-    """Return True and mark ledger capped when live Claude quota or monthly USD cap is reached."""
     quota = quota_reader.read_quota()
     if quota is not None:
         ledger.last_quota = quota
@@ -119,7 +105,6 @@ def invoke_and_ground(
     ledger: RunLedger,
     now_utc: datetime,
 ) -> tuple[ValidationOutcome | None, str | None]:
-    """Run one judge call, validate quote grounding, and retry at most once on errors."""
     schema, prompt = schema_for_dimensions(dim_ids), base_prompt
     outcome, model_used, errors = _try_ground_once(judge, prompt, schema, dim_ids, rubric, allowed_sources, ledger, now_utc)
     if errors:
@@ -136,7 +121,6 @@ def evaluate_unit(
     unit: ReviewUnitContext, rubric: Rubric, judge: JudgeRunner, git: GitMetadata,
     now_utc: datetime, hotspot: HotspotEntry | None, proxies: ModuleProxies, ledger: RunLedger,
 ) -> ModuleReview | None:
-    """Execute Call A (D1/D2/D4) and Call B (D3) for one unit and attach deterministic proxies."""
     out_a, model_a = invoke_and_ground(
         judge, build_call_a_prompt(unit, rubric), STRUCTURE_DIMENSIONS, rubric, unit.allowed_sources_a, ledger, now_utc
     )
@@ -159,7 +143,6 @@ def evaluate_unit(
 
 
 def compare_audit(cached: ModuleReview, audited: ModuleReview) -> tuple[bool, int]:
-    """Return `(flipped, max_delta)` comparing cached and audit levels across scored dimensions."""
     deltas = [
         abs(cached.scores[d].level - audited.scores[d].level)  # type: ignore[operator]
         for d in DIMENSION_IDS

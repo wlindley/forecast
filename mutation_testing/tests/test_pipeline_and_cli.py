@@ -1,4 +1,3 @@
-"""End-to-end boundary tests for `mutation_testing.{pipeline,snapshot_builder,cli}`."""
 from __future__ import annotations
 
 import io
@@ -71,7 +70,6 @@ class PipelineAndCliTest(unittest.TestCase):
             self.assertTrue((hist_dir / "snapshots/mutation/latest.json").is_file())
             self.assertTrue((hist_dir / "snapshots/mutation/history.jsonl").is_file())
 
-            # Second run skips fresh hot.py and evaluates cold.py; deleting cold.py prunes it on run 3.
             clock.advance(3600)
             res2 = run_mutation_pipeline(MutationConfig(repo_dir=repo, history_dir=hist_dir), runner=runner, clock=clock, git_reader=git, git_history_reader=git_hist)
             self.assertEqual(res2.modules_skipped_fresh, 1)
@@ -109,7 +107,6 @@ class PipelineAndCliTest(unittest.TestCase):
             self.assertTrue(res.time_budget_reached)
             self.assertEqual(res.modules_evaluated_now, 1)
 
-            # Force re-run where hot.py times out mid-module: prior 90.0% cached record stays intact.
             timeout_runner = FakeMutationRunner({
                 "status_page/hot.py": ModuleMutationOutcome(0, 0, 0, 0, (), timed_out_budget=True),
                 "status_page/cold.py": ModuleMutationOutcome(0, 0, 0, 0, (), timed_out_budget=True),

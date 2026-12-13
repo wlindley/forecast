@@ -1,5 +1,3 @@
-"""Boundary tests for forecast_deploy.apply_cli and forecast_deploy.cli."""
-
 from __future__ import annotations
 
 import io
@@ -111,7 +109,6 @@ class DeployCliTest(unittest.TestCase):
             self.assertEqual(rc_rb, 0)
             self.assertEqual(json.loads(buf_rb.getvalue())["release_id"], "20261208T010000Z-111111111111")
 
-            # Validation error -> exit 2; failed health -> exit 1.
             self.assertEqual(cli.main(["deploy", "--source", str(src), "--sha", "bad", "--root", str(paths.root)],
                                       deployer_factory=_factory, stream=io.StringIO()), 2)
             fail_http = FakeHttpClient([HttpResponse(500, "boom")])

@@ -1,18 +1,3 @@
-"""Leak-free walk-forward fold and Pacific-calendar origin splitter.
-
-User docs:
-    Call `build_folds(subset, policy, horizon_seconds=..., peak_day_dates_pacific=...)`
-    to construct a tuple of validated `BacktestFold` objects for expanding or
-    sliding walk-forward evaluation with guaranteed embargo separation and
-    DST-safe `America/Los_Angeles` calendar filtering.
-
-Maintainer docs:
-    Depends only on stdlib (`dataclasses`, `datetime`, `zoneinfo`),
-    `forecast_common.validation`, `forecast_data`, and `backtesting.specs`.
-    Zero lookahead is enforced at both construction (`BacktestFold`) and fold
-    generation (`train_as_of_utc + effective_embargo <= first_eval_origin_utc`,
-    `last_eval_origin_utc + horizon_seconds < subset.end_utc`).
-"""
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -43,7 +28,6 @@ def _validate_origins(origins: object, eval_start_utc: int, eval_end_utc: int) -
 
 @dataclass(frozen=True)
 class BacktestFold:
-    """Single leak-free walk-forward training window and evaluation origin schedule."""
 
     fold_index: int
     train_start_utc: int
@@ -106,7 +90,6 @@ def _validate_peak_days(
 
 
 def _first_strided_origin(anchor_utc: int, window_start_utc: int, stride_seconds: int) -> int:
-    # Keep stride anchored globally at fold 0 so consecutive folds never drift off-cadence.
     offset = (window_start_utc - anchor_utc) % stride_seconds
     return window_start_utc if offset == 0 else window_start_utc + (stride_seconds - offset)
 
@@ -169,7 +152,6 @@ def build_folds(
     horizon_seconds: int,
     peak_day_dates_pacific: frozenset[date] | None = None,
 ) -> tuple[BacktestFold, ...]:
-    """Build leak-free expanding or sliding `BacktestFold`s over `subset`."""
     if not isinstance(subset, HistorySubset):
         raise TypeError(f"subset must be HistorySubset, got {type(subset).__name__}")
     if not isinstance(policy, WalkForwardPolicy):

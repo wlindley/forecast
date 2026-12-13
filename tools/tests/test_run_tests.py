@@ -1,5 +1,3 @@
-"""Boundary tests for tools/run_tests.py (auto-discovery and runner guards)."""
-
 from __future__ import annotations
 
 import io
@@ -33,18 +31,14 @@ class DiscoveryTest(unittest.TestCase):
     def test_discovers_packages_subpackages_and_standalone_suites(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # Top-level package suite -> -t .
             _touch(root / "forecasting" / "__init__.py")
             _touch(root / "forecasting" / "tests" / "__init__.py")
             _touch(root / "forecasting" / "tests" / "test_alpha.py")
-            # Subpackage inside non-package parent -> -t tools
             _touch(root / "tools" / "issue_agent" / "__init__.py")
             _touch(root / "tools" / "issue_agent" / "tests" / "__init__.py")
             _touch(root / "tools" / "issue_agent" / "tests" / "test_beta.py")
-            # Direct tests package under non-package dir -> -t infra/budget-guard
             _touch(root / "infra" / "budget-guard" / "tests" / "__init__.py")
             _touch(root / "infra" / "budget-guard" / "tests" / "test_gamma.py")
-            # Standalone tests dir without __init__.py -> no -t
             _touch(root / "infra" / "github" / "tests" / "test_delta.py")
 
             suites = discover_suites(root)
@@ -67,7 +61,6 @@ class DiscoveryTest(unittest.TestCase):
             _touch(root / "venv" / "tests" / "test_ignored.py")
             _touch(root / "empty_pkg" / "tests" / "helper.py")
             _touch(root / "pkg" / "tests" / "test_real.py")
-            # Nested tests/ inside an already-discovered tests/ should not duplicate.
             _touch(root / "pkg" / "tests" / "nested" / "tests" / "test_sub.py")
 
             suites = discover_suites(root)

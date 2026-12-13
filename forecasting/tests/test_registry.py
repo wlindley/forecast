@@ -1,4 +1,3 @@
-"""Boundary tests for `forecasting.registry` (`ForecasterRegistry` and `default_registry`)."""
 from __future__ import annotations
 
 import pathlib
@@ -60,7 +59,6 @@ class ForecasterRegistryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             reg.create("seasonal_quantile", {"unknown_param": 1})
 
-        # Registry directly satisfies CodecLookup for ForecasterStore!
         store = InMemoryForecasterStore(reg)
         ref = SeriesRef("nz_emi", "network", "VECTOR")
         store.save(model, ArtifactProvenance("reg-1", (ref,), T0, 3600, 0.999, T0))

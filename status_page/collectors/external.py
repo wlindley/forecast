@@ -1,19 +1,3 @@
-"""External snapshot collector for `agents-vm` / out-of-band status sections.
-
-User docs:
-    Instantiate `ExternalSnapshotCollector(...)` for any section whose
-    pre-aggregated `latest.json` and `history.jsonl` are pushed to the
-    `status-data` branch externally (e.g., forecasting models, pipeline health,
-    and Ops/Harness token spend). Missing snapshots emit `status="pending"`,
-    expired snapshots emit `status="stale"`, and corrupt files emit
-    `status="error"`.
-
-Maintainer docs:
-    Depends on `status_page.collectors.base`, `status_page.history_store`, and
-    `status_page.models`. Valid snapshots retain `latest.generated_at` so
-    `manifest.json` reflects when the upstream producer actually updated data
-    rather than when GitHub Pages rebuilt.
-"""
 from __future__ import annotations
 
 from status_page.collectors.base import (
@@ -35,7 +19,6 @@ DEFAULT_EXTERNAL_FRESHNESS_SECONDS = 36 * 3600
 
 
 class ExternalSnapshotCollector(SectionCollector):
-    """Reads an externally published section snapshot and checks freshness."""
 
     def __init__(
         self,
@@ -99,8 +82,6 @@ class ExternalSnapshotCollector(SectionCollector):
         assert max_age is not None
         age_seconds = max(0.0, (context.generated_at - latest.generated_at).total_seconds())
         status, summary = _resolve_status_and_summary(latest, age_seconds, max_age)
-        # Preserve `latest.generated_at` so the SPA shows true upstream data age,
-        # not the timestamp of a CI/nightly static site rebuild.
         return SectionSnapshot(
             section_id=self.section_id,
             category=self.category,

@@ -1,22 +1,3 @@
-"""Zero-fit seasonal time-of-day quantile baseline forecaster and versioned JSON codec.
-
-User docs:
-    Construct `SeasonalQuantileForecaster(lookback_seconds=3_628_800, slot_window=1,
-    half_life_days=14.0, min_samples=10, normalize_by_active_entities=True)` to
-    predict the requested target quantile directly from historical loads matching
-    the target's local `(day_type, time_of_day)` slot without fitting. Persist
-    with `SeasonalQuantileCodec` via `ForecasterStore` or resolve via
-    `default_registry().create("seasonal_quantile", ...)`.
-
-Maintainer docs:
-    Depends only on stdlib, `forecast_common.validation`, `forecast_data`,
-    `forecasting.models`, and `forecasting.base` (zero third-party dependencies).
-    Requests `lookback_seconds + INTERVAL_SECONDS` in `ForecasterSpec.history`
-    so points at exact age `== lookback_seconds` are always fetched. Uses local
-    calendar-day iteration with O(1) dense-grid lookup (binary-search fallback)
-    to keep 42-day `Pacific/Auckland` inference well below 0.5 ms/call while
-    preserving exact DST gap and fold semantics.
-"""
 from __future__ import annotations
 
 from datetime import date, datetime
@@ -88,7 +69,6 @@ def _validate_bool(value: object, name: str) -> bool:
 
 
 def _lookup_point(points: tuple[HistoryPoint, ...], ts: int, first_ts: int) -> HistoryPoint | None:
-    """Locate `HistoryPoint` at `ts` using an O(1) dense-grid hint with binary-search fallback."""
     n = len(points)
     idx = (ts - first_ts) // INTERVAL_SECONDS
     if 0 <= idx < n and points[idx].timestamp_utc == ts:
@@ -106,7 +86,6 @@ def _lookup_point(points: tuple[HistoryPoint, ...], ts: int, first_ts: int) -> H
 
 
 def _dst_day_candidates(local_day: date, slots: tuple[int, ...], tz: ZoneInfo) -> list[int]:
-    """Resolve valid UTC timestamps for `slots` on a DST transition day (handling gaps and folds)."""
     timestamps: list[int] = []
     for slot in slots:
         hour, minute = divmod(slot * 5, 60)
@@ -125,7 +104,6 @@ def _dst_day_candidates(local_day: date, slots: tuple[int, ...], tz: ZoneInfo) -
 
 @lru_cache(maxsize=2048)
 def _standard_day_base_utc(tz_name: str, day_ord: int) -> int | None:
-    """Return UTC timestamp of local 00:00 if `day_ord` is a standard 24h day, else `None` (DST day)."""
     tz = ZoneInfo(tz_name)
     local_day = date.fromordinal(day_ord)
     dt_start = datetime(local_day.year, local_day.month, local_day.day, 0, 0, tzinfo=tz, fold=0)
@@ -154,7 +132,6 @@ def _collect_matching_points(
     tz: ZoneInfo,
     target_is_weekend: bool,
 ) -> tuple[list[HistoryPoint], list[HistoryPoint]]:
-    """Collect valid points within `[min_ts, max_ts]` matching `slots` into `(same_day_type, all_days)`."""
     eff_min, eff_max = max(min_ts, points[0].timestamp_utc), min(max_ts, points[-1].timestamp_utc)
     if eff_min > eff_max:
         return [], []
@@ -164,7 +141,6 @@ def _collect_matching_points(
     stratified: list[HistoryPoint] = []
     all_days: list[HistoryPoint] = []
     for day_ord in range(start_ord, end_ord + 1):
-        # Ordinal 1 is Monday 0001-01-01, so (day_ord - 1) % 7 matches date.weekday() without allocating dates.
         same_type = ((day_ord - 1) % 7 >= 5) == target_is_weekend
         for ts in _day_timestamps(tz_name, tz, day_ord, slots):
             if eff_min <= ts <= eff_max:
@@ -181,13 +157,10 @@ def _compute_weights(
     origin_utc: int,
     half_life_days: float | None,
 ) -> tuple[list[float], float]:
-    """Compute recency weights and Kish effective sample size `n_eff`."""
     if half_life_days is None:
         n = len(pool)
         return [1.0] * n, float(n)
     ages_days = [(origin_utc - pt.timestamp_utc) / _SECONDS_PER_DAY for pt in pool]
-    # Shift by min age so the newest observation has weight 1.0 (invariant for normalized weights and n_eff,
-    # while preventing floating-point underflow for very small half_life_days).
     min_age = min(ages_days)
     weights = [math.pow(2.0, -(age - min_age) / half_life_days) for age in ages_days]
     sum_w = math.fsum(weights)
@@ -196,7 +169,6 @@ def _compute_weights(
 
 
 def _weighted_quantile(values: list[float], weights: list[float], q: float) -> float:
-    """Compute conservative right-continuous weighted empirical quantile (inverted CDF)."""
     ordered = sorted(zip(values, weights))
     if q >= 1.0:
         return ordered[-1][0]
@@ -216,7 +188,6 @@ def _predict_scaled_quantile(
     context: ForecastContext,
     normalize_by_active_entities: bool,
 ) -> tuple[float, int | None]:
-    """Compute weighted quantile, optionally normalized and rescaled by latest `active_entities`."""
     if not normalize_by_active_entities:
         values = [pt.load_kw for pt in pool if pt.load_kw is not None]
         return _weighted_quantile(values, weights, q_adj), None
@@ -247,7 +218,6 @@ def _build_metadata(
 
 
 class SeasonalQuantileForecaster(Forecaster):
-    """Zero-fit baseline predicting a weighted finite-sample quantile from matching local TOD slots."""
 
     def __init__(
         self,
@@ -264,7 +234,6 @@ class SeasonalQuantileForecaster(Forecaster):
         self._normalize_by_active_entities = _validate_bool(
             normalize_by_active_entities, "normalize_by_active_entities"
         )
-        # Include the origin slot itself so a point at exact age == lookback_seconds is always in-window.
         self._spec = ForecasterSpec(
             name=SEASONAL_QUANTILE_MODEL_NAME,
             version=SEASONAL_QUANTILE_MODEL_VERSION,
@@ -353,7 +322,6 @@ class SeasonalQuantileForecaster(Forecaster):
 
 
 class SeasonalQuantileCodec(ForecasterCodec):
-    """Versioned UTF-8 JSON codec for `SeasonalQuantileForecaster` (never pickle)."""
 
     @property
     def model_name(self) -> str:

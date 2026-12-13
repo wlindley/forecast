@@ -1,19 +1,3 @@
-/**
- * Timezone-aware local timestamp formatters for the status page SPA.
- *
- * User docs:
- *   Import `formatLocalDateTime`, `formatLocalIsoDate`, `formatLocalShortDate`,
- *   `formatLocalTime`, `formatLocalAxisLabel`, or `formatUtcIso` to display UTC
- *   epoch seconds or ISO-8601 strings in the viewer's local timezone (or an
- *   explicit IANA timezone in deterministic tests).
- *
- * Maintainer docs:
- *   Leaf module (zero internal imports). Caches `Intl.DateTimeFormat` pairs per
- *   IANA timezone and uses `formatToParts` with `hourCycle: "h23"` so output is
- *   DST-aware and deterministic across Node and browser ICU builds. Invalid or
- *   empty timezones safely fall back to `"UTC"`.
- */
-
 export type AxisWindow = "24h" | "7d" | "30d";
 
 interface FormatterBundle {
@@ -44,7 +28,6 @@ function getBundle(timeZone?: string): FormatterBundle {
     FORMATTER_CACHE.set(candidate, bundle);
     return bundle;
   } catch {
-    // Invalid IANA names throw RangeError; fall back to cached UTC without caching arbitrary keys.
     const utc = FORMATTER_CACHE.get("UTC") ?? buildBundle("UTC");
     FORMATTER_CACHE.set("UTC", utc);
     return utc;

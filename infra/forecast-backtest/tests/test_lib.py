@@ -1,5 +1,3 @@
-"""Boundary tests for infra/forecast-backtest/lib.sh (pure helpers, no root needed)."""
-
 import json
 import os
 import subprocess
@@ -14,7 +12,6 @@ SERVICE_TEMPLATE = INFRA_DIR / "systemd" / "forecast-backtest-runner.service.tem
 
 
 def call(function: str, *args: str, stdin_text: str = "") -> subprocess.CompletedProcess[str]:
-    """Source lib.sh in a fresh bash process and call one helper function."""
     script = 'source "$0"; "$@"'
     return subprocess.run(
         ["bash", "-c", script, str(LIB), function, *args],

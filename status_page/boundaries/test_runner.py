@@ -1,16 +1,3 @@
-"""Test-suite and branch-coverage runner boundary ABC and subprocess adapter.
-
-User docs:
-    Use `SubprocessTestSuiteRunner().run(repo_dir)` to execute
-    `tools/run_tests.py --coverage --json-report ...` once per build, returning
-    per-suite timings and per-file `coverage.py` line/branch data.
-
-Maintainer docs:
-    Stdlib-only boundary module depending on `forecast_common.subprocess_util`.
-    Sets `STATUS_PAGE_SKIP_CODE_QUALITY_TESTS=1` in the child environment to
-    prevent infinite recursion when `site/tests` invokes
-    `python3 -m status_page build`.
-"""
 from __future__ import annotations
 
 import json
@@ -31,7 +18,6 @@ SKIP_TESTS_ENV_VAR = "STATUS_PAGE_SKIP_CODE_QUALITY_TESTS"
 
 @dataclass(frozen=True)
 class SuiteTiming:
-    """Per-suite test count, runtime, and pass status."""
 
     start_dir: str
     tests_run: int
@@ -49,7 +35,6 @@ class SuiteTiming:
 
 @dataclass(frozen=True)
 class FileCoverageData:
-    """Per-file line and branch coverage parsed from `coverage.py` JSON."""
 
     path: str
     executed_lines: tuple[int, ...]
@@ -71,7 +56,6 @@ class FileCoverageData:
 
 @dataclass(frozen=True)
 class TestRunSnapshot:
-    """Combined suite timings and optional `coverage.py` branch data."""
 
     available: bool
     reason: str | None
@@ -86,7 +70,6 @@ class TestRunSnapshot:
 
 
 class TestSuiteRunner(ABC):
-    """Abstract boundary for executing repository tests and reading coverage."""
 
     @abstractmethod
     def run(self, repo_dir: Path) -> TestRunSnapshot: ...
@@ -113,7 +96,6 @@ def _parse_arcs(raw_arcs: Any) -> tuple[tuple[int, int], ...]:
 
 
 def parse_coverage_json(raw: Mapping[str, Any], repo_dir: Path) -> tuple[str | None, tuple[FileCoverageData, ...]]:
-    """Parse `coverage.py` JSON payload into `(coverage_version, file_data)`."""
     meta = raw.get("meta")
     version = str(meta["version"]) if isinstance(meta, Mapping) and meta.get("version") else None
     files_obj = raw.get("files")
@@ -166,7 +148,6 @@ def _parse_run_report(report_path: Path, cov_path: Path, repo_dir: Path) -> Test
 
 
 class SubprocessTestSuiteRunner(TestSuiteRunner):
-    """Thin `TestSuiteRunner` invoking `tools/run_tests.py --coverage`."""
 
     def __init__(
         self,

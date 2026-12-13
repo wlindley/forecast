@@ -1,5 +1,3 @@
-"""Contract and security-invariant tests for live .github/workflows/status-page.yml."""
-
 from __future__ import annotations
 
 import re
@@ -38,7 +36,6 @@ class StatusPageWorkflowContractTest(unittest.TestCase):
         self.assertIn("deploy", parsed["jobs"])
 
     def test_triggers_and_no_pull_request_events(self) -> None:
-        # Security invariant: workflow writes `status-data` and deploys GitHub Pages.
         self.assertIsNone(re.search(r"\bpull_request(_target)?\b", self.text))
         self.assertIn("branches: [main]", self.text)
         self.assertRegex(self.text, r'cron:\s*["\']0 11 \* \* \*["\']')
@@ -74,7 +71,6 @@ class StatusPageWorkflowContractTest(unittest.TestCase):
             idx = self.text.find(fragment)
             self.assertNotEqual(idx, -1, f"Missing expected workflow fragment: {fragment!r}")
             positions.append((fragment, idx))
-        # Verify validate runs before history push and Pages upload/deploy.
         pos = dict(positions)
         self.assertLess(pos["python3 -m status_page build"], pos["python3 -m status_page validate --out-dir site/dist"])
         self.assertLess(pos["python3 -m status_page validate --out-dir site/dist"], pos["bash infra/status-page/push_history.sh"])
@@ -82,8 +78,6 @@ class StatusPageWorkflowContractTest(unittest.TestCase):
         self.assertLess(pos["actions/upload-pages-artifact@v3"], pos["actions/deploy-pages@v4"])
 
     def test_full_git_history_and_python_deps_installed_before_build(self) -> None:
-        # Regression guard for issue #73: shallow checkout distorts hotspots/commit hygiene
-        # and missing requirements.txt breaks mypy/duckdb/coverage during status_page build.
         build_idx = self.text.find("python3 -m status_page build")
         depth_idx = self.text.find("fetch-depth: 0")
         setup_py_idx = self.text.find("actions/setup-python@")

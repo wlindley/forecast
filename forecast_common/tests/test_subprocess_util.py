@@ -1,4 +1,3 @@
-"""Boundary tests for `forecast_common.subprocess_util`."""
 from __future__ import annotations
 
 import subprocess

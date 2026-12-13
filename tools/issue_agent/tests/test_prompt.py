@@ -89,6 +89,16 @@ class WorkerPromptTest(unittest.TestCase):
         self.assertIn("dead", text.lower())
         self.assertIn("deploy", text.lower())
 
+    def test_includes_no_docs_no_comments_vm_setup_and_pickle_guidance(self):
+        t = make_thread(entry(OWNER, "add feature", 0))
+        text = worker_prompt(t, TRUST)
+        self.assertIn("README.md", text)
+        self.assertIn("infra/VM_SETUP.md", text)
+        self.assertIn("infra/setup-vm.sh", text)
+        self.assertIn("avoid comments and docstrings", text.lower())
+        self.assertIn("pickle", text.lower())
+        self.assertNotIn("Per-module docs", text)
+
 
 class ShepherdPromptTest(unittest.TestCase):
     def _pr(self, title: str = "Merge {failure_log}", *entries: Entry) -> PullRequestState:

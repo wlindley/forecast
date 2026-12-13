@@ -1,5 +1,3 @@
-"""Security and wiring invariants for .github/workflows/issue-agent.yml."""
-
 import re
 import unittest
 from pathlib import Path
@@ -12,7 +10,6 @@ class IssueAgentWorkflowTest(unittest.TestCase):
         self.text = WORKFLOW.read_text()
 
     def test_no_pull_request_triggers(self):
-        # Security invariant (design §3.1): pull_request* triggers can run fork code on the VM.
         self.assertIsNone(re.search(r"^\s*pull_request", self.text, re.MULTILINE))
 
     def test_gates_events_to_owner(self):
@@ -24,8 +21,6 @@ class IssueAgentWorkflowTest(unittest.TestCase):
         self.assertIn("cancel-in-progress: false", self.text)
 
     def test_concurrency_is_job_scoped(self):
-        # Workflow-level concurrency runs before job-level `if:`, letting skipped
-        # bot/third-party events evict a queued owner run from the 1-slot queue.
         self.assertIsNone(re.search(r"^concurrency:", self.text, re.MULTILINE))
         self.assertIsNotNone(re.search(r"^    concurrency:", self.text, re.MULTILINE))
 

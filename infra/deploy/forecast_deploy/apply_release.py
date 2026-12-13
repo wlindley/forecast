@@ -1,18 +1,3 @@
-"""Privileged release activator (`forecast-deploy-apply` core logic).
-
-User docs:
-    Construct `ReleaseActivator(paths, runner)` and call `activate(release_id)`
-    to validate units in memory, atomically swap `/opt/forecast-data/current`,
-    sync `/etc/systemd/system/forecast-data-*` and `/etc/forecast-data/config.env`,
-    and reload/restart services. Call `status()` for read-only web diagnostics.
-
-Maintainer docs:
-    Depends on `models`, `boundaries`, and `unit_validator`. Runs as `root`
-    under `#!/usr/bin/python3 -I` via `apply_cli.py`, so it NEVER executes any
-    code from the release directory and validates all release paths and systemd
-    units BEFORE mutating `/opt/forecast-data/current` or `/etc/systemd/system`.
-"""
-
 from __future__ import annotations
 
 import os
@@ -41,7 +26,6 @@ from forecast_deploy.unit_validator import (
 
 
 class ReleaseActivator:
-    """Root-side atomic release activator and read-only service status reporter."""
 
     def __init__(
         self,
@@ -57,7 +41,6 @@ class ReleaseActivator:
         self._config_env_path = config_env_path
 
     def activate(self, release_id_raw: str) -> ApplySummary:
-        """Validate release + units, atomically switch `current`, sync systemd, and restart."""
         release_id = ReleaseId(release_id_raw)
         release_dir = self._validate_release_layout(release_id)
         units = validate_release_units(release_dir / "infra" / "forecast-data" / "systemd")
@@ -79,7 +62,6 @@ class ReleaseActivator:
         )
 
     def status(self) -> str:
-        """Return bounded `systemctl status` and `journalctl` output for `forecast-data-web`."""
         st = self._runner.run(["systemctl", "status", WEB_SERVICE_NAME, "--no-pager", "--lines=20"])
         jr = self._runner.run(["journalctl", "-u", WEB_SERVICE_NAME, "-n", "40", "--no-pager"])
         return (
@@ -128,7 +110,6 @@ class ReleaseActivator:
         for existing in sorted(self._systemd_dir.iterdir(), key=lambda p: p.name):
             if not UNIT_NAME_RE.fullmatch(existing.name) or existing.name in desired:
                 continue
-            # Best-effort stop/disable before deleting an obsolete managed unit.
             self._runner.run(["systemctl", "disable", "--now", existing.name])
             existing.unlink(missing_ok=True)
             removed.append(existing.name)

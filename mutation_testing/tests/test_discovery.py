@@ -1,4 +1,3 @@
-"""Boundary tests for `mutation_testing.discovery`."""
 from __future__ import annotations
 
 import json

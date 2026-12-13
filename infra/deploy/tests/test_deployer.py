@@ -1,5 +1,3 @@
-"""Boundary tests for forecast_deploy.deployer."""
-
 from __future__ import annotations
 
 import hashlib
@@ -128,7 +126,6 @@ class DeployerTest(unittest.TestCase):
             self.assertTrue(deployer.deploy(src, SHA_A).ok)
             self.assertFalse(any("-m" in c and "venv" in c for c in runner.calls))
 
-            # Remove .ready sentinel -> must rebuild venv on next deploy.
             (venv_dir / ".ready").unlink()
             runner2 = FakeCommandRunner(_venv_creating_handler(paths))
             clock2 = FakeClock()
@@ -177,7 +174,6 @@ class DeployerTest(unittest.TestCase):
             self.assertIn("journal: web failed", outcome.diagnostics)
             self.assertEqual(os.readlink(paths.current_link), f"releases/{prev_id}")
 
-        # First-ever deploy failure (no previous release): clean failure without rollback.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             paths = DeployPaths(root / "opt")
@@ -243,7 +239,6 @@ class DeployerTest(unittest.TestCase):
                 installed_pkg_dir=installed,
             )
 
-            # Validation failure with drifted checkout includes actionable setup.sh hint.
             drifted_bad = _make_checkout(root / "drifted_bad", units={"forecast-data-web.service": "[Unit]\n"})
             pkg_dir = drifted_bad / "infra" / "deploy" / "forecast_deploy"
             pkg_dir.mkdir(parents=True)
@@ -253,13 +248,11 @@ class DeployerTest(unittest.TestCase):
             self.assertIn("sudo bash infra/deploy/setup.sh", str(drifted_ctx.exception))
             self.assertIn("unit_validator.py", str(drifted_ctx.exception))
 
-            # Validation failure with matching helper emits no drift hint.
             (pkg_dir / "unit_validator.py").write_text("old\n", encoding="utf-8")
             with self.assertRaises(UnitValidationError) as matched_ctx:
                 deployer.deploy(drifted_bad, SHA_A)
             self.assertNotIn("setup.sh", str(matched_ctx.exception))
 
-            # Valid deploy (e.g. older-SHA rollback) with drifted helper is never blocked.
             drifted_ok = _make_checkout(root / "drifted_ok")
             ok_pkg = drifted_ok / "infra" / "deploy" / "forecast_deploy"
             ok_pkg.mkdir(parents=True)

@@ -1,19 +1,3 @@
-"""Read-only drift detection between installed and checked-out `forecast_deploy`.
-
-User docs:
-    Call `detect_helper_drift(source_dir)` to list relative file paths that
-    differ between the running installed `forecast_deploy` package and
-    `<source_dir>/infra/deploy/forecast_deploy`, or call
-    `format_helper_drift_hint(source_dir)` to build an operator hint pointing
-    to `sudo bash infra/deploy/setup.sh`.
-
-Maintainer docs:
-    Leaf module (Python 3.12 stdlib only, zero internal imports). Compares file
-    contents via SHA-256 without following symlinks or importing checked-out
-    code, and treats filesystem errors (`OSError`) as no-drift so diagnostic
-    hints never mask the underlying validation failure.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -36,7 +20,6 @@ def _snapshot_tree(root: Path) -> dict[str, str]:
                 continue
             child = dpath / dname
             if child.is_symlink():
-                # Why: never traverse symlinks out of the checkout tree.
                 snapshot[child.relative_to(root).as_posix()] = _NON_REGULAR_MARKER
             else:
                 kept_dirs.append(dname)
@@ -54,7 +37,6 @@ def _snapshot_tree(root: Path) -> dict[str, str]:
 
 
 def detect_helper_drift(source_dir: Path, *, installed_dir: Path | None = None) -> tuple[str, ...]:
-    """Return sorted relative paths differing between installed and checked-out helpers."""
     installed = installed_dir if installed_dir is not None else Path(__file__).resolve().parent
     checkout = source_dir / _CHECKOUT_REL
     if not installed.is_dir() or not checkout.is_dir() or checkout.is_symlink():
@@ -71,7 +53,6 @@ def detect_helper_drift(source_dir: Path, *, installed_dir: Path | None = None) 
 
 
 def format_helper_drift_hint(source_dir: Path, *, installed_dir: Path | None = None) -> str | None:
-    """Return an actionable `setup.sh` hint when installed and checked-out helpers differ."""
     changed = detect_helper_drift(source_dir, installed_dir=installed_dir)
     if not changed:
         return None

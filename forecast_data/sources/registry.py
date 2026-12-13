@@ -1,18 +1,3 @@
-"""Registry for pluggable `DataSource` specs and factories.
-
-User docs:
-    Call `default_registry()` to inspect registered sources, `default_source_specs()`
-    for read-only consumers (`AnalyticsService`, web UI), or
-    `create_default_sources(http, env)` to instantiate all adapters for
-    `IngestService`. To add a new source, implement `DataSource` and add one
-    `registry.register(SPEC, factory)` entry here.
-
-Maintainer docs:
-    Depends on `forecast_data.boundaries.http`, `forecast_data.models`,
-    `forecast_data.sources.base`, and concrete source adapters. Keep this the
-    ONLY module (besides source-specific unit tests) that imports concrete
-    source adapters.
-"""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
@@ -29,7 +14,6 @@ SourceFactory = Callable[[HttpClient, Mapping[str, str]], DataSource]
 
 
 class SourceRegistry:
-    """Ordered registry mapping validated `source_id` slugs to specs and factories."""
 
     def __init__(self) -> None:
         self._specs: dict[str, SourceSpec] = {}
@@ -82,7 +66,6 @@ def _build_heatpump(http: HttpClient, env: Mapping[str, str]) -> DataSource:
 def live_enabled_source_ids(
     specs: tuple[SourceSpec, ...], env: Mapping[str, str] | None = None
 ) -> frozenset[str]:
-    """Return source IDs with live polling credentials/capability enabled in `env`."""
     environ = env or {}
     enabled: set[str] = set()
     for spec in specs:
@@ -95,7 +78,6 @@ def live_enabled_source_ids(
 
 
 def default_registry() -> SourceRegistry:
-    """Build the default registry containing all built-in electrical load sources."""
     registry = SourceRegistry()
     registry.register(NZ_EMI_SPEC, _build_nz_emi)
     registry.register(HEATPUMP_SPEC, _build_heatpump)
@@ -103,12 +85,10 @@ def default_registry() -> SourceRegistry:
 
 
 def default_source_specs() -> tuple[SourceSpec, ...]:
-    """Return immutable `SourceSpec` definitions for all built-in sources."""
     return default_registry().specs
 
 
 def create_default_sources(
     http: HttpClient, env: Mapping[str, str] | None = None
 ) -> dict[str, DataSource]:
-    """Instantiate all built-in `DataSource` adapters from `http` and `env`."""
     return default_registry().create_all(http, env)

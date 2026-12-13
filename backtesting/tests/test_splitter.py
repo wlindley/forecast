@@ -1,4 +1,3 @@
-"""Boundary tests for `backtesting.splitter` (`BacktestFold` and `build_folds`)."""
 from __future__ import annotations
 
 import unittest
@@ -95,7 +94,6 @@ class WalkForwardSplitterTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_folds(too_short, wf_min, horizon_seconds=HOUR)
 
-        # Explicit embargo > horizon and non-divisible stride (cadence=900, stride=600).
         wf_big_emb = WalkForwardPolicy(
             "sliding", initial_train_seconds=HOUR, refit_cadence_seconds=900, origin_stride_seconds=600, embargo_seconds=2 * HOUR
         )
@@ -112,8 +110,6 @@ class WalkForwardSplitterTest(unittest.TestCase):
             build_folds(sub, WalkForwardPolicy("expanding", initial_train_seconds=HOUR, embargo_seconds=1800), horizon_seconds=HOUR)
 
     def test_pacific_calendar_filter_across_winter_summer_and_dst_transitions(self) -> None:
-        # Winter PST (UTC-8) vs Summer PDT (UTC-7) weekday/month/hour check.
-        # 2025-01-15 is Wednesday (weekday=2); 17:00 PST = 2025-01-16T01:00Z.
         win_sub = HistorySubset(
             _utc(2025, 1, 14),
             _utc(2025, 1, 17),
@@ -124,7 +120,6 @@ class WalkForwardSplitterTest(unittest.TestCase):
         self.assertEqual(win_folds[0].origin_count, 12)
         self.assertEqual(win_folds[0].first_eval_origin_utc, _utc(2025, 1, 16, 1, 0))
 
-        # 2025-07-15 is Tuesday (weekday=1); 17:00 PDT = 2025-07-16T00:00Z.
         sum_sub = HistorySubset(
             _utc(2025, 7, 14),
             _utc(2025, 7, 17),
@@ -134,7 +129,6 @@ class WalkForwardSplitterTest(unittest.TestCase):
         self.assertEqual(sum_folds[0].origin_count, 12)
         self.assertEqual(sum_folds[0].first_eval_origin_utc, _utc(2025, 7, 16, 0, 0))
 
-        # DST spring-forward: 2025-03-09 skips local 02:00-02:55 (only 23h = 276 slots).
         spring_sub = HistorySubset(
             _utc(2025, 3, 7),
             _utc(2025, 3, 11),
@@ -145,11 +139,10 @@ class WalkForwardSplitterTest(unittest.TestCase):
         self.assertNotIn(date(2025, 3, 9), spring_dates)
         self.assertIn(date(2025, 3, 10), spring_dates)
 
-        # DST fall-back: 2025-11-02 repeats local 01:00-01:55 (24 distinct 5m UTC slots!).
         fall_sub = HistorySubset(
             _utc(2025, 11, 1),
             _utc(2025, 11, 4),
-            calendar_filter=CalendarFilter(weekdays=(6,), pacific_hours=(1,)),  # Sunday Nov 2
+            calendar_filter=CalendarFilter(weekdays=(6,), pacific_hours=(1,)),
         )
         fall_folds = build_folds(fall_sub, WalkForwardPolicy("expanding", initial_train_seconds=DAY), horizon_seconds=HOUR)
         self.assertEqual(fall_folds[0].origin_count, 24)
@@ -157,7 +150,6 @@ class WalkForwardSplitterTest(unittest.TestCase):
         self.assertEqual(fall_folds[0].last_eval_origin_utc, _utc(2025, 11, 2, 9, 55))
 
     def test_top_peak_days_empty_fold_skipping_and_error_guards(self) -> None:
-        # 5-day span with daily refit; peak day only on day 4 -> earlier folds skipped, fold_index re-indexed to 0.
         sub = HistorySubset(
             _utc(2025, 8, 1),
             _utc(2025, 8, 7),
@@ -171,24 +163,18 @@ class WalkForwardSplitterTest(unittest.TestCase):
         self.assertEqual(folds[0].origin_count, 12)
         self.assertTrue(all(datetime.fromtimestamp(ts, tz=PACIFIC).date() == date(2025, 8, 5) for ts in folds[0].origin_timestamps_utc))
 
-        # Missing peak_day_dates_pacific when top_peak_days is set.
         with self.assertRaises(ValueError):
             build_folds(sub, wf, horizon_seconds=HOUR)
-        # Too many peak dates supplied (> top_peak_days).
         with self.assertRaises(ValueError):
             build_folds(sub, wf, horizon_seconds=HOUR, peak_day_dates_pacific=frozenset({date(2025, 8, 3), date(2025, 8, 4), date(2025, 8, 5)}))
-        # datetime instead of date inside peak_day_dates_pacific.
         with self.assertRaises(ValueError):
             build_folds(sub, wf, horizon_seconds=HOUR, peak_day_dates_pacific=frozenset({datetime(2025, 8, 5, tzinfo=timezone.utc)}))
-        # Peak dates passed when top_peak_days is None.
         plain_sub = HistorySubset(_utc(2025, 8, 1), _utc(2025, 8, 5))
         with self.assertRaises(ValueError):
             build_folds(plain_sub, wf, horizon_seconds=HOUR, peak_day_dates_pacific=peaks)
-        # Calendar filter matching zero origins.
         empty_match = HistorySubset(_utc(2025, 8, 1), _utc(2025, 8, 5), calendar_filter=CalendarFilter(months=(1,)))
         with self.assertRaises(ValueError):
             build_folds(empty_match, wf, horizon_seconds=HOUR)
-        # Invalid argument types.
         with self.assertRaises(TypeError):
             build_folds("bad", wf, horizon_seconds=HOUR)  # type: ignore[arg-type]
         with self.assertRaises(TypeError):

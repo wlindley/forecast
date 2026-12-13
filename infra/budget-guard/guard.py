@@ -1,20 +1,3 @@
-"""Pure budget-cap rules: one Cloud Billing budget alert -> one Decision.
-
-User docs:
-    config = GuardConfig(budget_name="agents-monthly")   # stop at 100%, unlink at 150%
-    decision = decide(pubsub_message_data, config)       # bytes or str (JSON)
-    decision.action   # Action.NONE / Action.STOP_VM / Action.UNLINK_BILLING
-    decision.reason   # one human-readable line for the function log
-
-Maintainer docs:
-    Design: docs/design/issue-1.md §11.2. The alert format is Cloud Billing's
-    programmatic budget notification (budgetDisplayName, costAmount,
-    budgetAmount, ...). Only *actual* spend (costAmount) is compared, so
-    forecast alerts never trigger an action; forecasts only email.
-    `decide` never raises on bad input: a raising function makes Pub/Sub
-    redeliver the same message forever, so malformed input is NONE plus a
-    reason the caller logs. No I/O here; GCP calls live behind CloudActions.
-"""
 from __future__ import annotations
 
 import json
@@ -89,7 +72,6 @@ def _parse(message: bytes | str) -> tuple[str, float, float]:
 
 def _number(raw: dict, key: str) -> float:
     value = raw.get(key)
-    # bool is an int subclass; True must not read as a cost of 1.
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise _Malformed(f"{key} missing or not a number")
     return float(value)

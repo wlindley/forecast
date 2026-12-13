@@ -1,16 +1,3 @@
-/**
- * Accessible zero-dependency SVG range/whisker chart for Monte Carlo trial
- * distributions (`min` – `p05` – `p50` – `p95` – `max`) across models.
- *
- * User docs:
- *   Renders side-by-side Pinball Loss (kW) and Coverage (%) horizontal whisker
- *   panels plus per-model SLA pass-rate badges (`slaPassCount / trialCount`,
- *   `slaPassRatePct` vs `slaTargetCoveragePct`). Returns `null` when empty.
- *
- * Maintainer docs:
- *   Depends strictly on `../data/types`. Uses `:root` CSS custom properties
- *   exclusively; pure scale helpers keep geometry deterministic and readable.
- */
 import type { ReactElement } from "react";
 import type { ModelsMetricQuantiles, ModelsMonteCarloDistribution } from "../data/types";
 

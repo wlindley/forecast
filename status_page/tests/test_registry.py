@@ -1,4 +1,3 @@
-"""Boundary unit tests for `status_page.registry`."""
 from __future__ import annotations
 
 import unittest

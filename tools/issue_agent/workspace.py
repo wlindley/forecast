@@ -1,21 +1,3 @@
-"""Per-thread git workspace isolation using ephemeral local clones.
-
-User docs:
-    ws = GitCloneWorkspace(source_cwd, env_factory=env_factory)
-    with ws.open("issue-20") as work_cwd:
-        # Isolated git checkout with origin URL, bot git config, and fresh fetch.
-        ...
-    # Temporary clone is removed automatically on exit (normal or exception).
-
-Maintainer docs:
-    Local hardlinked clones (`git clone --local`) are used instead of
-    `git worktree` because worktrees forbid checking out `main` in two
-    workers simultaneously (breaking worker cleanup) and share `.git` lock
-    files (`FETCH_HEAD`, `packed-refs.lock`). Only the local config keys
-    written by `.github/workflows/issue-agent.yml` are copied so each worker
-    authenticates pushes and commits identically to the primary checkout.
-    All git subprocess I/O sits behind the injectable `GitRun` boundary.
-"""
 from __future__ import annotations
 
 import re
@@ -53,7 +35,6 @@ def _sanitize_id(thread_id: str) -> str:
 
 
 class StaticWorkspace:
-    """WorkspaceFactory yielding a fixed directory without cloning."""
 
     def __init__(self, cwd: str):
         self._cwd = require_non_empty_str(cwd, "cwd")
@@ -64,7 +45,6 @@ class StaticWorkspace:
 
 
 class GitCloneWorkspace:
-    """WorkspaceFactory creating an isolated local clone per thread."""
 
     def __init__(
         self,
@@ -96,7 +76,6 @@ class GitCloneWorkspace:
             if done.returncode == 0 and done.stdout.strip():
                 values[key] = done.stdout.strip()
             elif done.returncode != 1:
-                # git config exits 1 when a key is absent; anything else is a real error.
                 raise RuntimeError(f"git config --get {key} failed (exit {done.returncode})")
         return values
 

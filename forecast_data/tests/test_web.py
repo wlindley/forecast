@@ -1,4 +1,3 @@
-"""Boundary tests for `forecast_data.web.app` against a real loopback HTTP server."""
 from __future__ import annotations
 
 import http.client
@@ -144,7 +143,6 @@ class WebAppTest(unittest.TestCase):
         self.assertEqual((prof["timezone"], len(prof["weekday"]), len(prof["duration_curve"])), ("Pacific/Auckland", 24, 101))
         self.assertEqual(sum(b["count"] for b in prof["histogram"]), 2)
 
-        # Synthetic 3rd source works through /api/series and /api/profile.
         r_caiso = requests.get(
             f"{self.base_url}/api/series",
             params={"source": "caiso_sim", "start": str(T0), "end": str(T0 + 300), "covariate": "solar_kw"},
@@ -178,7 +176,6 @@ class WebAppTest(unittest.TestCase):
         )
         self.assertEqual(r_iso.status_code, 200)
         self.assertEqual(len(r_iso.json()["series"][0]["points"]), 2)
-        # Minute-precision UTC ISO (matching prepopulated UI inputs) works across all query endpoints.
         for ep in ("/api/series", "/api/stats", "/api/profile"):
             r_min = requests.get(
                 f"{self.base_url}{ep}",
@@ -223,7 +220,6 @@ class WebAppTest(unittest.TestCase):
             resp = requests.get(f"{self.base_url}/api/snapshots/{bad_slug}", timeout=5)
             self.assertEqual(resp.status_code, 400, f"expected 400 for slug {bad_slug!r}: {resp.text}")
 
-        # Verify raw un-normalized `..` traversal path sent directly over HTTP returns 400.
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
             conn.request("GET", "/api/snapshots/..")
@@ -232,13 +228,11 @@ class WebAppTest(unittest.TestCase):
         finally:
             conn.close()
 
-        # Symlink escaping snapshots_dir is rejected (never reads outside root).
         esc_dir = self.snapshots_dir / "escape_sec"
         esc_dir.mkdir()
         (esc_dir / "latest.json").symlink_to(self.root / "secret.txt")
         self.assertEqual(requests.get(f"{self.base_url}/api/snapshots/escape_sec", timeout=5).status_code, 404)
 
-        # Oversized (> 2 MiB) and corrupt JSON snapshots fail closed with 500.
         big_dir = self.snapshots_dir / "too_big"
         big_dir.mkdir()
         (big_dir / "latest.json").write_bytes(b" " * (2 * 1024 * 1024 + 16))

@@ -1,16 +1,3 @@
-/**
- * Code Quality dashboard page displaying a severity-triaged summary and expandable detail drawers.
- *
- * User docs:
- *   Rendered at `#/code_quality`. Leads with an executive summary card (overall
- *   severity, 4 top-line KPIs, and severity-ranked active findings), followed
- *   by 6 collapsible `<details>` sections for hotspots, trends, module depth/hygiene,
- *   layer-band module DAG, coverage/speed/commits, and rotating mutation testing.
- *
- * Maintainer docs:
- *   Depends on `./codeQualitySummary`, `./pageProps`, `../data/{types,validators}`,
- *   and `../components/{HotspotsAndCoverageCards,ModuleDagView,MutationTestingCard,QualityTrendChart,StatusBadge}`.
- */
 import type { ReactElement, ReactNode } from "react";
 import { CoverageSpeedHygieneSection, HotspotsCard, githubBlobUrl } from "../components/HotspotsAndCoverageCards";
 import { ModuleDagView } from "../components/ModuleDagView";

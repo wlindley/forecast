@@ -1,15 +1,3 @@
-/**
- * Generic fallback view for registered sections without a dedicated page yet.
- *
- * User docs:
- *   Automatically rendered for any section registered in `manifest.json` that
- *   does not yet have a custom component in `pages/registry.ts`. Displays
- *   status, freshness, summary, and raw JSON preview once snapshots arrive.
- *
- * Maintainer docs:
- *   Depends only on `../components/StatusBadge`, `../data/{timeFormat,types}`,
- *   and `./pageProps`.
- */
 import type { ReactElement } from "react";
 import { StatusBadge } from "../components/StatusBadge";
 import { formatLocalDateTime } from "../data/timeFormat";

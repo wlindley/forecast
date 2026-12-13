@@ -1,23 +1,3 @@
-"""Thin CLI entrypoint for running backtests, validating specs, and listing registries/artifacts.
-
-User docs:
-    Run an experiment from a validated YAML/JSON spec or ad-hoc flags:
-        python3 -m backtesting run --spec backtesting/presets/canonical_smoke.yaml \\
-            --data-dir /var/lib/forecast-data --out-dir out/smoke
-    Validate a spec and print its canonical SHA-256 digest:
-        python3 -m backtesting validate-spec backtesting/presets/canonical_smoke.yaml
-    List registered forecasters, Monte Carlo generators, and built-in metrics:
-        python3 -m backtesting list [--json]
-    List persisted model artifact manifests in a local artifact store:
-        python3 -m backtesting list-artifacts --artifacts-dir /var/lib/forecast-backtest/artifacts
-
-Maintainer docs:
-    Top-level entrypoint of the `backtesting` DAG (registered in
-    `quality/contract/layers.json`). Contains only CLI parsing, dependency
-    wiring, and presentation formatting—zero domain or scoring logic. Accepts
-    optional `env`, `clock`, registry, `object_store`, and stream injections so
-    boundary tests run deterministically with simple hand-written fakes.
-"""
 from __future__ import annotations
 
 import argparse
@@ -593,7 +573,6 @@ def main(
     object_store: ObjectStore | None = None, run_cmd: RunCommand | None = None,
     stream: TextIO | None = None, err_stream: TextIO | None = None,
 ) -> int:
-    """Execute the `backtesting` CLI and return a POSIX exit code."""
     args = _build_parser().parse_args(argv)
     err = err_stream if err_stream is not None else sys.stderr
     deps = _CliDeps(

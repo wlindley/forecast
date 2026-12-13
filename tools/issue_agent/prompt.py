@@ -1,22 +1,3 @@
-"""Build worker and offline shepherd prompts for GitHub threads and PRs.
-
-User docs:
-    text = worker_prompt(thread, trust)
-    text = shepherd_conflict_prompt(pr, trust, conflicted_paths, verdict_path)
-    text = shepherd_ci_fix_prompt(pr, trust, failure_log, verdict_path)
-
-Maintainer docs:
-    All prompts embed a pre-filtered transcript of `thread.trusted_entries(trust)`
-    only (design §5.4), so untrusted third-party comments never reach the model
-    through the harness. Templates live in `worker_prompt.md` and
-    `shepherd_prompt.md` beside this module so the self-hosted runner doesn't
-    depend on a user's `~/GEMINI.md`. `format_map` is avoided on user-supplied
-    text by substituting placeholders in a single pass over the template,
-    preventing `{...}` in issue bodies, titles, file paths, or failure logs from
-    being interpreted as format specifiers. Inline PR review comments include
-    their `CodeLocation.display` on the entry heading so the worker sees which
-    file and lines each comment refers to.
-"""
 from __future__ import annotations
 
 import re
@@ -91,7 +72,6 @@ def shepherd_conflict_prompt(
     verdict_path: str | Path,
     template: str | None = None,
 ) -> str:
-    """Render the offline shepherd prompt for resolving merge conflicts."""
     conflict_tpl, _ = _shepherd_templates(template)
     paths_md = "\n".join(f"- `{p}`" for p in conflicted_paths) or "(none listed)"
     values = {**_shepherd_values(pr, trust, verdict_path), "conflicted_paths": paths_md, "failure_log": ""}
@@ -105,7 +85,6 @@ def shepherd_ci_fix_prompt(
     verdict_path: str | Path,
     template: str | None = None,
 ) -> str:
-    """Render the offline shepherd prompt for fixing a failing `unit-tests` run."""
     _, ci_tpl = _shepherd_templates(template)
     log_text = failure_log.strip() or "(no failure log available)"
     values = {**_shepherd_values(pr, trust, verdict_path), "conflicted_paths": "", "failure_log": log_text}

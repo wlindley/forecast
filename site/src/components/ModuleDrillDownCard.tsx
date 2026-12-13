@@ -1,14 +1,3 @@
-/**
- * Interactive module drill-down card pairing LLM anchor levels, deterministic proxies, and permalinks.
- *
- * User docs:
- *   Displays one evaluated module's D1–D4 ordinal anchor levels with behavioral anchor
- *   descriptions, paired deterministic proxies side-by-side, and top 3 grounded citations
- *   linked to exact GitHub blob line ranges at `module.evaluatedSha` so links never rot.
- *
- * Maintainer docs:
- *   Depends on `./CodeReviewViews` (`anchorPillClass`) and `../data/types`.
- */
 import type { ReactElement } from "react";
 import type {
   CodeReviewDimensionId,

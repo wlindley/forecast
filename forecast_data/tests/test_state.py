@@ -1,4 +1,3 @@
-"""Boundary tests for `forecast_data.state` (`StateDb` v2 over SQLite WAL)."""
 from __future__ import annotations
 
 import pathlib
@@ -82,7 +81,7 @@ class StateDbTest(unittest.TestCase):
 
         self.assertEqual(self.db.upsert_covariates([c_live, c_price, c_custom]), 3)
         self.assertEqual(self.db.upsert_covariates([c_rec]), 1)
-        self.assertEqual(self.db.upsert_covariates([c_live]), 1)  # must not downgrade reconciled
+        self.assertEqual(self.db.upsert_covariates([c_live]), 1)
 
         nz_covs = self.db.fetch_live_covariates("nz_emi", TS0, TS1)
         self.assertEqual(nz_covs, (c_rec, c_price))
@@ -107,7 +106,6 @@ class StateDbTest(unittest.TestCase):
         self.db.replace_entity_hierarchy("caiso", [caiso])
         self.assertEqual(self.db.list_entity_hierarchy("nz_emi", level="region"), (nz2, nz1))
 
-        # Replacing nz_emi hierarchy leaves caiso intact.
         self.db.replace_entity_hierarchy("nz_emi", [nz1])
         self.assertEqual(self.db.list_entity_hierarchy("nz_emi"), (nz1,))
         self.assertEqual(self.db.list_entity_hierarchy("caiso"), (caiso,))

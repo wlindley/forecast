@@ -1,13 +1,3 @@
-"""Advisory nightly rotating mutation testing pipeline (Phase 3a).
-
-User docs:
-    Execute nightly mutation runs via `python3 -m mutation_testing run --repo-dir . --history-dir <dir>`
-    or inspect the prioritized rotation queue via `python3 -m mutation_testing plan`.
-
-Maintainer docs:
-    Public facade for the Band-2 stdlib-only `mutation_testing` package. Never
-    imports `mutation_testing.cli` so the internal module DAG stays strictly one-way.
-"""
 from __future__ import annotations
 
 from mutation_testing.boundaries import (

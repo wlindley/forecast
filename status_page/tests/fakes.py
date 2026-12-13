@@ -1,4 +1,3 @@
-"""Hand-written boundary fakes for `status_page` unit tests (no mock frameworks)."""
 from __future__ import annotations
 
 import subprocess
@@ -29,7 +28,6 @@ from status_page.models import GitMetadata, HistoryPoint, SectionSnapshot
 
 
 class FakeGitReader(GitReader):
-    """Deterministic `GitReader` returning a scripted `GitMetadata`."""
 
     def __init__(self, metadata: GitMetadata) -> None:
         self._metadata = metadata
@@ -41,7 +39,6 @@ class FakeGitReader(GitReader):
 
 
 class FakeGitHistoryReader(GitHistoryReader):
-    """Deterministic `GitHistoryReader` returning a scripted `GitHistorySnapshot`."""
 
     def __init__(self, snapshot: GitHistorySnapshot) -> None:
         self._snapshot = snapshot
@@ -53,7 +50,6 @@ class FakeGitHistoryReader(GitHistoryReader):
 
 
 class FakeTestSuiteRunner(TestSuiteRunner):
-    """Deterministic `TestSuiteRunner` returning a scripted `TestRunSnapshot`."""
 
     def __init__(self, snapshot: TestRunSnapshot) -> None:
         self._snapshot = snapshot
@@ -65,7 +61,6 @@ class FakeTestSuiteRunner(TestSuiteRunner):
 
 
 class FakeRunCmd(SubprocessRunner):
-    """Fake `subprocess.run` callable returning a scripted `CompletedProcess` or error."""
 
     def __init__(
         self,
@@ -100,7 +95,6 @@ class FakeRunCmd(SubprocessRunner):
 
 
 class InMemoryHistoryStore(HistoryStore):
-    """In-memory `HistoryStore` fake for fast unit tests of collectors and builder."""
 
     def __init__(self) -> None:
         self._latest: dict[str, SectionSnapshot] = {}
@@ -130,7 +124,6 @@ class InMemoryHistoryStore(HistoryStore):
 
 
 class FakeHttpFetcher(HttpFetcher):
-    """Deterministic `HttpFetcher` returning scripted response bodies by URL."""
 
     def __init__(self, responses: Mapping[str, str | Exception]) -> None:
         self._responses = dict(responses)
@@ -148,7 +141,6 @@ class FakeHttpFetcher(HttpFetcher):
 
 
 class FakeOpsDataReader(OpsDataReader):
-    """Deterministic `OpsDataReader` fake returning scripted telemetry."""
 
     def __init__(
         self,
@@ -187,7 +179,6 @@ class FakeOpsDataReader(OpsDataReader):
 
 
 class RoutingRunCmd(SubprocessRunner):
-    """Fake `SubprocessRunner` routing responses by command prefix or substring."""
 
     def __init__(self, handler: Mapping[str, subprocess.CompletedProcess[str] | OSError]) -> None:
         self._handler = dict(handler)

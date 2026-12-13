@@ -1,11 +1,3 @@
-/**
- * Hand-written fake `BrowserPorts` and JSON fixture builders for Vitest tests.
- *
- * Maintainer docs:
- *   Zero mocking frameworks. Provides deterministic manual timer advancement,
- *   fake clock, fake visibility/interaction emitters, fake storage/scroll, and
- *   scripted fetch responses.
- */
 import type {
   BrowserPorts,
   FetchPort,

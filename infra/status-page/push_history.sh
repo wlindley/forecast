@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Persist status-page history snapshots to an orphan git branch with retry.
-#
-# Usage:
-#   bash infra/status-page/push_history.sh --history-dir <dir> \
-#     [--repo-dir .] [--branch status-data] [--remote origin] \
-#     [--max-retries 4] [--retry-delay 1] [--message <msg>]
-#
-# Why `git worktree`: attaching a temporary worktree to `--repo-dir` inherits
-# `actions/checkout@v4`'s `.git/config` auth headers without modifying the
-# checked-out `main` tree or leaking credentials into separate clones.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -94,7 +84,6 @@ prepare_worktree() {
     git -C "${REPO_DIR}" worktree add --detach "${WORKTREE_DIR}" FETCH_HEAD >/dev/null 2>&1
     return 0
   fi
-  # Bootstrap a true orphan branch with zero shared commit ancestry with `main`.
   TMP_ORPHAN_BRANCH="__status_orphan_${$}_${RANDOM}"
   git -C "${REPO_DIR}" worktree add --detach "${WORKTREE_DIR}" HEAD >/dev/null 2>&1
   git -C "${WORKTREE_DIR}" checkout --orphan "${TMP_ORPHAN_BRANCH}" >/dev/null 2>&1
@@ -102,9 +91,6 @@ prepare_worktree() {
 }
 
 sync_history_dir() {
-  # Why `status_page merge-history`: concurrent writers on `status-data` may
-  # touch different sections or append distinct `pointId` rows to `history.jsonl`;
-  # delegating to the Python CLI keeps JSONL schema and dedup single-sourced.
   PYTHONPATH="${SCRIPT_REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}" \
     python3 -m status_page merge-history --src "${HISTORY_DIR}" --dst "${WORKTREE_DIR}" >/dev/null
 }

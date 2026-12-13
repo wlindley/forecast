@@ -1,4 +1,3 @@
-"""End-to-end boundary tests for cache, pipeline orchestration, caps, audits, and CLI."""
 from __future__ import annotations
 
 import io
@@ -80,7 +79,6 @@ class PipelineAndCliTest(unittest.TestCase):
             git_hist = FakeGitHistoryReader(GitHistorySnapshot(False, t1 - timedelta(days=20), commits, None))
             quota = FakeQuotaReader([QuotaUsage(20.0, 10.0)])
 
-            # Run 1: max_units=1 picks app/hot.py (highest hotspot) and retries once on bad quote.
             judge1 = FakeJudgeRunner(handler=_scripted_handler({"d1": 4, "d2": 3, "d3": 4, "d4": 4}, bad_quote_first=True))
             res1 = run_review_pipeline(
                 ReviewConfig(root, hist, max_units=1, audit_units=1),
@@ -89,14 +87,12 @@ class PipelineAndCliTest(unittest.TestCase):
             )
             self.assertEqual(res1.evaluated_now, 1)
             self.assertEqual(res1.audited_now, 0)
-            self.assertEqual(len(judge1.calls), 3)  # Call A attempt 1 + retry + Call B
+            self.assertEqual(len(judge1.calls), 3)
             mods1 = res1.snapshot.payload["modules"]
             self.assertEqual([m["path"] for m in mods1], ["app/hot.py"])
             self.assertEqual(mods1[0]["evaluatedSha"], git1.sha)
             self.assertEqual(mods1[0]["scores"]["d1_module_depth"]["findings"][0]["startLine"], 9)
 
-            # Run 2 on new commit SHA: app/hot.py is a cache hit (preserving git1.sha!),
-            # app/cold.py is scored (skipping Call B -> Untested), and 1 audit runs on app/hot.py with a flip!
             t2 = t1 + timedelta(days=31)
             git2 = GitMetadata("2222222222222222222222222222222222222222", "2222222", t2)
             judge2 = FakeJudgeRunner(handler=_scripted_handler({"d1": 2, "d2": 3, "d3": 4, "d4": 4}))
@@ -109,7 +105,6 @@ class PipelineAndCliTest(unittest.TestCase):
             self.assertEqual(res2.evaluated_now, 1)
             self.assertEqual(res2.audited_now, 1)
             by_path = {m["path"]: m for m in res2.snapshot.payload["modules"]}
-            # Published hot.py keeps original evaluatedSha and cached d1=4 despite audit flip to 2!
             self.assertEqual(by_path["app/hot.py"]["evaluatedSha"], git1.sha)
             self.assertEqual(by_path["app/hot.py"]["scores"]["d1_module_depth"]["level"], 4)
             self.assertEqual(by_path["app/cold.py"]["scores"]["d3_test_discipline"]["anchorLabel"], "Untested")
@@ -130,7 +125,6 @@ class PipelineAndCliTest(unittest.TestCase):
             git_hist = FakeGitHistoryReader(GitHistorySnapshot(False, now - timedelta(days=5), (), None))
             judge = FakeJudgeRunner(handler=_scripted_handler({"d1": 4, "d2": 4, "d3": 4, "d4": 4}))
 
-            # Claude quota at 76% (>= 75% ceiling) halts immediately with 0 LLM calls.
             capped = run_review_pipeline(
                 ReviewConfig(root, hist, max_claude_quota_pct=75.0),
                 judge=judge, quota_reader=FakeQuotaReader([QuotaUsage(76.0, 20.0)]),
@@ -140,7 +134,6 @@ class PipelineAndCliTest(unittest.TestCase):
             self.assertEqual(capped.evaluated_now, 0)
             self.assertEqual(len(judge.calls), 0)
 
-            # CLI `rubric-info` and `run` with tight monthly USD budget cap.
             buf = io.StringIO()
             self.assertEqual(cli_main(["rubric-info"], stream=buf), 0)
             self.assertEqual(json.loads(buf.getvalue())["rubricVersion"], "1.0.0")

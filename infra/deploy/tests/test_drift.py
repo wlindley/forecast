@@ -1,5 +1,3 @@
-"""Boundary tests for read-only `forecast_deploy.drift` detection."""
-
 from __future__ import annotations
 
 import os
@@ -75,7 +73,6 @@ class DriftDetectionTest(unittest.TestCase):
             (link_checkout / "infra/deploy").mkdir(parents=True)
             (link_checkout / "infra/deploy/forecast_deploy").symlink_to(installed)
             self.assertEqual(detect_helper_drift(link_checkout, installed_dir=installed), ())
-            # Default installed_dir resolves to the live forecast_deploy package itself.
             self.assertEqual(detect_helper_drift(Path(__file__).resolve().parents[3]), ())
 
     def test_symlinks_inside_tree_flag_drift_without_dereferencing_target(self) -> None:

@@ -1,27 +1,3 @@
-"""Forecasting domain interfaces, scoring, active-forecaster stores, and baselines.
-
-User docs:
-    Provides immutable domain types (`forecasting.models`), abstract base
-    classes (`forecasting.base`), canonical benchmark targets & Pacific weekend
-    helpers (`forecasting.canonical`), asymmetric pinball loss & trailing-window
-    scoring (`forecasting.scoring`), active-forecaster schedule & forecast-log
-    stores (`SqliteForecasterScheduleStore`, `InMemoryForecasterScheduleStore`,
-    `SqliteForecastLogStore`, `InMemoryForecastLogStore`), active-forecaster
-    runner & leak-free backfill (`ActiveForecasterService`, `ForecasterResolver`,
-    `IssueRunSummary`, `switch_active_forecaster`), `active_model` status
-    snapshot builder (`build_active_model_snapshot`), point-in-time
-    context loaders (`DuckDbContextLoader`, `InMemoryContextLoader`), durable
-    model artifact stores (`LocalForecasterStore`, `InMemoryForecasterStore`),
-    baseline forecasters (`PersistenceForecaster`,
-    `PersistenceResidualQuantileForecaster`, `SeasonalQuantileForecaster`),
-    and `ForecasterRegistry`.
-
-Maintainer docs:
-    Top-level package with strict one-way dependency `forecasting -> forecast_data`.
-    Core models, ABC interfaces, canonical config, scoring, in-memory stores,
-    artifact stores, and baselines never import DuckDB or concrete
-    `forecast_data` sources.
-"""
 from __future__ import annotations
 
 from forecasting.artifact_store import InMemoryForecasterStore, LocalForecasterStore

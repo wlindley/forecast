@@ -1,4 +1,3 @@
-"""Boundary unit tests for `forecasting.runner` (resolver, switches, live runner, backfill)."""
 from __future__ import annotations
 
 import unittest
@@ -32,7 +31,6 @@ _NZ = SeriesRef("nz_emi", "total", key="NZ")
 
 
 class OffsetForecaster(Forecaster):
-    """Deterministic model predicting `latest_non_null + offset_kw` (tests switches & lookahead)."""
 
     def __init__(self, *, offset_kw: float = 0.0, include_children: bool = False, version: str = "1") -> None:
         self._offset_kw = float(offset_kw)
@@ -58,7 +56,6 @@ class OffsetForecaster(Forecaster):
 
 
 class CountingContextLoader(ContextLoader):
-    """Wrapping `ContextLoader` that counts `load_context` calls to verify bulk backfill."""
 
     def __init__(self, inner: ContextLoader) -> None:
         self._inner = inner
@@ -144,7 +141,6 @@ class ActiveForecasterServiceTest(unittest.TestCase):
         self.assertEqual(svc.switch(future), future)
         self.assertEqual(sched.latest(), future)
         self.assertEqual((len(svc.targets), svc.horizon_seconds, svc.target_quantile), (2, CANONICAL_HORIZON_SECONDS, 0.999))
-        # Monotonic guard even before issued forecasts.
         with self.assertRaises(ScheduleRuleError):
             svc.switch(ActiveForecasterEntry(_SAT2, "offset@1b", "offset_model", "1"))
         with self.assertRaises(ValueError):

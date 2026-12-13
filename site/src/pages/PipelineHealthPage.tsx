@@ -1,17 +1,3 @@
-/**
- * Data Pipeline Health dashboard page (`#/pipeline_health`).
- *
- * User docs:
- *   Displays all 5 pipeline health cards (Source Freshness & Lag, 5m
- *   Completeness across 24h/7d/30d, Reconciliation Parity, Recent
- *   Ingest/Reconcile Runs, and Redacted GCS Backup Status) plus the 30-day
- *   daily completeness & freshness trend charts.
- *
- * Maintainer docs:
- *   Depends on `../components/{PipelineHealthTrendChart,PipelineHealthViews,StatusBadge}`,
- *   `../data/{types,validators}`, and `./pageProps`. Degrades cleanly to a
- *   pending card before the first snapshot arrives or on schema mismatch.
- */
 import type { ReactElement } from "react";
 import { PipelineHealthTrendSection } from "../components/PipelineHealthTrendChart";
 import {

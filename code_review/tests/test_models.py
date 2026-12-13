@@ -1,4 +1,3 @@
-"""Unit tests for `code_review.models` and `code_review.pricing`."""
 from __future__ import annotations
 
 import unittest

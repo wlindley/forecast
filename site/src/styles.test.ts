@@ -1,12 +1,3 @@
-/**
- * Boundary tests for the status page light-mode stylesheet and HTML color-scheme.
- *
- * Maintainer docs:
- *   Reads `src/styles.css` and `index.html` directly from disk to guarantee the
- *   shipped light theme declares `color-scheme: light`, uses bright surfaces,
- *   keeps all color values in `:root` tokens, and meets WCAG AA (>= 4.5:1)
- *   contrast across every foreground/background pairing.
- */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

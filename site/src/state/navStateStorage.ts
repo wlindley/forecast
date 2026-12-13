@@ -1,14 +1,3 @@
-/**
- * Session-scoped navigation and scroll persistence across app-bundle reloads.
- *
- * User docs:
- *   Used by `RefreshController` to save `{ hash, scrollX, scrollY }` right
- *   before reloading a new frontend bundle and restore it on the next mount.
- *
- * Maintainer docs:
- *   Depends only on `../boundaries/browser`. Consumes (deletes) the stored
- *   entry immediately on read and ignores expired or corrupt payloads.
- */
 import type { ClockPort, LocationHashPort, ScrollPort, ScrollPosition, StoragePort } from "../boundaries/browser";
 
 export interface SavedNavState {

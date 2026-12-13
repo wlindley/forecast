@@ -1,14 +1,3 @@
-/**
- * Reusable status indicator pill for `ok | stale | pending | error`.
- *
- * User docs:
- *   Render `<StatusBadge status={entry.status} />` anywhere a section health
- *   state is displayed.
- *
- * Maintainer docs:
- *   Depends only on `../data/types`. Visual styles are defined in `styles.css`
- *   under `.badge` and `.badge--<status>`.
- */
 import type { ReactElement } from "react";
 import type { SectionStatus } from "../data/types";
 

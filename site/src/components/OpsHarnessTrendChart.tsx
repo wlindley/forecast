@@ -1,14 +1,3 @@
-/**
- * Zero-dependency 30-day SVG trend charts for agent throughput and estimated USD spend.
- *
- * User docs:
- *   Renders stacked daily run counts (ok vs. error) and daily Estimated
- *   API-Equivalent USD bar charts across the trailing 30 UTC days.
- *
- * Maintainer docs:
- *   Depends only on `../data/types`. Uses `:root` CSS custom properties
- *   exclusively (zero raw color literals).
- */
 import type { ReactElement } from "react";
 import type { OpsDailyTrendPoint } from "../data/types";
 

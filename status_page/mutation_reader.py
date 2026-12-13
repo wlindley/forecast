@@ -1,15 +1,3 @@
-"""Graceful reader for optional `snapshots/mutation/latest.json` snapshots.
-
-User docs:
-    Call `load_mutation_summary(history_store, now_utc)` from
-    `CodeQualityCollector` to read rotating mutation testing results without
-    failing when the snapshot is absent (`pending`) or corrupt (`unavailable`).
-
-Maintainer docs:
-    Depends on `forecast_common.{clock,validation}`, `status_page.history_store`,
-    and `status_page.code_quality_models`. Zero dependency on `mutation_testing`
-    so the Band-1 -> Band-2 layer boundary stays strictly one-way.
-"""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -100,7 +88,6 @@ def load_mutation_summary(
     *,
     stale_after_seconds: int = DEFAULT_MUTATION_STALE_SECONDS,
 ) -> MutationSummary:
-    """Load optional `snapshots/mutation/latest.json`, degrading cleanly on absence/error."""
     as_of = format_iso_utc(now_utc)
     try:
         snapshot = history_store.load_latest("mutation")

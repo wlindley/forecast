@@ -1,17 +1,3 @@
-/**
- * Layer-band SVG module DAG visualization with violating-edge highlights.
- *
- * User docs:
- *   Renders repository packages arranged in horizontal architectural layer
- *   bands (foundations at Band 0 bottom, higher layers above). Clean
- *   cross-package imports appear in accent blue; layer violations, deep
- *   imports, cycles, and thin-entrypoint violations are highlighted in red
- *   both in the SVG and in a companion violating-edges table.
- *
- * Maintainer docs:
- *   Depends only on `../data/types`. Zero third-party layout libraries; all
- *   SVG strokes/fills reference `:root` CSS custom properties.
- */
 import type { ReactElement } from "react";
 import type { DagEdge, DagPackageSummary, ModuleDagSummary } from "../data/types";
 
@@ -55,12 +41,10 @@ function edgePath(src: BoxPos, dst: BoxPos): string {
   const sx = src.x + src.w / 2;
   const dx = dst.x + dst.w / 2;
   if (src.y === dst.y) {
-    // Same-band edge: arc cleanly above the band so it never crosses sibling boxes.
     const arcY = Math.max(6, src.y - 24);
     return `M ${sx} ${src.y} Q ${(sx + dx) / 2} ${arcY}, ${dx} ${dst.y}`;
   }
   if (src.y > dst.y) {
-    // Upward violating edge (lower band -> higher band): leave top, enter bottom.
     const y1 = src.y;
     const y2 = dst.y + dst.h;
     const midY = (y1 + y2) / 2;

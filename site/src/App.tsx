@@ -1,14 +1,3 @@
-/**
- * Root SPA shell wiring `HashRouter`, `RefreshController`, `PageRegistry`, and `Layout`.
- *
- * User docs:
- *   Mounted by `main.tsx` with production `BrowserPorts`, or instantiated in
- *   tests with injected fake dependencies.
- *
- * Maintainer docs:
- *   Thin coordinator component with zero direct browser global calls. All
- *   timers, network fetches, and hash navigation flow through injected ports.
- */
 import { useEffect, useState, type ReactElement } from "react";
 import type { BrowserPorts } from "./boundaries/browser";
 import { Layout } from "./components/Layout";

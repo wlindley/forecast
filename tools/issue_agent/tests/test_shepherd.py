@@ -1,4 +1,3 @@
-"""Boundary state-machine tests for `issue_agent.shepherd`."""
 from __future__ import annotations
 
 import json
@@ -137,13 +136,12 @@ class ShepherdConflictAndCiTest(unittest.TestCase):
         runner = VerdictFakeRunner(verdict_payload=json.dumps({"verdict": "significant", "summary": "Subtle semantic issue."}))
         res = Shepherd(git, gh, runner, TRUST).run(make_pr(), "/w", THEIRS)
         self.assertEqual((res.ok, res.action), (True, ShepherdAction.ESCALATED))
-        self.assertEqual(gh.auto_disabled, [42, 42])  # disarmed before agy AND re-verified before push
+        self.assertEqual(gh.auto_disabled, [42, 42])
         self.assertEqual(git.pushed, ["issue-10-feature"])
         self.assertEqual(gh.auto_enabled, [])
         self.assertIn("Subtle semantic issue.", gh.comments[0][1])
 
     def test_significant_conflict_or_disarm_failure_protects_auto_merge(self) -> None:
-        # Significant edit (modified non-conflicted file) -> double disarm, push, escalate
         git = FakeShepherdGit(
             up_to_date=False, merge_outcome=MergeOutcomeKind.CONFLICT,
             snapshot=make_conflict_snapshot(),
@@ -156,7 +154,6 @@ class ShepherdConflictAndCiTest(unittest.TestCase):
         self.assertEqual(gh.auto_enabled, [])
         self.assertIn("modified non-conflicted files: clean.py", gh.comments[0][1])
 
-        # Disarm failure on 2nd check aborts WITHOUT pushing!
         git2 = FakeShepherdGit(
             up_to_date=False, merge_outcome=MergeOutcomeKind.CONFLICT,
             snapshot=make_conflict_snapshot(),

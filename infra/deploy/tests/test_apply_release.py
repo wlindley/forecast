@@ -1,5 +1,3 @@
-"""Boundary tests for forecast_deploy.boundaries and apply_release."""
-
 from __future__ import annotations
 
 import os

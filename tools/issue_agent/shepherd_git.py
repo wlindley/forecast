@@ -1,19 +1,3 @@
-"""Git boundary adapter for PR shepherding inside isolated local clones.
-
-User docs:
-    repo = GitShepherdRepo(env_factory=env_factory)
-    head = repo.checkout_branch(work_cwd, "issue-10-fix")
-    outcome = repo.start_merge(work_cwd, "origin/main")
-    snap = repo.snapshot_merge(work_cwd, head, main_sha)
-
-Maintainer docs:
-    Implements `issue_agent.boundaries.ShepherdGit`. All git operations run
-    inside the ephemeral `GitCloneWorkspace` directory; `env_factory` is used
-    so `push_branch` receives a freshly minted `GH_TOKEN` without mutating
-    `os.environ`. Uses `git merge-file -p --diff3 --object-id --marker-size=15`
-    to capture exact 3-way conflict hunks immune to literal 7-char markers,
-    and reads blob bytes via `git cat-file blob` for binary-safe verification.
-"""
 from __future__ import annotations
 
 import subprocess
@@ -83,7 +67,6 @@ def _structural_reason(stages: dict[int, tuple[str, str]]) -> str | None:
 
 
 class GitShepherdRepo:
-    """`ShepherdGit` implementation backed by `git` CLI subprocesses."""
 
     def __init__(
         self,

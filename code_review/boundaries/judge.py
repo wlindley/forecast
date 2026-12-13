@@ -1,15 +1,3 @@
-"""External judge boundary (`JudgeRunner`, `AgyJudgeRunner`, `FallbackJudgeRunner`).
-
-User docs:
-    Instantiate `FallbackJudgeRunner(AgyJudgeRunner(), DEFAULT_MODEL_CHAIN)` to
-    run structured JSON code reviews through headless `agy` with automatic
-    cross-family fallback (`Opus -> Sonnet -> Gemini`) on quota errors.
-
-Maintainer docs:
-    Depends on `code_review.models`, `code_review.telemetry`, and stdlib
-    `subprocess`/`tempfile`. Runs `agy` inside an empty temp workspace without
-    `--dangerously-skip-permissions` and with `--disable-slash-commands`.
-"""
 from __future__ import annotations
 
 import json
@@ -31,14 +19,12 @@ _QUOTA_OUTPUT_MARKER = "RESOURCE_EXHAUSTED"
 
 
 class CommandRunner(ABC):
-    """Abstract subprocess seam enabling deterministic unit tests without mocks."""
 
     @abstractmethod
     def run(self, argv: Sequence[str], *, cwd: Path, timeout_s: float) -> subprocess.CompletedProcess[str]: ...
 
 
 class SubprocessCommandRunner(CommandRunner):
-    """Thin production `CommandRunner` delegating to `subprocess.run`."""
 
     def run(self, argv: Sequence[str], *, cwd: Path, timeout_s: float) -> subprocess.CompletedProcess[str]:
         return subprocess.run(list(argv), cwd=cwd, timeout=timeout_s, capture_output=True, text=True, check=False)
@@ -46,7 +32,6 @@ class SubprocessCommandRunner(CommandRunner):
 
 @dataclass(frozen=True)
 class JudgeResult:
-    """Outcome of one structured-JSON LLM judge invocation."""
 
     ok: bool
     model_id: str
@@ -57,14 +42,12 @@ class JudgeResult:
 
 
 class JudgeRunner(ABC):
-    """Abstract boundary for executing one schema-constrained LLM judge prompt."""
 
     @abstractmethod
     def evaluate(self, prompt: str, json_schema: Mapping[str, Any], *, model: str | None = None) -> JudgeResult: ...
 
 
 def is_quota_error(result: JudgeResult) -> bool:
-    """Return True when `result` failed due to model quota exhaustion."""
     if result.ok:
         return False
     low_err = result.error.lower()
@@ -121,7 +104,6 @@ def _parse_agy_envelope(done: subprocess.CompletedProcess[str], model_id: str) -
 
 
 class AgyJudgeRunner(JudgeRunner):
-    """Headless `agy` judge invoking `--output-format json --json-schema` in an isolated dir."""
 
     def __init__(self, runner: CommandRunner | None = None, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> None:
         self._runner: CommandRunner = runner or SubprocessCommandRunner()
@@ -151,7 +133,6 @@ class AgyJudgeRunner(JudgeRunner):
 
 
 class FallbackJudgeRunner(JudgeRunner):
-    """`JudgeRunner` decorator trying `model_chain` in order and skipping quota-exhausted models."""
 
     def __init__(self, inner: JudgeRunner, model_chain: Sequence[str] = DEFAULT_MODEL_CHAIN) -> None:
         if not model_chain:

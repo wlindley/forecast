@@ -1,4 +1,3 @@
-"""Boundary tests for generic `IngestService` with fake and built-in `DataSource` adapters."""
 from __future__ import annotations
 
 import json
@@ -46,7 +45,6 @@ class IngestServiceTest(unittest.TestCase):
         src = FakeDataSource(fail_once_key="2026-12-02")
         svc = IngestService(self.state, self.store, self.clock, {"grid_sim": src})
 
-        # Fail-fast raises on d2 while preserving d1 checkpoint.
         with self.assertRaises(Exception):
             svc.backfill("grid_sim", d1, d2, fail_fast=True)
         cp1 = self.state.get_checkpoint("grid_sim", "backfill_day", "2026-12-01")
@@ -55,13 +53,11 @@ class IngestServiceTest(unittest.TestCase):
         self.assertEqual(cp1.status, "done")
         self.assertEqual(cp2.status, "failed")
 
-        # Second run skips d1 and completes d2 without refetching d1.
         src.fetched_units.clear()
         s2 = svc.backfill("grid_sim", d1, d2, refresh_catalog=False)
         self.assertEqual((s2.succeeded_items, s2.skipped_items, s2.failed_items), (1, 1, 0))
         self.assertEqual(src.fetched_units, ["2026-12-02"])
 
-        # Live poll updates cursor; reconcile computes (source, trading_date) parity audit.
         p1 = svc.poll("grid_sim")
         self.assertEqual(p1.succeeded_items, 1)
         self.assertIsNotNone(self.state.get_checkpoint("grid_sim", "poll_cursor", "latest"))
@@ -157,7 +153,6 @@ class IngestServiceTest(unittest.TestCase):
         self.assertEqual(mid_run_parquet_exists, [True])
         self.assertEqual(self.state.fetch_live_observations("grid_sim", 0, 2_000_000_000), ())
 
-        # Stranded reconciled row in SQLite from a previously killed run is compacted even when ok == 0.
         stranded_ts = to_epoch_utc(datetime(2026, 11, 15, 0, 0, tzinfo=timezone.utc))
         self.state.upsert_observations([Observation(stranded_ts, "grid_sim", "N1", 77.0, False, Quality.RECONCILED)])
         resumed = svc.backfill("grid_sim", date(2026, 12, 1), date(2026, 12, 4), refresh_catalog=False)
@@ -186,10 +181,7 @@ class IngestServiceTest(unittest.TestCase):
         svc = IngestService(self.state, self.store, self.clock, {"grid_sim": src})
         summary = svc.backfill("grid_sim", date(2026, 11, 30), date(2026, 12, 9), workers=2)
         self.assertEqual((summary.succeeded_items, summary.failed_items), (10, 0))
-        # Bounded sliding window (workers*2 = 4): units 5..10 cannot start while unit 1 blocks.
         self.assertEqual(set(fetched_while_blocked), {"2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03"})
-        # Submission-order delivery: Dec units cannot flush Nov before Nov completes,
-        # and Nov flushes once submission-ordered Dec 1 is recorded.
         self.assertFalse(flags["nov_flushed_early"])
         self.assertTrue(flags["nov_flushed_before_tail"])
         self.assertEqual(len(src.fetched_units), 10)
@@ -217,7 +209,6 @@ class IngestServiceTest(unittest.TestCase):
                 ts = to_epoch_utc(datetime(day.year, day.month, day.day, tzinfo=timezone.utc))
                 obs = [Observation(ts, "grid_sim", "N1", 100.0 + day.day, False, Quality.RECONCILED)]
                 if day == date(2026, 11, 1):
-                    # Straddle Oct 31 23:00Z + Nov 1 00:00Z like NZ EMI UTC+13 trading days.
                     obs.insert(0, Observation(ts - 3600, "grid_sim", "N1", 99.0, False, Quality.RECONCILED))
                 return SourceBatch(tuple(obs), (Covariate(ts, "grid_sim", "N1", "wind_kw", 25.0, Quality.RECONCILED),))
 
@@ -227,14 +218,11 @@ class IngestServiceTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             svc.backfill("grid_sim", date(2026, 10, 30), date(2026, 11, 3), workers=1)
 
-        # Before 2026-11-02: Oct not flushed yet, SQLite live buffer untouched.
         self.assertEqual(snapshots["2026-11-01"], (False, False, 0, frozenset()))
         self.assertEqual(snapshots["2026-11-02"], (False, False, 0, frozenset()))
-        # Once 2026-11-02 completes, Oct flushes & commits Oct-only units, while straddling Nov 1 waits for Nov flush.
         self.assertEqual(snapshots["2026-11-03"], (True, False, 0, frozenset({"2026-10-30", "2026-10-31"})))
         self.assertEqual(self.state.list_completed_keys("grid_sim", "backfill_day"), frozenset({"2026-10-30", "2026-10-31"}))
 
-        # Resume skips Oct units and finishes Nov cleanly with zero rows ever staged in SQLite.
         src.fetched_units.clear()
         resumed = svc.backfill("grid_sim", date(2026, 10, 30), date(2026, 11, 3), workers=1, refresh_catalog=False)
         self.assertEqual((resumed.succeeded_items, resumed.skipped_items, resumed.failed_items), (3, 2, 0))
@@ -245,7 +233,6 @@ class IngestServiceTest(unittest.TestCase):
             assert row is not None
             self.assertEqual(row[0], 6)
 
-        # compact=False keeps rows staged in SQLite without writing Parquet.
         svc_noc = IngestService(self.state, self.store, self.clock, {"grid_sim": FakeDataSource()})
         svc_noc.backfill("grid_sim", date(2026, 12, 1), date(2026, 12, 1), workers=1, compact=False, refresh_catalog=False)
         self.assertEqual(len(self.state.fetch_live_observations("grid_sim", 0, 2_000_000_000)), 1)

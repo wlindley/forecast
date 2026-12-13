@@ -1,16 +1,3 @@
-/**
- * Hotspots table and Coverage/Speed/Commit-Hygiene cards for Code Quality.
- *
- * User docs:
- *   Renders the Top-15 Tornhill behavioral hotspots table (linking files to
- *   GitHub blobs at `evaluatedSha` and highlighting hot, weakly-tested files),
- *   plus per-package branch coverage, latest merge diff coverage, test suite
- *   runtimes, and rolling 7-day commit-size hygiene.
- *
- * Maintainer docs:
- *   Depends on `./MetricBars` and `../data/{timeFormat,types}`. All colors use
- *   `:root` CSS custom properties.
- */
 import type { ReactElement } from "react";
 import { formatLocalDateTime, formatLocalIsoDate } from "../data/timeFormat";
 import type { CodeQualityPayload } from "../data/types";

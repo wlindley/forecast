@@ -1,17 +1,3 @@
-"""Site bundle builder (`SiteBuilder`) orchestrating collectors and atomic writes.
-
-User docs:
-    Run `SiteBuilder(registry, history_store, clock, git_reader).build(config)`
-    to collect all registered sections, append history points, and emit atomic
-    `data/manifest.json` + `data/sections/<id>.json` files. Re-exports
-    `validate_bundle` and `ValidationError` from `status_page.validator`.
-
-Maintainer docs:
-    Depends on `status_page.boundaries.{clock,git}`, `status_page.codecs`,
-    `status_page.collectors.base`, `status_page.history_store`,
-    `status_page.models`, `status_page.registry`, and `status_page.validator`.
-    `SiteBuilder` is the sole writer of both `HistoryStore` and `out_dir`.
-"""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -39,12 +25,11 @@ __all__ = ("BuildConfig", "BuildError", "BuildResult", "SiteBuilder")
 
 
 class BuildError(RuntimeError):
-    """Raised when a strict build fails during collection or persistence."""
+    pass
 
 
 @dataclass(frozen=True)
 class BuildConfig:
-    """Immutable configuration for one `SiteBuilder.build(...)` invocation."""
 
     repo_dir: Path
     out_dir: Path
@@ -62,7 +47,6 @@ class BuildConfig:
 
 @dataclass(frozen=True)
 class BuildResult:
-    """Immutable summary of artifacts emitted by `SiteBuilder.build(...)`."""
 
     manifest: SiteManifest
     snapshots: tuple[SectionSnapshot, ...]
@@ -75,7 +59,6 @@ class BuildResult:
 
 
 class SiteBuilder:
-    """Orchestrates collectors, history updates, and atomic JSON emission."""
 
     def __init__(
         self, registry: CollectorRegistry, history_store: HistoryStore,
@@ -159,8 +142,6 @@ def _write_bundle(
         path = out_dir / snapshot.data_path
         atomic_write_text(path, canonical_json(snapshot.to_dict()) + "\n")
         section_paths.append(path)
-    # Write manifest last so readers polling manifest.json never observe
-    # references to section files that have not yet been written.
     manifest_path = out_dir / MANIFEST_REL_PATH
     atomic_write_text(manifest_path, canonical_json(manifest.to_dict()) + "\n")
     return manifest_path, tuple(section_paths)

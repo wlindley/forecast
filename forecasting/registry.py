@@ -1,21 +1,3 @@
-"""Split registry for direct `Forecaster`s, `TrainableForecaster`s, and `ForecasterCodec`s.
-
-User docs:
-    Call `default_registry()` to construct a registry pre-populated with
-    built-in baselines (`"persistence"`, `"persistence_residual_quantile"`,
-    `"seasonal_quantile"`) and their versioned JSON codecs. Use
-    `create(name, params)` for prediction-ready `Forecaster`s,
-    `create_trainable(name, params)` for unfitted `TrainableForecaster`
-    blueprints, and pass the registry directly as `codecs` to
-    `LocalForecasterStore` / `InMemoryForecasterStore`.
-
-Maintainer docs:
-    Depends on `forecasting.models`, `forecasting.base`, and built-in model
-    modules (`forecasting.baselines.persistence`,
-    `forecasting.baselines.persistence_residual_quantile`,
-    `forecasting.baselines.seasonal_quantile`). Keep concrete model imports
-    isolated here so runners and evaluators stay model-agnostic.
-"""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
@@ -63,7 +45,6 @@ def _create_entry(
 
 
 class ForecasterRegistry(CodecLookup):
-    """Ordered registry separating direct forecasters, trainable blueprints, and codecs."""
 
     def __init__(self) -> None:
         self._specs: dict[str, ForecasterSpec] = {}
@@ -155,7 +136,6 @@ def _build_seasonal_quantile(params: Mapping[str, object]) -> Forecaster:
 
 
 def default_registry() -> ForecasterRegistry:
-    """Build the default registry with all built-in forecasters and persistence codecs."""
     registry = ForecasterRegistry()
     registry.register(PersistenceForecaster().spec, _build_persistence)
     registry.register_codec(PersistenceCodec())

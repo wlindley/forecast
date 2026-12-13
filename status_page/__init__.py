@@ -1,15 +1,3 @@
-"""Static status-page data pipeline for `wlindley/forecast` (GitHub Pages).
-
-User docs:
-    See `status_page/README.md` for CLI usage, schemas, and adding new sections.
-    Downstream packages (such as `code_review`) import shared snapshot, git,
-    hotspot, and history-store primitives from this public facade.
-
-Maintainer docs:
-    Stdlib-only package following a strict one-way module DAG rooted at
-    `status_page.models` and `status_page.boundaries`. Never imports
-    `status_page.cli` or `status_page.builder` so the DAG remains acyclic.
-"""
 from __future__ import annotations
 
 from status_page.boundaries.git import GitReader, SubprocessGitReader

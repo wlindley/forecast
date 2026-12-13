@@ -1,16 +1,3 @@
-"""External I/O boundary for `ops_harness` local logs, deploy state, quota, and GitHub Actions.
-
-User docs:
-    Instantiate `LiveOpsDataReader(agent_log_dir=..., code_review_cache_path=...,
-    release_json_path=..., repository=...)` to read sanitized operational telemetry
-    on `agents-vm`, or subclass `OpsDataReader` in deterministic unit tests.
-
-Maintainer docs:
-    Depends on `forecast_common` and `status_page.boundaries.subprocess_runner`.
-    Privacy redaction happens at this boundary: `AgentRunRecord` intentionally
-    omits raw `output` and `error` strings from `~/logs/agent-runs/*.json`, and
-    every external probe degrades gracefully (`()` or `None`) when absent.
-"""
 from __future__ import annotations
 
 import json
@@ -35,7 +22,6 @@ _VALID_AGENT_KINDS = frozenset({"issue", "pr", "shepherd"})
 
 @dataclass(frozen=True)
 class AgentRunRecord:
-    """Privacy-allowlisted metadata for one issue-agent or shepherd run."""
 
     timestamp: datetime
     kind: str
@@ -54,7 +40,6 @@ class AgentRunRecord:
 
 @dataclass(frozen=True)
 class CodeReviewSpendRecord:
-    """One timestamped code-review spend ledger entry from `cache.json`."""
 
     timestamp: datetime
     model_id: str
@@ -67,7 +52,6 @@ class CodeReviewSpendRecord:
 
 @dataclass(frozen=True)
 class OpsQuotaSnapshot:
-    """Live account quota utilization percentages from `agy usage --json`."""
 
     claude_weekly_used_pct: float | None = None
     claude_five_hour_used_pct: float | None = None
@@ -77,7 +61,6 @@ class OpsQuotaSnapshot:
 
 @dataclass(frozen=True)
 class DeployReleaseSnapshot:
-    """Currently deployed `forecast-data` release metadata from `release.json`."""
 
     release_id: str
     sha: str
@@ -87,7 +70,6 @@ class DeployReleaseSnapshot:
 
 @dataclass(frozen=True)
 class WorkflowRunRecord:
-    """Allowlisted GitHub Actions workflow run metadata."""
 
     run_id: int
     workflow_file: str
@@ -106,7 +88,6 @@ class WorkflowRunRecord:
 
 
 class OpsDataReader(ABC):
-    """Abstract I/O boundary supplying operational signals to `ops_harness`."""
 
     @abstractmethod
     def read_agent_runs(self) -> tuple[AgentRunRecord, ...]: ...
@@ -140,7 +121,6 @@ def _parse_token_usage(raw_usage: Any) -> TokenUsage:
     cache = _non_neg_int(raw_usage.get("cache_read_tokens"))
     total = _non_neg_int(raw_usage.get("total_tokens"))
     if inp == 0 and out == 0 and total > 0:
-        # Legacy envelopes with only `total_tokens`: map conservatively to input tokens.
         inp = total
     return TokenUsage(input_tokens=inp, output_tokens=out, cache_read_tokens=cache)
 
@@ -177,7 +157,6 @@ def _used_pct(remaining_fraction: Any) -> float | None:
 
 
 def parse_ops_quota_json(stdout: str) -> OpsQuotaSnapshot | None:
-    """Parse `agy usage --json` stdout into `OpsQuotaSnapshot`, or `None` if unavailable."""
     lines = [ln for ln in stdout.strip().splitlines() if ln.strip()]
     if not lines:
         return None
@@ -243,7 +222,6 @@ def _parse_workflow_run(workflow_file: str, raw: Mapping[str, Any]) -> WorkflowR
 
 
 class LiveOpsDataReader(OpsDataReader):
-    """Production `OpsDataReader` reading local VM telemetry and GitHub Actions metadata."""
 
     def __init__(
         self,

@@ -1,16 +1,3 @@
-"""Git history & diff boundary ABC and thin `subprocess.run` adapter.
-
-User docs:
-    Use `SubprocessGitHistoryReader().read_history(repo_dir, since_utc)` to
-    collect shallow status, oldest reachable commit timestamp, non-merge
-    `--numstat` commits since `since_utc`, and the latest merge commit's
-    `--unified=0` diff for commit-hygiene, hotspot, and diff-coverage metrics.
-
-Maintainer docs:
-    Depends only on `forecast_common.{clock,subprocess_util,validation}`
-    (stdlib-only). Inject a custom `run_cmd` callable in unit tests rather
-    than spawning real `git`.
-"""
 from __future__ import annotations
 
 import subprocess
@@ -27,7 +14,6 @@ from forecast_common.validation import require_non_empty_str, require_non_neg_in
 
 @dataclass(frozen=True)
 class FileStat:
-    """Single file addition/deletion entry from `git log --numstat`."""
 
     path: str
     added: int
@@ -42,7 +28,6 @@ class FileStat:
 
 @dataclass(frozen=True)
 class CommitRecord:
-    """One non-merge commit with UTC timestamp and per-file diff stats."""
 
     sha: str
     commit_time: datetime
@@ -56,7 +41,6 @@ class CommitRecord:
 
 @dataclass(frozen=True)
 class MergeDiffRecord:
-    """Unified diff (`--unified=0`) of the latest merge (or parent) commit."""
 
     commit_sha: str
     commit_short_sha: str
@@ -67,7 +51,6 @@ class MergeDiffRecord:
 
 @dataclass(frozen=True)
 class GitHistorySnapshot:
-    """Raw git history slice returned by `GitHistoryReader`."""
 
     is_shallow: bool
     oldest_commit_time: datetime | None
@@ -81,14 +64,12 @@ class GitHistorySnapshot:
 
 
 class GitHistoryReader(ABC):
-    """Abstract boundary for reading git commit history and latest merge diff."""
 
     @abstractmethod
     def read_history(self, repo_dir: Path, since_utc: datetime) -> GitHistorySnapshot: ...
 
 
 def parse_numstat_log(stdout: str) -> tuple[CommitRecord, ...]:
-    """Parse `git log --format=COMMIT:%H%x09%cI --numstat` stdout into records."""
     commits: list[CommitRecord] = []
     cur_sha: str | None = None
     cur_time: datetime | None = None
@@ -114,7 +95,6 @@ def parse_numstat_log(stdout: str) -> tuple[CommitRecord, ...]:
 
 
 class SubprocessGitHistoryReader(GitHistoryReader):
-    """Thin `GitHistoryReader` invoking read-only `git` commands via subprocess."""
 
     def __init__(self, run_cmd: RunCommand = subprocess.run) -> None:
         self._run_cmd = run_cmd
@@ -152,9 +132,6 @@ class SubprocessGitHistoryReader(GitHistoryReader):
         return MergeDiffRecord(lines[0], lines[1], lines[2], False, diff.stdout)
 
     def _is_head_shallow(self, repo_dir: Path) -> bool:
-        # Why check HEAD roots against `.git/shallow`: `git fetch --depth 1` of an
-        # unrelated orphan branch (such as `status-data`) makes the repository report
-        # shallow even when `HEAD` itself was checked out with full history.
         shallow_proc = self._git(repo_dir, ("rev-parse", "--is-shallow-repository"))
         if shallow_proc is None or shallow_proc.returncode != 0 or shallow_proc.stdout.strip() != "true":
             return False

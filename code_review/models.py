@@ -1,15 +1,3 @@
-"""Frozen domain models and camelCase JSON codecs for `code_review`.
-
-User docs:
-    Import immutable review models (`Finding`, `DimensionScore`, `ModuleReview`,
-    `CacheKey`, `QuotaUsage`, `TokenUsage`) and default policy constants from
-    `code_review` (public facade) or `code_review.models`.
-
-Maintainer docs:
-    Depends on `code_review.proxies`, `code_review.telemetry`, and
-    `forecast_common` (stdlib-only). Every dataclass validates invariants in
-    `__post_init__` so invalid states are unrepresentable.
-"""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -41,7 +29,6 @@ MAX_FINDINGS_PER_DIMENSION: int = 3
 
 
 class Polarity(StrEnum):
-    """Whether a cited code finding represents a strength or a concern."""
 
     STRENGTH = "strength"
     CONCERN = "concern"
@@ -49,7 +36,6 @@ class Polarity(StrEnum):
 
 @dataclass(frozen=True)
 class Finding:
-    """One grounded, verbatim code citation supporting a dimension anchor level."""
 
     path: str
     start_line: int
@@ -82,7 +68,6 @@ class Finding:
 
 @dataclass(frozen=True)
 class DimensionScore:
-    """Ordinal 1–5 anchor level (or `None` when Untested) plus <=3 grounded findings."""
 
     level: int | None
     anchor_label: str
@@ -110,7 +95,6 @@ class DimensionScore:
 
 @dataclass(frozen=True)
 class CacheKey:
-    """5-tuple content-hash cache key ensuring zero churn on unchanged code."""
 
     unit_hash: str
     callers_hash: str
@@ -135,7 +119,6 @@ class CacheKey:
 
 @dataclass(frozen=True)
 class ModuleReview:
-    """Complete qualitative evaluation row for one eligible production Python module."""
 
     path: str
     package: str

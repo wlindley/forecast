@@ -1,22 +1,3 @@
-"""Thin CLI entrypoint for building, validating, and inspecting status-page data.
-
-User docs:
-    Build static data bundle (`data/manifest.json` + `data/sections/*.json`):
-        python3 -m status_page build --out-dir site/dist --history-dir /tmp/status-data
-    Validate an emitted bundle before deploy:
-        python3 -m status_page validate --out-dir site/dist
-    List registered status-page sections:
-        python3 -m status_page list-sections [--json]
-    Import an external snapshot (e.g. from localhost `forecast-data-web`):
-        python3 -m status_page import-external --section active_model \
-            --url http://127.0.0.1:8080/api/snapshots/active_model \
-            --history-dir /tmp/status-data
-
-Maintainer docs:
-    Top-level entrypoint of the `status_page` DAG. Accepts optional `clock`,
-    `git_reader`, `http_fetcher`, `registry`, `stream`, and `err_stream`
-    injections so CLI boundary tests run deterministically with fakes.
-"""
 from __future__ import annotations
 
 import argparse
@@ -258,7 +239,6 @@ def main(
     stream: TextIO | None = None,
     err_stream: TextIO | None = None,
 ) -> int:
-    """Execute the `status_page` CLI and return a POSIX exit code."""
     args = _build_parser().parse_args(argv)
     out, err = stream or sys.stdout, err_stream or sys.stderr
     active_registry = registry if registry is not None else create_default_registry()

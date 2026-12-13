@@ -1,4 +1,3 @@
-"""Shared deterministic test models and boundary doubles for backtesting engine/runner tests."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -30,14 +29,13 @@ from forecasting import (
 
 from backtesting.metrics import ScoringMetric
 
-T0 = 1_764_547_200  # 2025-12-01T00:00:00Z (5-minute aligned)
+T0 = 1_764_547_200
 SERIES = SeriesRef("nz_emi", "network", key="VECTOR")
 SERIES_HP = SeriesRef("heatpump", "fleet_total")
 SERIES_NZ = SeriesRef("nz_emi", "total", key="NZ")
 
 
 class QuantileMarginForecaster(Forecaster):
-    """Deterministic test forecaster adding a fitted (optionally per-series) margin to latest valid load."""
 
     def __init__(
         self, margin_kw: float, *, abstain_mod: int = 0, series_margins: Mapping[str, float] | None = None
@@ -69,7 +67,6 @@ class QuantileMarginForecaster(Forecaster):
 
 
 class QuantileMarginBlueprint(TrainableForecaster):
-    """Deterministic multi-series `TrainableForecaster` recording every `fit()` window for lookahead assertions."""
 
     def __init__(
         self,
@@ -119,7 +116,6 @@ class QuantileMarginBlueprint(TrainableForecaster):
 
 
 class QuantileMarginCodec(ForecasterCodec):
-    """JSON byte codec for `QuantileMarginForecaster`."""
 
     @property
     def model_name(self) -> str:
@@ -153,7 +149,6 @@ class QuantileMarginCodec(ForecasterCodec):
 
 
 class _BlueprintFactory:
-    """Callable factory binding shared test telemetry without nested closures."""
 
     def __init__(
         self,
@@ -182,7 +177,6 @@ def build_test_registry(
     fit_series_log: list[tuple[str, ...]] | None = None,
     fail_on_call: int | None = None,
 ) -> ForecasterRegistry:
-    """Return a `ForecasterRegistry` with persistence plus `quantile_margin` trainable + codec."""
     reg = default_registry()
     reg.register_trainable(
         ForecasterSpec("quantile_margin", "1", HistorySpec(3600)),
@@ -193,7 +187,6 @@ def build_test_registry(
 
 
 class RecordingObjectStore(ObjectStore):
-    """Hand-written `ObjectStore` boundary double recording uploaded files and calls."""
 
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
@@ -227,7 +220,6 @@ class RecordingObjectStore(ObjectStore):
 
 
 class MaxPredMetric(ScoringMetric):
-    """Custom scoring metric returning maximum predicted load across evaluated slots."""
 
     @property
     def name(self) -> str:
@@ -250,7 +242,6 @@ def make_multi_series_loader(
         (SERIES_NZ, 5000.0, 400.0),
     ),
 ) -> InMemoryContextLoader:
-    """Create a multi-series deterministic `InMemoryContextLoader` with distinct load scales."""
     records: list[InMemorySeriesData] = []
     for idx, (ref, base_kw, amp_kw) in enumerate(series_specs):
         pts = tuple(
@@ -269,7 +260,6 @@ def make_multi_series_loader(
 def make_diurnal_loader(
     start_utc: int, steps: int, *, series: SeriesRef = SERIES, missing_every: int = 0
 ) -> InMemoryContextLoader:
-    """Create a deterministic 5-minute diurnal load series wrapped in `InMemoryContextLoader`."""
     pts: list[HistoryPoint] = []
     for i in range(steps):
         ts = start_utc + i * INTERVAL_SECONDS

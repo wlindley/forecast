@@ -1,19 +1,4 @@
 #!/usr/bin/env python3
-"""Version-pinned, SHA-256-verified user-space Node 22 LTS toolchain helper.
-
-User docs:
-    Print the resolved Node `bin` directory (preferring system Node >= 20, or
-    caching official Node 22 LTS under `~/.cache/forecast-node/` with zero sudo):
-        python3 site/scripts/node_toolchain.py --print-bin
-    Run any command with Node/npm prepended on PATH:
-        python3 site/scripts/node_toolchain.py -- npm --prefix site test
-
-Maintainer docs:
-    Stdlib-only leaf utility with injectable `which`, `run_cmd`, and `download`
-    boundaries for deterministic offline unit tests. Archives are verified
-    against pinned official `SHASUMS256.txt` digests before extraction and
-    installed atomically via temp-dir + rename.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -37,12 +22,11 @@ _VERSION_RE = re.compile(r"^v?(\d+)\.\d+\.\d+")
 
 
 class NodeToolchainError(RuntimeError):
-    """Raised when Node cannot be detected, verified, or extracted."""
+    pass
 
 
 @dataclass(frozen=True)
 class PlatformSpec:
-    """Normalized OS and CPU architecture matching nodejs.org dist naming."""
 
     os_name: str
     arch: str
@@ -62,7 +46,6 @@ DEFAULT_SHA256_MAP: Mapping[PlatformSpec, str] = MappingProxyType({
 
 @dataclass(frozen=True)
 class NodeToolchain:
-    """Immutable resolved Node/npm binary paths and subprocess environment."""
 
     node_bin: Path
     npm_bin: Path
@@ -74,13 +57,11 @@ class NodeToolchain:
 
 
 def parse_node_major(version_output: str) -> int | None:
-    """Extract the major version number from `node -v` stdout."""
     match = _VERSION_RE.match(version_output.strip())
     return int(match.group(1)) if match else None
 
 
 def detect_platform() -> PlatformSpec:
-    """Normalize current host OS/architecture to nodejs.org distribution keys."""
     arch_map = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}
     return PlatformSpec(platform.system().lower(), arch_map.get(platform.machine().lower(), platform.machine().lower()))
 
@@ -97,7 +78,6 @@ def detect_system_node(
     run_cmd: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     base_env: Mapping[str, str] | None = None,
 ) -> NodeToolchain | None:
-    """Return system `node`/`npm` if present on PATH and >= `min_major`."""
     node_path, npm_path = which("node"), which("npm")
     if not node_path or not npm_path:
         return None
@@ -168,7 +148,6 @@ def ensure_node_toolchain(
     download: Callable[[str, Path], None] = _download_file,
     base_env: Mapping[str, str] | None = None,
 ) -> NodeToolchain:
-    """Resolve system Node >= 20, or download and verify cached Node 22 LTS."""
     env_source = os.environ if base_env is None else base_env
     if (system := detect_system_node(which=which, run_cmd=run_cmd, base_env=env_source)) is not None:
         return system
@@ -185,7 +164,6 @@ def ensure_node_toolchain(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Thin CLI entrypoint: `--print-bin` or `-- <cmd...>`."""
     args = sys.argv[1:] if argv is None else argv
     tc = ensure_node_toolchain()
     if args == ["--print-bin"] or not args:

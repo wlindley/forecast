@@ -1,4 +1,3 @@
-"""Boundary tests for `status_page.boundaries.http` and `status_page.external_import`."""
 from __future__ import annotations
 
 import json
@@ -118,7 +117,6 @@ class ExternalImportTest(unittest.TestCase):
         self.assertEqual(len(store.load_history("active_model")), 1)
         self.assertEqual(store.meta_updated_at, _T1)
 
-        # Re-importing the same snapshot deduplicates history points cleanly.
         second = import_external_snapshot(
             section_id="active_model", store=store, clock=clock, url=url, fetcher=fetcher
         )

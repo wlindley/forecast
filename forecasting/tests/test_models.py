@@ -1,4 +1,3 @@
-"""Boundary tests for `forecasting.models` value types and validation invariants."""
 from __future__ import annotations
 
 import math
@@ -20,7 +19,7 @@ from forecasting.models import (
     validate_artifact_id,
 )
 
-T0 = 1_764_547_200  # 2025-12-01T00:00:00Z (5m aligned)
+T0 = 1_764_547_200
 
 
 class HistorySpecTest(unittest.TestCase):
@@ -252,7 +251,6 @@ class ArtifactModelsTest(unittest.TestCase):
         self.assertEqual(manifest.tags_dict, {"env": "prod"})
         self.assertEqual(manifest.series_ids, ("heatpump/fleet_total", "nz_emi/network/VECTOR"))
 
-        # Legacy v1 single-series manifest deserializes cleanly into a 1-tuple.
         v1_dict = manifest.to_dict()
         v1_dict["manifest_schema_version"] = 1
         v1_dict["series"] = ref.to_dict()

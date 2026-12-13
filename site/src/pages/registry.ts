@@ -1,14 +1,3 @@
-/**
- * Pluggable page registry mapping `sectionId` slugs to React page components.
- *
- * User docs:
- *   Future issues add one `register({ sectionId, Component })` call inside
- *   `createDefaultPageRegistry()` to plug in a dedicated dashboard view.
- *   Unregistered sections fall back gracefully to `SectionPlaceholderPage`.
- *
- * Maintainer docs:
- *   Depends on `./pageProps`, `./OverviewPage`, and `./SectionPlaceholderPage`.
- */
 import { ActiveModelPage } from "./ActiveModelPage";
 import { CodeQualityPage } from "./CodeQualityPage";
 import { CodeReviewPage } from "./CodeReviewPage";

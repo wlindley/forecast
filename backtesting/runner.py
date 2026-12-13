@@ -1,23 +1,3 @@
-"""Checkpointed, single-flight backtest orchestrator and streaming prediction exporter.
-
-User docs:
-    Construct `BacktestRunner(context_loader, ...)` with optional
-    `ForecasterStore`, `CheckpointStore`, and `ObjectStore` +
-    `artifact_bucket_uri`, then call `runner.run(spec, run_id=..., out_dir=...,
-    lock_path=..., resume=...)` to execute walk-forward verification,
-    train-and-verify with artifact persistence/GCS sync, or Monte Carlo trials.
-    Use `compute_spec_sha256(spec)` to compute the canonical SHA-256 digest of
-    an `ExperimentSpec`.
-
-Maintainer docs:
-    Top-level orchestrator module in `backtesting` depending on `specs`,
-    `staging`, `checkpoint`, `metrics`, `monte_carlo`, `engine`,
-    `forecast_common`, `forecast_data`, and `forecasting` (strict one-way DAG).
-    Acquires `RunLock` before validating checkpoints, validates checkpoints
-    before opening `predictions.csv`, records every completed fold/trial
-    immediately, and writes `run_result.json` atomically via
-    `forecast_common.files.atomic_write_text`.
-"""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -61,7 +41,6 @@ PREDICTION_CSV_COLUMNS: tuple[str, ...] = (
 
 
 def compute_spec_sha256(spec: ExperimentSpec) -> str:
-    """Compute the deterministic lowercase SHA-256 hex digest of an `ExperimentSpec`."""
     if not isinstance(spec, ExperimentSpec):
         raise TypeError(f"spec must be ExperimentSpec, got {type(spec).__name__}")
     canonical = json.dumps(spec.to_dict(), sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -77,7 +56,6 @@ def _fmt_opt_bool(val: bool | None) -> str:
 
 
 class _PredictionCsvStream:
-    """Streaming CSV writer appending per-slot predictions without buffering in RAM."""
 
     def __init__(self, path: Path, *, resume: bool) -> None:
         self._path = path
@@ -125,7 +103,6 @@ class _PredictionCsvStream:
 
 
 class _UnitRecorder:
-    """Per-slice callback recording completed fold/trial units to checkpoint and CSV."""
 
     def __init__(
         self, run_id: str, model_alias: str, series_id: str, horizon_seconds: int, target_quantile: float,
@@ -219,7 +196,6 @@ class _RunSession:
 
 
 class BacktestRunner:
-    """Checkpointed, single-flight orchestrator for walk-forward, training, and Monte Carlo runs."""
 
     def __init__(
         self, context_loader: ContextLoader, *,
@@ -376,7 +352,6 @@ class BacktestRunner:
         self, spec: ExperimentSpec, *, run_id: str, out_dir: Path | str | None = None,
         lock_path: Path | str | None = None, resume: bool = False,
     ) -> BacktestRunResult:
-        """Execute `spec` with optional locking, checkpoint resume, and atomic artifact export."""
         rid = validate_path_id(run_id, "run_id", max_len=128)
         if not isinstance(resume, bool):
             raise ValueError(f"resume must be bool, got {resume!r}")

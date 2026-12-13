@@ -1,22 +1,3 @@
-"""External boundary: run the Antigravity CLI (`agy`) headless.
-
-User docs:
-    runner = AgyRunner()                     # real subprocess, 45 min cap
-    result = runner.run(prompt, cwd, model=None)
-    result.ok / result.error / result.usage / result.output
-    `model=None` means the account's default model (no `--model` flag).
-
-Maintainer docs:
-    `AgentRunner` is the protocol higher layers (smoke, model_policy,
-    dispatch) depend on, so they can be tested with a hand-written fake.
-    `AgyRunner` itself only depends on an injectable `exec_` callable, the
-    sole subprocess seam (`make_subprocess_exec` binds a per-call env factory
-    so parallel workers inject fresh tokens without mutating `os.environ`). A run is ok only if agy exits 0 *and* its JSON
-    envelope says SUCCESS. Every failure becomes a not-ok `RunResult`
-    instead of an exception, so one bad run never aborts a batch.
-    `output` keeps raw stdout+stderr: the quota classifier and the private
-    log files need it, but it never goes to public job logs.
-"""
 from __future__ import annotations
 
 import json
@@ -27,7 +8,6 @@ from issue_agent.boundaries import AgentRunner, EnvFactory, RunResult, Subproces
 
 Exec = SubprocessExec
 
-# Grace on top of agy's own --print-timeout so agy can report its timeout itself.
 _KILL_GRACE_S = 30
 
 __all__ = [
@@ -51,7 +31,6 @@ def make_subprocess_exec(
     *,
     run: Callable[..., subprocess.CompletedProcess] = subprocess_exec,
 ) -> Exec:
-    """Return an `Exec` injecting a fresh environment mapping on every call."""
     def _exec(argv: list[str], cwd: str, timeout: float) -> subprocess.CompletedProcess:
         return run(argv, cwd, timeout, env=env_factory())
     return _exec

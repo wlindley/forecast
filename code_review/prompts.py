@@ -1,15 +1,3 @@
-"""Call A (structure), Call B (tests), and retry prompt builders + strict JSON schemas.
-
-User docs:
-    Call `build_call_a_prompt(unit, rubric)`, `build_call_b_prompt(unit, rubric)`,
-    `build_retry_prompt(base_prompt, errors)`, `schema_for_dimensions(dims)`,
-    and `compute_prompt_hash(rubric)`.
-
-Maintainer docs:
-    Depends on `code_review.context_extractor`, `code_review.models`,
-    `code_review.rubrics`, and `status_page.canonical_json`. Never accepts or
-    renders deterministic proxies so proxy-vs-LLM comparisons remain independent.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -25,7 +13,6 @@ _PROMPT_TEMPLATE_VERSION = "v1"
 
 
 def number_lines(source: str) -> str:
-    """Prefix every source line with `L<n>: ` (1-based) for accurate line citations."""
     return "\n".join(f"L{idx}: {line}" for idx, line in enumerate(source.splitlines(), start=1))
 
 
@@ -46,7 +33,6 @@ def _finding_schema() -> dict[str, Any]:
 
 
 def _dimension_schema() -> dict[str, Any]:
-    # Why `findings` before `level`: evidence-before-score reduces anchor-first rationalization.
     return {
         "type": "object",
         "additionalProperties": False,
@@ -59,7 +45,6 @@ def _dimension_schema() -> dict[str, Any]:
 
 
 def schema_for_dimensions(dim_ids: Sequence[str]) -> dict[str, Any]:
-    """Return a strict JSON Schema enforcing evidence-before-score for `dim_ids`."""
     return {
         "type": "object",
         "additionalProperties": False,
@@ -93,7 +78,6 @@ def _format_instructions(rubric: Rubric, dim_ids: Sequence[str]) -> str:
 
 
 def build_call_a_prompt(unit: ReviewUnitContext, rubric: Rubric) -> str:
-    """Build Call A prompt (D1, D2, D4) from module source and AST caller excerpts."""
     callers = (
         "\n\n".join(f"#### Caller: {c.path} (L{c.start_line}-L{c.end_line})\n```python\n{c.text}\n```" for c in unit.caller_excerpts)
         if unit.caller_excerpts
@@ -108,7 +92,6 @@ def build_call_a_prompt(unit: ReviewUnitContext, rubric: Rubric) -> str:
 
 
 def build_call_b_prompt(unit: ReviewUnitContext, rubric: Rubric) -> str:
-    """Build Call B prompt (D3) from matched test files and stripped production public API."""
     tests_text = "\n\n".join(
         f"#### Test File: {path}\n```python\n{number_lines(src)}\n```"
         for path, src in sorted(unit.test_sources.items())
@@ -122,7 +105,6 @@ def build_call_b_prompt(unit: ReviewUnitContext, rubric: Rubric) -> str:
 
 
 def build_retry_prompt(base_prompt: str, grounding_errors: Sequence[str]) -> str:
-    """Append exact deterministic quote-grounding errors for a single corrective retry."""
     bullet_errors = "\n".join(f"- {err}" for err in grounding_errors)
     return (
         f"{base_prompt}\n"
@@ -134,7 +116,6 @@ def build_retry_prompt(base_prompt: str, grounding_errors: Sequence[str]) -> str
 
 
 def compute_prompt_hash(rubric: Rubric) -> str:
-    """Compute a deterministic 12-char hash over prompt templates and JSON schemas."""
     material = {
         "templateVersion": _PROMPT_TEMPLATE_VERSION,
         "rubricSha256": rubric.sha256,

@@ -1,4 +1,3 @@
-"""Static type-check gate (`mypy`) for `tools/issue_agent` and `tools/run_tests.py`."""
 from __future__ import annotations
 
 import unittest

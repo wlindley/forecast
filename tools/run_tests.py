@@ -1,24 +1,4 @@
 #!/usr/bin/env python3
-"""Auto-discovering repository unit-test runner for local dev and CI.
-
-User docs:
-    Run all unit test suites across the repository:
-        python3 tools/run_tests.py
-    List discovered suites and exact commands without running them:
-        python3 tools/run_tests.py --list
-    Run specific suites by relative `start_dir` prefix or exact path:
-        python3 tools/run_tests.py tools/tests forecast_data/tests
-
-    Any new `<pkg>/tests/` directory containing `test_*.py` files is discovered
-    automatically with zero changes to `.github/workflows/tests.yml` or this
-    script.
-
-Maintainer docs:
-    Stdlib-only leaf utility under `tools/`. `resolve_top_level_dir` derives
-    unittest's `-t` argument from Python package layout (`__init__.py` chain)
-    so top-level packages use `-t .`, nested subpackages use their enclosing
-    non-package directory, and standalone script suites omit `-t`.
-"""
 
 from __future__ import annotations
 
@@ -40,7 +20,6 @@ COVERAGE_OMIT = "*/tests/*,site/node_modules/*,*/__pycache__/*"
 
 _REPO_ROOT = str(Path(__file__).resolve().parents[1])
 if _REPO_ROOT not in sys.path:
-    # Ensure `python3 tools/run_tests.py` finds repo-root `forecast_common`.
     sys.path.insert(0, _REPO_ROOT)
 
 from forecast_common.files import atomic_write_text
@@ -76,7 +55,6 @@ _RAN_TESTS_RE = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
 
 @dataclass(frozen=True)
 class TestSuite:
-    """One discovered `unittest discover` target relative to repository root."""
 
     start_dir: str
     top_level_dir: str | None = None
@@ -96,7 +74,6 @@ class TestSuite:
         verbose: bool = True,
         coverage: bool = False,
     ) -> tuple[str, ...]:
-        """Build the exact `unittest discover` (or `coverage run --branch`) argv tuple."""
         args = [python_bin]
         if coverage:
             args.extend(("-m", "coverage", "run", "--branch", "--parallel-mode", "--source=.", f"--omit={COVERAGE_OMIT}"))
@@ -121,16 +98,9 @@ def _has_test_files(tests_dir: Path) -> bool:
 
 
 def resolve_top_level_dir(repo_root: Path, tests_dir: Path) -> str | None:
-    """Derive unittest `-t` from the `__init__.py` package chain above `tests_dir`.
-
-    Why: `unittest discover` requires every directory strictly between `-t` and
-    `-s` (and `-s` itself) to be an importable package. Walking up from
-    `tests_dir` across `__init__.py` ancestors matches Python's exact import
-    semantics without maintaining a hardcoded override table.
-    """
     root = repo_root.resolve()
     target = tests_dir.resolve()
-    target.relative_to(root)  # Raises ValueError if tests_dir is outside repo_root.
+    target.relative_to(root)
     if not (target / "__init__.py").is_file():
         return None
     cursor = target.parent
@@ -141,7 +111,6 @@ def resolve_top_level_dir(repo_root: Path, tests_dir: Path) -> str | None:
 
 
 def discover_suites(repo_root: Path) -> tuple[TestSuite, ...]:
-    """Walk `repo_root` and return all discovered `TestSuite`s in sorted order."""
     root = repo_root.resolve()
     suites: list[TestSuite] = []
     for current, dirnames, _filenames in os.walk(root):
@@ -149,7 +118,6 @@ def discover_suites(repo_root: Path) -> tuple[TestSuite, ...]:
         cur_path = Path(current)
         if cur_path.name != "tests":
             continue
-        # Do not descend inside a discovered tests/ tree; unittest discover traverses it.
         dirnames[:] = []
         if not _has_test_files(cur_path):
             continue
@@ -160,14 +128,12 @@ def discover_suites(repo_root: Path) -> tuple[TestSuite, ...]:
 
 
 def parse_tests_run(output: str) -> int | None:
-    """Return the test count from unittest's `Ran N test(s) in ...` summary."""
     matches = _RAN_TESTS_RE.findall(output)
     return int(matches[-1]) if matches else None
 
 
 @dataclass(frozen=True)
 class CoverageOutcome:
-    """Status of optional `coverage.py` branch collection across suites."""
 
     available: bool
     reason: str | None = None
@@ -179,7 +145,6 @@ class CoverageOutcome:
 
 @dataclass(frozen=True)
 class SuiteResult:
-    """Outcome of running one discovered `TestSuite` subprocess."""
 
     suite: TestSuite
     returncode: int
@@ -213,7 +178,6 @@ class SuiteResult:
 
 @dataclass(frozen=True)
 class RunReport:
-    """Aggregate report across all executed suites and required-suite checks."""
 
     results: tuple[SuiteResult, ...]
     missing_required: tuple[str, ...] = ()
@@ -247,7 +211,6 @@ class RunReport:
 
 
 def coverage_is_installed() -> bool:
-    """Return True when `coverage` is importable in the active Python environment."""
     return importlib.util.find_spec("coverage") is not None
 
 
@@ -262,7 +225,6 @@ def run_suite(
     env: Mapping[str, str] | None = None,
     monotonic: Callable[[], float] = time.monotonic,
 ) -> SuiteResult:
-    """Execute one `TestSuite` in an isolated subprocess from `repo_root`."""
     cmd = suite.command(python_bin=python_bin, verbose=verbose, coverage=coverage)
     start = monotonic()
     kwargs: dict[str, Any] = {
@@ -281,7 +243,6 @@ def run_suite(
 
 
 def select_suites(suites: Sequence[TestSuite], filters: Sequence[str]) -> tuple[TestSuite, ...]:
-    """Filter discovered suites by exact `start_dir` or path prefix."""
     if not filters:
         return tuple(suites)
     normalized = tuple(f.strip().strip("/") for f in filters if f.strip())
@@ -345,7 +306,6 @@ def run_all_suites(
     has_coverage: Callable[[], bool] = coverage_is_installed, monotonic: Callable[[], float] = time.monotonic,
     on_result: Callable[[int, int, SuiteResult], None] | None = None,
 ) -> RunReport:
-    """Discover, validate, and run all selected suites without short-circuiting."""
     discovered = discover_suites(repo_root)
     missing = () if filters else tuple(sorted(required_suites - {s.start_dir for s in discovered}))
     selected = select_suites(discovered, filters)
@@ -414,7 +374,6 @@ def main(
     has_coverage: Callable[[], bool] = coverage_is_installed,
     monotonic: Callable[[], float] = time.monotonic,
 ) -> int:
-    """Thin CLI entrypoint; returns 0 on pass, 1 on test failure, 2 on bad filter."""
     args, root, out = _parse_args(argv), repo_root or Path(__file__).resolve().parents[1], stream or sys.stdout
     try:
         if args.list:

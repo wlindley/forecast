@@ -1,19 +1,3 @@
-"""Resumable SQLite WAL checkpoint store and single-flight run lock for backtests.
-
-User docs:
-    Represent completed fold or trial work units with `WorkUnitKey` and
-    `CompletedWorkUnit`, persist resumable run progress via `CheckpointStore`
-    (`SqliteCheckpointStore` for durable WAL-backed runs or
-    `InMemoryCheckpointStore` for fast unit tests), and guard single-flight
-    execution on `agents-vm` with `RunLock`.
-
-Maintainer docs:
-    Leaf module in `backtesting` depending only on stdlib (`abc`, `errno`,
-    `fcntl`, `json`, `os`, `pathlib`, `sqlite3`), `forecast_common.validation`,
-    and `forecasting` (zero deep imports). `SqliteCheckpointStore` enforces
-    schema v1 via `schema_meta`, `WITHOUT ROWID` tables, WAL journaling,
-    `busy_timeout=30000`, and atomic transactions.
-"""
 from __future__ import annotations
 
 import errno
@@ -78,11 +62,11 @@ DO UPDATE SET
 
 
 class CheckpointMismatchError(ValueError):
-    """Raised when attempting to resume a `run_id` with a different `spec_sha256`."""
+    pass
 
 
 class BacktestLockError(RuntimeError):
-    """Raised when another backtest process holds the exclusive run lock."""
+    pass
 
 
 def _reject_non_finite_json(token: str) -> Any:
@@ -107,7 +91,6 @@ def _validate_run_id(run_id: object) -> str:
 
 @dataclass(frozen=True)
 class WorkUnitKey:
-    """Unique deterministic key identifying one fold or Monte Carlo trial work unit."""
 
     model_alias: str
     series_id: str
@@ -132,7 +115,6 @@ class WorkUnitKey:
 
 @dataclass(frozen=True)
 class CompletedWorkUnit:
-    """Immutable completed work-unit checkpoint payload with UTC completion timestamp."""
 
     key: WorkUnitKey
     payload_json: str
@@ -150,7 +132,6 @@ class CompletedWorkUnit:
 
 
 class CheckpointStore(ABC):
-    """Abstract persistence contract for resumable backtesting runs and completed work units."""
 
     @abstractmethod
     def init_run(self, run_id: str, spec_sha256: str, created_utc: int) -> None: ...
@@ -169,7 +150,6 @@ class CheckpointStore(ABC):
 
 
 class InMemoryCheckpointStore(CheckpointStore):
-    """Zero-disk in-memory `CheckpointStore` counterpart for fast deterministic tests."""
 
     def __init__(self) -> None:
         self._runs: dict[str, str] = {}
@@ -251,7 +231,6 @@ def _check_or_init_schema(con: sqlite3.Connection, db_path: Path) -> None:
 
 
 class SqliteCheckpointStore(CheckpointStore):
-    """Durable SQLite WAL `CheckpointStore` with atomic per-unit transactions."""
 
     def __init__(self, db_path: Path | str) -> None:
         self._path = Path(db_path)
@@ -360,7 +339,6 @@ class SqliteCheckpointStore(CheckpointStore):
 
 
 class RunLock:
-    """Single-flight non-blocking `flock` context manager for backtest runs."""
 
     def __init__(self, lock_path: Path | str) -> None:
         self._lock_path = Path(lock_path)
@@ -374,7 +352,6 @@ class RunLock:
         if self._handle is not None:
             raise BacktestLockError(f"RunLock already held on {self._lock_path}")
         self._lock_path.parent.mkdir(parents=True, exist_ok=True)
-        # Open in append+ mode so a contending caller never truncates the active holder's PID file.
         handle = self._lock_path.open("a+", encoding="utf-8")
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -396,7 +373,6 @@ class RunLock:
         handle = self._handle
         self._handle = None
         try:
-            # Never unlink the lockfile inode: unlinking introduces a POSIX flock race between waiters.
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         finally:
             handle.close()

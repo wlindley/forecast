@@ -1,16 +1,3 @@
-/**
- * Live auto-refresh controller for open status-page browser tabs.
- *
- * User docs:
- *   Construct `new RefreshController(client, ports)` and call `start(sectionId)`.
- *   Polls `data/manifest.json` every 60s while the tab is visible, hot-swaps
- *   changed section JSONs in place without resetting scroll/filters, and
- *   defers full reloads on app-bundle updates until the user is idle.
- *
- * Maintainer docs:
- *   Depends on `../boundaries/browser`, `../data/client`, `../data/types`,
- *   `./navStateStorage`, `./reloadScheduler`, and `./router`.
- */
 import type { BrowserPorts, ScrollPosition, TimerHandle } from "../boundaries/browser";
 import type { DataClient } from "../data/client";
 import type { ManifestEntry, SectionSnapshot, SiteManifest } from "../data/types";
@@ -82,8 +69,6 @@ export class RefreshController {
   async start(initialSectionId: string): Promise<void> {
     this.stopped = false;
     this.pendingRestoreScroll = this.navStore.consumeIfFresh(this.ports.locationHash);
-    // Resolve the restored hash after `consumeIfFresh` so reload-restore fetches
-    // and activates the saved section rather than overwriting it with `initialSectionId`.
     const activeSectionId = this.pendingRestoreScroll
       ? parseHashRoute(this.ports.locationHash.getHash()).sectionId
       : initialSectionId;

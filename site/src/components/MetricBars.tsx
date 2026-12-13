@@ -1,13 +1,3 @@
-/**
- * Horizontal metric bar charts for per-package branch coverage and suite timings.
- *
- * User docs:
- *   Use `CoverageBars` to render per-package branch coverage bars with visual
- *   threshold tinting, and `SuiteSpeedBars` to show suite runtime breakdown.
- *
- * Maintainer docs:
- *   Depends only on `../data/types`. All colors come from `:root` CSS tokens.
- */
 import type { ReactElement } from "react";
 import type { PackageCoverageSummary, SuiteTiming } from "../data/types";
 

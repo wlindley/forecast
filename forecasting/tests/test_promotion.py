@@ -1,4 +1,3 @@
-"""Boundary unit tests for `forecasting.promotion`."""
 from __future__ import annotations
 
 import pathlib
@@ -83,15 +82,15 @@ def _cand(
 class EvaluateCandidatesTest(unittest.TestCase):
     def test_ranking_by_equal_weighted_normalized_pinball_and_tie_break(self) -> None:
         reg = default_registry()
-        c_pers = _cand(model_name="persistence", hp_pinball=0.40, nz_pinball=0.10)  # mean 0.25
-        c_sq = _cand(model_name="seasonal_quantile", hp_pinball=0.25, nz_pinball=0.125)  # mean 0.1875
+        c_pers = _cand(model_name="persistence", hp_pinball=0.40, nz_pinball=0.10)
+        c_sq = _cand(model_name="seasonal_quantile", hp_pinball=0.25, nz_pinball=0.125)
         c_art = _cand(
             model_name="persistence",
             forecaster_id="pers-art@1",
             artifact_id="art-1",
             artifact_gcs_uri="gs://bucket/backtest-artifacts/art-1",
             hp_pinball=0.125,
-            nz_pinball=0.25,  # mean 0.1875 (exact binary tie; "persistence" < "seasonal_quantile")
+            nz_pinball=0.25,
         )
         ev = evaluate_candidates(CandidateRegistry(candidates=(c_pers, c_sq, c_art)), reg, now_utc=_NOW)
         self.assertEqual([e.candidate.forecaster_id for e in ev], ["pers-art@1", "seasonal_quantile@1", "persistence@1"])
@@ -163,14 +162,12 @@ class PromoteBestForecasterTest(unittest.TestCase):
         reg = default_registry()
         sched, flog = InMemoryForecasterScheduleStore(), InMemoryForecastLogStore()
         self._seed_active(sched, model="persistence")
-        # Simulate forecast-data-forecast.timer having just issued 17:00:00 PT.
         flog.record_many([
             IssuedForecastRecord("heatpump/fleet_total", _SUN_1700_PT, 3600, 0.999, "persistence@1", "persistence", "1", 500.0, _SUN_1700_PT + 5)
         ])
         clock = FakeClock(datetime.fromtimestamp(_NOW, tz=timezone.utc))
         art = InMemoryForecasterStore(reg)
 
-        # < 1% improvement holds active.
         c_pers = _cand(model_name="persistence", hp_pinball=0.20, nz_pinball=0.20)
         c_sq_close = _cand(model_name="seasonal_quantile", hp_pinball=0.199, nz_pinball=0.199)
         d_hold = promote_best_forecaster(
@@ -178,7 +175,6 @@ class PromoteBestForecasterTest(unittest.TestCase):
         )
         self.assertEqual(d_hold.outcome, PromotionOutcome.BELOW_IMPROVEMENT_MARGIN)
 
-        # Active score == 0.0 holds active even if another candidate ties at 0.0 and wins alphabetical tie-break.
         sq_sched = InMemoryForecasterScheduleStore()
         self._seed_active(sq_sched, model="seasonal_quantile")
         d_zero = promote_best_forecaster(
@@ -198,9 +194,7 @@ class PromoteBestForecasterTest(unittest.TestCase):
         )
         self.assertEqual(d_zero.outcome, PromotionOutcome.BELOW_IMPROVEMENT_MARGIN)
 
-        # Verify exact >= 1% improvement promotes at race-free Sun 17:05:00 PT.
-        c_sq_win = _cand(model_name="seasonal_quantile", hp_pinball=0.198, nz_pinball=0.198)  # exactly 1.0% better than 0.20
-        # Weekday dry-run succeeds; weekday non-dry-run fails closed with ScheduleRuleError.
+        c_sq_win = _cand(model_name="seasonal_quantile", hp_pinball=0.198, nz_pinball=0.198)
         mon_clock = FakeClock(datetime.fromtimestamp(_MON_1200_PT, tz=timezone.utc))
         store = InMemoryCandidateRegistryStore(CandidateRegistry(candidates=(c_pers, c_sq_win)))
         d_dry = promote_best_forecaster(store, sched, flog, reg, art, mon_clock, dry_run=True)
@@ -210,7 +204,6 @@ class PromoteBestForecasterTest(unittest.TestCase):
             promote_best_forecaster(store, sched, flog, reg, art, mon_clock, dry_run=False)
         self.assertEqual(len(sched.list_entries()), 1)
 
-        # Sunday 17:00:15 PT promotes cleanly at Sunday 17:05:00 PT.
         d_prom = promote_best_forecaster(store, sched, flog, reg, art, clock)
         self.assertEqual(d_prom.outcome, PromotionOutcome.PROMOTED)
         self.assertEqual(d_prom.effective_from_utc, _SUN_1700_PT + INTERVAL_SECONDS)
@@ -256,19 +249,16 @@ class PromoteBestForecasterTest(unittest.TestCase):
             resolved = ForecasterResolver(reg, dst_store).resolve(d.promoted_entry)
             self.assertEqual(resolved.spec.name, "persistence")
 
-            # Already-local verified artifact skips GCS download (fast path).
             rsync_before = len(obj.calls)
             self.assertFalse(sync_artifact_from_gcs(c_art, dst_store, reg, object_store=obj, artifact_bucket_uri=bucket))
             self.assertEqual(len(obj.calls), rsync_before)
 
-            # Fallback to artifact_bucket_uri when candidate.artifact_gcs_uri is None.
             c_no_uri = _cand(
                 model_name="persistence", forecaster_id="pers-art-1@1", artifact_id="pers-art-1",
                 artifact_gcs_uri=None, hp_pinball=0.10, nz_pinball=0.10,
             )
             fb_store = LocalForecasterStore(root / "fb_models", reg)
             self.assertTrue(sync_artifact_from_gcs(c_no_uri, fb_store, reg, object_store=obj, artifact_bucket_uri=bucket))
-            # Missing bucket/store or non-artifact candidate rejected cleanly.
             with self.assertRaises(ValueError):
                 sync_artifact_from_gcs(_cand(), fb_store, reg, object_store=obj, artifact_bucket_uri=bucket)
             with self.assertRaises(ValueError):
@@ -276,7 +266,6 @@ class PromoteBestForecasterTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sync_artifact_from_gcs(c_no_uri, LocalForecasterStore(root / "empty_models", reg), reg, object_store=obj, artifact_bucket_uri=None)
 
-            # Explicit backdated effective_from_utc fails closed before syncing artifact.
             back_sched = InMemoryForecasterScheduleStore()
             self._seed_active(back_sched, model="seasonal_quantile")
             back_store = LocalForecasterStore(root / "back_models", reg)
@@ -287,7 +276,6 @@ class PromoteBestForecasterTest(unittest.TestCase):
                 )
             self.assertFalse(back_store.artifact_dir("pers-art-1").exists())
 
-            # Spec mismatch between candidate metadata and downloaded artifact fails closed.
             c_mismatch = _cand(
                 model_name="seasonal_quantile",
                 forecaster_id="pers-art-1@1",
@@ -301,7 +289,6 @@ class PromoteBestForecasterTest(unittest.TestCase):
                 sync_artifact_from_gcs(c_mismatch, mismatch_store, reg, object_store=obj, artifact_bucket_uri=bucket)
             self.assertFalse(mismatch_store.artifact_dir("pers-art-1").exists())
 
-            # Tampered payload fails closed leaving zero files in models/ and zero schedule writes.
             obj.objects[f"{bucket}/pers-art-1/payload.bin"] = b"corrupted-bytes"
             bad_store = LocalForecasterStore(root / "bad_models", reg)
             bad_sched = InMemoryForecasterScheduleStore()

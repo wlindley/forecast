@@ -1,15 +1,3 @@
-/**
- * Latest-run summary header with filters and recent-runs history table for
- * `ModelsPage` (`#/models`), plus public re-exports for leaderboard & trace views.
- *
- * User docs:
- *   Import `LatestRunSummaryCard`, `ModelsLeaderboardCard`, `ModelsTracePanel`,
- *   and `RecentRunsCard` from this module to compose the Model Performance page.
- *
- * Maintainer docs:
- *   Depends on `./StatusBadge`, `./ModelsLeaderboardTable`, `./ModelsTracePanel`,
- *   `./modelsLeaderboard`, `../data/timeFormat`, and `../data/types`.
- */
 import type { ReactElement } from "react";
 import { formatLocalDateTime, formatUtcIso, normalizeTimeZone } from "../data/timeFormat";
 import type {

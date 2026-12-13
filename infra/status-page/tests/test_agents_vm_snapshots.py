@@ -1,4 +1,3 @@
-"""Contract, security-invariant, and installer tests for `agents-vm-snapshots.yml`."""
 from __future__ import annotations
 
 import re
@@ -102,7 +101,6 @@ class InstallAgentsVmSnapshotsScriptTest(unittest.TestCase):
             self.assertEqual(target.read_text(encoding="utf-8"), WORKFLOW_TEMPLATE.read_text(encoding="utf-8"))
             self.assertFalse(legacy.exists())
 
-            # Re-running is an idempotent no-op.
             res2 = _run_install("--repo-dir", str(repo))
             self.assertEqual(res2.returncode, 0, res2.stderr)
             self.assertIn("up to date", res2.stderr)

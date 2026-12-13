@@ -1,4 +1,3 @@
-"""Boundary tests for `mutation_testing.scheduler`."""
 from __future__ import annotations
 
 import unittest

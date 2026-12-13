@@ -1,4 +1,3 @@
-"""Boundary tests for `forecasting.in_memory_loader`."""
 from __future__ import annotations
 
 import unittest

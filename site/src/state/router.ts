@@ -1,16 +1,3 @@
-/**
- * Hash-based client router (`#/`, `#/<section>?key=val`) for GitHub Pages.
- *
- * User docs:
- *   Use `parseHashRoute` / `formatHashRoute` for pure route manipulation, or
- *   `new HashRouter(ports.locationHash)` to navigate and subscribe to changes.
- *   Hash routing keeps deep links working on GitHub Pages subpaths without 404
- *   workarounds and survives future custom-domain changes unchanged.
- *
- * Maintainer docs:
- *   Depends only on `../boundaries/browser` and `../data/types`. Unsafe or empty
- *   slugs normalize to `DEFAULT_SECTION_ID` (`"overview"`).
- */
 import type { LocationHashPort } from "../boundaries/browser";
 import { SECTION_ID_RE } from "../data/types";
 

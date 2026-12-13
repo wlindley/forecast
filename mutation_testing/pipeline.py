@@ -1,16 +1,3 @@
-"""End-to-end orchestrator for nightly rotating mutation testing.
-
-User docs:
-    Call `run_mutation_pipeline(config, ...)` to discover targets, rank them by
-    staleness x Tornhill hotspot score, run mutants within the configured time
-    budget, and persist `snapshots/mutation/{latest.json,history.jsonl}`.
-    Call `compute_rotation_plan(config, ...)` for dry-run queue inspection.
-
-Maintainer docs:
-    Depends on `forecast_common`, `quality`, `status_page` public facades plus
-    `mutation_testing.{boundaries,discovery,models,scheduler,snapshot_builder}`.
-    Mid-module timeouts discard partial counts and retain prior cached records.
-"""
 from __future__ import annotations
 
 import time
@@ -46,7 +33,6 @@ _ALL_HOTSPOTS_LIMIT = 10_000
 
 @dataclass(frozen=True)
 class MutationConfig:
-    """Validated runtime configuration for a rotating mutation testing pass."""
 
     repo_dir: Path
     history_dir: Path
@@ -75,7 +61,6 @@ class MutationConfig:
 
 @dataclass(frozen=True)
 class MutationRunSummary:
-    """Outcome returned by `run_mutation_pipeline`."""
 
     snapshot: SectionSnapshot
     history_point: HistoryPoint
@@ -115,7 +100,6 @@ def compute_rotation_plan(
     config: MutationConfig, *, runner: MutationRunner | None = None, clock: Clock | None = None,
     git_history_reader: GitHistoryReader | None = None, history_store: HistoryStore | None = None,
 ) -> RotationPlan:
-    """Compute the prioritized rotation queue without running any mutants."""
     plan, _targets, _existing, _tool = _load_plan_inputs(
         config, runner=runner or CosmicRayMutationRunner(),
         now_utc=(clock or SystemClock()).now_utc(),
@@ -166,7 +150,6 @@ def run_mutation_pipeline(
     git_reader: GitReader | None = None, git_history_reader: GitHistoryReader | None = None,
     history_store: HistoryStore | None = None, monotonic: Callable[[], float] = time.monotonic,
 ) -> MutationRunSummary:
-    """Execute one time-boxed rotating mutation pass and optionally persist snapshots."""
     active_runner, active_clock = runner or CosmicRayMutationRunner(), clock or SystemClock()
     store = history_store or FileSystemHistoryStore(config.history_dir)
     start_t = monotonic()

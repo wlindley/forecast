@@ -1,17 +1,3 @@
-/**
- * Presentational cards for the Ops & Harness page (`#/ops_harness`).
- *
- * User docs:
- *   Renders all 4 operational signal groups: Issue-Agent & Shepherd Throughput
- *   (with allowlisted Recent Runs), Unified Token Usage / Estimated
- *   API-Equivalent $ Spend & Quota Headroom, Auto-Deploy (`forecast-data`)
- *   Status, and Core Workflow Health.
- *
- * Maintainer docs:
- *   Depends on `./OpsHarnessTrendChart`, `./StatusBadge`, and
- *   `../data/{timeFormat,types}`. Never renders GCP billing, VM internals, or
- *   raw agent outputs/errors.
- */
 import type { ReactElement } from "react";
 import { formatLocalDateTime, formatUtcIso } from "../data/timeFormat";
 import type {

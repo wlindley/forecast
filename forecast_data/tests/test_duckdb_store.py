@@ -1,4 +1,3 @@
-"""Boundary tests for `forecast_data.storage.duckdb_store` (v2 schema)."""
 from __future__ import annotations
 
 import concurrent.futures
@@ -45,9 +44,7 @@ def _restore_tree_perms(root: pathlib.Path) -> None:
         for name in filenames:
             os.chmod(pathlib.Path(dirpath) / name, 0o644)
 
-# 2026-11-30T11:00:00Z == 2026-12-01T00:00:00+13:00 (NZDT) -> NZ date 2026-12-01, UTC month 2026-11
 TS_NOV = to_epoch_utc(datetime(2026, 11, 30, 11, 0, tzinfo=timezone.utc))
-# 2026-12-02T00:00:00Z -> NZ date 2026-12-02, UTC month 2026-12
 TS_DEC = to_epoch_utc(datetime(2026, 12, 2, 0, 0, tzinfo=timezone.utc))
 TS_DEC2 = TS_DEC + 300
 
@@ -114,7 +111,6 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         self.assertEqual((summary.observations_compacted, summary.covariates_compacted), (1, 1))
         self.assertEqual(self.store.compact_from_sqlite(cutoff_utc=TS_DEC).observations_compacted, 0)
 
-        # Put stale live rows for TS_NOV back in SQLite; Parquet reconciled must still win.
         with StateDb(self.store.state_db_path) as db:
             db.upsert_observations([Observation(TS_NOV, "nz_emi", "OTA2201", 80.0, False, Quality.LIVE)])
             db.upsert_covariates([Covariate(TS_NOV, "nz_emi", "OTA2201", "generation_kw", 1.0, Quality.LIVE)])
@@ -209,7 +205,6 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         })
 
     def test_backfill_writer_stages_flushes_by_month_and_merges_idempotently(self) -> None:
-        # Seed existing live row in Dec 2026 so we verify reconciled beats live on direct flush.
         self.store.write_observations([Observation(TS_DEC, "nz_emi", "OTA2201", 50.0, False, Quality.LIVE)])
         with self.store.open_backfill_writer() as writer:
             m1 = writer.stage_batch(
@@ -251,7 +246,6 @@ class DuckDbParquetStoreTest(unittest.TestCase):
     def test_unified_views_skip_window_when_disjoint_and_dedupe_only_overlapping_slice(self) -> None:
         ts_dec3 = TS_DEC2 + 300
         ts_jan = to_epoch_utc(datetime(2027, 1, 2, 0, 0, tzinfo=timezone.utc))
-        # Seed SQLite-only first: no WINDOW needed because SQLite PK guarantees uniqueness.
         with StateDb(self.store.state_db_path) as db:
             db.upsert_observations([Observation(TS_DEC, "nz_emi", "OTA2201", 50.0, False, Quality.LIVE)])
             db.upsert_covariates([Covariate(TS_DEC, "nz_emi", "OTA2201", "generation_kw", 5.0, Quality.LIVE)])
@@ -260,7 +254,6 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             self.assertNotIn("WINDOW", plan)
             self.assertEqual(_one(con, "SELECT COUNT(timestamp_utc) FROM v_observations")[0], 1)
 
-        # Compact into Parquet so SQLite live tables are empty: no WINDOW on obs or cov views.
         self.store.compact_from_sqlite(prune_sqlite=True)
         self.store.write_observations([
             Observation(TS_NOV, "nz_emi", "OTA2201", 90.0, False, Quality.RECONCILED),
@@ -283,7 +276,6 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             self.assertEqual(_one(con, "SELECT COUNT(timestamp_utc) FROM v_observations")[0], 4)
             self.assertEqual(_one(con, "SELECT COUNT(timestamp_utc) FROM v_covariates")[0], 5)
 
-        # Add disjoint SQLite month (Jan 2027): still zero overlap, so no WINDOW needed.
         with StateDb(self.store.state_db_path) as db:
             db.upsert_observations([Observation(ts_jan, "nz_emi", "OTA2201", 130.0, False, Quality.LIVE)])
             db.upsert_covariates([Covariate(ts_jan, "nz_emi", "OTA2201", "generation_kw", 13.0, Quality.LIVE)])
@@ -292,15 +284,14 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             self.assertNotIn("WINDOW", obs_plan)
             self.assertEqual(_one(con, "SELECT COUNT(timestamp_utc) FROM v_observations")[0], 5)
 
-        # Add overlapping rows in Dec 2026 (TS_DEC2 only): verify before/after/overlap/disjoint all resolve cleanly.
         with StateDb(self.store.state_db_path) as db:
             db.upsert_observations([
-                Observation(TS_DEC, "nz_emi", "OTA2201", 1.0, False, Quality.LIVE),        # loses to PQ reconciled
-                Observation(TS_DEC2, "nz_emi", "OTA2201", 115.0, False, Quality.RECONCILED),  # beats PQ live
+                Observation(TS_DEC, "nz_emi", "OTA2201", 1.0, False, Quality.LIVE),
+                Observation(TS_DEC2, "nz_emi", "OTA2201", 115.0, False, Quality.RECONCILED),
             ])
             db.upsert_covariates([
                 Covariate(TS_DEC, "nz_emi", "OTA2201", "generation_kw", 1.0, Quality.LIVE),
-                Covariate(TS_DEC2, "nz_emi", "OTA2201", "generation_kw", 11.5, Quality.LIVE),  # beats PQ live (_layer=1)
+                Covariate(TS_DEC2, "nz_emi", "OTA2201", "generation_kw", 11.5, Quality.LIVE),
             ])
         with self.store.open_query_connection() as con:
             obs = con.execute(
@@ -325,7 +316,6 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             (ts_jan, "generation_kw", 13.0, "live"),
         ])
 
-        # Also test steady-state overlap_keys == set(live_ranges) when Jan 2027 is compacted to Parquet.
         self.store.compact_from_sqlite(cutoff_utc=ts_jan + 300, prune_sqlite=True)
         with StateDb(self.store.state_db_path) as db:
             db.upsert_observations([Observation(ts_jan, "nz_emi", "OTA2201", 135.0, False, Quality.RECONCILED)])
@@ -348,14 +338,11 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         with StateDb(self.store.state_db_path) as db:
             db.upsert_observations([Observation(TS_NOV, "nz_emi", "OTA2201", 80.0, False, Quality.LIVE)])
 
-        # Corrupt the out-of-window Nov obs partition and another source's Dec partition:
-        # a scoped Dec nz_emi connection must never touch either file.
         nov_obs = self.store.partition_path("observations", "nz_emi", 2026, 11)
         hp_dec = self.store.partition_path("observations", "heatpump", 2026, 12)
         nov_obs.write_bytes(b"corrupt-parquet")
         hp_dec.write_bytes(b"corrupt-parquet")
 
-        # Also corrupt the Nov covariate file to confirm include_covariates=False and window pruning skip it.
         nov_cov = self.store.partition_path("covariates", "nz_emi", 2026, 11)
         nov_cov.write_bytes(b"corrupt-cov")
 
@@ -367,7 +354,6 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         self.assertEqual(obs, [(TS_DEC, 110.0)])
         self.assertEqual(cov, 0)
 
-        # With include_covariates=True scoped to Dec, Nov corrupt cov is pruned; schema is verified & cached.
         dec_cov = self.store.partition_path("covariates", "nz_emi", 2026, 12)
         with self.store.open_query_connection(
             source="nz_emi", start_utc=TS_DEC, end_utc=TS_DEC2, include_covariates=True
@@ -379,7 +365,6 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         ) as con:
             self.assertEqual(con.execute("SELECT value FROM v_covariates").fetchall(), [(12.0,)])
 
-        # Replacing dec_cov with a bad v1 schema invalidates the cache via (mtime_ns, size).
         with duckdb.connect(":memory:") as con:
             con.execute(
                 f"COPY (SELECT {TS_DEC}::BIGINT AS timestamp_utc, 'OTA'::VARCHAR AS entity_id, "
@@ -439,7 +424,6 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         ts_oct = to_epoch_utc(datetime(2026, 10, 15, 0, 0, tzinfo=timezone.utc))
         ts_jan = to_epoch_utc(datetime(2027, 1, 5, 0, 0, tzinfo=timezone.utc))
         ts_feb = to_epoch_utc(datetime(2027, 2, 1, 0, 0, tzinfo=timezone.utc))
-        # Oct is all-missing, Nov & Dec are clean/overlap Parquet, Jan is Parquet-only, Feb is SQLite-only.
         self.store.write_observations([
             Observation(ts_oct, "nz_emi", "OTA2201", None, True, Quality.RECONCILED),
             Observation(TS_NOV, "nz_emi", "OTA2201", 90.0, False, Quality.RECONCILED),
@@ -454,7 +438,6 @@ class DuckDbParquetStoreTest(unittest.TestCase):
                 Entity("nz_emi", "ISL0661", "Islington"),
                 Entity("heatpump", "1", "HP1"),
             ])
-            # Overlap Dec: TS_DEC duplicate live (loses), TS_DEC2 reconciled non-missing (replaces missing); Feb SQLite-only.
             db.upsert_observations([
                 Observation(TS_DEC, "nz_emi", "OTA2201", 1.0, False, Quality.LIVE),
                 Observation(TS_DEC2, "nz_emi", "OTA2201", 115.0, False, Quality.RECONCILED),
@@ -474,7 +457,6 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             db.upsert_entities([Entity("nz_emi", "OTA2201", "Otahuhu")])
             db.upsert_observations([Observation(TS_NOV, "nz_emi", "OTA2201", 90.0, False, Quality.LIVE)])
 
-        # Parquet-only window with include_dimensions=False skips ATTACH state_db completely.
         with self.store.open_query_connection(
             source="nz_emi", start_utc=TS_DEC, end_utc=TS_DEC2, include_covariates=False, include_dimensions=False
         ) as con1:
@@ -493,7 +475,6 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             self.assertFalse(td2.exists())
         self.assertFalse(td1.exists())
 
-        # Concurrent spilling across two connections must never SIGSEGV or collide on temp files.
         tight = DuckDbParquetStore(self.store.data_dir, memory_limit_mb=64, threads=2)
 
         def _spill_query(_: int) -> int:
@@ -529,8 +510,6 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         if not keep_uncheckpointed_wal:
             shutil.copyfile(seed_db, writer_store.state_db_path)
             return
-        # Write uncheckpointed WAL frames in a separate seed DB, then snapshot state.sqlite + state.sqlite-wal
-        # without an open in-process connection to `root` (matching a separate-process reader like forecast-backtest).
         with StateDb(seed_db) as live_db:
             live_db.upsert_observations([
                 Observation(TS_DEC2, "nz_emi", "OTA2201", 115.0, False, Quality.LIVE),
@@ -607,7 +586,6 @@ class DuckDbParquetStoreTest(unittest.TestCase):
                 _restore_tree_perms(ro_dir)
 
     def test_read_only_sqlite_cache_reuse_invalidation_fast_path_and_cleanup(self) -> None:
-        # Fast path on writable store must never stage a private copy.
         with StateDb(self.store.state_db_path) as db:
             db.upsert_entities([Entity("nz_emi", "OTA2201", "Otahuhu")])
         self.assertEqual(len(self.store.read_entities("nz_emi")), 1)
@@ -624,7 +602,6 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             assert p1 is not None
             stat1 = p1.stat()
 
-            # Repeated reads across methods & threads must reuse the exact staged copy without re-copying.
             def _read_once(_: int) -> tuple[pathlib.Path | None, int]:
                 count = len(ro_store.read_entities("nz_emi"))
                 return ro_store.staged_sqlite_path, count
@@ -637,7 +614,6 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             self.assertEqual(ro_store.staged_sqlite_path, p1)
             self.assertEqual((p1.stat().st_ino, p1.stat().st_mtime_ns), (stat1.st_ino, stat1.st_mtime_ns))
 
-            # Update state.sqlite on disk, re-harden, and confirm cache invalidation + old dir cleanup.
             _restore_tree_perms(ro_dir)
             with StateDb(ro_dir / "state.sqlite") as db:
                 db.upsert_entities([Entity("nz_emi", "ISL0661", "Islington")])
@@ -651,7 +627,6 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             self.assertNotEqual(p2, p1)
             self.assertFalse(p1.parent.exists())
 
-            # Finalizer cleans up staged directory when store is garbage-collected.
             staged_dir = p2.parent
             del ro_store
             gc.collect()

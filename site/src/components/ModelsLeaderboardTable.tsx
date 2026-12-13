@@ -1,15 +1,3 @@
-/**
- * Sortable model leaderboard table for `ModelsPage` (`#/models`).
- *
- * User docs:
- *   Displays evaluated models with sortable objective, coverage, exceedance,
- *   shortfall, abstention, error, and runtime columns, plus saved-artifact IDs,
- *   GCS badges, and trace selection links.
- *
- * Maintainer docs:
- *   Depends on `./modelsLeaderboard` and `../data/types`. Uses `:root` CSS
- *   custom properties exclusively.
- */
 import type { ReactElement } from "react";
 import type { ModelsLeaderboardEntry } from "../data/types";
 import {

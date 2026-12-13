@@ -1,4 +1,3 @@
-"""Boundary tests for `forecasting.base` ABCs, window math, and guards."""
 from __future__ import annotations
 
 import unittest
@@ -33,7 +32,6 @@ T0 = 1_764_547_200
 
 
 class _DuckTypedNotForecaster:
-    """Has matching methods without inheriting from `Forecaster`."""
 
     @property
     def spec(self) -> ForecasterSpec:
@@ -58,7 +56,6 @@ class BaseAbcsAndGuardsTest(unittest.TestCase):
         self.assertNotIsInstance(fc, TrainableForecaster)
         self.assertIsInstance(tr, TrainableForecaster)
         self.assertNotIsInstance(tr, Forecaster)
-        # Nominal ABCs reject duck-typed non-subclasses and incomplete subclasses.
         self.assertNotIsInstance(_DuckTypedNotForecaster(), Forecaster)
         with self.assertRaises(TypeError):
             _IncompleteForecaster()  # type: ignore[abstract]

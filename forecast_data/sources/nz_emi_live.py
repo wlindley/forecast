@@ -1,19 +1,3 @@
-"""NZ EMI live 5-minute Real-Time Dispatch (RTD) JSON API client and parser.
-
-User docs:
-    Construct `NzEmiLiveClient(http, api_key)` and call `fetch_window(start_utc, end_utc)`
-    to pull live 5-minute RTD load and covariates with OData `$top`/`$skip`
-    pagination and `Ocp-Apim-Subscription-Key` authentication. Pure helpers
-    `resolve_nz_interval_utc` and `parse_rtd_json` run without HTTP I/O.
-
-Maintainer docs:
-    Depends only on `forecast_data.models`, `forecast_data.boundaries.http`,
-    `forecast_data.sources.nz_emi_common`, and `requests.HTTPError`. Live API
-    timestamps (`FiveMinuteIntervalDatetime`) are naive NZ local times, so
-    fall-back DST ambiguity is resolved by comparing both `fold=0` (+13:00)
-    and `fold=1` (+12:00) candidates against UTC `RunDateTime`. Multi-unit POC
-    rows are summed across all paginated pages via `NzRtdAccumulator`.
-"""
 from __future__ import annotations
 
 import json
@@ -40,7 +24,7 @@ _DST_QUERY_PAD = timedelta(hours=1)
 
 
 class NzEmiAuthError(SourceAuthError):
-    """Raised on missing API key or HTTP 401/403 from the NZ EMI live API."""
+    pass
 
 
 def _parse_iso(value: str) -> datetime:
@@ -49,7 +33,6 @@ def _parse_iso(value: str) -> datetime:
 
 
 def resolve_nz_interval_utc(interval_str: str, run_datetime_str: str | None = None) -> int:
-    """Convert NZ EMI `FiveMinuteIntervalDatetime` to aligned UTC epoch seconds."""
     dt = _parse_iso(interval_str)
     if dt.tzinfo is not None and dt.utcoffset() is not None:
         return validate_5m_timestamp(to_epoch_utc(dt))
@@ -57,7 +40,6 @@ def resolve_nz_interval_utc(interval_str: str, run_datetime_str: str | None = No
     t1 = to_epoch_utc(dt.replace(tzinfo=NZ_TZ, fold=1))
     if t0 == t1 or not (run_datetime_str and run_datetime_str.strip()):
         return validate_5m_timestamp(t0)
-    # Fall-back DST repeats 02:00..02:55 local time; pick the fold closest to UTC RunDateTime.
     run_dt = _parse_iso(run_datetime_str)
     if run_dt.tzinfo is None or run_dt.utcoffset() is None:
         run_dt = run_dt.replace(tzinfo=timezone.utc)
@@ -101,12 +83,10 @@ def _aggregate_rtd_rows(
 
 
 def parse_rtd_json(raw_json: str | bytes) -> NzDispatchBatch:
-    """Parse one NZ EMI live RTD JSON response into canonical `Quality.LIVE` rows."""
     return _aggregate_rtd_rows(_decode_rtd_rows(raw_json))
 
 
 def _build_odata_filter(start_utc: int, end_utc: int, poc: str | None) -> str:
-    # Pad local-time bounds by 1h so fall-back/spring-forward DST rows are never clipped by OData.
     lo_nz = (datetime.fromtimestamp(start_utc, tz=timezone.utc) - _DST_QUERY_PAD).astimezone(NZ_TZ)
     hi_nz = (datetime.fromtimestamp(end_utc, tz=timezone.utc) + _DST_QUERY_PAD).astimezone(NZ_TZ)
     clauses = [
@@ -120,7 +100,6 @@ def _build_odata_filter(start_utc: int, end_utc: int, poc: str | None) -> str:
 
 
 class NzEmiLiveClient:
-    """Authenticated OData client for the NZ EMI live 5-minute RTD endpoint."""
 
     def __init__(
         self,
@@ -154,7 +133,6 @@ class NzEmiLiveClient:
         return _decode_rtd_rows(raw)
 
     def fetch_window(self, start_utc: int, end_utc: int, *, poc: str | None = None) -> NzDispatchBatch:
-        """Fetch and aggregate live RTD rows in half-open UTC window `[start, end)`."""
         start = align_5m_floor(start_utc)
         end = align_5m_ceil(end_utc)
         if start > end:

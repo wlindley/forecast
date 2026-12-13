@@ -1,18 +1,3 @@
-"""Immutable forecasting domain value types and self-validating contracts.
-
-User docs:
-    Import `HistorySpec`, `SeriesRef`, `HistoryPoint`, `CovariatePoint`,
-    `SeriesHistory`, `ForecastContext`, `ForecastRequest`, `Forecast`,
-    `ForecasterSpec`, `ArtifactProvenance`, and `ArtifactManifest` from this
-    module (or from `forecasting`).
-
-Maintainer docs:
-    Leaf module in the `forecasting` DAG (depends only on stdlib,
-    `forecast_common.validation`, and `forecast_data`). Every dataclass validates invariants at
-    construction time so invalid states (unaligned timestamps, lookahead data,
-    NaN/Inf, booleans masquerading as ints, path-traversal artifact IDs) are
-    unrepresentable.
-"""
 from __future__ import annotations
 
 import re
@@ -40,12 +25,10 @@ _VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 
 
 def validate_artifact_id(value: object) -> str:
-    """Validate a path-safe artifact identifier (no slashes, leading dots, or `..`)."""
     return validate_path_id(value, "artifact_id", max_len=128)
 
 
 def require_aligned_span(value: object, name: str, *, allow_zero: bool = False) -> int:
-    """Validate a 5-minute aligned non-negative (or positive) span in seconds."""
     span = require_non_neg_int(value, name)
     if not allow_zero and span == 0:
         raise ValueError(f"{name} must be > 0, got {value!r}")
@@ -55,7 +38,6 @@ def require_aligned_span(value: object, name: str, *, allow_zero: bool = False) 
 
 
 def require_quantile(value: object, name: str = "target_quantile") -> float:
-    """Validate a finite quantile strictly inside `(0, 1)`."""
     q = require_finite_float(value, name)
     if not (0.0 < q < 1.0):
         raise ValueError(f"{name} must be strictly in (0, 1), got {q!r}")
@@ -63,7 +45,6 @@ def require_quantile(value: object, name: str = "target_quantile") -> float:
 
 
 def require_version(value: object, name: str = "version") -> str:
-    """Validate a version slug matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`."""
     if not isinstance(value, str) or not _VERSION_RE.match(value):
         raise ValueError(f"{name} must match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,31}}$, got {value!r}")
     return value
@@ -96,7 +77,6 @@ def validate_ordered_points(
     start_utc: int | None = None,
     as_of_utc: int | None = None,
 ) -> None:
-    """Validate a tuple of points has strictly ascending timestamps (and optional bounds)."""
     if not isinstance(points, tuple):
         raise ValueError(f"{name} must be a tuple, got {type(points).__name__}")
     prev_ts: int | None = None
@@ -117,7 +97,6 @@ def validate_covariate_entries(
     start_utc: int | None = None,
     as_of_utc: int | None = None,
 ) -> None:
-    """Validate `(name, points)` covariate tuples with unique names and ordered points."""
     if not isinstance(covariates, tuple):
         raise ValueError("covariates must be a tuple of (name, points) pairs")
     seen: set[str] = set()
@@ -136,13 +115,6 @@ def validate_covariate_entries(
 
 @dataclass(frozen=True)
 class HistorySpec:
-    """Declarative point-in-time history requirements for a forecaster.
-
-    Window semantics (`INTERVAL_SECONDS = 300`):
-      - `lookback_seconds == 0`    -> 0 slots (empty history)
-      - `lookback_seconds == 300`  -> 1 slot: `[as_of_utc]`
-      - `lookback_seconds == 3600` -> 12 slots: `[as_of_utc - 3300, ..., as_of_utc]`
-    """
 
     lookback_seconds: int = 3600
     covariates: tuple[str, ...] = ()
@@ -202,7 +174,6 @@ class HistorySpec:
 
 @dataclass(frozen=True)
 class SeriesRef:
-    """Generic identifier targeting any series at any level in any source."""
 
     source: str
     level: str
@@ -259,7 +230,6 @@ class SeriesRef:
 
 @dataclass(frozen=True, slots=True)
 class HistoryPoint:
-    """Single aligned 5-minute observation point (signed load_kw, raw None if missing)."""
 
     timestamp_utc: int
     load_kw: float | None
@@ -279,7 +249,6 @@ class HistoryPoint:
 
 @dataclass(frozen=True, slots=True)
 class CovariatePoint:
-    """Single aligned 5-minute numeric covariate point."""
 
     timestamp_utc: int
     value: float
@@ -291,7 +260,6 @@ class CovariatePoint:
 
 @dataclass(frozen=True)
 class SeriesHistory:
-    """Point-in-time target and covariate history clamped to `[start_utc, as_of_utc]`."""
 
     series: SeriesRef
     start_utc: int
@@ -333,7 +301,6 @@ class SeriesHistory:
         raise KeyError(name)
 
     def as_dense_grid(self) -> tuple[HistoryPoint, ...]:
-        """Materialize a uniform 5-minute grid with `HistoryPoint(ts, None, 0)` for gaps."""
         if self.start_utc > self.as_of_utc:
             return ()
         by_ts = {pt.timestamp_utc: pt for pt in self.points}
@@ -345,7 +312,6 @@ class SeriesHistory:
 
 @dataclass(frozen=True)
 class ForecastContext:
-    """Immutable point-in-time inputs delivered to a forecaster (structurally leak-free)."""
 
     series: SeriesRef
     as_of_utc: int
@@ -387,7 +353,6 @@ class ForecastContext:
 
 @dataclass(frozen=True)
 class ForecastRequest:
-    """Parameters for a single point/quantile forecast at `origin_utc + horizon_seconds`."""
 
     origin_utc: int
     horizon_seconds: int = 3600
@@ -409,7 +374,6 @@ class ForecastRequest:
 
 @dataclass(frozen=True)
 class Forecast:
-    """Validated scalar forecast emitted for a single `(series, target_utc)` slot."""
 
     series: SeriesRef
     origin_utc: int
@@ -442,7 +406,6 @@ class Forecast:
 
 @dataclass(frozen=True)
 class ForecasterSpec:
-    """Immutable declarative metadata describing a forecaster and its inference history."""
 
     name: str
     version: str
@@ -487,7 +450,6 @@ def _parse_manifest_series(raw_series: object, schema_version: object) -> tuple[
 
 @dataclass(frozen=True)
 class ArtifactProvenance:
-    """Caller-supplied training provenance for persisting a fitted `Forecaster`."""
 
     artifact_id: str
     series: tuple[SeriesRef, ...]
@@ -517,7 +479,6 @@ class ArtifactProvenance:
 
 @dataclass(frozen=True)
 class ArtifactManifest:
-    """Self-describing JSON manifest for a persisted fitted `Forecaster` artifact."""
 
     artifact_id: str
     model_name: str

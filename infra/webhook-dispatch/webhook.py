@@ -1,22 +1,3 @@
-"""Pure GitHub webhook verification and PR/shepherd event filtering.
-
-User docs:
-    config = WebhookConfig(
-        repo="wlindley/forecast", owner="wlindley", webhook_secret=...,
-        agent_logins=frozenset({"forecast-agent[bot]"}),
-    )
-    decision = decide(event, sig_header, body, config)
-    # decision.action (IGNORE/PING/DISPATCH), decision.http_status, decision.reason
-
-Maintainer docs:
-    Design: docs/design/issue-1.md §14.2 and docs/design/issue-82.md §7.1.
-    Signature verification runs before JSON parsing so unauthenticated traffic
-    never reaches the parser or GitHub API. Ignored valid events return HTTP 200
-    so GitHub doesn't flag failed deliveries. Review/comment bodies are never
-    echoed into Decision.reason. Sender trust is event-scoped: reviews/comments
-    require `owner` strictly, while `push` on `default_branch` and failed
-    `check_run` events on PR branches allow `owner` or `agent_logins`.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -28,7 +9,6 @@ from enum import Enum
 from validation import require_git_ref, require_non_empty, require_repo_slug
 
 _SIG_PREFIX = "sha256="
-# Owner-only review events -> (allowed payload actions, object key holding "body").
 _EVENT_RULES: dict[str, tuple[frozenset[str], str]] = {
     "pull_request_review": (frozenset({"submitted", "edited"}), "review"),
     "pull_request_review_comment": (frozenset({"created", "edited"}), "comment"),

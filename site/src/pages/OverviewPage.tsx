@@ -1,15 +1,3 @@
-/**
- * Default landing page showing build metadata, section health, and build log.
- *
- * User docs:
- *   Rendered at `#/` and `#/overview`. Displays live git commit SHA, deploy
- *   trigger, app version, all registered roadmap sections with clickable links,
- *   and recent build history persisted on the `status-data` branch.
- *
- * Maintainer docs:
- *   Depends on `../components/StatusBadge`, `../data/{timeFormat,types,validators}`,
- *   and `./pageProps`.
- */
 import type { ReactElement } from "react";
 import { StatusBadge } from "../components/StatusBadge";
 import { formatLocalDateTime } from "../data/timeFormat";

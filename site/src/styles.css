@@ -1,15 +1,3 @@
-/*
- * Light-mode design tokens and layout styles for the status page SPA.
- *
- * User docs:
- *   Renders the status page in a light theme (`color-scheme: light`) with
- *   high-contrast slate surfaces and WCAG AA+ semantic status accents.
- *
- * Maintainer docs:
- *   Single source of truth for all colors lives in `:root` custom properties
- *   (including tinted pill/badge backgrounds); keep raw hex/rgba literals out
- *   of rules below. Contract verified by `src/styles.test.ts`.
- */
 :root {
   color-scheme: light;
   --bg: #f8fafc;

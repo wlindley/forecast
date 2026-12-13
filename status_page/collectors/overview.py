@@ -1,15 +1,3 @@
-"""In-CI `OverviewCollector` emitting build metadata and roadmap summary.
-
-User docs:
-    Produces the live `overview` section (`data/sections/overview.json`) with
-    current git HEAD metadata, deploy trigger, app version, registered section
-    roadmap, and an append-only build history point.
-
-Maintainer docs:
-    Depends on `status_page.codecs`, `status_page.collectors.base`, and
-    `status_page.models`. `OverviewCollector` is read-only; `SiteBuilder`
-    persists its emitted `history_point` and `latest.json` into `HistoryStore`.
-"""
 from __future__ import annotations
 
 from forecast_common.clock import format_iso_utc
@@ -31,7 +19,6 @@ DEFAULT_OVERVIEW_FRESHNESS_SECONDS = 36 * 3600
 
 
 class OverviewCollector(SectionCollector):
-    """In-CI collector for the top-level System Overview section."""
 
     def __init__(
         self,
@@ -77,8 +64,6 @@ class OverviewCollector(SectionCollector):
 
 
 def _build_history_point(context: CollectionContext) -> HistoryPoint:
-    # Include timestamp, short SHA, and trigger in point_id so exact retries
-    # deduplicate cleanly while nightly rebuilds on the same SHA still record.
     point_id = f"{format_iso_utc(context.generated_at)}-{context.git.short_sha}-{context.trigger}"
     return HistoryPoint(
         point_id=point_id,

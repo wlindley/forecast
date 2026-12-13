@@ -1,16 +1,3 @@
-/**
- * Qualitative Code Review dashboard page (`#/code_review`).
- *
- * User docs:
- *   Renders all 4 advisory BARS code-review views: dimension distributions and
- *   version-annotated ordinal median trends, hotspot-sorted module × dimension
- *   anchor heatmap, interactive module drill-down with paired deterministic
- *   proxies and SHA-pinned GitHub permalinks, and judge-health telemetry.
- *
- * Maintainer docs:
- *   Depends on `../components/{CodeReviewViews,ModuleDrillDownCard,StatusBadge}`,
- *   `../data/{types,validators}`, and `./pageProps`.
- */
 import { useState, type ReactElement } from "react";
 import {
   DimensionDistributionsCard,

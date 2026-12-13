@@ -1,15 +1,3 @@
-/**
- * Zero-dependency 30-day daily completeness and freshness trend SVG charts.
- *
- * User docs:
- *   Renders per-source 30-day 5m completeness percentage charts from
- *   `dailyCompleteness30d`, plus snapshot lag history from `HistoryPoint[]`
- *   when multi-day history is available.
- *
- * Maintainer docs:
- *   Depends only on `../data/{timeFormat,types}`. Uses `:root` CSS custom
- *   properties exclusively (zero raw color literals).
- */
 import type { ReactElement } from "react";
 import { formatLocalIsoDate } from "../data/timeFormat";
 import type {

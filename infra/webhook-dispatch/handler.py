@@ -1,18 +1,3 @@
-"""HTTP request handler and environment Settings for webhook-dispatch.
-
-User docs:
-    settings = Settings.from_env(os.environ)
-    status, body = handle(method, event, sig, raw_body, settings.webhook, dispatcher)
-
-Maintainer docs:
-    Design: docs/design/issue-1.md §14.2–§14.4 and docs/design/issue-82.md §7.1.
-    `Dispatcher` is the only external boundary here; production wires
-    `github_dispatch.GitHubDispatcher` in `main.py`, while unit tests pass a
-    hand-written fake. The logger sets `INFO` explicitly because
-    `functions-framework` configures the root logger before `main.py` runs.
-    Optional `AGENT_LOGINS` defaults to empty for backwards compatibility.
-    Secrets, tokens, and comment bodies are never logged.
-"""
 from __future__ import annotations
 
 import logging

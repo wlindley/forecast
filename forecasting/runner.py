@@ -1,20 +1,3 @@
-"""Active-forecaster resolver, weekend switch guard, live runner, and leak-free backfill.
-
-User docs:
-    Construct `ForecasterResolver(registry, artifact_store)` and
-    `ActiveForecasterService(schedule_store, forecast_log, context_loader,
-    resolver, clock)` to bootstrap the canonical baseline, switch the active
-    forecaster on Pacific weekends without backdating across issued forecasts,
-    issue live 5-minute forecasts (`issue_due_forecasts`), and run idempotent
-    leak-free historical backfills (`backfill`).
-
-Maintainer docs:
-    Depends on `forecast_common.{clock,validation}`, `forecast_data`, and core
-    `forecasting` modules (zero SQLite/DuckDB/status_page imports). Backfill
-    bulk-loads contiguous target history into `InMemoryContextLoader` when all
-    active forecasters have `include_children == False`, guaranteeing bit-exact
-    zero-leakage equivalence with per-slot `ContextLoader.load_context` calls.
-"""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -39,7 +22,6 @@ from forecasting.registry import ForecasterRegistry
 
 
 class ForecasterResolver:
-    """Resolve and cache `Forecaster` instances from `ForecasterRegistry` or `ForecasterStore`."""
 
     def __init__(self, registry: ForecasterRegistry, artifact_store: ForecasterStore | None = None) -> None:
         if not isinstance(registry, ForecasterRegistry):
@@ -63,7 +45,6 @@ class ForecasterResolver:
         return loaded.forecaster
 
     def resolve(self, entry: ActiveForecasterEntry) -> Forecaster:
-        """Resolve `entry` to a validated `Forecaster` instance, caching by entry identity."""
         if not isinstance(entry, ActiveForecasterEntry):
             raise TypeError(f"entry must be ActiveForecasterEntry, got {type(entry).__name__}")
         key = (
@@ -87,7 +68,6 @@ class ForecasterResolver:
 
 @dataclass(frozen=True)
 class IssueRunSummary:
-    """Immutable counts emitted by `issue_due_forecasts` and `backfill`."""
 
     as_of_utc: int
     bootstrapped_entry: ActiveForecasterEntry | None
@@ -117,7 +97,6 @@ def switch_active_forecaster(
     resolver: ForecasterResolver,
     entry: ActiveForecasterEntry,
 ) -> ActiveForecasterEntry:
-    """Validate resolvability, monotonicity, and no-backdating, then append `entry`."""
     if not isinstance(entry, ActiveForecasterEntry):
         raise TypeError(f"entry must be ActiveForecasterEntry, got {type(entry).__name__}")
     resolver.resolve(entry)
@@ -200,7 +179,6 @@ def _collect_pending_origins(
 
 
 class ActiveForecasterService:
-    """Orchestrates active-forecaster bootstrap, weekend switches, live issuing, and backfill."""
 
     def __init__(
         self, schedule_store: ForecasterScheduleStore, forecast_log: ForecastLogStore,
@@ -234,7 +212,6 @@ class ActiveForecasterService:
         self, bootstrap_days: int = 30, *, model_name: str = "persistence", model_version: str = "1",
         forecaster_id: str | None = None, reason: str = "Initial canonical baseline",
     ) -> ActiveForecasterEntry | None:
-        """Bootstrap the schedule on the preceding Pacific Saturday if currently empty."""
         days = require_pos_int(bootstrap_days, "bootstrap_days")
         if self._schedule_store.latest() is not None:
             return None
@@ -249,7 +226,6 @@ class ActiveForecasterService:
         return self._schedule_store.append(entry)
 
     def switch(self, entry: ActiveForecasterEntry) -> ActiveForecasterEntry:
-        """Append a validated Pacific-weekend active-forecaster switch without backdating."""
         return switch_active_forecaster(self._schedule_store, self._forecast_log, self._resolver, entry)
 
     def _issue_series_range(
@@ -303,14 +279,12 @@ class ActiveForecasterService:
         )
 
     def issue_due_forecasts(self, lookback_minutes: int = 60, *, is_backfill: bool = False) -> IssueRunSummary:
-        """Issue missing forecasts across `[as_of - lookback, as_of]` for all canonical targets."""
         mins = require_pos_int(lookback_minutes, "lookback_minutes")
         as_of_utc = align_5m_floor(to_epoch_utc(self._clock.now_utc()))
         start_origin = align_5m_floor(max(0, as_of_utc - mins * 60))
         return self._issue_for_range(start_origin, as_of_utc, is_backfill=is_backfill, allow_bulk=False)
 
     def backfill(self, days: int = 30, *, bootstrap: bool = True) -> IssueRunSummary:
-        """Run an idempotent leak-free backfill covering `days` of target slots up to `as_of`."""
         day_count = require_pos_int(days, "days")
         boot = self.ensure_bootstrapped(bootstrap_days=day_count) if bootstrap else None
         as_of_utc = align_5m_floor(to_epoch_utc(self._clock.now_utc()))

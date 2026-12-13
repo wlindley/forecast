@@ -1,17 +1,3 @@
-"""Nightly anchored qualitative code-review orchestrator.
-
-User docs:
-    Call `run_review_pipeline(ReviewConfig(repo_dir=..., history_dir=...))`
-    (or `python3 -m code_review run ...`) to evaluate cache misses ordered by
-    hotspot rank, run 1 random flip-rate audit unit, enforce Claude quota (<75%)
-    and monthly USD caps, and emit a `status_page`-compatible snapshot.
-
-Maintainer docs:
-    Depends on `code_review.{boundaries,cache,context_extractor,evaluator,
-    models,prompts,proxy_builder,rubrics,snapshot_builder,telemetry}`,
-    `forecast_common`, `quality` (public facade), and `status_page` (public
-    facade).
-"""
 from __future__ import annotations
 
 import json
@@ -46,7 +32,6 @@ _HOTSPOT_WINDOW_DAYS = 90
 
 @dataclass(frozen=True)
 class ReviewConfig:
-    """Runtime configuration for one nightly qualitative code-review execution."""
     repo_dir: Path
     history_dir: Path
     repository: str = "wlindley/forecast"
@@ -60,7 +45,6 @@ class ReviewConfig:
 
 @dataclass(frozen=True)
 class ReviewRunSummary:
-    """Structured outcome returned by `run_review_pipeline`."""
     snapshot: SectionSnapshot
     history_point: HistoryPoint
     evaluated_now: int
@@ -180,7 +164,6 @@ def run_review_pipeline(
     clock: Clock | None = None, git_reader: GitReader | None = None,
     git_history_reader: GitHistoryReader | None = None, rng: random.Random | None = None,
 ) -> ReviewRunSummary:
-    """Execute one nightly anchored qualitative review pass and publish snapshot/cache."""
     now_utc, git = (clock or SystemClock()).now_utc(), (git_reader or SubprocessGitReader()).read_head(config.repo_dir)
     rubric = load_default_rubric()
     prompt_hash = compute_prompt_hash(rubric)

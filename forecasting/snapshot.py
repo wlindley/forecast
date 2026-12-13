@@ -1,19 +1,3 @@
-"""Status-page `active_model` SectionSnapshot JSON builder.
-
-User docs:
-    Call `build_active_model_snapshot(schedule_store, forecast_log,
-    context_loader, clock)` to emit a schema-v1 `SectionSnapshot`-compatible
-    JSON dictionary containing the active-forecaster timeline, exact 5-minute
-    trailing `1h`/`24h`/`30d` objective & coverage summaries, adaptive Option A
-    chart data (`detail24h`, `hourly30d`, capped `exceedances30d`), and a
-    compact daily history point.
-
-Maintainer docs:
-    Depends only on stdlib, `forecast_common`, `forecast_data`, and core
-    `forecasting` modules—never imports `status_page` (preserving the package
-    DAG in `quality/contract/layers.json`). End-to-end contract tests validate
-    the emitted JSON directly via `status_page.models.SectionSnapshot.from_dict`.
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -123,7 +107,6 @@ def _build_hourly_30d(slots: Sequence[EvaluatedSlot]) -> list[dict[str, Any]]:
     for slot in slots:
         if slot.actual_kw is None and slot.predicted_kw is None:
             continue
-        # Half-open (bucket_start, bucket_start + 3600] maps hour-aligned windows into 12-slot buckets.
         bucket_start = ((slot.target_utc - INTERVAL_SECONDS) // 3600) * 3600
         buckets.setdefault(bucket_start, []).append(slot)
     return [_summarize_hourly_bucket(b_start, buckets[b_start]) for b_start in sorted(buckets)]
@@ -243,7 +226,6 @@ def build_active_model_snapshot(
     target_quantile: float = CANONICAL_TARGET_QUANTILE,
     window_days: int = 30,
 ) -> dict[str, Any]:
-    """Build a schema-v1 `SectionSnapshot`-compatible dict for `active_model`."""
     target_tuple = tuple(targets)
     if not target_tuple or not all(isinstance(t, CanonicalSeriesTarget) for t in target_tuple):
         raise ValueError("targets must be a non-empty sequence of CanonicalSeriesTarget")

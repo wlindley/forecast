@@ -1,14 +1,3 @@
-"""Shared local git test helpers for `infra/status-page/tests/`.
-
-User docs:
-    Import `run_git`, `git_ok`, or `init_repo_pair` in `infra/status-page/tests/`
-    to create deterministic bare-origin + working-clone pairs with test author env.
-
-Maintainer docs:
-    Stdlib-only test utility module. Contains zero fake classes; operates on real
-    temporary local git repositories.
-"""
-
 from __future__ import annotations
 
 import os
@@ -24,7 +13,6 @@ _GIT_ENV_OVERRIDES = {
 
 
 def run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    """Run a git command in `cwd` with deterministic author/committer identity."""
     return subprocess.run(
         ["git", *args],
         cwd=cwd,
@@ -36,7 +24,6 @@ def run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def git_ok(cwd: Path, *args: str) -> str:
-    """Run git in `cwd`, raising `AssertionError` on non-zero exit, and return stdout."""
     res = run_git(cwd, *args)
     if res.returncode != 0:
         raise AssertionError(f"git {args} failed: {res.stderr or res.stdout}")
@@ -44,7 +31,6 @@ def git_ok(cwd: Path, *args: str) -> str:
 
 
 def init_repo_pair(root: Path, *, readme_text: str = "# forecast\n") -> tuple[Path, Path]:
-    """Create a bare `origin.git` remote and `work` clone with an initial `main` commit."""
     bare, work = root / "origin.git", root / "work"
     bare.mkdir()
     git_ok(bare, "init", "--bare", "--initial-branch=main")

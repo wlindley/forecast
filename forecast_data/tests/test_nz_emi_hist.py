@@ -61,7 +61,6 @@ class NzEmiHistoricalParserTest(unittest.TestCase):
         self.assertEqual(obs_by_key[(t0, "ARI1102")].quality, Quality.RECONCILED)
         self.assertEqual(obs_by_key[(t0, "ARI1102")].source, NZ_SOURCE_ID)
 
-        # Skipped RTD slots are materialized as explicit missing observations.
         missing_ari = [o for o in batch.observations if o.entity_id == "ARI1102" and o.is_missing]
         self.assertEqual(len(missing_ari), 287)
         self.assertTrue(all(o.load_kw is None for o in missing_ari))
@@ -103,7 +102,6 @@ class NzEmiHistoricalParserTest(unittest.TestCase):
         self.assertEqual(parse_dispatch_csv(DISPATCH_HEADER).observations, ())
 
     def test_parse_dispatch_csv_reordered_minimal_cols_spring_dst_and_missing_required(self):
-        # Spring-forward DST day (276 slots) with reordered columns, optional cols omitted, and padded flags.
         csv_text = "\n".join([
             "PointOfConnectionCode,CaseTypeCode,IntervalDateTime,LoadMegawatts,IsDeadFlag,TradingDate",
             " OTA2201 , rtd , 2026-09-27T01:55:00+12:00 , 12.5 , y , 2026-09-27 ",
@@ -147,12 +145,9 @@ class NzEmiHistoricalParserTest(unittest.TestCase):
             "1,ABY0111ALPEGN,,ABY0111,ALPE,,,GN,1,1,ALBURY,1424393,5097839,32,South Canterbury,LSI,SI,2012-01-01,1,,",
             "1,TRU2201RHUIGG,,TRU2201,RHUI,,,GG,0,1,TE RAHUI SOLAR FARM,,,0,,,,2026-12-08,1,,",
             "1,PMU0011PPNZEN,,PMU0011,PPNZ,PEN1101,VECT,EN,1,0,PENROSE EMBEDDED,,,0,,,,2027-03-01,1,,",
-            # Blank and whitespace-only lines (including overflow commas) are ignored without warning.
             "",
             "," * 22,
-            # Column-shifted row (blank Start date + extra trailing field) modeled on 20261211 line 1859.
             "0,PMU0011PPNZEN,,PMU0011,PPNZ,PEN1101,VECT,EN,1,0,SHIFTED,DESC,,,0,,,,,01/03/2027,1,,",
-            # Invalid Reconciliation type and inverted date range.
             "1,BAD0001TESTXX,,BAD0001,TEST,,,XX,1,1,BAD TYPE,,,0,,UNI,NI,2026-01-01,1,,",
             "1,BAD0002TESTGN,,BAD0002,TEST,,,GN,1,1,BAD DATES,,,0,,UNI,NI,2026-05-01,1,2026-04-01,1",
         ])
@@ -164,15 +159,12 @@ class NzEmiHistoricalParserTest(unittest.TestCase):
         self.assertEqual((rows[2].poc, rows[2].island, rows[2].embedded_under_poc, rows[2].include_in_parent_rollup), ("PMU0011", Island.UNKNOWN, "PEN1101", False))
 
     def test_parse_nsp_csv_rejects_missing_headers_empty_valid_or_excessive_errors(self):
-        # Empty input and missing required columns fail loudly.
         with self.assertRaises(ValueError):
             parse_nsp_csv("")
         with self.assertRaises(ValueError):
             parse_nsp_csv("POC code,Network participant,Start date\nOTA2201,VECT,2020-01-01\n")
-        # Header-only CSV with no data rows returns empty tuple.
         self.assertEqual(parse_nsp_csv(NSP_HEADER + "\n"), ())
 
-        # Non-empty CSV producing zero valid rows fails loudly even below skip floor.
         all_bad = "\n".join([
             NSP_HEADER,
             "1,BAD0001TESTXX,,BAD0001,TEST,,,XX,1,1,BAD,,,0,,UNI,NI,2026-01-01,1,,",
@@ -180,14 +172,12 @@ class NzEmiHistoricalParserTest(unittest.TestCase):
         with self.assertLogs("forecast_data.sources.nz_emi_hist", level="WARNING"), self.assertRaises(ValueError):
             parse_nsp_csv(all_bad)
 
-        # Exceeding skip floor (>5 bad rows on small CSV) fails loudly.
         valid_line = "1,ABY0111ALPEGN,,ABY0111,ALPE,,,GN,1,1,ALBURY,1,1,32,South Canterbury,LSI,SI,2012-01-01,1,,"
         bad_line = "1,BAD0001TESTGN,,BAD0001,TEST,,,GN,1,1,BAD,,,0,,UNI,BADISL,2026-01-01,1,,"
         too_many_small = "\n".join([NSP_HEADER, valid_line, *(bad_line for _ in range(6))])
         with self.assertLogs("forecast_data.sources.nz_emi_hist", level="WARNING"), self.assertRaises(ValueError):
             parse_nsp_csv(too_many_small)
 
-        # Exceeding 5% threshold on larger CSV (7 bad out of 120 rows > 6.0) fails loudly; 6 bad passes.
         at_limit = "\n".join([NSP_HEADER, *(valid_line for _ in range(114)), *(bad_line for _ in range(6))])
         with self.assertLogs("forecast_data.sources.nz_emi_hist", level="WARNING"):
             self.assertEqual(len(parse_nsp_csv(at_limit)), 114)

@@ -1,4 +1,3 @@
-"""Boundary tests for registry-driven `forecast_data.analytics` (hand-written fakes only)."""
 from __future__ import annotations
 
 import concurrent.futures
@@ -25,8 +24,8 @@ from forecast_data.storage.duckdb_store import (
 )
 from forecast_common.testing import FakeClock
 
-T0 = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))  # Tue
-T_SAT = to_epoch_utc(datetime(2026, 12, 5, 0, 0, tzinfo=timezone.utc))  # Sat
+T0 = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))
+T_SAT = to_epoch_utc(datetime(2026, 12, 5, 0, 0, tzinfo=timezone.utc))
 
 CAISO_SPEC = SourceSpec(
     source_id="caiso_sim",
@@ -185,7 +184,6 @@ class AnalyticsServiceTest(unittest.TestCase):
         self.assertAlmostEqual(by_key["NI"].points[0].covariate or 0.0, 50.0)
         self.assertAlmostEqual(by_key["SI"].points[0].load_kw or 0.0, 40.0)
 
-        # Synthetic 3rd source works end-to-end without any source-specific code.
         with StateDb(self.store.state_db_path) as db:
             db.replace_entity_hierarchy("caiso_sim", [
                 HierarchyEntry("caiso_sim", "PGE_1", "total", "CAISO", date(2026, 1, 1)),
@@ -219,7 +217,6 @@ class AnalyticsServiceTest(unittest.TestCase):
         ])
         fleet = self.svc.get_series(SeriesQuery("heatpump", T0, T0 + 300, level="fleet_total", covariate="immersion_kw"))
         self.assertEqual((fleet.series[0].points[0].load_kw, fleet.series[0].points[0].covariate), (6.0, 4.0))
-        # per_active_mean MUST average even SUM covariates (immersion_kw: avg(1,3)=2.0).
         mean = self.svc.get_series(SeriesQuery("heatpump", T0, T0 + 300, level="per_active_mean", covariate="immersion_kw"))
         self.assertEqual((mean.series[0].points[0].load_kw, mean.series[0].points[0].covariate), (3.0, 2.0))
         cohort = self.svc.get_series(SeriesQuery("heatpump", T0, T0 + 300, level="fixed_cohort", cohort_before_utc=cutoff))
@@ -263,7 +260,6 @@ class AnalyticsServiceTest(unittest.TestCase):
         self.assertEqual(h1.sources["nz_emi"].observation_count, 5)
         self.assertEqual(bounded.get_source_bounds("nz_emi")[:2], (T0, T0 + 300))
 
-        # Cached read survives clock advance with updated lag; new write invalidates fingerprint cache.
         self.clock.advance(600)
         h2 = bounded.get_health()
         self.assertEqual(h2.sources["nz_emi"].lag_seconds, (h1.sources["nz_emi"].lag_seconds or 0) + 600)
@@ -279,8 +275,6 @@ class AnalyticsServiceTest(unittest.TestCase):
             bounded.get_stats(q, windows="bogus")
 
     def test_resolve_hierarchy_intervals_dst_precedence_and_key_filtering(self) -> None:
-        # Pacific/Auckland spring-forward day 2026-09-27 is 23h: 2026-09-26T12:00Z -> 2026-09-27T11:00Z.
-        # Fall-back day 2026-04-05 is 25h: 2026-04-04T11:00Z -> 2026-04-05T12:00Z.
         spr_start = to_epoch_utc(datetime(2026, 9, 26, 12, 0, tzinfo=timezone.utc))
         spr_mid = to_epoch_utc(datetime(2026, 9, 27, 11, 0, tzinfo=timezone.utc))
         spr_end = to_epoch_utc(datetime(2026, 9, 28, 11, 0, tzinfo=timezone.utc))
@@ -295,7 +289,6 @@ class AnalyticsServiceTest(unittest.TestCase):
             ResolvedHierarchySpan("OTA", "Auckland", spr_start, spr_mid),
             ResolvedHierarchySpan("OTA", "MetroA", spr_mid, spr_end),
         ))
-        # Filtering to Auckland must still stop at spr_mid because MetroA has higher precedence afterwards.
         filtered = resolve_hierarchy_intervals(
             entries, tz="Pacific/Auckland", start_utc=spr_start, end_utc=spr_end, keys=("Auckland",),
         )
@@ -309,7 +302,6 @@ class AnalyticsServiceTest(unittest.TestCase):
         self.assertEqual(fb_end - fb_start, 25 * 3600)
 
     def test_hierarchy_query_mid_window_reassignment_uses_no_window_operator(self) -> None:
-        # 2026-12-01T11:00Z is 2026-12-02T00:00+13:00 (NZDT midnight boundary).
         t_day1 = to_epoch_utc(datetime(2026, 12, 1, 10, 55, tzinfo=timezone.utc))
         t_day2 = to_epoch_utc(datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc))
         with StateDb(self.store.state_db_path) as db:
@@ -325,7 +317,6 @@ class AnalyticsServiceTest(unittest.TestCase):
         by_key = {s.key: [(p.timestamp_utc, p.load_kw) for p in s.points] for s in res.series}
         self.assertEqual(by_key, {"Auckland": [(t_day1, 100.0)], "AucklandMetro": [(t_day2, 200.0)]})
 
-        # Confirm the DuckDB plan for hierarchy queries uses zero WINDOW operator.
         plan = self.svc.explain_series(SeriesQuery("nz_emi", t_day1, t_day2 + 300, level="region", keys=("Auckland",)))
         self.assertTrue(plan)
         self.assertNotIn("WINDOW", plan)
@@ -345,7 +336,6 @@ class AnalyticsServiceTest(unittest.TestCase):
         self.assertEqual(counts, [5, 5, 5, 5])
         self.assertEqual((tracked.freshness_calls, tracked.fp_during_scan), (1, 0))
 
-        # An open SQLite reader creates a 0-byte `-wal` file and must not invalidate cached health.
         con = sqlite3.connect(self.store.state_db_path, timeout=30.0)
         try:
             con.execute("SELECT COUNT(*) FROM entities").fetchall()

@@ -171,7 +171,6 @@ class RequestsHttpClientTest(unittest.TestCase):
             self.assertEqual(len({r[1] for r in results}), 4)
             self.assertTrue(all((r[3], r[4]) == (12, 20) for r in results))
             before_close = client.current_session
-        # Closing clears tracked thread-local sessions so a fresh session is built if reused.
         self.assertIsNot(client.current_session, before_close)
         client.close()
 

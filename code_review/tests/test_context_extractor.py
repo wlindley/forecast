@@ -1,4 +1,3 @@
-"""Unit tests for AST context extraction, test matching, public API surface, and proxies."""
 from __future__ import annotations
 
 import json

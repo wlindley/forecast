@@ -1,17 +1,3 @@
-"""Candidate ranking, guardrails, verified artifact sync, and auto-promotion engine.
-
-User docs:
-    Call `evaluate_candidates(registry, forecaster_registry, now_utc=...)` to
-    rank canonical candidates against `PromotionPolicy`, and
-    `promote_best_forecaster(...)` to safely sync any winning GCS artifact and
-    append a Pacific-weekend transition via `switch_active_forecaster`.
-
-Maintainer docs:
-    Depends only on `forecast_common`, `forecast_data`, and core `forecasting`
-    modules (zero SQLite/DuckDB/backtesting imports). Every check fails closed:
-    non-weekend mutations, corrupt artifacts, and backdating raise before
-    touching live models or the schedule store.
-"""
 from __future__ import annotations
 
 import pathlib
@@ -50,7 +36,6 @@ from forecasting.runner import ForecasterResolver, switch_active_forecaster
 
 
 class PromotionOutcome(str, Enum):
-    """Structured outcome emitted by `promote_best_forecaster`."""
 
     PROMOTED = "promoted"
     DRY_RUN_WOULD_PROMOTE = "dry_run_would_promote"
@@ -62,7 +47,6 @@ class PromotionOutcome(str, Enum):
 
 @dataclass(frozen=True)
 class PromotionPolicy:
-    """Guardrails controlling candidate eligibility and hysteresis margin."""
 
     targets: tuple[CanonicalSeriesTarget, ...] = CANONICAL_BENCHMARK_TARGETS
     horizon_seconds: int = CANONICAL_HORIZON_SECONDS
@@ -98,7 +82,6 @@ class PromotionPolicy:
 
 @dataclass(frozen=True)
 class CandidateEvaluation:
-    """Eligibility verdict and equal-weighted score for one candidate record."""
 
     candidate: CandidateRecord
     eligible: bool
@@ -121,7 +104,6 @@ class CandidateEvaluation:
 
 @dataclass(frozen=True)
 class PromotionDecision:
-    """Complete audit record returned by `promote_best_forecaster`."""
 
     outcome: PromotionOutcome
     evaluated_at_utc: int
@@ -210,7 +192,6 @@ def evaluate_candidates(
     now_utc: int,
     policy: PromotionPolicy = PromotionPolicy(),
 ) -> tuple[CandidateEvaluation, ...]:
-    """Evaluate and deterministically rank all candidates in `registry` under `policy`."""
     ts = require_non_neg_int(now_utc, "now_utc")
     evaluated = [_evaluate_one(cand, forecaster_registry, ts, policy) for cand in registry.candidates]
     evaluated.sort(key=_eval_sort_key)
@@ -264,7 +245,6 @@ def sync_artifact_from_gcs(
     object_store: ObjectStore | None = None,
     artifact_bucket_uri: str | None = None,
 ) -> bool:
-    """Ensure `candidate.artifact_id` is verified and installed locally; returns True if synced from GCS."""
     if candidate.artifact_id is None:
         raise ValueError("sync_artifact_from_gcs requires candidate.artifact_id to be set")
     aid = candidate.artifact_id
@@ -379,7 +359,6 @@ def promote_best_forecaster(
     policy: PromotionPolicy = PromotionPolicy(), object_store: ObjectStore | None = None,
     artifact_bucket_uri: str | None = None, effective_from_utc: int | None = None, dry_run: bool = False,
 ) -> PromotionDecision:
-    """Evaluate GCS candidates and safely promote the best eligible forecaster."""
     now_utc, active_before = to_epoch_utc(clock.now_utc()), schedule_store.latest()
     registry = candidate_store.load()
     if registry is None:
@@ -393,7 +372,6 @@ def promote_best_forecaster(
     target_utc = _resolve_effective_from_utc(now_utc, effective_from_utc, active_before, latest_origin)
     if dry_run:
         return PromotionDecision(PromotionOutcome.DRY_RUN_WOULD_PROMOTE, now_utc, active_before, winner, None, rel_imp, target_utc, evaluations)
-    # Fail closed on Pacific-weekend and no-backdating rules before syncing any artifact to disk.
     _validate_target_before_sync(target_utc, active_before, latest_origin)
     appended, synced_id = _apply_promotion(
         winner, rel_imp, target_utc, now_utc, schedule_store, forecast_log,

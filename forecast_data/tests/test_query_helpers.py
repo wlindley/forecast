@@ -1,4 +1,3 @@
-"""Boundary tests for `forecast_data.storage.query_helpers`."""
 from __future__ import annotations
 
 import pathlib
@@ -58,11 +57,9 @@ class QueryHelpersTest(unittest.TestCase):
         self.assertEqual(full_join, "JOIN _hier_map h ON o.entity_id = h.entity_id")
         self.assertEqual((full_where, full_params), ("AND o.entity_id IN (?) ", ["OTA2201"]))
 
-        # Sub-window inside a wider span also qualifies for the simple equality join.
         sub_join, sub_where, sub_params = hier_join_clauses(spans, t0, t1, keyed=False)
         self.assertEqual((sub_join, sub_where, sub_params), ("JOIN _hier_map h ON o.entity_id = h.entity_id", "", []))
 
-        # Split span requires range predicates on `_hier_map`.
         split = (
             ResolvedHierarchySpan("OTA2201", "Auckland", t0, t1),
             ResolvedHierarchySpan("OTA2201", "Metro", t1, t2),

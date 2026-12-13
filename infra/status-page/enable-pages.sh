@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Idempotent one-command owner setup for the GitHub Pages status site.
-#
-# Usage:
-#   bash infra/status-page/enable-pages.sh \
-#     [--repo wlindley/forecast] [--repo-dir <dir>] [--dry-run]
-#
-# Why this script exists: `forecast-agent` intentionally does not hold
-# repo-admin `pages: write` permissions. Running this script once verifies
-# `.github/workflows/status-page.yml` is present and configures GitHub Pages
-# (`build_type=workflow`).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

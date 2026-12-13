@@ -1,16 +1,3 @@
-/**
- * Pure SVG geometry and time-window projection for `ForecastVsActualChart`.
- *
- * User docs:
- *   Call `buildChartModel(series, timeline, horizonSeconds, asOfUtc, window)`
- *   to project 5-minute (`24h`) or hourly-envelope (`7d`/`30d`) forecast vs.
- *   actual data, 5-minute exceedance markers, and forecaster switch lines into
- *   SVG coordinates.
- *
- * Maintainer docs:
- *   Depends only on `../data/timeFormat` and `../data/types`. Keeps SVG math
- *   pure and side-effect free so React rendering stays declarative and concise.
- */
 import { formatLocalAxisLabel, formatLocalDateTime, type AxisWindow } from "../data/timeFormat";
 import type { ActiveForecasterTimelineEntry, ActiveModelSeriesPayload } from "../data/types";
 

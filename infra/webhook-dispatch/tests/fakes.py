@@ -1,4 +1,3 @@
-"""Hand-written boundary fakes for `webhook-dispatch` unit tests."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -7,7 +6,6 @@ from boundaries import Dispatcher, HttpPost
 
 
 class FakePost(HttpPost):
-    """Scripted HTTP POST boundary fake recording each request."""
 
     def __init__(self, responses: list[tuple[int, str]]) -> None:
         self._responses = list(responses)
@@ -19,7 +17,6 @@ class FakePost(HttpPost):
 
 
 class FakeDispatcher(Dispatcher):
-    """Counting `Dispatcher` boundary fake with optional injected failure."""
 
     def __init__(self, error: Exception | None = None) -> None:
         self.calls = 0

@@ -1,33 +1,3 @@
-"""Hive-partitioned zstd Parquet writers, SQLite compaction, and unified DuckDB views (v2).
-
-User docs:
-    Construct `DuckDbParquetStore(data_dir)` to atomically write monthly
-    zstd-compressed Parquet partitions (`write_observations`,
-    `write_covariates`, or `open_backfill_writer` for direct disk-staged
-    monthly backfill flushes), compact rows from `state.sqlite`
-    (`compact_from_sqlite`), open scoped unified in-memory DuckDB views
-    (`open_query_connection`), read catalog tables directly from SQLite
-    (`read_entities`, `read_entity_hierarchy`), and inspect per-source freshness
-    from Parquet footers (`inspect_source_freshness`).
-
-Maintainer docs:
-    Depends only on `forecast_data.models`, `duckdb`, and Python stdlib
-    (no import of `state.py`, preserving the strict one-way DAG). Enforces
-    schema v2 on both `state.sqlite` (`schema_meta`) and covariate Parquet
-    files (`SchemaVersionError`). Covariate partitions sort by
-    `(name, entity_id, timestamp_utc)` for predicate pushdown and compression.
-    `compact_from_sqlite` streams one `(source, year, month)` partition at a
-    time directly from attached SQLite into zstd Parquet with bounded DuckDB
-    memory and disk spill so multi-year backfills stay within small-VM RAM.
-    `open_query_connection` disables `preserve_insertion_order` and scopes
-    `QUALIFY` deduplication solely to `(source, year, month)` timestamp slices
-    that actually overlap SQLite live buffers, keeping full-dataset scans
-    (e.g. `verify`, `/api/health`) streaming in O(1) memory. When `data_dir` or
-    `state.sqlite` is read-only (e.g. systemd `ReadOnlyPaths`), read-only paths
-    stage a private writable copy of `state.sqlite` (plus `-wal` if readable)
-    under `tempfile.gettempdir()`, cached by `(mtime_ns, size)` fingerprint and
-    cleaned up via `weakref.finalize` or `close()`.
-"""
 from __future__ import annotations
 
 import contextlib
@@ -189,8 +159,6 @@ def _validate_duckdb_limits(memory_limit_mb: int, threads: int) -> tuple[int, in
 def _configure_duckdb(
     con: duckdb.DuckDBPyConnection, *, memory_limit_mb: int, threads: int, temp_dir: pathlib.Path | None = None
 ) -> None:
-    # Cap DuckDB RAM, disable insertion-order buffering, and enable disk spill
-    # so scans/sorts/windows cannot OOM small shared VMs.
     con.execute(f"SET memory_limit = '{memory_limit_mb}MiB'")
     con.execute(f"SET threads = {threads}")
     con.execute("SET preserve_insertion_order = false")
@@ -200,7 +168,6 @@ def _configure_duckdb(
 
 
 def _query_temp_dir(data_dir: pathlib.Path) -> pathlib.Path:
-    """Prefer `<data_dir>/.duckdb_tmp` when `data_dir` exists and is writable, avoiding small `/tmp` tmpfs."""
     if data_dir.is_dir():
         candidate = data_dir / ".duckdb_tmp"
         try:
@@ -213,8 +180,6 @@ def _query_temp_dir(data_dir: pathlib.Path) -> pathlib.Path:
 
 
 def _make_connection_temp_dir(data_dir: pathlib.Path, prefix: str) -> tempfile.TemporaryDirectory[str]:
-    # Concurrent DuckDB connections sharing one temp_directory segfault when spilling;
-    # give every connection its own subdirectory under `_query_temp_dir`.
     return tempfile.TemporaryDirectory(prefix=prefix, dir=_query_temp_dir(data_dir))
 
 
@@ -226,7 +191,6 @@ def _close_scoped_connection(con: duckdb.DuckDBPyConnection, tmp_dir: tempfile.T
 
 
 class ScopedDuckDbConnection:
-    """DuckDB connection proxy owning an isolated per-connection spill directory."""
 
     def __init__(self, con: duckdb.DuckDBPyConnection, tmp_dir: tempfile.TemporaryDirectory[str]) -> None:
         self._con = con
@@ -256,7 +220,6 @@ def _month_bounds_utc(year: int, month: int) -> tuple[int, int]:
 
 
 class _MonthLookup:
-    """Fast UTC `timestamp_utc -> (year, month)` resolver via cached month bounds."""
 
     def __init__(self) -> None:
         self._start = 0
@@ -292,7 +255,6 @@ def _verify_sqlite_v2(db_path: pathlib.Path) -> None:
 
 
 class _StagedSqliteCache:
-    """Mutable holder for a store's private read-only SQLite copy, decoupled from `self` for `weakref.finalize`."""
 
     def __init__(self) -> None:
         self.fingerprint: _SqliteFingerprint | None = None
@@ -348,7 +310,6 @@ def _sqlite_read_fingerprint(db_path: pathlib.Path) -> _SqliteFingerprint:
 
 
 def _copy_private_file(src: pathlib.Path, dst: pathlib.Path) -> None:
-    # Copy bytes without preserving read-only source mode (e.g. 0o444) so SQLite can create WAL -shm.
     shutil.copyfile(src, dst)
     os.chmod(dst, 0o600)
 
@@ -357,7 +318,6 @@ def _stage_readable_sqlite_once(
     db_path: pathlib.Path,
 ) -> tuple[_SqliteFingerprint, tempfile.TemporaryDirectory[str], pathlib.Path]:
     fp = _sqlite_read_fingerprint(db_path)
-    # Allocate under tempfile.gettempdir() so systemd PrivateTmp isolates the private copy.
     tmp_dir = tempfile.TemporaryDirectory(prefix=_RO_SQLITE_STAGE_PREFIX)
     try:
         stage_root = pathlib.Path(tmp_dir.name)
@@ -381,8 +341,6 @@ def _stage_readable_sqlite_once(
 def _stage_readable_sqlite_with_retry(
     db_path: pathlib.Path,
 ) -> tuple[_SqliteFingerprint, tempfile.TemporaryDirectory[str], pathlib.Path]:
-    # Concurrent writer checkpoints or WAL rotations mid-copy can cause transient SQLite errors;
-    # re-stage cleanly from scratch in a fresh temp directory up to _RO_SQLITE_MAX_RETRIES times.
     for _ in range(_RO_SQLITE_MAX_RETRIES):
         try:
             return _stage_readable_sqlite_once(db_path)
@@ -427,7 +385,6 @@ def _merge_into_parquet_atomic(
     *, dedupe_cols: str, order_cols: str, memory_limit_mb: int, threads: int,
     attach_db_path: pathlib.Path | None = None, params: Sequence[object] = (),
 ) -> None:
-    """Atomically merge `incoming_sql` with existing Parquet at `target` into zstd Parquet."""
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_parquet = target.parent / f".part.{os.getpid()}.{uuid.uuid4().hex}.parquet.tmp"
     expected_names = tuple(name for name, _ in columns)
@@ -451,7 +408,6 @@ def _merge_csv_into_parquet(
     csv_path: pathlib.Path, target: pathlib.Path, columns: Sequence[tuple[str, str]],
     *, dedupe_cols: str, order_cols: str, memory_limit_mb: int, threads: int,
 ) -> None:
-    """Atomically merge a staged headerless CSV into a monthly zstd Parquet partition."""
     col_names = ", ".join(name for name, _ in columns)
     incoming = (
         f"SELECT {col_names}, 1 AS _prio FROM read_csv('{_qpath(csv_path)}', "
@@ -467,7 +423,6 @@ def _write_partition_atomic(
     target: pathlib.Path, columns: Sequence[tuple[str, str]], rows: list[tuple[object, ...]],
     *, dedupe_cols: str, order_cols: str, memory_limit_mb: int, threads: int,
 ) -> None:
-    """Merge `rows` with existing Parquet at `target` and swap atomically."""
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as stage_dir:
         csv_path = pathlib.Path(stage_dir) / "incoming.csv"
@@ -515,7 +470,6 @@ def _compact_partition_from_sqlite(
     db_path: pathlib.Path, target: pathlib.Path, spec: _DatasetCompactSpec,
     where_part: str, params: Sequence[object], *, memory_limit_mb: int, threads: int,
 ) -> None:
-    """Stream one `(source, year, month)` slice from SQLite straight to zstd Parquet."""
     incoming = f"SELECT {spec.sqlite_select_sql}, 1 AS _prio FROM state_db.{spec.table} {where_part}"
     _merge_into_parquet_atomic(
         target, incoming, spec.columns, dedupe_cols=spec.dedupe_cols, order_cols=spec.order_cols,
@@ -659,7 +613,6 @@ def _dedupe_view_sql(parts: list[str], cols: str, partition_cols: str, empty_sql
     if not parts:
         return empty_sql
     union_sql = " UNION ALL ".join(parts)
-    # Wrap QUALIFY in a subquery so it composes unambiguously inside an outer UNION ALL.
     return (
         f"SELECT {cols} FROM (SELECT {cols} FROM ({union_sql}) "
         f"QUALIFY row_number() OVER (PARTITION BY {partition_cols} "
@@ -758,9 +711,6 @@ def _build_unified_view_sql(
     live_ranges: dict[tuple[str, int, int], tuple[int, int]],
     *, sqlite_where: str = "",
 ) -> str:
-    """Build a unified Parquet + SQLite view that only deduplicates overlapping slices."""
-    # Parquet monthly partitions and SQLite PKs are each internally unique, so non-overlapping
-    # slices stream without a full-dataset WINDOW operator (avoiding OOM on multi-year stores).
     if not parquet_files and not live_ranges:
         return spec.empty_sql
     if not parquet_files:
@@ -777,14 +727,12 @@ def _build_unified_view_sql(
 
 
 class ParquetBackfillWriter:
-    """Disk-backed monthly staging writer that flushes directly to zstd Parquet."""
 
     def __init__(self, store: DuckDbParquetStore) -> None:
         self._store = store
         self._month = _MonthLookup()
         parquet_root = store.data_dir / "parquet"
         parquet_root.mkdir(parents=True, exist_ok=True)
-        # Keep staging on the data disk rather than /tmp (which may be a small tmpfs).
         self._tmp_dir = tempfile.TemporaryDirectory(prefix=".backfill_stage_", dir=parquet_root)
         self._stage_root = pathlib.Path(self._tmp_dir.name)
         self._obs_files: dict[tuple[str, int, int], tuple[pathlib.Path, int]] = {}
@@ -813,7 +761,6 @@ class ParquetBackfillWriter:
     def stage_batch(
         self, observations: Iterable[Observation], covariates: Iterable[Covariate] = ()
     ) -> frozenset[tuple[str, int, int]]:
-        """Append one batch's rows to per-month temp CSVs; return touched `(source, y, m)` keys."""
         obs_grouped: dict[tuple[str, int, int], list[tuple[object, ...]]] = defaultdict(list)
         for o in observations:
             y, m = self._month.resolve(o.timestamp_utc)
@@ -845,7 +792,6 @@ class ParquetBackfillWriter:
         return True
 
     def flush_months(self, months: Iterable[tuple[str, int, int]]) -> int:
-        """Atomically write staged CSVs for `months` to zstd Parquet and delete temp files."""
         flushed = 0
         for key in sorted(set(months)):
             obs_ok = self._flush_dataset_month(_OBS_COMPACT_SPEC, self._obs_files, key)
@@ -868,7 +814,6 @@ class ParquetBackfillWriter:
 
 
 class DuckDbParquetStore:
-    """Manages Hive-partitioned Parquet files and unified DuckDB analytical views."""
 
     def __init__(
         self,
@@ -898,25 +843,21 @@ class DuckDbParquetStore:
 
     @property
     def verified_covariate_paths(self) -> frozenset[pathlib.Path]:
-        """Return an immutable snapshot of covariate Parquet paths currently verified in cache."""
         with self._verified_cov_lock:
             return frozenset(self._verified_cov_schemas)
 
     @property
     def staged_sqlite_path(self) -> pathlib.Path | None:
-        """Return the active private staged SQLite copy for a read-only store, or `None`."""
         with self._ro_sqlite_lock:
             return self._ro_sqlite.staged_path
 
     def close(self) -> None:
-        """Clean up any private temporary directory staged for read-only SQLite reads."""
         with self._ro_sqlite_lock:
             old = self._ro_sqlite.clear()
         if old is not None:
             old.cleanup()
 
     def _resolve_readable_sqlite_path(self) -> pathlib.Path:
-        """Return a WAL-readable SQLite path (direct when writable, else cached private staged copy)."""
         if not self.state_db_path.is_file() or _is_writable_sqlite_store(self.data_dir, self.state_db_path):
             return self.state_db_path
         with self._ro_sqlite_lock:
@@ -949,7 +890,6 @@ class DuckDbParquetStore:
         return written
 
     def open_backfill_writer(self) -> ParquetBackfillWriter:
-        """Open a disk-backed writer that flushes monthly backfill partitions straight to Parquet."""
         return ParquetBackfillWriter(self)
 
     def write_observations(self, rows: Iterable[Observation]) -> int:
@@ -1003,7 +943,6 @@ class DuckDbParquetStore:
     def compact_from_sqlite(
         self, *, cutoff_utc: int | None = None, only_reconciled: bool = False, prune_sqlite: bool = True
     ) -> CompactionSummary:
-        """Stream eligible rows from `state.sqlite` partition-by-partition into monthly Parquet."""
         if not self.state_db_path.is_file():
             return CompactionSummary(0, 0, 0)
         _verify_sqlite_v2(self.state_db_path)
@@ -1090,7 +1029,6 @@ class DuckDbParquetStore:
         self, *, source: str | None = None, start_utc: int | None = None,
         end_utc: int | None = None, include_covariates: bool = True, include_dimensions: bool = True,
     ) -> ScopedDuckDbConnection:
-        """Open an in-memory DuckDB connection exposing unified v2 Parquet + SQLite views."""
         src = None if source is None else validate_source_id(source)
         if start_utc is not None and end_utc is not None and start_utc > end_utc:
             raise ValueError(f"start_utc ({start_utc}) must be <= end_utc ({end_utc})")
@@ -1119,7 +1057,6 @@ class DuckDbParquetStore:
         return ScopedDuckDbConnection(con, tmp_dir)
 
     def fingerprint_observation_store(self) -> tuple[tuple[str, int, int], ...]:
-        """Return a fast `(path, mtime_ns, size)` fingerprint of observation Parquet + SQLite files."""
         wal_path = self.data_dir / "state.sqlite-wal"
         candidates = [self.state_db_path, wal_path, *self._glob_partitions(self.observations_dir, None)]
         entries: list[tuple[str, int, int]] = []
@@ -1128,15 +1065,12 @@ class DuckDbParquetStore:
                 st = path.stat()
             except FileNotFoundError:
                 continue
-            # SQLite creates a 0-byte `-wal` file while any reader is open and removes it on close;
-            # an empty WAL contains zero frames and must not trigger spurious cache invalidations.
             if path == wal_path and st.st_size == 0:
                 continue
             entries.append((str(path), st.st_mtime_ns, st.st_size))
         return tuple(entries)
 
     def read_entities(self, source: str) -> tuple[Entity, ...]:
-        """Read entity catalog rows directly from `state.sqlite` without opening DuckDB."""
         src = validate_source_id(source)
         if not self.state_db_path.is_file():
             return ()
@@ -1157,7 +1091,6 @@ class DuckDbParquetStore:
         )
 
     def read_entity_hierarchy(self, source: str, *, level: str | None = None) -> tuple[HierarchyEntry, ...]:
-        """Read effective-dated hierarchy rows directly from `state.sqlite` without opening DuckDB."""
         src = validate_source_id(source)
         lvl = None if level is None else validate_identifier(level, "level")
         if not self.state_db_path.is_file():
@@ -1188,7 +1121,6 @@ class DuckDbParquetStore:
     def read_reconciliation_audits(
         self, source: str | None = None, *, limit: int | None = None
     ) -> tuple[ReconciliationAudit, ...]:
-        """Read reconciliation parity rows from `state.sqlite` in newest-first order."""
         sql = (
             "SELECT source, trading_date, reconciled_utc, matched_slots, missing_live_slots, "
             "max_abs_diff_kw, mean_abs_diff_kw FROM reconciliation_audit"
@@ -1208,7 +1140,6 @@ class DuckDbParquetStore:
         )
 
     def read_ingest_runs(self, *, limit: int | None = None) -> tuple[IngestRun, ...]:
-        """Read ingest/reconcile/poll run rows from `state.sqlite` in newest-first order."""
         sql = (
             "SELECT run_id, command, source, started_utc, finished_utc, status, rows_written, detail "
             "FROM ingest_runs ORDER BY started_utc DESC, run_id DESC"
@@ -1224,7 +1155,6 @@ class DuckDbParquetStore:
         )
 
     def read_backups(self, *, limit: int | None = None) -> tuple[BackupRecord, ...]:
-        """Read GCS backup history rows from `state.sqlite` in newest-first order."""
         sql = (
             "SELECT snapshot_id, created_utc, bucket_uri, file_count, total_bytes, manifest_sha256 "
             "FROM backup_history ORDER BY created_utc DESC, snapshot_id DESC"
@@ -1243,7 +1173,6 @@ class DuckDbParquetStore:
         self, con: duckdb.DuckDBPyConnection | ScopedDuckDbConnection,
         source: str, level: str, *, tz: str, start_utc: int, end_utc: int, keys: Sequence[str] = (),
     ) -> tuple[ResolvedHierarchySpan, ...]:
-        """Resolve effective-dated hierarchy rows into disjoint UTC spans and load `_hier_map`."""
         entries = self.read_entity_hierarchy(source, level=level)
         spans = resolve_hierarchy_intervals(entries, tz=tz, start_utc=start_utc, end_utc=end_utc, keys=keys)
         load_hier_map(con, spans)
@@ -1294,7 +1223,6 @@ class DuckDbParquetStore:
         return bounds, total
 
     def inspect_source_freshness(self, sources: Sequence[str] | None = None) -> dict[str, SourceFreshnessStats]:
-        """Compute exact per-source bounds and non-missing counts using Parquet footers + boundary/overlap slices."""
         wanted = None if sources is None else tuple(validate_source_id(s) for s in sources)
         sqlite_path = self._resolve_readable_sqlite_path() if self.state_db_path.is_file() else self.state_db_path
         ent_counts, live_ranges, live_nm = _read_sqlite_freshness_inputs(sqlite_path)
@@ -1305,7 +1233,6 @@ class DuckDbParquetStore:
                 by_src[key[0]].append((key, p))
         all_srcs = sorted(set(wanted) if wanted is not None else (set(by_src) | set(ent_counts) | {k[0] for k in live_nm}))
         partials: dict[str, tuple[tuple[int | None, int | None], int, list[tuple[str, int, int]]]] = {}
-        # Close the footer connection before opening overlap-month connections so peak RAM stays at 1x limit.
         if any(by_src.get(s) for s in all_srcs):
             with _make_connection_temp_dir(self.data_dir, "fresh_") as fresh_tmp, duckdb.connect(":memory:") as con:
                 _configure_duckdb(con, memory_limit_mb=self._memory_limit_mb, threads=self._threads, temp_dir=pathlib.Path(fresh_tmp))

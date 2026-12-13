@@ -1,14 +1,3 @@
-/**
- * Runtime JSON schema validators for status-page manifests and snapshots.
- *
- * User docs:
- *   Call `parseManifest`, `parseSectionSnapshot`, or `parseOverviewPayload`
- *   on untrusted JSON. Invalid inputs throw `SchemaValidationError`.
- *
- * Maintainer docs:
- *   Depends only on `./types`. Regexes mirror `status_page/codecs.py` so
- *   malformed IDs, path traversal, or non-UTC dates fail at the fetch boundary.
- */
 import {
   SECTION_CATEGORIES,
   SECTION_ID_RE,

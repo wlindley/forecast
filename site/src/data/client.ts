@@ -1,15 +1,3 @@
-/**
- * Typed HTTP client for fetching `data/manifest.json` and section payloads.
- *
- * User docs:
- *   Use `new DataClient(ports.fetch)` (or `fetchManifest` / `fetchSection`) to
- *   retrieve validated `SiteManifest` and `SectionSnapshot` payloads with
- *   `cache: "no-store"` so CDN/browser caches never serve stale status data.
- *
- * Maintainer docs:
- *   Depends only on `../boundaries/browser`, `./types`, and `./validators`.
- *   Rejects non-canonical section paths before issuing network requests.
- */
 import type { FetchPort } from "../boundaries/browser";
 import { SECTION_ID_SOURCE, type SectionSnapshot, type SiteManifest } from "./types";
 import { parseManifest, parseSectionSnapshot } from "./validators";

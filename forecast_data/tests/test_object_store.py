@@ -6,7 +6,6 @@ from forecast_data.boundaries.object_store import GcsCliObjectStore, ObjectStore
 
 
 class _RecordingRun:
-    """Minimal stand-in for `subprocess.run` that records argv and returns/raises."""
 
     def __init__(self, stdout: str = "", error: subprocess.CalledProcessError | None = None) -> None:
         self._stdout = stdout

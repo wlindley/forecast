@@ -1,4 +1,3 @@
-"""Boundary unit tests for `status_page.builder` (`SiteBuilder` and `validate_bundle`)."""
 from __future__ import annotations
 
 import json
@@ -82,7 +81,6 @@ class SiteBuilderTest(unittest.TestCase):
             validated = validate_bundle(out_dir)
             self.assertEqual(validated, first.manifest)
 
-            # Second build at later timestamp appends a second history point.
             clock.advance(3600)
             second = builder.build(cfg)
             self.assertEqual(len(store.load_history("overview")), 2)
@@ -134,7 +132,6 @@ class SiteBuilderTest(unittest.TestCase):
             self.assertIsNone(store.load_latest("overview"))
             self.assertIsNone(store.meta_updated_at)
 
-            # Deduplicates in memory when point_id is already present in stored history.
             store.append_history("overview", res.snapshots[0].history[0])
             res2 = builder.build(
                 BuildConfig(repo_dir=Path(tmp), out_dir=out_dir, write_history=False)
@@ -192,7 +189,6 @@ class ValidateBundleTest(unittest.TestCase):
             manifest_path = out_dir / "data" / "manifest.json"
             sec_path = out_dir / "data" / "sections" / "overview.json"
 
-            # Metadata drift in manifest while section hash matches file.
             m_raw = json.loads(manifest_path.read_text(encoding="utf-8"))
             m_raw["sections"][0]["summary"] = "drifted summary"
             manifest_path.write_text(json.dumps(m_raw), encoding="utf-8")
@@ -200,7 +196,6 @@ class ValidateBundleTest(unittest.TestCase):
                 validate_bundle(out_dir)
             self.assertTrue(any("metadata drift" in err for err in drift_ctx.exception.errors))
 
-            # Unsupported section schemaVersion and corrupt section JSON.
             self._build_valid(out_dir)
             s_raw = json.loads(sec_path.read_text(encoding="utf-8"))
             s_raw["schemaVersion"] = 99
@@ -214,7 +209,6 @@ class ValidateBundleTest(unittest.TestCase):
                 validate_bundle(out_dir)
             self.assertTrue(any("Invalid section file" in err for err in bad_sec_ctx.exception.errors))
 
-            # Non-object, invalid schema, and corrupt manifest JSON.
             manifest_path.write_text("[]", encoding="utf-8")
             with self.assertRaises(ValidationError):
                 validate_bundle(out_dir)

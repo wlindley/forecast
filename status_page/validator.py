@@ -1,15 +1,3 @@
-"""Read-only validator for emitted `status_page` static data bundles.
-
-User docs:
-    Call `validate_bundle(out_dir)` after building (or in CI) to verify that
-    `data/manifest.json` and every referenced `data/sections/<id>.json` file
-    exist, conform to `SCHEMA_VERSION`, and match their SHA-256 `contentHash`.
-
-Maintainer docs:
-    Depends only on `status_page.models`. Kept separate from
-    `status_page.builder` so read-only validation stays decoupled from
-    collectors, git, and history persistence.
-"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -27,7 +15,6 @@ MANIFEST_REL_PATH = Path("data") / "manifest.json"
 
 
 class ValidationError(RuntimeError):
-    """Raised when an emitted status-page data bundle fails validation."""
 
     def __init__(self, errors: tuple[str, ...]) -> None:
         self.errors = errors
@@ -64,7 +51,6 @@ def _validate_section_file(out_dir: Path, entry: ManifestEntry) -> list[str]:
 
 
 def validate_bundle(out_dir: Path) -> SiteManifest:
-    """Validate `data/manifest.json` and every referenced section file."""
     root = Path(out_dir)
     manifest_path = root / MANIFEST_REL_PATH
     if not manifest_path.is_file():

@@ -1,4 +1,3 @@
-"""Unit tests for prompt construction, JSON schemas, and quote grounding validation."""
 from __future__ import annotations
 
 import unittest

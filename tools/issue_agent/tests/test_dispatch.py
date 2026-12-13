@@ -240,7 +240,6 @@ class ParallelDispatchTest(unittest.TestCase):
             def pending(self):
                 res = super().pending()
                 if self.poll_count == 2:
-                    # Advance past pickup_window_s as soon as the first mid-run poll fires.
                     clock.set(5.0)
                     second_poll.set()
                 return res
@@ -340,7 +339,6 @@ class ShepherdDispatchTest(unittest.TestCase):
                 shepherd=shepherd, pr_source=FakeShepherdPRSource([pr]),
             )
             self.assertEqual(rc, 0)
-            # Shepherd PR #9 ran before normal issue #10 under max_workers=1
             self.assertEqual(ws.opened, ["/work/shepherd-9", "/work/issue-10"])
             self.assertEqual(gh.merged, [(9, "a" * 40)])
             self.assertIn("shepherd pr #9: merged (ok)", out.getvalue())
@@ -371,7 +369,6 @@ class ShepherdDispatchTest(unittest.TestCase):
                 out=io.StringIO(), shepherd=shepherd, pr_source=pr_source,
             )
             self.assertEqual(rc, 0)
-            # PR #7 ran as normal worker (pr-7), PR #8 ran once as shepherd (deduplicated across re-polls)
             self.assertIn("/work/pr-7", ws.opened)
             self.assertEqual(ws.opened.count("/work/shepherd-8"), 1)
             self.assertEqual(gh.merged, [(8, "a" * 40)])

@@ -1,5 +1,3 @@
-"""Boundary tests for handler: settings from env, and acting on a decision."""
-
 import json
 import unittest
 

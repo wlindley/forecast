@@ -1,17 +1,3 @@
-/**
- * Active Forecaster dashboard page (`#/active_model`).
- *
- * User docs:
- *   Displays the currently active global Forecaster, canonical series switcher
- *   (`heatpump:fleet_total` / `nz_emi:total:NZ`), trailing 1h / 24h / 30d
- *   objective & coverage score cards, adaptive 30-day Forecast vs. Actual SVG
- *   chart, Pacific weekend switch timeline, and top-10 worst exceedances.
- *
- * Maintainer docs:
- *   Depends on `../components/{ActiveModelViews,ForecastVsActualChart,StatusBadge}`,
- *   `../data/{types,validators}`, and `./pageProps`. Degrades cleanly to a
- *   pending card before the first snapshot arrives or on schema mismatch.
- */
 import { useState, type ReactElement } from "react";
 import {
   ActiveForecasterHeaderCard,

@@ -1,4 +1,3 @@
-"""End-to-end CLI boundary tests for `forecasting.cli` and `python -m forecasting`."""
 from __future__ import annotations
 
 import io
@@ -59,7 +58,6 @@ class ForecastingCliTest(unittest.TestCase):
         loader = _seeded_loader(_AS_OF, hours=48)
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = pathlib.Path(tmp)
-            # Initial status on empty DB (both JSON and human text, plus --data-dir before/after subcommand).
             code, out, err = self._invoke(["status", "--data-dir", str(data_dir), "--json"], clock=clock)
             self.assertEqual((code, err), (0, ""))
             st = json.loads(out)
@@ -70,7 +68,6 @@ class ForecastingCliTest(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn("Active forecaster: none", out)
 
-            # First `run` auto-bootstraps, backfills, and writes snapshots/active_model/latest.json atomically.
             code, out, err = self._invoke(
                 ["run", "--data-dir", str(data_dir), "--bootstrap-days", "1", "--lookback-minutes", "30"],
                 clock=clock, loader=loader,
@@ -85,7 +82,6 @@ class ForecastingCliTest(unittest.TestCase):
             parsed = SectionSnapshot.from_dict(json.loads(snap_path.read_text(encoding="utf-8")))
             self.assertEqual(parsed.status, SectionStatus.OK)
 
-            # Second `run` uses incremental lookback (no re-bootstrap, 0 new at same clock).
             code, out, _ = self._invoke(
                 ["run", "--data-dir", str(data_dir), "--bootstrap-days", "1", "--lookback-minutes", "30"],
                 clock=clock, loader=loader,
@@ -95,7 +91,6 @@ class ForecastingCliTest(unittest.TestCase):
             self.assertIsNone(res2["issue"]["bootstrapped"])
             self.assertEqual(res2["issue"]["newlyIssued"], 0)
 
-            # `snapshot` writes to stdout when --out omitted, and to file when --out given.
             code, out, _ = self._invoke(["snapshot", "--data-dir", str(data_dir), "--days", "1"], clock=clock, loader=loader)
             self.assertEqual(code, 0)
             self.assertEqual(SectionSnapshot.from_dict(json.loads(out)).section_id, "active_model")
@@ -113,13 +108,11 @@ class ForecastingCliTest(unittest.TestCase):
         loader = _seeded_loader(_AS_OF, hours=48)
         with tempfile.TemporaryDirectory() as tmp:
             env = {"FORECAST_DATA_DIR": tmp}
-            # Reject weekday timestamp.
             mon_iso = datetime.fromtimestamp(_MON1, tz=_PT).isoformat()
             code, _, err = self._invoke(["switch", "--model", "persistence", "--effective-from", mon_iso], clock=clock, env=env)
             self.assertEqual(code, 1)
             self.assertIn("Saturday or Sunday", err)
 
-            # Reject bad JSON params and malformed JSON syntax.
             for bad_json in ("[]", "{bad"):
                 code, _, err = self._invoke(
                     ["switch", "--model", "persistence", "--effective-from", "now", "--params-json", bad_json], clock=clock, env=env
@@ -127,7 +120,6 @@ class ForecastingCliTest(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("--params-json", err)
 
-            # Valid switch at `now` (Saturday) with explicit --version succeeds.
             code, out, err = self._invoke(
                 ["switch", "--model", "persistence", "--version", "1", "--effective-from", "now", "--reason", "Initial"],
                 clock=clock, env=env,
@@ -136,7 +128,6 @@ class ForecastingCliTest(unittest.TestCase):
             sw = json.loads(out)
             self.assertEqual(sw["entry"]["forecaster_id"], "persistence@1")
 
-            # Backfill at _AS_OF, then verify backdating is rejected while future Saturday pre-schedule succeeds.
             clock.set(datetime.fromtimestamp(_AS_OF, tz=timezone.utc))
             code, out, err = self._invoke(["backfill", "--days", "1"], clock=clock, loader=loader, env=env)
             self.assertEqual((code, err), (0, ""))
@@ -151,7 +142,6 @@ class ForecastingCliTest(unittest.TestCase):
             self.assertEqual((code, err), (0, ""))
             self.assertEqual(json.loads(out)["entry"]["forecaster_id"], "persistence@1b")
 
-            # Human status shows active entry and 2 timeline entries.
             code, out, _ = self._invoke(["status"], clock=clock, env=env)
             self.assertEqual(code, 0)
             self.assertIn("persistence@1", out)
@@ -164,18 +154,15 @@ class ForecastingCliTest(unittest.TestCase):
         art_store = InMemoryForecasterStore(reg)
         art_store.save(PersistenceForecaster(), ArtifactProvenance("art-1", (_HP,), _SAT1, CANONICAL_HORIZON_SECONDS, 0.999, _SAT1))
         with tempfile.TemporaryDirectory() as tmp:
-            # run --bootstrap-days 0 emits a pending snapshot without bootstrapping.
             code, out, err = self._invoke(
                 ["run", "--data-dir", tmp, "--bootstrap-days", "0", "--lookback-minutes", "15"], clock=clock, loader=loader
             )
             self.assertEqual((code, err), (0, ""))
             self.assertEqual(json.loads(out)["snapshotStatus"], "pending")
-            # Unaligned --effective-from rejected.
             unaligned = datetime.fromtimestamp(_SAT1 + 17, tz=_PT).isoformat()
             code, _, err = self._invoke(["switch", "--data-dir", tmp, "--model", "persistence", "--effective-from", unaligned], clock=clock)
             self.assertEqual(code, 1)
             self.assertTrue(err.startswith("error:"))
-            # Artifact-backed switch infers version from artifact manifest.
             code, out, err = self._invoke(
                 ["switch", "--data-dir", tmp, "--model", "persistence", "--artifact-id", "art-1", "--effective-from", "now"],
                 clock=clock, artifact_store=art_store,
@@ -204,14 +191,12 @@ class ForecastingCliTest(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as tmp:
             env = {"FORECAST_DATA_DIR": tmp, "FORECAST_BACKUP_BUCKET": "gs://my-backup-bucket"}
-            # Missing bucket fails cleanly.
             code, _, err = self._invoke(
                 ["promote", "--data-dir", tmp], clock=FakeClock(datetime.fromtimestamp(_SUN_1700, tz=timezone.utc)), object_store=obj
             )
             self.assertEqual(code, 1)
             self.assertIn("bucket", err.lower())
 
-            # Weekday --dry-run succeeds; weekday non-dry-run fails closed.
             mon_clock = FakeClock(datetime.fromtimestamp(_MON1, tz=timezone.utc))
             code, out, err = self._invoke(["promote", "--dry-run", "--json"], clock=mon_clock, object_store=obj, env=env)
             self.assertEqual((code, err), (0, ""))
@@ -220,7 +205,6 @@ class ForecastingCliTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("Saturday or Sunday", err)
 
-            # Sunday 17:00 PT promotes via FORECAST_BACKUP_BUCKET -> /backtest-artifacts, then second call is already_active.
             sun_clock = FakeClock(datetime.fromtimestamp(_SUN_1700 + 10, tz=timezone.utc))
             code, out, err = self._invoke(
                 ["promote", "--min-improvement-pct", "1.0", "--max-abstention-pct", "5.0", "--max-age-days", "0"],
@@ -239,7 +223,6 @@ class ForecastingCliTest(unittest.TestCase):
             self.assertEqual((code, err), (0, ""))
             self.assertEqual(json.loads(out)["outcome"], "already_active")
 
-            # FORECAST_ARTIFACT_BUCKET env precedence and invalid --max-age-days.
             code, out, err = self._invoke(
                 ["promote", "--dry-run"],
                 clock=sun_clock, object_store=obj,
@@ -251,7 +234,6 @@ class ForecastingCliTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("--max-age-days", err)
 
-            # Corrupt registry JSON fails closed with exit 1.
             obj.objects["gs://my-backup-bucket/backtest-artifacts/candidates.json"] = b"{bad"
             code, _, err = self._invoke(["promote", "--dry-run"], clock=sun_clock, object_store=obj, env=env)
             self.assertEqual(code, 1)

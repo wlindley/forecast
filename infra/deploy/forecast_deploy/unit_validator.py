@@ -1,18 +1,3 @@
-"""Strict allowlist validator for `forecast-data` systemd units and `config.env`.
-
-User docs:
-    Call `validate_release_units(systemd_dir)` to read and verify every
-    `forecast-data-*.{service,timer}` file once into immutable `UnitFile`
-    objects. Call `validate_config_env(raw)` and `render_config_env(...)` to
-    safely preserve backup bucket settings when refreshing `config.env`.
-
-Maintainer docs:
-    Depends only on `forecast_deploy.models` and stdlib. Uses a custom strict
-    INI parser (instead of `configparser`) so duplicate keys (`EnvironmentFile`)
-    are preserved, line continuations are blocked, and unknown sections or
-    directives fail closed before any privileged write occurs.
-"""
-
 from __future__ import annotations
 
 import re
@@ -182,7 +167,6 @@ def _validate_timer(name: str, sections: dict[str, dict[str, list[str]]], servic
 
 
 def validate_release_units(systemd_dir: Path) -> tuple[UnitFile, ...]:
-    """Read and validate all unit files in `systemd_dir` once into memory."""
     if not systemd_dir.is_dir() or systemd_dir.is_symlink():
         raise UnitValidationError(f"systemd directory missing or symlinked: {systemd_dir}")
     units: list[UnitFile] = []
@@ -218,7 +202,6 @@ def _normalize_bucket_uri(raw: str) -> str:
 
 
 def validate_config_env(raw: str) -> tuple[str, str]:
-    """Extract and validate `(bucket_uri, data_dir)` from existing `config.env`."""
     values: dict[str, str] = {}
     for line in raw.splitlines():
         stripped = line.strip()
@@ -236,7 +219,6 @@ def validate_config_env(raw: str) -> tuple[str, str]:
 
 
 def render_config_env(bucket_uri: str, data_dir: str = "/var/lib/forecast-data") -> str:
-    """Render canonical `/etc/forecast-data/config.env` targeting `/opt/forecast-data/current`."""
     norm_bucket = _normalize_bucket_uri(bucket_uri)
     if not _DATA_DIR_RE.fullmatch(data_dir) or ".." in data_dir.split("/"):
         raise UnitValidationError(f"Invalid data_dir: {data_dir!r}")

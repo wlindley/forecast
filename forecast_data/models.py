@@ -1,21 +1,3 @@
-"""Canonical 5-minute UTC domain types, time helpers, unit conversions, and source specs.
-
-User docs:
-    Import `INTERVAL_SECONDS`, `SCHEMA_VERSION`, `SchemaVersionError`, `Quality`,
-    `RollupAgg`, slug validators (`validate_source_id`, `validate_identifier`),
-    time helpers (`require_utc`, `to_epoch_utc`, `align_5m_floor`,
-    `align_5m_ceil`, `validate_5m_timestamp`, `utc_grid_5m`), power converters
-    (`mw_to_kw`, `w_to_kw`), and canonical records (`Observation`, `Covariate`,
-    `Entity`, `HierarchyEntry`, `CovariateSpec`, `HierarchyLevel`, `SourceSpec`,
-    `SourceBatch`, `CatalogBatch`).
-
-Maintainer docs:
-    Leaf module in the `forecast_data` DAG (Python stdlib only, zero source-
-    specific types). Invalid states are rejected at construction time: invalid
-    slugs, naive datetimes, booleans (which subclass `int`), non-finite floats,
-    invalid IANA timezones, and unaligned timestamps all raise `ValueError`.
-    Signed loads are preserved because grid nodes can report net injection.
-"""
 from __future__ import annotations
 
 import re
@@ -35,13 +17,12 @@ from forecast_common.validation import (
 INTERVAL_SECONDS = 300
 SCHEMA_VERSION = 2
 _SLUG_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
-# Cache already-validated slugs so hot-path Observation/Covariate construction skips regex matching.
 _VALID_SLUGS: set[str] = set()
 RESERVED_LEVELS = frozenset({"entity", "fleet_total", "per_active_mean", "fixed_cohort"})
 
 
 class SchemaVersionError(RuntimeError):
-    """Raised when opening a pre-v2 SQLite database or Parquet partition."""
+    pass
 
 
 class Quality(str, Enum):
@@ -50,7 +31,6 @@ class Quality(str, Enum):
 
 
 class RollupAgg(str, Enum):
-    """Aggregation rule when rolling up a covariate across multiple entities."""
     SUM = "sum"
     AVG = "avg"
 
@@ -67,7 +47,6 @@ def _require_date(value: object, name: str) -> date:
 
 
 def validate_identifier(value: object, name: str = "identifier") -> str:
-    """Validate a lowercase alphanumeric/underscore slug (`^[a-z][a-z0-9_]{0,63}$`)."""
     if type(value) is str and value in _VALID_SLUGS:
         return value
     if not isinstance(value, str) or not _SLUG_RE.match(value):
@@ -78,12 +57,10 @@ def validate_identifier(value: object, name: str = "identifier") -> str:
 
 
 def validate_source_id(value: object) -> str:
-    """Validate a canonical data source slug (e.g., `nz_emi`, `heatpump`)."""
     return validate_identifier(value, "source")
 
 
 def to_epoch_utc(dt: datetime) -> int:
-    """Return non-negative integer UTC epoch seconds for an aware datetime."""
     epoch = int(require_utc(dt).timestamp())
     return require_non_neg_int(epoch, "timestamp_utc")
 
@@ -93,20 +70,17 @@ def _to_raw_epoch(ts: int | datetime) -> int:
 
 
 def align_5m_floor(ts: int | datetime) -> int:
-    """Floor a UTC epoch or aware datetime to the nearest 300s boundary."""
     epoch = _to_raw_epoch(ts)
     return epoch - (epoch % INTERVAL_SECONDS)
 
 
 def align_5m_ceil(ts: int | datetime) -> int:
-    """Ceil a UTC epoch or aware datetime to the nearest 300s boundary."""
     epoch = _to_raw_epoch(ts)
     rem = epoch % INTERVAL_SECONDS
     return epoch if rem == 0 else epoch + (INTERVAL_SECONDS - rem)
 
 
 def validate_5m_timestamp(ts: int) -> int:
-    """Ensure `ts` is a non-negative integer multiple of 300 UTC seconds."""
     epoch = require_non_neg_int(ts, "timestamp_utc")
     if epoch % INTERVAL_SECONDS != 0:
         raise ValueError(f"timestamp_utc {epoch} is not aligned to {INTERVAL_SECONDS}s")
@@ -114,7 +88,6 @@ def validate_5m_timestamp(ts: int) -> int:
 
 
 def utc_grid_5m(start_utc: int, end_utc: int) -> tuple[int, ...]:
-    """Return half-open 5m UTC timestamps `[start_utc, end_utc)`."""
     start, end = validate_5m_timestamp(start_utc), validate_5m_timestamp(end_utc)
     if start > end:
         raise ValueError(f"start_utc ({start}) must be <= end_utc ({end})")
@@ -122,12 +95,10 @@ def utc_grid_5m(start_utc: int, end_utc: int) -> tuple[int, ...]:
 
 
 def mw_to_kw(mw: float) -> float:
-    """Convert megawatts to kilowatts, preserving signed values."""
     return require_finite_float(mw, "mw") * 1000.0
 
 
 def w_to_kw(watts: float) -> float:
-    """Convert watts to kilowatts, preserving signed values."""
     return require_finite_float(watts, "watts") / 1000.0
 
 
@@ -138,7 +109,6 @@ def _epoch_year_month(timestamp_utc: int) -> tuple[int, int]:
 
 @dataclass(frozen=True, slots=True)
 class Observation:
-    """Single canonical 5-minute UTC load observation (kW, signed)."""
     timestamp_utc: int
     source: str
     entity_id: str
@@ -169,7 +139,6 @@ class Observation:
 
 @dataclass(frozen=True, slots=True)
 class Covariate:
-    """Single tall-format numeric covariate observation for any data source."""
     timestamp_utc: int
     source: str
     entity_id: str
@@ -196,7 +165,6 @@ class Covariate:
 
 @dataclass(frozen=True)
 class Entity:
-    """Catalog entry for a metered entity belonging to any data source."""
     source: str
     entity_id: str
     name: str
@@ -225,7 +193,6 @@ class Entity:
 
 @dataclass(frozen=True)
 class HierarchyEntry:
-    """Effective-dated entity-to-group rollup edge for hierarchical sources."""
     source: str
     entity_id: str
     level: str
@@ -255,7 +222,6 @@ class HierarchyEntry:
 
 @dataclass(frozen=True)
 class CovariateSpec:
-    """Metadata describing one numeric covariate emitted by a data source."""
     name: str
     label: str
     rollup: RollupAgg
@@ -271,7 +237,6 @@ class CovariateSpec:
 
 @dataclass(frozen=True)
 class HierarchyLevel:
-    """Metadata describing one rollup level in a hierarchical data source."""
     name: str
     label: str
     default_key: str | None = None
@@ -287,7 +252,6 @@ class HierarchyLevel:
 
 @dataclass(frozen=True)
 class SourceSpec:
-    """Immutable declarative metadata describing a pluggable data source."""
     source_id: str
     display_name: str
     timezone: str
@@ -343,7 +307,6 @@ class SourceSpec:
 
 @dataclass(frozen=True)
 class SourceBatch:
-    """Uniform batch of observations, tall covariates, and entity updates."""
     observations: tuple[Observation, ...]
     covariates: tuple[Covariate, ...] = ()
     entities: tuple[Entity, ...] = ()
@@ -351,14 +314,12 @@ class SourceBatch:
 
 @dataclass(frozen=True)
 class CatalogBatch:
-    """Uniform catalog snapshot of entities and optional effective-dated hierarchy."""
     entities: tuple[Entity, ...]
     hierarchy: tuple[HierarchyEntry, ...] = ()
 
 
 @dataclass(frozen=True)
 class ReconciliationAudit:
-    """Per-source daily reconciliation parity audit row."""
     source: str
     trading_date: date
     reconciled_utc: int
@@ -373,7 +334,6 @@ class ReconciliationAudit:
 
 @dataclass(frozen=True)
 class IngestRun:
-    """Recorded execution of a `forecast_data` ingest/reconcile/poll command."""
     run_id: int
     command: str
     source: str
@@ -386,7 +346,6 @@ class IngestRun:
 
 @dataclass(frozen=True)
 class BackupRecord:
-    """Recorded GCS backup snapshot metadata row."""
     snapshot_id: str
     created_utc: int
     bucket_uri: str

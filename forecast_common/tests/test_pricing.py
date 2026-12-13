@@ -1,4 +1,3 @@
-"""Boundary tests for `forecast_common.pricing`."""
 from __future__ import annotations
 
 import unittest
@@ -36,9 +35,7 @@ class PricingTest(unittest.TestCase):
         self.assertEqual(combined.input_tokens, 1_500_000)
         self.assertEqual(combined.output_tokens, 600_000)
         self.assertEqual(combined.total_tokens, 2_100_000)
-        # Opus: 0.8M * 15 + 0.2M * 1.5 + 0.5M * 75 = 12 + 0.3 + 37.5 = 49.8
         self.assertAlmostEqual(estimate_usd("claude-opus-4-6", u1), 49.8, places=6)
-        # Cache read > input clamps non-cached input to 0.
         over_cached = TokenUsage(input_tokens=100_000, output_tokens=0, cache_read_tokens=200_000)
         self.assertAlmostEqual(estimate_usd("claude-sonnet-4-5", over_cached), 0.06, places=6)
         with self.assertRaises(ValueError):

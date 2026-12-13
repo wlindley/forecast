@@ -1,19 +1,3 @@
-"""Acts on a budget Decision through the CloudActions boundary.
-
-User docs:
-    settings = Settings.from_env(os.environ)   # PROJECT, ZONE, INSTANCE, BUDGET_NAME
-    handle(message_data, settings.guard, actions)  # actions: any CloudActions
-    Logs every decision on the "budget_guard" logger (malformed alerts as
-    WARNING) and returns it.
-
-Maintainer docs:
-    `CloudActions` is the only external boundary (GCP APIs). Production uses
-    gcp_actions.GcpActions; tests use a hand-written recording fake. Errors
-    raised by an action propagate on purpose: the function run fails visibly
-    in Cloud Logging, and the next budget notification (~every 30 min) tries
-    again. UNLINK_BILLING doesn't stop the VM first: without billing every
-    paid service stops anyway.
-"""
 from __future__ import annotations
 
 import logging

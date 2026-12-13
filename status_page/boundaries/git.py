@@ -1,13 +1,3 @@
-"""Git metadata boundary ABC and thin `subprocess.run` adapter.
-
-User docs:
-    Use `SubprocessGitReader().read_head(repo_dir)` to inspect HEAD SHA,
-    short SHA, and commit timestamp for `manifest.json` and Overview.
-
-Maintainer docs:
-    Depends only on `status_page.models` and `status_page.codecs`. Inject a
-    custom `run_cmd` callable in unit tests rather than spawning real `git`.
-"""
 from __future__ import annotations
 
 import subprocess
@@ -22,18 +12,16 @@ _GIT_HEAD_CMD: tuple[str, ...] = ("git", "log", "-1", "--format=%H%n%h%n%cI", "H
 
 
 class GitReadError(RuntimeError):
-    """Raised when git HEAD metadata cannot be read or parsed."""
+    pass
 
 
 class GitReader(ABC):
-    """Abstract boundary for reading repository HEAD metadata."""
 
     @abstractmethod
     def read_head(self, repo_dir: Path) -> GitMetadata: ...
 
 
 class SubprocessGitReader(GitReader):
-    """Thin `GitReader` invoking `git log -1` via `subprocess.run`."""
 
     def __init__(self, run_cmd: RunCommand = subprocess.run) -> None:
         self._run_cmd = run_cmd

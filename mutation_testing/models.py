@@ -1,14 +1,3 @@
-"""Immutable domain models and JSON codecs for nightly rotating mutation testing.
-
-User docs:
-    Import frozen models (`SurvivingMutant`, `MutationCacheKey`, `DiscoveredTarget`,
-    `ModuleMutationRecord`) and `compute_mutation_score` from `mutation_testing`.
-
-Maintainer docs:
-    Leaf module depending only on `forecast_common.{clock,validation}` (stdlib-only).
-    Derived metrics (`total`, `mutation_score_pct`, `cache_key`) are computed via
-    properties so invalid or contradictory states cannot exist.
-"""
 from __future__ import annotations
 
 import re
@@ -34,14 +23,12 @@ _GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
 def validate_git_sha(value: object, field_name: str = "evaluated_sha") -> str:
-    """Validate a 40-character lowercase hexadecimal Git commit SHA."""
     if not isinstance(value, str) or not _GIT_SHA_RE.match(value):
         raise ValueError(f"{field_name} must be 40 lowercase hex chars, got {value!r}")
     return value
 
 
 def compute_mutation_score(killed: int, survived: int, timeout: int) -> float | None:
-    """Compute mutation detection score `(killed + timeout) / total * 100`, or `None`."""
     require_non_neg_int(killed, "killed")
     require_non_neg_int(survived, "survived")
     require_non_neg_int(timeout, "timeout")
@@ -51,7 +38,6 @@ def compute_mutation_score(killed: int, survived: int, timeout: int) -> float | 
 
 @dataclass(frozen=True)
 class MutationCacheKey:
-    """Content-addressed cache key identifying a module + test suite + tool version."""
 
     path: str
     module_sha256: str
@@ -67,7 +53,6 @@ class MutationCacheKey:
 
 @dataclass(frozen=True)
 class SurvivingMutant:
-    """One surviving mutant with source line, operator name, and compact diff summary."""
 
     line: int
     operator: str
@@ -88,7 +73,6 @@ class SurvivingMutant:
 
 @dataclass(frozen=True)
 class DiscoveredTarget:
-    """Eligible production module with its mapped test suite and content digests."""
 
     path: str
     package: str
@@ -109,7 +93,6 @@ class DiscoveredTarget:
 
 @dataclass(frozen=True)
 class ModuleMutationRecord:
-    """Persisted per-module mutation evaluation record stored in `latest.json`."""
 
     path: str
     package: str

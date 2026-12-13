@@ -1,17 +1,3 @@
-/**
- * Accessible zero-dependency SVG chart comparing stitched active-forecaster
- * predictions against realized actual load over 24h, 7d, or 30d windows.
- *
- * User docs:
- *   Renders exact 5-minute actual vs. forecast series on `24h`, and an hourly
- *   min–max actual band + hourly peak actual vs. paired forecast + explicit
- *   5-minute exceedance markers on `7d`/`30d`, with vertical dashed markers
- *   where the active forecaster changed. All timestamps are in local time.
- *
- * Maintainer docs:
- *   Depends on `./forecastChartModel`, `../data/timeFormat`, and
- *   `../data/types`. Uses `:root` CSS custom properties exclusively.
- */
 import { useState, type ReactElement } from "react";
 import { normalizeTimeZone, type AxisWindow } from "../data/timeFormat";
 import type { ActiveForecasterTimelineEntry, ActiveModelSeriesPayload } from "../data/types";

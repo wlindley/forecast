@@ -1,23 +1,3 @@
-"""Source-agnostic analytical query engine over unified DuckDB/Parquet + SQLite views.
-
-User docs:
-    Construct `AnalyticsService(store, clock, specs, max_concurrent_queries=None)`
-    with the active `SourceSpec` definitions (e.g. from `default_source_specs()`)
-    to list source metadata (`list_sources`), query fingerprint-cached data
-    freshness (`get_health`, `get_source_bounds`), entity/hierarchy catalogs
-    (`list_entities`), native or downsampled time series with optional
-    covariates (`get_series`, `explain_series`), single-pass native 5-minute summary statistics
-    (`get_stats`, defaulting to `24h`/`7d`/`selected` with `windows="all"` for
-    extended windows), and diurnal/duration/histogram profiles (`get_profile`).
-
-Maintainer docs:
-    Depends only on `DuckDbParquetStore`, `Clock`, `models`, `duckdb`, and
-    Python stdlib (strict one-way DAG; zero concrete source imports). Hierarchy
-    queries pre-resolve effective-dated `entity_hierarchy` rows into disjoint
-    UTC spans (`resolve_hierarchy_intervals`) loaded into temp table `_hier_map`,
-    eliminating per-row `AT TIME ZONE` and `QUALIFY` window sorts. Optional
-    `max_concurrent_queries` caps concurrent DuckDB executions via a semaphore.
-"""
 from __future__ import annotations
 
 import contextlib
@@ -67,7 +47,6 @@ _STATS_WINDOW_MAP: dict[str, int] = dict(EXTENDED_STATS_WINDOWS)
 
 
 def resolve_stats_windows(windows: str | Sequence[str] | None = None) -> tuple[tuple[str, int], ...]:
-    """Resolve `default|all|comma-list|sequence` into ordered `(label, span_seconds)` pairs."""
     if windows is None or windows == "default":
         return DEFAULT_STATS_WINDOWS
     if windows == "all":
@@ -95,7 +74,6 @@ COHORT_PRESETS: tuple[tuple[str, int], ...] = (
 
 
 def choose_resolution(start_utc: int, end_utc: int, requested: str = "auto") -> str:
-    """Resolve `auto|5m|1h|1d` display resolution from `[start_utc, end_utc)`."""
     if requested != "auto":
         if requested not in RESOLUTION_SECONDS:
             raise ValueError(f"Unsupported resolution: {requested!r}")
@@ -137,7 +115,6 @@ class SourceMetadata:
 
 @dataclass(frozen=True)
 class SeriesQuery:
-    """Validated query parameters for time-series, stats, and profile requests."""
     source: str
     start_utc: int
     end_utc: int
@@ -303,7 +280,6 @@ class StatsResponse:
 
 @dataclass(frozen=True)
 class DailyCompletenessRow:
-    """One UTC calendar day's 5-minute slot completeness for a source's default series."""
     day_utc: int
     expected_slots: int
     valid_slots: int
@@ -439,7 +415,6 @@ def _base_5m_cte(
 ) -> tuple[str, list[object]]:
     keys = resolved.query.keys if keys_override is None else keys_override
     agg = "AVG(o.load_kw)" if resolved.level == "per_active_mean" else "SUM(o.load_kw)"
-    # `(source, entity_id, timestamp_utc)` is unique and `_hier_map` spans are disjoint, so COUNT(*) is exact.
     select_aggs = f"{agg} FILTER (WHERE NOT o.is_missing) AS load_kw, COUNT(*) FILTER (WHERE NOT o.is_missing) AS active_entities"
     empty = (
         "SELECT CAST(NULL AS BIGINT) AS timestamp_utc, CAST(NULL AS VARCHAR) AS group_key, "
@@ -455,7 +430,6 @@ def _covariate_cte(
 ) -> tuple[str, list[object]]:
     assert resolved.covariate_spec is not None
     q, cov = resolved.query, resolved.covariate_spec
-    # Per-active-site mean averages additive kW covariates so they remain on a per-site scale.
     agg = "AVG" if (cov.rollup == RollupAgg.AVG or resolved.level == "per_active_mean") else "SUM"
     empty = (
         "SELECT CAST(NULL AS BIGINT) AS timestamp_utc, CAST(NULL AS VARCHAR) AS group_key, "
@@ -528,7 +502,6 @@ def _query_cohort_size(con: _QueryCon, resolved: _ResolvedQuery) -> int | None:
 
 
 class AnalyticsService:
-    """Read-only analytical query service driven by registered `SourceSpec` metadata."""
 
     def __init__(
         self,
@@ -599,8 +572,6 @@ class AnalyticsService:
 
     def _get_cached_freshness(self) -> dict[str, SourceFreshnessStats]:
         with self._freshness_lock:
-            # Sample fingerprint under `_freshness_lock` so waiting callers never reuse a pre-scan
-            # or transient fingerprint and cold concurrent callers share a single scan.
             fp = self._store.fingerprint_observation_store()
             if self._freshness_cache is not None and self._freshness_cache[0] == fp:
                 return self._freshness_cache[1]
@@ -610,7 +581,6 @@ class AnalyticsService:
             return fresh
 
     def get_source_bounds(self, source: str) -> tuple[int | None, int | None, int]:
-        """Return cached `(earliest_utc, latest_utc, now_utc)` for `source` without scanning Parquet."""
         spec = self.get_spec(source)
         now_utc = to_epoch_utc(self._clock.now_utc())
         stats = self._get_cached_freshness().get(spec.source_id)
@@ -619,7 +589,6 @@ class AnalyticsService:
         return stats.earliest_utc, stats.latest_utc, now_utc
 
     def get_health(self) -> HealthSummary:
-        """Return per-source data freshness, row counts, and entity counts."""
         now_utc = to_epoch_utc(self._clock.now_utc())
         fresh_map = self._get_cached_freshness()
         sources: dict[str, SourceFreshness] = {}
@@ -633,7 +602,6 @@ class AnalyticsService:
         return HealthSummary(status="ok", now_utc=now_utc, sources=sources)
 
     def list_entities(self, source: str) -> EntityCatalog:
-        """Return grouping levels, available covariates, hierarchy groups, and catalog entities."""
         spec = self.get_spec(source)
         entities = tuple(
             EntityItem(e.entity_id, e.name, e.first_seen_utc, e.last_seen_utc, e.metadata_dict)
@@ -652,7 +620,6 @@ class AnalyticsService:
         )
 
     def get_series(self, query: SeriesQuery) -> SeriesResponse:
-        """Query native or downsampled load time series (with optional covariate)."""
         resolved = self._resolve_query(query)
         with self._query_slot(), self._store.open_query_connection(
             source=query.source, start_utc=query.start_utc, end_utc=query.end_utc,
@@ -671,7 +638,6 @@ class AnalyticsService:
         )
 
     def explain_series(self, query: SeriesQuery) -> str:
-        """Return the DuckDB `EXPLAIN` query plan for `get_series(query)` without executing it."""
         resolved = self._resolve_query(query)
         with self._query_slot(), self._store.open_query_connection(
             source=query.source, start_utc=query.start_utc, end_utc=query.end_utc,
@@ -687,7 +653,6 @@ class AnalyticsService:
     def get_stats(
         self, query: SeriesQuery, *, anchor_utc: int | None = None, windows: str | Sequence[str] | None = None
     ) -> StatsResponse:
-        """Compute exact native 5-minute summary stats across trailing and selected windows."""
         resolved = self._resolve_query(query)
         series_key = resolved.single_series_key()
         anchor = query.end_utc if anchor_utc is None else validate_5m_timestamp(anchor_utc)
@@ -702,7 +667,6 @@ class AnalyticsService:
         ) as con:
             spans = _maybe_prepare_hier_map(con, self._store, resolved, key_override, min_start, max_end)
             base_sql, base_params = _base_5m_cte(resolved, min_start, max_end, keys_override=key_override, hier_spans=spans)
-            # Materialize `_stats_base` once so multi-window UNION ALL avoids re-scanning Parquet.
             con.execute(f"CREATE TEMP TABLE _stats_base AS ({base_sql})", base_params)
             sql, params = _build_stats_union_sql(win_ranges)
             raw = con.execute(sql, params).fetchall()
@@ -711,7 +675,6 @@ class AnalyticsService:
     def get_daily_completeness(
         self, source: str, start_utc: int, end_utc: int
     ) -> tuple[DailyCompletenessRow, ...]:
-        """Compute per-UTC-day 5m completeness across `[start_utc, end_utc)` for `source`'s default level."""
         query = SeriesQuery(source=source, start_utc=start_utc, end_utc=end_utc)
         resolved = self._resolve_query(query)
         key_override = resolved.single_key_override(resolved.single_series_key())
@@ -731,7 +694,6 @@ class AnalyticsService:
         return _build_daily_completeness_rows(raw, start_utc, end_utc)
 
     def get_profile(self, query: SeriesQuery, *, bins: int = 30) -> ProfileResponse:
-        """Compute native 5-minute diurnal bands, load duration curve, and histogram."""
         if bins < 1 or bins > 200:
             raise ValueError(f"bins must be in 1..200, got {bins!r}")
         resolved = self._resolve_query(query)

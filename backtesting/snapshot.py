@@ -1,23 +1,3 @@
-"""Status-page `models` (`Model Performance`) SectionSnapshot JSON builder.
-
-User docs:
-    Call `build_models_snapshot(run_result, clock, predictions_csv_path=...,
-    previous_snapshot=..., merge_leaderboard=...)` to emit a compact, schema-v1
-    `SectionSnapshot`-compatible JSON dict for the `"models"` section,
-    containing the sorted (optionally window-matched merged) leaderboard,
-    optional streaming forecast-vs-actual traces (`detailTail`, `hourly`,
-    bounded `exceedances`), Monte Carlo trial distributions, bounded
-    `recentRuns` history, and a single `HistoryPoint`. Persist atomically via
-    `write_models_snapshot(snapshot, path)` and render a concise GFM summary
-    table via `format_run_markdown(run_result)`.
-
-Maintainer docs:
-    Depends strictly on stdlib, `forecast_common`, `forecast_data`, public
-    `forecasting`, and lower `backtesting` modules (`engine`, `metrics`,
-    `runner`)—never imports `status_page` (preserving `quality/contract/layers.json`).
-    All JSON numbers are validated finite (`allow_nan=False`) and `predictions.csv`
-    is streamed in bounded memory per trace key.
-"""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
@@ -301,7 +281,6 @@ _TraceKey = tuple[str, str, int, float]
 
 @dataclass
 class _HourlyBucketAcc:
-    """Streaming O(1)-memory accumulator for one hourly envelope bucket."""
 
     actual_min: float | None = None
     actual_max: float | None = None
@@ -348,7 +327,6 @@ class _HourlyBucketAcc:
 
 @dataclass
 class _TraceAcc:
-    """Bounded streaming trace accumulator (detail tail, hourly buckets, worst exceedances)."""
 
     detail_heap: list[tuple[int, int, dict[str, Any]]] = field(default_factory=list)
     exc_heap: list[tuple[float, int, int, dict[str, Any]]] = field(default_factory=list)
@@ -361,7 +339,6 @@ class _TraceAcc:
         self, unit_type: str, unit_index: int, target_utc: int,
         actual_kw: float | None, pred_kw: float | None, base_kw: float | None,
     ) -> None:
-        # Monte Carlo trials share identical timestamps; keep the first representative trial for trace plotting.
         if unit_type == "trial":
             if self.selected_trial is None:
                 self.selected_trial = unit_index
@@ -373,7 +350,6 @@ class _TraceAcc:
         is_exc = actual_kw is not None and pred_kw is not None and pred_kw < actual_kw
         abstained = actual_kw is not None and pred_kw is None
         self._record_detail(target_utc, actual_kw, pred_kw, base_kw, is_exc)
-        # Half-open (bucket_start, bucket_start + 3600] matches `forecasting.snapshot` 12-slot hourly envelopes.
         bucket_start = ((target_utc - INTERVAL_SECONDS) // 3600) * 3600
         self.buckets.setdefault(bucket_start, _HourlyBucketAcc()).add(
             actual_kw, pred_kw, is_exc=is_exc, abstained=abstained,
@@ -399,7 +375,6 @@ class _TraceAcc:
         self.total_exceedances += 1
         shortfall = actual_kw - pred_kw
         marker = {"tsUtc": target_utc, "actualKw": actual_kw, "forecastKw": pred_kw, "shortfallKw": shortfall}
-        # Min-heap on (shortfall, -target_utc) evicts smallest shortfall (and later timestamps on ties).
         entry = (shortfall, -target_utc, self.seq, marker)
         if len(self.exc_heap) < MAX_EXCEEDANCE_MARKERS:
             heapq.heappush(self.exc_heap, entry)
@@ -571,7 +546,6 @@ def build_models_snapshot(
     predictions_csv_path: Path | str | None = None,
     previous_snapshot: Mapping[str, Any] | None = None, merge_leaderboard: bool = False,
 ) -> dict[str, Any]:
-    """Build a schema-v1 `SectionSnapshot`-compatible dict for `"models"`."""
     now_dt = _validate_snapshot_inputs(run_result, clock, previous_snapshot, merge_leaderboard)
     sorted_results = sorted(run_result.results, key=_leaderboard_sort_key)
     series_ids = _series_ids_for_run(run_result)
@@ -618,7 +592,6 @@ def format_run_markdown(
     selected_reasons: Mapping[str, Sequence[str]] | None = None,
     skipped_models: Sequence[str] = (),
 ) -> str:
-    """Render a concise GitHub-Flavored Markdown comparison table for `run_result`."""
     if not isinstance(run_result, BacktestRunResult):
         raise TypeError(f"run_result must be BacktestRunResult, got {type(run_result).__name__}")
     start_iso = format_iso_utc(datetime.fromtimestamp(run_result.spec.subset.start_utc, tz=timezone.utc))
@@ -642,7 +615,6 @@ def format_run_markdown(
 
 
 def write_models_snapshot(snapshot: Mapping[str, Any], path: Path | str) -> Path:
-    """Validate finite JSON (`allow_nan=False`) and write a models snapshot atomically."""
     if not isinstance(snapshot, Mapping):
         raise TypeError(f"snapshot must be a Mapping, got {type(snapshot).__name__}")
     ok, normalized = _coerce_finite_json(snapshot)

@@ -1,16 +1,3 @@
-"""External I/O boundaries and atomic filesystem primitives for `forecast_deploy`.
-
-User docs:
-    Use `SubprocessRunner`, `UrllibHttpClient`, and `SystemClock` in production
-    entrypoints, or inject hand-written fakes implementing `CommandRunner`,
-    `HttpClient`, and `Clock` in unit tests.
-
-Maintainer docs:
-    Depends only on `forecast_deploy.models` and Python 3.12 stdlib. Isolates
-    subprocess, HTTP, wall/monotonic clock, `fcntl.flock`, and atomic symlink/file
-    replacement so core orchestration modules stay deterministic and testable.
-"""
-
 from __future__ import annotations
 
 import fcntl
@@ -65,7 +52,6 @@ class Clock(Protocol):
 
 
 class SubprocessRunner:
-    """Stdlib `subprocess.run` adapter for `CommandRunner`."""
 
     def run(
         self,
@@ -88,7 +74,6 @@ class SubprocessRunner:
 
 
 class UrllibHttpClient:
-    """Stdlib `urllib.request` adapter for `HttpClient`."""
 
     def get(self, url: str, *, timeout: float) -> HttpResponse:
         req = urllib.request.Request(url, method="GET")
@@ -101,7 +86,6 @@ class UrllibHttpClient:
 
 
 class SystemClock:
-    """Stdlib UTC/monotonic/sleep adapter for `Clock`."""
 
     def now_utc(self) -> datetime:
         return datetime.now(timezone.utc)
@@ -114,7 +98,6 @@ class SystemClock:
 
 
 def atomic_symlink_swap(target: str, link: Path) -> None:
-    """Atomically create or replace symlink `link -> target` via `os.replace`."""
     tmp = link.parent / f".{link.name}.tmp.{os.getpid()}.{secrets.token_hex(4)}"
     try:
         os.symlink(target, tmp)
@@ -128,7 +111,6 @@ def atomic_symlink_swap(target: str, link: Path) -> None:
 def atomic_write_text(
     path: Path, text: str, mode: int = 0o644, *, preserve_owner: bool = False,
 ) -> None:
-    """Write UTF-8 `text` to a sibling temp file, fsync, chmod, and `os.replace`."""
     stat_info = path.stat() if (preserve_owner and path.exists()) else None
     tmp = path.parent / f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(4)}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
@@ -139,7 +121,6 @@ def atomic_write_text(
             os.fsync(fh.fileno())
         os.chmod(tmp, mode)
         if stat_info is not None and os.geteuid() == 0:
-            # Why: preserve root:forecast-data ownership on /etc/forecast-data/config.env.
             os.chown(tmp, stat_info.st_uid, stat_info.st_gid)
         os.replace(tmp, path)
     except Exception:
@@ -148,7 +129,6 @@ def atomic_write_text(
 
 
 def read_current_release_id(current_link: Path) -> str | None:
-    """Read and validate the active `ReleaseId` pointed to by `current_link`."""
     if not current_link.is_symlink():
         return None
     name = Path(os.readlink(current_link)).name
@@ -160,7 +140,6 @@ def read_current_release_id(current_link: Path) -> str | None:
 
 @contextmanager
 def acquire_deploy_lock(lock_path: Path) -> Iterator[None]:
-    """Acquire an exclusive non-blocking `fcntl.flock` preventing concurrent deploys."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
     try:

@@ -1,15 +1,3 @@
-/**
- * Presentational cards for the Data Pipeline Health page (`#/pipeline_health`).
- *
- * User docs:
- *   Renders all 5 operational cards: Source Freshness & Lag, 5m Completeness
- *   (24h/7d/30d), Reconciliation Parity, Recent Ingest/Reconcile Runs, and
- *   Redacted GCS Backup Status.
- *
- * Maintainer docs:
- *   Depends on `./StatusBadge` and `../data/{timeFormat,types}`. Displays all
- *   timestamps in the viewer's local timezone with UTC ISO hover titles.
- */
 import type { ReactElement } from "react";
 import { formatLocalDateTime, formatUtcIso } from "../data/timeFormat";
 import type {

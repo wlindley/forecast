@@ -1,15 +1,3 @@
-/**
- * Responsive navigation shell and live freshness header for the status SPA.
- *
- * User docs:
- *   Wraps the active section page with a grouped sidebar/topbar nav, live
- *   freshness badge (`Updated Xm ago` / `Refreshing…` / `Offline — retrying` /
- *   `Updating app…`), and manual refresh button.
- *
- * Maintainer docs:
- *   Depends only on `../data/{timeFormat,types}` and `../state/refreshController`
- *   (type-only). Pure presentation component — zero browser globals or side-effects.
- */
 import type { ReactElement, ReactNode } from "react";
 import { formatLocalDateTime } from "../data/timeFormat";
 import {

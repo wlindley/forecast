@@ -1,19 +1,3 @@
-"""Unprivileged release staging, health verification, rollback, and pruning.
-
-User docs:
-    Construct `Deployer(paths, runner, http_client, clock)` and call:
-    - `deploy(source_dir, sha)` to validate units, build/reuse a content-addressed
-      venv, stage an immutable release, smoke-test imports, invoke privileged
-      activation, poll `/api/health`, auto-rollback on failure, and prune.
-    - `rollback(target_id=None)` to activate the previous or named release.
-    - `list_releases()` to list staged releases newest-first.
-
-Maintainer docs:
-    Depends on `models`, `boundaries`, `unit_validator`, and `drift`. Runs as
-    the unprivileged `forecast-deploy` user; only privileged step is invoking
-    `apply_cmd` (`sudo /usr/local/libexec/forecast-deploy-apply`).
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -39,7 +23,6 @@ _COPY_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc")
 
 
 def _set_world_readable(root: Path) -> None:
-    """Apply `a+rX,go-w` recursively (skipping symlinks) so `forecast-data` can read."""
     for dirpath, _dirnames, filenames in os.walk(root):
         dpath = Path(dirpath)
         if not dpath.is_symlink():
@@ -53,7 +36,6 @@ def _set_world_readable(root: Path) -> None:
 
 
 class Deployer:
-    """Orchestrates unprivileged staging, activation, health polling, and rollback."""
 
     def __init__(
         self,
@@ -81,7 +63,6 @@ class Deployer:
         self._installed_pkg_dir = installed_pkg_dir
 
     def list_releases(self) -> tuple[str, ...]:
-        """List valid staged release IDs sorted newest-first (`bootstrap` last)."""
         if not self._paths.releases_dir.is_dir():
             return ()
         valid: list[str] = []
@@ -95,7 +76,6 @@ class Deployer:
         return tuple(sorted(valid, key=ReleaseId.sort_key, reverse=True))
 
     def deploy(self, source_dir: Path, sha: str) -> DeployOutcome:
-        """Stage, smoke-test, activate, verify `/api/health`, rollback on failure, or prune."""
         with acquire_deploy_lock(self._paths.lock_file):
             units = self._preflight_source(source_dir)
             release_id = ReleaseId.generate(self._clock.now_utc(), sha)
@@ -110,7 +90,6 @@ class Deployer:
             return self._activate_and_verify(release_id.value, previous)
 
     def rollback(self, target_id: str | None = None) -> DeployOutcome:
-        """Activate `target_id` (or the newest non-current release) and verify `/api/health`."""
         with acquire_deploy_lock(self._paths.lock_file):
             current = read_current_release_id(self._paths.current_link)
             chosen = self._resolve_rollback_target(target_id, current)
@@ -125,7 +104,6 @@ class Deployer:
                                  rollback_healthy=health.healthy, detail=health.detail, diagnostics=diag)
 
     def check_health(self) -> HealthOutcome:
-        """Poll `health_cfg.url` until HTTP 200 with `{"status": "ok"}` or deadline expires."""
         cfg = self._health_cfg
         deadline = self._clock.monotonic() + cfg.timeout_seconds
         attempts, last_status, last_detail = 0, None, "health check timed out"
@@ -160,7 +138,6 @@ class Deployer:
         try:
             return validate_release_units(source_dir / "infra" / "forecast-data" / "systemd")
         except UnitValidationError as exc:
-            # Why: surface stale /usr/local/lib/forecast-deploy on validation failures without blocking rollbacks.
             hint = format_helper_drift_hint(source_dir, installed_dir=self._installed_pkg_dir)
             if hint is not None:
                 raise UnitValidationError(f"{exc}\n{hint}") from exc

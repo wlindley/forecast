@@ -1,16 +1,3 @@
-"""Validated external `SectionSnapshot` importer for the `status-data` history store.
-
-User docs:
-    Call `import_external_snapshot(section_id=..., store=..., clock=..., url=...)`
-    (or pass `file_path=...`) to validate an externally produced section snapshot,
-    persist `latest.json` without duplicating history rows, append deduplicated
-    `HistoryPoint` entries to `history.jsonl`, and update `meta.json`.
-
-Maintainer docs:
-    Depends on `forecast_common.clock`, `status_page.boundaries.{history,http}`,
-    `status_page.codecs`, and `status_page.models`. Always validates loopback
-    URLs before invoking `HttpFetcher` so even fake fetchers honor the boundary.
-"""
 from __future__ import annotations
 
 import json
@@ -26,12 +13,11 @@ from status_page.models import SectionSnapshot, SectionStatus
 
 
 class ExternalImportError(ValueError):
-    """Raised when an imported external snapshot is malformed or mismatched."""
+    pass
 
 
 @dataclass(frozen=True)
 class ExternalImportResult:
-    """Summary returned after importing an external section snapshot."""
 
     section_id: str
     status: SectionStatus
@@ -88,11 +74,9 @@ def import_external_snapshot(
     fetcher: HttpFetcher | None = None,
     timeout_seconds: float = 10.0,
 ) -> ExternalImportResult:
-    """Fetch/read, validate, and persist an external section snapshot into `store`."""
     safe_id = validate_section_id(section_id)
     raw = _load_snapshot_text(url=url, file_path=file_path, fetcher=fetcher, timeout_seconds=timeout_seconds)
     snapshot = _parse_external_snapshot(raw, safe_id)
-    # Persist `latest.json` without embedded history so `history.jsonl` stays single-sourced.
     store.save_latest(replace(snapshot, history=()))
     added = sum(1 for pt in snapshot.history if store.append_history(safe_id, pt))
     store.write_meta(clock.now_utc())

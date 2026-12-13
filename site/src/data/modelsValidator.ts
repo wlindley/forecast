@@ -1,16 +1,3 @@
-/**
- * Runtime JSON validator for `models` (`Model Performance`) section payloads.
- *
- * User docs:
- *   Import `parseModelsPayload` from `./validators` to validate live backtest
- *   and Monte Carlo snapshots emitted by `backtesting/snapshot.py`.
- *
- * Maintainer docs:
- *   Depends only on `./jsonPrimitives` and `./types`. Enforces
- *   `schemaVersion === 1`, strict finite numbers, enums (`verify` |
- *   `train_and_verify` | `monte_carlo` and `direct` | `trainable` |
- *   `artifact`), GCS URI prefix, and trace truncation invariants.
- */
 import {
   asArr, asNonEmptyStrArr, asObj, asPosIntArr, asUnitOpenArr,
   optFin, optStr, reqBool, reqEnum, reqFin, reqInt, reqIso, reqStr, reqUnitOpen,

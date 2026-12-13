@@ -1,4 +1,3 @@
-"""Static typecheck (`mypy`) contract test for `mutation_testing`."""
 from __future__ import annotations
 
 import unittest

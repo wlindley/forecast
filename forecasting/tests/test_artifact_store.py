@@ -1,4 +1,3 @@
-"""Boundary tests for `forecasting.artifact_store`."""
 from __future__ import annotations
 
 import json
@@ -146,12 +145,10 @@ class ArtifactStoreContractTest(unittest.TestCase):
             root = pathlib.Path(tmp)
             store = LocalForecasterStore(root, _SimpleCodecLookup(_BiasCodec()))
             m = store.save(_FittedBiasModel(2.0), ArtifactProvenance("chk-1", (ref,), T0, 3600, 0.999, T0))
-            # Corrupt payload.bin -> get_manifest still works without deserializing, load rejects SHA-256
             (root / "chk-1" / "payload.bin").write_bytes(b'{"bias_kw": 999.0}')
             self.assertEqual(store.get_manifest("chk-1"), m)
             with self.assertRaises(ValueError):
                 store.load("chk-1")
-            # Format version mismatch rejected on reload
             store.save(_FittedBiasModel(2.0), ArtifactProvenance("fmt-1", (ref,), T0, 3600, 0.999, T0))
             v2_store = LocalForecasterStore(root, _SimpleCodecLookup(_BiasCodec(format_version="2")))
             with self.assertRaises(ValueError):

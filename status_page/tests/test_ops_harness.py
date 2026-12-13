@@ -1,4 +1,3 @@
-"""Boundary tests for `status_page.ops_harness`, `LiveOpsDataReader`, and CLI `collect-ops-harness`."""
 from __future__ import annotations
 
 import io
@@ -96,7 +95,6 @@ class OpsHarnessAggregationTest(unittest.TestCase):
         snap = build_ops_harness_snapshot(_sample_reader(), FakeClock(_NOW))
         self.assertEqual(snap.status, SectionStatus.OK)
         self.assertEqual(len(snap.history), 1)
-        # Round-trip validates against SectionSnapshot schema contract.
         roundtrip = SectionSnapshot.from_dict(snap.to_dict())
         self.assertEqual(roundtrip.section_id, "ops_harness")
 
@@ -105,7 +103,6 @@ class OpsHarnessAggregationTest(unittest.TestCase):
         self.assertEqual(w7["okRuns"], 2)
         self.assertEqual(w7["errorRuns"], 1)
         self.assertEqual(w7["byKind"], {"issue": 1, "pr": 1, "shepherd": 1})
-        # 2 LLM runs (issue #119 default + pr #122 fallback); shepherd 0-token excluded from fallback denominator.
         self.assertEqual(w7["llmRuns"], 2)
         self.assertEqual(w7["fallbackRuns"], 1)
         self.assertEqual(w7["fallbackRatePct"], 50.0)

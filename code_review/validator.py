@@ -1,16 +1,3 @@
-"""Deterministic stdlib quote-grounding validator for structured judge output.
-
-User docs:
-    Call `validate_judge_output(raw_payload, dim_ids, rubric, allowed_sources)`
-    to parse and verify every cited snippet against actual file lines before
-    persisting any dimension score.
-
-Maintainer docs:
-    Depends on `code_review.models` and `code_review.rubrics` (stdlib-only).
-    Zero fuzzy matching: only trailing per-line whitespace and uniform common
-    leading indentation (`textwrap.dedent`) are normalized when comparing
-    verbatim quotes against `[startLine, endLine]`.
-"""
 from __future__ import annotations
 
 import textwrap
@@ -25,7 +12,6 @@ from code_review.rubrics import Rubric
 
 @dataclass(frozen=True)
 class ValidationOutcome:
-    """Parsed dimension scores (grounded findings only) plus grounding telemetry."""
 
     scores: Mapping[str, DimensionScore]
     errors: tuple[str, ...]
@@ -101,7 +87,6 @@ def validate_judge_output(
     rubric: Rubric,
     allowed_sources: Mapping[str, str],
 ) -> ValidationOutcome:
-    """Validate structured judge JSON and verify every citation against `allowed_sources`."""
     if not isinstance(raw_payload, Mapping):
         raise ValueError("Judge output must be a JSON object")
     allowed_lines = {path: src.replace("\r\n", "\n").splitlines() for path, src in allowed_sources.items()}

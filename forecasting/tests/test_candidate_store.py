@@ -1,4 +1,3 @@
-"""Boundary unit tests for `forecasting.candidate_store`."""
 from __future__ import annotations
 
 import subprocess
@@ -61,12 +60,10 @@ class CandidateStoreTest(unittest.TestCase):
         self.assertIn(saved_uri, obj.objects)
         self.assertEqual(store.load(), reg)
 
-        # Corrupt JSON fails closed with ValueError.
         obj.objects[saved_uri] = b"{corrupt"
         with self.assertRaises(ValueError):
             store.load()
 
-        # Non-empty transport error propagates cleanly.
         obj.fail_ls = subprocess.CalledProcessError(1, ["gcloud"], stderr="permission denied")
         with self.assertRaises(subprocess.CalledProcessError):
             store.load()

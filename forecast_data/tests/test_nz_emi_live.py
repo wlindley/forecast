@@ -20,7 +20,6 @@ from forecast_data.tests.fakes import FakeHttpClient, make_http_error
 
 class NzEmiLiveParserTest(unittest.TestCase):
     def test_resolve_nz_interval_utc_normal_and_fallback_dst_via_run_datetime(self):
-        # Summer NZDT (+13:00) and winter NZST (+12:00).
         self.assertEqual(
             resolve_nz_interval_utc("2026-12-04T00:00:00"),
             to_epoch_utc(datetime(2026, 12, 3, 11, 0, tzinfo=timezone.utc)),
@@ -29,13 +28,11 @@ class NzEmiLiveParserTest(unittest.TestCase):
             resolve_nz_interval_utc("2026-06-01T00:00:00"),
             to_epoch_utc(datetime(2026, 5, 31, 12, 0, tzinfo=timezone.utc)),
         )
-        # Fall-back DST (2026-04-05 02:00 occurs twice: +13:00 then +12:00).
         t_nzdt = resolve_nz_interval_utc("2026-04-05T02:00:00", "2026-04-04T12:59:02Z")
         t_nzst = resolve_nz_interval_utc("2026-04-05T02:00:00", "2026-04-04T13:59:02")
         self.assertEqual(t_nzdt, to_epoch_utc(datetime(2026, 4, 4, 13, 0, tzinfo=timezone.utc)))
         self.assertEqual(t_nzst, to_epoch_utc(datetime(2026, 4, 4, 14, 0, tzinfo=timezone.utc)))
         self.assertEqual(t_nzst - t_nzdt, 3600)
-        # Explicit offset passes straight through.
         self.assertEqual(resolve_nz_interval_utc("2026-04-05T02:00:00+12:00"), t_nzst)
 
     def test_parse_rtd_json_sums_multi_unit_preserves_negative_and_handles_missing(self):
@@ -105,8 +102,8 @@ class NzEmiLiveClientTest(unittest.TestCase):
             client.fetch_window(t0 + 300, t0)
 
     def test_fetch_window_paginates_merges_straddling_poc_and_filters_half_open(self):
-        t0 = to_epoch_utc(datetime(2026, 4, 4, 13, 0, tzinfo=timezone.utc))  # 02:00 +13:00
-        t1 = t0 + 3600  # 02:00 +12:00
+        t0 = to_epoch_utc(datetime(2026, 4, 4, 13, 0, tzinfo=timezone.utc))
+        t1 = t0 + 3600
         page0 = [
             {"PointOfConnectionCode": "ARI1102", "FiveMinuteIntervalDatetime": "2026-04-05T02:00:00", "RunDateTime": "2026-04-04T12:59:00Z", "SPDLoadMegawatt": 2.0, "SPDGenerationMegawatt": 10.0, "DollarsPerMegawattHour": 30.0},
             {"PointOfConnectionCode": "ARI1102", "FiveMinuteIntervalDatetime": "2026-04-05T02:00:00", "RunDateTime": "2026-04-04T13:59:00Z", "SPDLoadMegawatt": 99.0, "SPDGenerationMegawatt": 0.0, "DollarsPerMegawattHour": 30.0},
@@ -123,7 +120,6 @@ class NzEmiLiveClientTest(unittest.TestCase):
 
         http = FakeHttpClient(handler=handler)
         client = NzEmiLiveClient(http, "super-secret-key", base_url="https://emi.test/rtd/", page_size=2)
-        # Window [t0, t1) includes fold=0 (+13:00) and excludes fold=1 (+12:00).
         batch = client.fetch_window(t0, t1, poc="ARI1102")
         self.assertEqual(len(http.calls), 2)
         self.assertEqual(http.calls[0].headers[API_KEY_HEADER], "super-secret-key")
@@ -151,7 +147,6 @@ class NzEmiLiveClientTest(unittest.TestCase):
             self.assertIn(str(status), str(ctx.exception))
             self.assertNotIn(secret, str(ctx.exception))
 
-        # Non-auth HTTP errors propagate unchanged.
         http_500 = FakeHttpClient(handler=_failing(500))
         with self.assertRaises(requests.HTTPError):
             NzEmiLiveClient(http_500, secret, base_url="https://emi.test/rtd/").fetch_window(t0, t0 + 300)

@@ -1,14 +1,3 @@
-/**
- * Immutable TypeScript domain types for the `pipeline_health` status section.
- *
- * User docs:
- *   Import these interfaces via `./types` when validating or rendering
- *   `data/sections/pipeline_health.json`.
- *
- * Maintainer docs:
- *   Leaf type module (zero runtime imports). Mirrors
- *   `forecast_data/pipeline_health.py` schema v1 strictly.
- */
 export type PipelineHealthStatus = "ok" | "warn" | "stale" | "pending";
 export type PipelineSourceMode = "live" | "reconciled_only";
 export type PipelineWindowKey = "24h" | "7d" | "30d";

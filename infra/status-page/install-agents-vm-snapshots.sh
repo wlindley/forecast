@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# Idempotent one-time owner installer for `.github/workflows/agents-vm-snapshots.yml`.
-#
-# Usage:
-#   bash infra/status-page/install-agents-vm-snapshots.sh \
-#     [--repo-dir <dir>] [--keep-legacy] [--dry-run]
-#
-# Why this script exists: `forecast-agent[bot]` intentionally lacks GitHub
-# `workflows` permission and cannot modify `.github/workflows/`. Running this
-# script once installs the consolidated `agents-vm` snapshot publisher workflow
-# (covering `active_model`, `pipeline_health`, and `ops_harness`) and removes
-# the superseded `active-model-snapshot.yml` workflow unless `--keep-legacy`.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

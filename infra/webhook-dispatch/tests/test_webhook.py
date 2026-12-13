@@ -1,4 +1,3 @@
-"""Boundary tests for webhook.py (HMAC verification and event filtering)."""
 from __future__ import annotations
 
 import hashlib

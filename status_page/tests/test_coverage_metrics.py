@@ -1,4 +1,3 @@
-"""Boundary unit tests for `status_page.coverage_metrics`."""
 from __future__ import annotations
 
 import unittest

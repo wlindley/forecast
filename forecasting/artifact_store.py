@@ -1,17 +1,3 @@
-"""Durable (`LocalForecasterStore`) and in-memory (`InMemoryForecasterStore`) model persistence.
-
-User docs:
-    Construct `LocalForecasterStore(root_dir, codecs)` for atomic disk-backed
-    storage (`manifest.json` + `payload.bin` with SHA-256 verification) or
-    `InMemoryForecasterStore(codecs)` for zero-disk unit tests and backtests.
-    Pass `ForecasterRegistry` (or any `CodecLookup`) as `codecs`.
-
-Maintainer docs:
-    Depends only on stdlib, `forecast_data`, `forecasting.models`, and
-    `forecasting.base` (zero SQLite/source/pickle imports). Both stores
-    share payload hashing, format-version checks, spec verification, and
-    anti-leakage manifest filtering (`trained_as_of_max_utc`).
-"""
 from __future__ import annotations
 
 import hashlib
@@ -89,7 +75,6 @@ def _filter_manifests(
 
 
 class InMemoryForecasterStore(ForecasterStore):
-    """Zero-disk in-memory `ForecasterStore` for fast unit tests and backtests."""
 
     def __init__(self, codecs: CodecLookup) -> None:
         self._codecs = codecs
@@ -139,7 +124,6 @@ def _swap_artifact_dir(stage_dir: pathlib.Path, target_dir: pathlib.Path, *, ove
 
 
 class LocalForecasterStore(ForecasterStore):
-    """Atomic filesystem-backed `ForecasterStore` (`manifest.json` + `payload.bin`)."""
 
     def __init__(self, root_dir: pathlib.Path | str, codecs: CodecLookup) -> None:
         self._root_dir = pathlib.Path(root_dir)
@@ -147,11 +131,9 @@ class LocalForecasterStore(ForecasterStore):
 
     @property
     def root_dir(self) -> pathlib.Path:
-        """Root directory holding persisted `<artifact_id>/` subdirectories."""
         return self._root_dir
 
     def artifact_dir(self, artifact_id: str) -> pathlib.Path:
-        """Return the validated on-disk directory path for `artifact_id`."""
         return self._root_dir / validate_artifact_id(artifact_id)
 
     def save(self, forecaster: Forecaster, provenance: ArtifactProvenance, *, overwrite: bool = False) -> ArtifactManifest:

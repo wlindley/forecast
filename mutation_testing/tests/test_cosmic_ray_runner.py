@@ -1,4 +1,3 @@
-"""Boundary tests for `mutation_testing.boundaries.{runner,cosmic_ray}`."""
 from __future__ import annotations
 
 import json
@@ -78,14 +77,14 @@ class CosmicRayRunnerTest(unittest.TestCase):
             runner = CosmicRayMutationRunner(run_cmd=fake_run)
             info = runner.tool_info()
             self.assertEqual(info.version_key, "cosmic-ray:8.3.9")
-            self.assertEqual(runner.tool_info(), info)  # cached
+            self.assertEqual(runner.tool_info(), info)
             req = ModuleMutationRequest(repo, "pkg/mod.py", "pkg", "pkg/tests", (".", "tools"), 15.0, 60.0)
             outcome = runner.run_module(req)
             self.assertFalse(outcome.timed_out_budget)
             self.assertEqual((outcome.killed, outcome.survived), (1, 1))
             self.assertEqual([c[1] for c in seen_cmds], ["--version", "init", "exec", "dump"])
             self.assertNotEqual(seen_cwds[0].resolve(), repo.resolve())
-            self.assertFalse(seen_cwds[0].exists())  # temp workspace cleaned up
+            self.assertFalse(seen_cwds[0].exists())
             self.assertEqual(seen_envs[0]["STATUS_PAGE_SKIP_CODE_QUALITY_TESTS"], "1")
 
             def timeout_run(cmd: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:

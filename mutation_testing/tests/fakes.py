@@ -1,4 +1,3 @@
-"""Hand-written ABC boundary fakes for `mutation_testing` unit tests."""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
@@ -18,7 +17,6 @@ from mutation_testing.boundaries import (
 
 
 class FakeMutationRunner(MutationRunner):
-    """Deterministic in-memory `MutationRunner` returning configured outcomes."""
 
     def __init__(
         self,
@@ -43,7 +41,6 @@ class FakeMutationRunner(MutationRunner):
 
 
 class FakeGitReader(GitReader):
-    """Deterministic `GitReader` returning fixed `GitMetadata`."""
 
     def __init__(self, metadata: GitMetadata) -> None:
         self._metadata = metadata
@@ -53,7 +50,6 @@ class FakeGitReader(GitReader):
 
 
 class FakeGitHistoryReader(GitHistoryReader):
-    """Deterministic `GitHistoryReader` returning a fixed `GitHistorySnapshot`."""
 
     def __init__(self, snapshot: GitHistorySnapshot) -> None:
         self._snapshot = snapshot

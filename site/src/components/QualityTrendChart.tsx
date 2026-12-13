@@ -1,16 +1,3 @@
-/**
- * Zero-dependency SVG step/trend chart with tool/config version change markers.
- *
- * User docs:
- *   Renders compact time-series charts over `HistoryPoint[]` for allowlist
- *   size, `>30 SLOC` tail count, and structural violations. Draws vertical
- *   dashed markers whenever `toolVersionTag` transitions between points so
- *   ruler or tool bumps never masquerade as code-quality regressions.
- *
- * Maintainer docs:
- *   Depends only on `../data/{timeFormat,types}`. Uses `:root` CSS custom
- *   properties exclusively (zero raw color literals).
- */
 import type { ReactElement } from "react";
 import { formatLocalIsoDate } from "../data/timeFormat";
 import type { HistoryPoint } from "../data/types";

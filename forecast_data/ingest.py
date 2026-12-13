@@ -1,22 +1,3 @@
-"""Source-agnostic resumable backfill, live polling, and reconciliation service.
-
-User docs:
-    Construct `IngestService(state, store, clock, sources)` with a mapping of
-    `source_id -> DataSource` adapters (e.g. from `create_default_sources`) and
-    call `backfill`, `poll`, or `reconcile`. All backfill units are checkpointed
-    in `state.sqlite` so interrupted runs resume cleanly without re-downloading.
-
-Maintainer docs:
-    Depends only on `forecast_data.sources.base`, `forecast_data.models`,
-    `forecast_data.state`, `forecast_data.storage.duckdb_store`,
-    `forecast_common.clock`, and `requests.RequestException` — zero
-    concrete source imports. Multi-worker backfill HTTP fetches run on a
-    bounded in-flight sliding window (`workers * 2`) yielded in submission
-    order over `ThreadPoolExecutor`. When `compact=True`, historical backfill
-    stages rows to disk per `(source, year, month)`, flushes each completed
-    month directly to zstd Parquet once, and commits `entities` + `checkpoints`
-    to `state.sqlite` immediately after each flush succeeds.
-"""
 from __future__ import annotations
 
 import logging
@@ -66,7 +47,6 @@ def _compute_parity_audit(
     live_rows: Sequence[tuple[int, str, float | None, bool]],
     rec_obs: Sequence[Observation],
 ) -> ReconciliationAudit:
-    """Compare existing live observations against reconciled historical observations."""
     live_map = {(ts, eid): load for ts, eid, load, missing in live_rows if not missing and load is not None}
     diffs: list[float] = []
     missing_live = 0
@@ -96,7 +76,6 @@ def _safe_fetch_unit(source: DataSource, unit: BackfillUnit) -> tuple[BackfillUn
 
 
 class _DirectBackfillCommitter:
-    """Stages backfill rows per month, flushes completed months to Parquet, then commits checkpoints."""
 
     def __init__(
         self, state: StateDb, writer: ParquetBackfillWriter, source_id: str, scope: str, max_staged_rows: int
@@ -159,7 +138,6 @@ class _DirectBackfillCommitter:
 
 
 class IngestService:
-    """Orchestrates backfill, live polling, and reconciliation across any `DataSource`."""
 
     def __init__(
         self,
@@ -203,7 +181,6 @@ class IngestService:
         return IngestSummary(source_id, command, ok, skipped, failed, rows)
 
     def refresh_catalog(self, source_id: str) -> int:
-        """Fetch and persist a source's entities and optional hierarchy mapping."""
         src = self.get_source(source_id)
         catalog = src.fetch_catalog()
         count = self._state.upsert_entities(catalog.entities)
@@ -218,8 +195,6 @@ class IngestService:
             for unit in units:
                 yield _safe_fetch_unit(src, unit)
             return
-        # Bound in-flight futures and yield in submission order so chronological
-        # units complete one calendar month at a time without premature flushes.
         it = iter(units)
         pool = ThreadPoolExecutor(max_workers=workers)
         in_flight: deque[Future[tuple[BackfillUnit, SourceBatch | None, Exception | None]]] = deque()
@@ -295,7 +270,6 @@ class IngestService:
         refresh_catalog: bool = True, compact: bool = True, fail_fast: bool = False,
         compact_every_rows: int = DEFAULT_COMPACT_EVERY_ROWS,
     ) -> IngestSummary:
-        """Idempotently backfill a source over `[start_date, end_date]` with checkpoint resume."""
         src = self.get_source(source_id)
         eff_workers = src.spec.default_workers if workers is None else workers
         _validate_backfill_args(eff_workers, compact_every_rows)
@@ -313,7 +287,7 @@ class IngestService:
             src, plan.checkpoint_scope, pending, eff_workers, run_id, fail_fast,
             compact=compact, compact_every_rows=compact_every_rows,
         )
-        if compact:  # Always flush reconciled rows, including stranded rows from killed runs.
+        if compact:
             self._store.compact_from_sqlite(only_reconciled=True, prune_sqlite=True)
         skipped = len(plan.units) - len(pending)
         return self._finish_summary(run_id, source_id, "backfill", ok, skipped, plan.failed_count + run_failed, rows)
@@ -335,7 +309,6 @@ class IngestService:
         self, source_id: str, *, overlap_minutes: int = 15, lookback_minutes: int = 30,
         active_within_days: int = 14, workers: int | None = None, entity_ids: Sequence[str] | None = None,
     ) -> IngestSummary:
-        """Poll recent live observations from a source implementing live updates."""
         src = self.get_source(source_id)
         if not src.spec.supports_live:
             raise ValueError(f"Source {source_id!r} does not support live polling")
@@ -392,8 +365,6 @@ class IngestService:
             self.refresh_catalog(source_id)
             return True
         except (requests.RequestException, ValueError, KeyError) as exc:
-            # Keep reconciling with the last-known-good catalog in state.sqlite rather than
-            # stalling daily CSV ingestion and Parquet compaction across all sources.
             _LOGGER.warning("Catalog refresh failed for %s during reconcile: %s", source_id, exc)
             return False
 
@@ -405,7 +376,6 @@ class IngestService:
         refresh_catalogs: bool = True,
         source_ids: Sequence[str] | None = None,
     ) -> ReconcileSummary:
-        """Refresh catalogs, reconcile recent days with parity audit, and compact to Parquet."""
         require_non_neg_int(days_back, "days_back")
         require_non_neg_int(buffer_hours, "buffer_hours")
         targets = tuple(self._sources) if source_ids is None else tuple(source_ids)

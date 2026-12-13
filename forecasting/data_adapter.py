@@ -1,17 +1,3 @@
-"""Source-agnostic DuckDB/Parquet + SQLite `ContextLoader` implementation.
-
-User docs:
-    Construct `DuckDbContextLoader(store, specs)` with a `DuckDbParquetStore`
-    and active `SourceSpec`s (e.g. `default_source_specs()`) to resolve series,
-    list available series at any level, load leak-free point-in-time
-    `ForecastContext`s, and fetch realized `HistoryPoint` actuals.
-
-Maintainer docs:
-    Depends only on `forecast_data`, `forecasting.models`, `forecasting.base`,
-    `duckdb`, and Python stdlib (zero concrete source imports). Uses `timestamp_utc >= start AND
-    timestamp_utc < as_of_utc + 300` so lookahead leakage is structurally
-    impossible, and preserves raw `None` on all-missing slots.
-"""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -121,7 +107,6 @@ def _cohort_size(con: duckdb.DuckDBPyConnection, ref: SeriesRef) -> int | None:
 
 
 class DuckDbContextLoader(ContextLoader):
-    """Point-in-time `ContextLoader` querying unified DuckDB views over Parquet + SQLite."""
 
     def __init__(self, store: DuckDbParquetStore, specs: Sequence[SourceSpec]) -> None:
         if not specs:

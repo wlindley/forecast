@@ -1,4 +1,3 @@
-"""Boundary tests for `backtesting.engine`."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -130,7 +129,7 @@ class ResultModelsAndMergeTest(unittest.TestCase):
 
 class WalkForwardAndSaveTest(unittest.TestCase):
     def test_direct_and_artifact_verify_with_future_artifact_rejection(self) -> None:
-        loader = make_diurnal_loader(T0, steps=120)  # 10 hours
+        loader = make_diurnal_loader(T0, steps=120)
         reg = build_test_registry()
         store = InMemoryForecasterStore(reg)
         subset = HistorySubset(T0, T0 + 10 * 3600)
@@ -146,7 +145,6 @@ class WalkForwardAndSaveTest(unittest.TestCase):
         self.assertAlmostEqual(direct_res.overall.pinball_skill_score or 0.0, 0.0, places=12)
         self.assertGreater(direct_res.overall.compute.peak_rss_mb or 0.0, 0.0)
 
-        # Valid artifact trained strictly before fold 0 first_eval_origin_utc (T0 + 4h - 300s)
         valid_art = ArtifactProvenance("art-ok", (SERIES,), T0 + 3 * 3600 - INTERVAL_SECONDS, 3600, 0.999, T0)
         store.save(QuantileMarginForecaster(15.0), valid_art)
         art_cand = ModelCandidateSpec("saved_ok", "quantile_margin", ModelKind.ARTIFACT, artifact_id="art-ok")
@@ -156,7 +154,6 @@ class WalkForwardAndSaveTest(unittest.TestCase):
         )
         self.assertGreater(art_res.overall.pinball_skill_score or -1.0, 0.0)
 
-        # Future-trained artifact must fail fast on lookahead leakage
         future_art = ArtifactProvenance("art-future", (SERIES,), T0 + 5 * 3600, 3600, 0.999, T0)
         store.save(QuantileMarginForecaster(15.0), future_art)
         future_cand = ModelCandidateSpec("saved_bad", "quantile_margin", ModelKind.ARTIFACT, artifact_id="art-future")
@@ -184,14 +181,13 @@ class WalkForwardAndSaveTest(unittest.TestCase):
         self.assertGreater(peak_res.overall.evaluated_slots, 0)
 
     def test_trainable_zero_lookahead_sliding_clamping_fallback_and_final_save_gcs(self) -> None:
-        loader = make_diurnal_loader(T0, steps=144)  # 12 hours
+        loader = make_diurnal_loader(T0, steps=144)
         fit_log: list[tuple[int, int, int, int]] = []
         reg = build_test_registry(fit_log=fit_log)
         metric_reg = default_metric_registry()
         metric_reg.register(MaxPredMetric())
         subset = HistorySubset(T0, T0 + 12 * 3600)
         policy = WalkForwardPolicy("sliding", initial_train_seconds=3 * 3600, refit_cadence_seconds=2 * 3600, origin_stride_seconds=1800)
-        # Request 10h train_history to prove engine clamps strictly to each 3h sliding fold window!
         cand = ModelCandidateSpec(
             "qm", "quantile_margin", ModelKind.TRAINABLE,
             params=(("lookback_seconds", 10 * 3600), ("scale", 0.5), ("abstain_mod", 5)),
@@ -235,7 +231,6 @@ class WalkForwardAndSaveTest(unittest.TestCase):
             req = ForecastRequest(subset.end_utc - INTERVAL_SECONDS, 3600, 0.999)
             self.assertIsNotNone(loaded.forecaster.predict(ctx, req))
 
-            # Error guards on save & GCS sync
             with self.assertRaises(ValueError):
                 fit_and_save_final_model(
                     ModelCandidateSpec("p", "persistence", ModelKind.DIRECT), (SERIES,), subset, loader, store,
@@ -259,7 +254,7 @@ class WalkForwardAndSaveTest(unittest.TestCase):
                 )
 
     def test_joint_trainable_walk_forward_and_single_final_artifact_for_two_series(self) -> None:
-        loader = make_multi_series_loader(T0, steps=144)  # 12 hours for heatpump + nz_emi
+        loader = make_multi_series_loader(T0, steps=144)
         fit_log: list[tuple[int, int, int, int]] = []
         fit_series: list[tuple[str, ...]] = []
         reg = build_test_registry(fit_log=fit_log, fit_series_log=fit_series)
@@ -274,7 +269,6 @@ class WalkForwardAndSaveTest(unittest.TestCase):
         self.assertEqual(len(results), 2)
         res_hp, res_nz = results
         self.assertEqual((res_hp.series, res_nz.series), (SERIES_HP, SERIES_NZ))
-        # Fits ONCE per fold across both series (not once per series), strictly clamped with zero lookahead.
         self.assertEqual(len(fit_log), len(res_hp.folds))
         self.assertTrue(all(s == (SERIES_HP.canonical_id, SERIES_NZ.canonical_id) for s in fit_series))
         for fold, (as_of, min_ts, max_ts, _) in zip(res_hp.folds, fit_log, strict=True):
@@ -297,7 +291,6 @@ class WalkForwardAndSaveTest(unittest.TestCase):
             loaded = store.load(saved.artifact_id)
             self.assertEqual(loaded.manifest.series, (SERIES_HP, SERIES_NZ))
             self.assertEqual(loaded.manifest.tags_dict["series_count"], "2")
-            # One reloaded forecaster serves both series with series-specific learned margins.
             as_of = subset.end_utc - INTERVAL_SECONDS
             req = ForecastRequest(as_of, 3600, 0.999)
             fc_hp = loaded.forecaster.predict(loader.load_context(SERIES_HP, as_of, loaded.forecaster.spec.history), req)
@@ -339,7 +332,6 @@ class MonteCarloEngineTest(unittest.TestCase):
         self.assertEqual(res_a.monte_carlo.mean_pinball_kw.n_valid, 3)
         self.assertIsNotNone(res_a.overall.baseline_pinball_kw)
 
-        # Rerunning with identical seed_base reproduces identical metrics bit-for-bit
         res_b = run_monte_carlo_candidate(
             cand, SERIES, mc, subset, policy, loader, horizon_seconds=3600, target_quantile=0.999,
             forecaster_registry=build_test_registry(),
@@ -362,7 +354,7 @@ class MonteCarloEngineTest(unittest.TestCase):
         res = run_monte_carlo_candidate(
             cand, SERIES, mc, subset, policy, loader, horizon_seconds=3600, target_quantile=0.999, forecaster_registry=reg
         )
-        self.assertEqual(len(fit_log), 4)  # 2 trials x 2 folds
+        self.assertEqual(len(fit_log), 4)
         for as_of, min_ts, max_ts, _ in fit_log:
             self.assertGreaterEqual(min_ts, cal_end)
             self.assertLessEqual(max_ts, as_of)
@@ -370,7 +362,6 @@ class MonteCarloEngineTest(unittest.TestCase):
         self.assertEqual(res.monte_carlo.trial_count, 2)
         self.assertIsNotNone(res.overall.baseline_pinball_kw)
 
-        # Reject duration_seconds <= horizon_seconds and future-trained ARTIFACT
         short_mc = MonteCarloSpec(T0, cal_end, duration_seconds=3600, generator="empirical_copula", trials=1, train_on_synthetic=False)
         with self.assertRaisesRegex(ValueError, "must exceed horizon_seconds"):
             run_monte_carlo_candidate(

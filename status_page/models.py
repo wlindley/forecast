@@ -1,15 +1,3 @@
-"""Immutable domain models for `status_page` snapshots and `manifest.json`.
-
-User docs:
-    Construct published sections and site manifests through these frozen
-    dataclasses so invalid IDs, naive timestamps, and non-JSON payloads fail
-    fast before writing public artifacts.
-
-Maintainer docs:
-    Depends only on `status_page.codecs` (stdlib-only). Derived values such as
-    `data_path`, `content_hash`, and `ManifestEntry` are computed from a single
-    source of truth (`SectionSnapshot`) rather than stored separately.
-"""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -44,7 +32,6 @@ __all__ = [
 
 
 def section_data_path(section_id: str) -> str:
-    """Return the canonical relative bundle path for a section JSON payload."""
     return f"data/sections/{validate_section_id(section_id)}.json"
 
 
@@ -66,7 +53,6 @@ def _validate_section_meta(
 
 
 class SectionStatus(StrEnum):
-    """Health/freshness state emitted in both section payloads and `manifest.json`."""
 
     OK = "ok"
     STALE = "stale"
@@ -75,7 +61,6 @@ class SectionStatus(StrEnum):
 
 
 class SectionCategory(StrEnum):
-    """Top-level roadmap grouping used for navigation on the status SPA."""
 
     OVERVIEW = "overview"
     FORECASTING = "forecasting"
@@ -86,7 +71,6 @@ class SectionCategory(StrEnum):
 
 @dataclass(frozen=True)
 class GitMetadata:
-    """Immutable commit metadata embedded in `manifest.json` and Overview."""
 
     sha: str
     short_sha: str
@@ -117,7 +101,6 @@ class GitMetadata:
 
 @dataclass(frozen=True)
 class HistoryPoint:
-    """One deduplicated time-series point stored in `history.jsonl`."""
 
     point_id: str
     timestamp: datetime
@@ -146,7 +129,6 @@ class HistoryPoint:
 
 @dataclass(frozen=True)
 class ManifestEntry:
-    """Summary metadata for one section inside `data/manifest.json`."""
 
     section_id: str
     category: SectionCategory
@@ -193,7 +175,6 @@ class ManifestEntry:
 
 @dataclass(frozen=True)
 class SectionSnapshot:
-    """Complete published payload for `data/sections/<section_id>.json`."""
 
     section_id: str
     category: SectionCategory
@@ -227,7 +208,6 @@ class SectionSnapshot:
         return compute_content_hash(self.to_dict())
 
     def to_manifest_entry(self) -> ManifestEntry:
-        """Derive the matching `ManifestEntry` directly from this snapshot."""
         return ManifestEntry(
             section_id=self.section_id,
             category=self.category,
@@ -275,7 +255,6 @@ class SectionSnapshot:
 
 @dataclass(frozen=True)
 class SiteManifest:
-    """Top-level `data/manifest.json` polled by the SPA to detect updates."""
 
     app_version: str
     generated_at: datetime

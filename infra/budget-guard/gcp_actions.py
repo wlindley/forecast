@@ -1,19 +1,3 @@
-"""Production CloudActions: the real GCP calls (external boundary, not unit-tested).
-
-User docs:
-    GcpActions(project, zone, instance).stop_vm()         # stop the agents VM
-    GcpActions(project, zone, instance).unlink_billing()  # detach billing (hard cap)
-
-Maintainer docs:
-    Clients and their google-cloud packages are imported lazily inside each
-    action method: `google-cloud-compute` loads ~200+ MiB of protobuf
-    descriptors at import time, which otherwise OOMed 256 MiB containers on
-    cold start even for ignored/NONE alerts. Stopping an already-stopped VM
-    is a no-op in the Compute API, so repeated alerts are safe. Unlinking
-    means setting an empty billing account; it needs
-    roles/billing.projectManager on the project. After unlinking, this
-    function itself stops running (no billing).
-"""
 from __future__ import annotations
 
 _STOP_TIMEOUT_S = 300
