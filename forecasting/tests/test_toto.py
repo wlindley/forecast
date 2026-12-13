@@ -390,9 +390,11 @@ class LazyTotoBackendAndRegistryTest(unittest.TestCase):
             zeros=lambda shape, dtype=None, device=None: np.zeros(shape, dtype=dtype),
             inference_mode=nullcontext,
         )
-        toto2_mod = SimpleNamespace(
-            Toto2Model=SimpleNamespace(from_pretrained=lambda cid: (load_calls.append(cid), _LoadedModel())[1])
-        )
+        def _from_pretrained(cid: str) -> _LoadedModel:
+            load_calls.append(cid)
+            return _LoadedModel()
+
+        toto2_mod = SimpleNamespace(Toto2Model=SimpleNamespace(from_pretrained=_from_pretrained))
         modules = {"torch": torch_mod, "toto2": toto2_mod}
         backend = LazyTotoBackend(import_fn=modules.__getitem__)
 
