@@ -529,3 +529,128 @@ def _finalize_diurnal_queries(
     return preds[:-1], (float(preds[-1]) if np.isfinite(preds[-1]) else None)
 
 
+def _ramp_constants(h_eff: int) -> tuple[float, float, float]:
+    h_steps = h_eff // INTERVAL_SECONDS
+    ramp_f = _RAMP_PHI * (1.0 - _RAMP_PHI**h_steps) / (1.0 - _RAMP_PHI)
+    return math.exp(-h_eff / _RAMP_TAU_RAMP), ramp_f, math.exp(-h_eff / _RAMP_TAU_LEVEL)
+
+
+def _select_ramp_cal_origins(
+    hist: SharedHistory, profiles: CausalProfiles, eval_idx: NDArray[np.int32], h_steps: int
+) -> tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32], NDArray[np.int32]]:
+    s_max = (hist.dense_z.size - 1) - h_steps
+    stride = _RAMP_STRIDE // INTERVAL_SECONDS
+    min_q = int(eval_idx[0]) if eval_idx.size else (hist.dense_z.size - 1)
+    s_min = max(0, min_q - _RAMP_LOOKBACK // INTERVAL_SECONDS)
+    start_s = s_min + (s_max - s_min) % stride if s_max >= s_min else s_max + 1
+    if s_max < start_s:
+        empty = np.empty(0, dtype=np.int32)
+        return empty, empty, empty, empty
+    cal_s = np.arange(start_s, s_max + 1, stride, dtype=np.int32)
+    cal_t = cal_s + h_steps
+    cal_dk = (hist.local_day[cal_s] - hist.day_origin).astype(np.int32)
+    ok = np.isfinite(hist.dense_z[cal_s]) & np.isfinite(hist.dense_z[cal_t]) & (cal_dk >= 1) & (cal_dk <= hist.n_days)
+    cal_s, cal_t, cal_dk = cal_s[ok], cal_t[ok], cal_dk[ok]
+    cal_ck = profiles.day_ckpt[cal_dk]
+    ok_p = profiles.has_prof[cal_ck]
+    return cal_s[ok_p], cal_t[ok_p], cal_dk[ok_p], cal_ck[ok_p]
+
+
+def eval_ramp_blended_seasonal(
+    hist: SharedHistory,
+    profiles: CausalProfiles,
+    eval_idx: NDArray[np.int32],
+    request: ForecastRequest,
+) -> tuple[NDArray[np.float64], float | None]:
+    cal_s, cal_t, cal_dk, cal_ck = _select_ramp_cal_origins(hist, profiles, eval_idx, request.horizon_steps)
+    blend_w, ramp_f, lvl_d = _ramp_constants(request.horizon_seconds)
+    q_idx = np.append(eval_idx, np.int32(hist.dense_z.size - 1))
+    z_q, cal_yhat = _ramp_calibration_quantiles(
+        hist, profiles, cal_s, cal_t, cal_dk, cal_ck, q_idx, blend_w, ramp_f, lvl_d, request.target_quantile
+    )
+    return _finalize_ramp_queries(hist, profiles, eval_idx, z_q, cal_s, cal_yhat, request, blend_w, ramp_f, lvl_d)
+
+
+def _ramp_calibration_quantiles(
+    hist: SharedHistory,
+    profiles: CausalProfiles,
+    cal_s: NDArray[np.int32],
+    cal_t: NDArray[np.int32],
+    cal_dk: NDArray[np.int32],
+    cal_ck: NDArray[np.int32],
+    q_idx: NDArray[np.int32],
+    blend_w: float,
+    ramp_f: float,
+    lvl_d: float,
+    target_quantile: float,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    if cal_s.size == 0:
+        return np.zeros(q_idx.size, dtype=np.float64), np.empty(0, dtype=np.float64)
+    slopes = _theil_sen_slopes(
+        hist.dense_z, cal_s.astype(np.intp), _RAMP_SLOPE_STEPS, _TS_DIFF_MAT, _TS_PAIR_I, _TS_PAIR_J, _TS_INV_DT
+    )
+    y_o, y_t = hist.dense_z[cal_s], hist.dense_z[cal_t]
+    s_o = profiles.prof_stack[cal_ck, hist.day_type[cal_s], hist.tod_slot[cal_s]]
+    s_t = profiles.prof_stack[cal_ck, hist.day_type[cal_t], hist.tod_slot[cal_t]]
+    y_hat = blend_w * (y_o + slopes * ramp_f) + (1.0 - blend_w) * (s_t + (y_o - s_o) * lvl_d)
+    u_cal = (y_t - y_hat) / profiles.sigma_diff[cal_dk, hist.tod_slot[cal_t]]
+    v_cal = np.exp(math.log(2.0) * ((cal_t - cal_t[-1]).astype(np.float64) * INTERVAL_SECONDS / _RAMP_WEIGHT_HL))
+    left = np.searchsorted(cal_s, q_idx - _RAMP_LOOKBACK // INTERVAL_SECONDS, side="left").astype(np.int32)
+    right = np.searchsorted(cal_t, q_idx, side="right").astype(np.int32)
+    z_q = _sliding_weighted_quantile(u_cal, v_cal, left, right, target_quantile)
+    return np.where(np.isfinite(z_q), z_q, 0.0), y_hat
+
+
+def _compute_ramp_points(
+    hist: SharedHistory,
+    profiles: CausalProfiles,
+    lv_m: NDArray[np.int32],
+    ck_m: NDArray[np.int32],
+    tgt_dt_m: NDArray[np.int8],
+    tgt_slot_m: NDArray[np.int16],
+    blend_w: float,
+    ramp_f: float,
+    lvl_d: float,
+    stale_m: NDArray[np.int64],
+    horizon_seconds: int,
+) -> NDArray[np.float64]:
+    slopes = _theil_sen_slopes(
+        hist.dense_z, lv_m.astype(np.intp), _RAMP_SLOPE_STEPS, _TS_DIFF_MAT, _TS_PAIR_I, _TS_PAIR_J, _TS_INV_DT
+    )
+    y_l = hist.dense_z[lv_m]
+    s_l = profiles.prof_stack[ck_m, hist.day_type[lv_m], hist.tod_slot[lv_m]]
+    s_t = profiles.prof_stack[ck_m, tgt_dt_m, tgt_slot_m]
+    y_hat = blend_w * (y_l + slopes * ramp_f) + (1.0 - blend_w) * (s_t + (y_l - s_l) * lvl_d)
+    for k in np.flatnonzero(stale_m > 0).tolist():
+        bw, rf, ld = _ramp_constants(horizon_seconds + int(stale_m[k]))
+        y_hat[k] = bw * (y_l[k] + slopes[k] * rf) + (1.0 - bw) * (s_t[k] + (y_l[k] - s_l[k]) * ld)
+    return y_hat
+
+
+def _finalize_ramp_queries(
+    hist: SharedHistory,
+    profiles: CausalProfiles,
+    eval_idx: NDArray[np.int32],
+    z_q: NDArray[np.float64],
+    cal_s: NDArray[np.int32],
+    cal_yhat: NDArray[np.float64],
+    request: ForecastRequest,
+    blend_w: float,
+    ramp_f: float,
+    lvl_d: float,
+) -> tuple[NDArray[np.float64], float | None]:
+    q_idx, lv, stale, dk, ck, valid, tgt_dt, tgt_slot = _prepare_profile_queries(hist, profiles, eval_idx, request)
+    preds = np.full(q_idx.size, np.nan, dtype=np.float64)
+    if bool(valid.any()):
+        vi = np.flatnonzero(valid)
+        y_hat, hit = _reuse_cached_points(q_idx[vi], cal_s, cal_yhat, (vi == q_idx.size - 1) | (stale[vi] > 0))
+        if not bool(hit.all()):
+            m = np.flatnonzero(~hit)
+            y_hat[m] = _compute_ramp_points(
+                hist, profiles, lv[vi[m]], ck[vi[m]], tgt_dt[vi[m]], tgt_slot[vi[m]],
+                blend_w, ramp_f, lvl_d, stale[vi[m]], request.horizon_seconds,
+            )
+        preds[vi] = (y_hat + profiles.sigma_diff[dk[vi], tgt_slot[vi]] * z_q[vi]) * hist.dense_entities[lv[vi]]
+    return preds[:-1], (float(preds[-1]) if np.isfinite(preds[-1]) else None)
+
+
