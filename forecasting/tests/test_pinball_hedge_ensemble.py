@@ -164,3 +164,99 @@ class PinballHedgeWeightingTest(unittest.TestCase):
         self.assertAlmostEqual(fc_l.predicted_kw / fc_s.predicted_kw, ratio, places=6)
 
 
+class PinballHedgeAbstentionAndCausalityTest(unittest.TestCase):
+    def test_partial_and_total_abstention_handling(self) -> None:
+        n_steps = 3 * 288
+        as_of = T0 + (n_steps - 1) * INTERVAL_SECONDS
+        ctx = _make_context(T0, n_steps, lambda _ts, _dt: 50.0)
+        req = ForecastRequest(origin_utc=as_of, horizon_seconds=3600, target_quantile=0.999)
+
+        m_ok = StubOffsetForecaster("ok_member", offset_kw=3.0)
+        m_abs_cur = StubOffsetForecaster("abstain_cur", offset_kw=1.0, abstain_origins=frozenset({as_of}))
+        ens_partial = PinballHedgeEnsembleForecaster(
+            PinballHedgeEnsembleConfig(members=("ok_member", "abstain_cur"), eval_window_seconds=DAY_SEC),
+            member_forecasters=(m_ok, m_abs_cur),
+        )
+        fc_partial = ens_partial.predict(ctx, req)
+        assert fc_partial is not None
+        self.assertAlmostEqual(fc_partial.predicted_kw, 53.0, places=6)
+        self.assertEqual(fc_partial.metadata_dict["weight_ok_member"], "1.000000")
+        self.assertEqual(fc_partial.metadata_dict["weight_abstain_cur"], "0.000000")
+
+        m_abs1 = StubOffsetForecaster("abs1", abstain_all=True)
+        m_abs2 = StubOffsetForecaster("abs2", abstain_all=True)
+        ens_all_abs = PinballHedgeEnsembleForecaster(
+            PinballHedgeEnsembleConfig(members=("abs1", "abs2"), eval_window_seconds=DAY_SEC),
+            member_forecasters=(m_abs1, m_abs2),
+        )
+        self.assertIsNone(ens_all_abs.predict(ctx, req))
+
+    def test_trailing_abstention_is_penalized_not_rewarded(self) -> None:
+        n_steps = 4 * 288
+        as_of = T0 + (n_steps - 1) * INTERVAL_SECONDS
+        ctx = _make_context(T0, n_steps, lambda ts, _dt: 100.0 + ((ts - T0) / 3600.0) * 5.0)
+        trailing_origins = frozenset(as_of - 3600 - k * 3600 for k in range(24))
+        m_steady = StubOffsetForecaster("steady", offset_kw=5.5)
+        m_flaky = StubOffsetForecaster("flaky", offset_kw=5.0, abstain_origins=trailing_origins)
+        ens = PinballHedgeEnsembleForecaster(
+            PinballHedgeEnsembleConfig(members=("steady", "flaky"), eval_window_seconds=2 * DAY_SEC),
+            member_forecasters=(m_steady, m_flaky),
+        )
+        fc = ens.predict(ctx, ForecastRequest(origin_utc=as_of, horizon_seconds=3600, target_quantile=0.999))
+        assert fc is not None
+        self.assertGreater(float(fc.metadata_dict["weight_steady"]), float(fc.metadata_dict["weight_flaky"]))
+
+    def test_zero_lookahead_for_custom_and_default_members(self) -> None:
+        n_steps = 52 * 288
+        as_of = T0 + (n_steps - 1) * INTERVAL_SECONDS
+        seen: list[tuple[int, int]] = []
+        m1 = StubOffsetForecaster("spy_a", offset_kw=1.0, seen_as_of=seen)
+        m2 = StubOffsetForecaster("spy_b", offset_kw=2.0, seen_as_of=seen)
+        short_ctx = _make_context(T0, 3 * 288, lambda _ts, _dt: 80.0)
+        short_as_of = short_ctx.as_of_utc
+        ens_custom = PinballHedgeEnsembleForecaster(
+            PinballHedgeEnsembleConfig(members=("spy_a", "spy_b"), eval_window_seconds=DAY_SEC),
+            member_forecasters=(m1, m2),
+        )
+        fc_custom = ens_custom.predict(short_ctx, ForecastRequest(origin_utc=short_as_of, horizon_seconds=3600))
+        assert fc_custom is not None
+        self.assertGreater(len(seen), 4)
+        for origin_utc, max_pt_utc in seen:
+            self.assertLessEqual(max_pt_utc, origin_utc)
+
+        with self.assertRaises(ValueError):
+            ens_custom.predict(short_ctx, ForecastRequest(origin_utc=short_as_of - 300, horizon_seconds=3600))
+
+        early_steps = 45 * 288
+        early_as_of = T0 + (early_steps - 1) * INTERVAL_SECONDS
+        ctx_clean = _make_context(T0, early_steps, lambda ts, dt: _diurnal_wave(ts, dt, spike_mod=41))
+        ctx_full_a = _make_context(T0, n_steps, lambda ts, dt: _diurnal_wave(ts, dt, spike_mod=41))
+        ctx_full_b = _make_context(
+            T0, n_steps,
+            lambda ts, dt: 99999.0 if ts > early_as_of else _diurnal_wave(ts, dt, spike_mod=41),
+        )
+        ens_default = PinballHedgeEnsembleForecaster()
+        req_early = ForecastRequest(origin_utc=early_as_of, horizon_seconds=3600, target_quantile=0.999)
+        fc_clean = ens_default.predict(ctx_clean, req_early)
+        slice_a = ForecastContext(
+            REF_HP, early_as_of, "UTC",
+            SeriesHistory(REF_HP, T0, early_as_of, ctx_full_a.target.points[:early_steps]),
+        )
+        slice_b = ForecastContext(
+            REF_HP, early_as_of, "UTC",
+            SeriesHistory(REF_HP, T0, early_as_of, ctx_full_b.target.points[:early_steps]),
+        )
+        fc_a = ens_default.predict(slice_a, req_early)
+        fc_b = ens_default.predict(slice_b, req_early)
+        assert fc_clean is not None and fc_a is not None and fc_b is not None
+        self.assertEqual(fc_clean.predicted_kw, fc_a.predicted_kw)
+        self.assertEqual(fc_a.predicted_kw, fc_b.predicted_kw)
+        self.assertEqual(fc_a.metadata, fc_b.metadata)
+
+        fc_delayed = ens_default.predict(
+            ctx_clean, ForecastRequest(origin_utc=early_as_of + 600, horizon_seconds=3600, target_quantile=0.999)
+        )
+        assert fc_delayed is not None
+        self.assertTrue(math.isfinite(fc_delayed.predicted_kw))
+
+
