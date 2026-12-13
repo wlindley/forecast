@@ -473,7 +473,94 @@ class FixedDshwForecaster(Forecaster):
     def _build_forecast(
         self, context: ForecastContext, request: ForecastRequest, filt: _FilterResult,
         sigma_tod: NDArray[np.float64], q_u: float, n_eff: float, tail_used: str,
+        tz: ZoneInfo, h_eff: int, scale: float, staleness: int,
+    ) -> Forecast:
+        tgt_tod, tgt_tow = _local_tod_tow_single(request.target_utc, tz)
+        y_point = filt.level + _damped_trend_sum(self._config.phi, h_eff) * filt.trend + filt.daily[tgt_tod] + filt.weekly[tgt_tow]
+        margin_norm = q_u * float(sigma_tod[tgt_tod])
+        predicted_kw = (y_point + margin_norm) * scale
+        metadata = (
+            ("tail_method", tail_used),
+            ("tail_margin_kw", f"{margin_norm * scale:.6f}"),
+            ("calibration_samples", str(int(filt.errs.size))),
+            ("n_eff", f"{n_eff:.2f}"),
+            ("staleness_seconds", str(staleness)),
+        )
+        return Forecast(
+            context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
+            predicted_kw, self._spec.name, self._spec.version, metadata=metadata,
+        )
 
     def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
         validate_predict_inputs(context, request)
-        return None
+        latest = context.target.latest_valid
+        if latest is None or latest.load_kw is None:
+            return None
+        staleness = request.origin_utc - latest.timestamp_utc
+        if staleness > self._config.max_staleness_seconds:
+            return None
+        use_norm = self._config.normalize_by_active_entities and context.series.level != "per_active_mean"
+        extracted = _extract_dense_window(context, self._config, use_norm)
+        if extracted is None:
+            return None
+        ts_start, values = extracted
+        tz = ZoneInfo(context.timezone)
+        tod, tow = _local_tod_tow_grid(ts_start, values.size, tz)
+        h_eff = (request.target_utc - context.as_of_utc) // INTERVAL_SECONDS
+        plan = _build_filter_plan(self._config, values.size, h_eff)
+        init = _initialize_dshw_state(values, tod, tow, plan.init_steps)
+        if init is None:
+            return None
+        filt = _run_dshw_filter(values.tolist(), tod.tolist(), tow.tolist(), init, plan)
+        if filt.errs.size < self._config.min_calibration_samples:
+            return None
+        sigma_tod, q_u, n_eff, tail_used = _calibrate_residual_quantile(
+            filt.errs, filt.err_tods, filt.err_ages, request.target_quantile, self._config,
+        )
+        scale = float(latest.active_entities) if use_norm else 1.0
+        return self._build_forecast(context, request, filt, sigma_tod, q_u, n_eff, tail_used, tz, h_eff, scale, staleness)
+
+
+class FixedDshwCodec(ForecasterCodec):
+
+    @property
+    def model_name(self) -> str:
+        return FIXED_DSHW_MODEL_NAME
+
+    @property
+    def model_version(self) -> str:
+        return FIXED_DSHW_MODEL_VERSION
+
+    @property
+    def format_version(self) -> str:
+        return FIXED_DSHW_FORMAT_VERSION
+
+    def serialize(self, forecaster: Forecaster) -> bytes:
+        if not isinstance(forecaster, FixedDshwForecaster):
+            raise TypeError(f"Expected FixedDshwForecaster, got {type(forecaster).__name__}")
+        payload = {"format_version": FIXED_DSHW_FORMAT_VERSION, "config": forecaster.config.to_dict()}
+        return json.dumps(payload, sort_keys=True).encode("utf-8")
+
+    def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> FixedDshwForecaster:
+        if manifest.format_version != FIXED_DSHW_FORMAT_VERSION:
+            raise ValueError(f"Unsupported manifest format_version: {manifest.format_version!r}")
+        data = json.loads(payload.decode("utf-8"))
+        if not isinstance(data, dict) or data.get("format_version") != FIXED_DSHW_FORMAT_VERSION:
+            raise ValueError(f"Invalid FixedDshwForecaster payload: {data!r}")
+        raw_cfg = data.get("config")
+        if not isinstance(raw_cfg, dict):
+            raise ValueError(f"Invalid FixedDshwConfig payload: {raw_cfg!r}")
+        return FixedDshwForecaster(config=FixedDshwConfig.from_dict(raw_cfg))
+
+
+def _build_fixed_dshw(params: Mapping[str, object]) -> Forecaster:
+    if not params:
+        return FixedDshwForecaster()
+    return FixedDshwForecaster(None, **params)
+
+
+REGISTRATION = DirectForecasterRegistration(
+    spec=FixedDshwForecaster().spec,
+    factory=_build_fixed_dshw,
+    codecs=(FixedDshwCodec(),),
+)
