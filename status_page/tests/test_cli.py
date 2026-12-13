@@ -16,6 +16,9 @@ from status_page.collectors.base import (
     SectionCollector,
     SectionDescriptor,
 )
+from status_page.collectors.external import ExternalSnapshotCollector
+from status_page.collectors.overview import OverviewCollector
+from status_page.history_store import FileSystemHistoryStore
 from status_page.models import GitMetadata, HistoryPoint, SectionCategory, SectionSnapshot, SectionStatus
 from status_page.registry import CollectorRegistry
 from status_page.tests.fakes import FakeGitReader, FakeHttpFetcher
@@ -221,6 +224,54 @@ class StatusPageCliTest(unittest.TestCase):
             )
             self.assertEqual(bad_code, 1)
             self.assertIn("Error:", bad_err.getvalue())
+
+    def test_build_with_write_history_dir_isolates_written_sections(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            read_dir, write_dir, out_dir = root / "read", root / "write", root / "dist"
+            read_store = FileSystemHistoryStore(read_dir)
+            read_store.save_latest(
+                SectionSnapshot(
+                    section_id="pipeline_health",
+                    category=SectionCategory.PIPELINE,
+                    title="Data Pipeline Health",
+                    generated_at=_T0,
+                    status=SectionStatus.OK,
+                    summary="seeded pipeline",
+                    payload={"ok": True},
+                )
+            )
+            cache_file = read_dir / "snapshots" / "code_review" / "cache.json"
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            cache_file.write_text('{"entries":{}}\n', encoding="utf-8")
+            reg = CollectorRegistry((
+                OverviewCollector(),
+                ExternalSnapshotCollector(
+                    "pipeline_health", SectionCategory.PIPELINE, "Data Pipeline Health", "Pipeline metrics.",
+                ),
+            ))
+            out, err = io.StringIO(), io.StringIO()
+            code = main(
+                [
+                    "build",
+                    "--repo-dir", str(root),
+                    "--out-dir", str(out_dir),
+                    "--history-dir", str(read_dir),
+                    "--write-history-dir", str(write_dir),
+                ],
+                clock=FakeClock(_T1),
+                git_reader=FakeGitReader(GitMetadata(_SHA, _SHORT, _T0)),
+                registry=reg,
+                stream=out,
+                err_stream=err,
+            )
+            self.assertEqual(code, 0, err.getvalue())
+            self.assertTrue((write_dir / "meta.json").is_file())
+            self.assertTrue((write_dir / "snapshots" / "overview" / "latest.json").is_file())
+            self.assertFalse((write_dir / "snapshots" / "pipeline_health").exists())
+            self.assertFalse((write_dir / "snapshots" / "code_review").exists())
+            built_ext = json.loads((out_dir / "data" / "sections" / "pipeline_health.json").read_text(encoding="utf-8"))
+            self.assertEqual(built_ext["summary"], "seeded pipeline")
 
 
 if __name__ == "__main__":

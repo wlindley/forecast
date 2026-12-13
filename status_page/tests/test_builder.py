@@ -14,9 +14,10 @@ from status_page.collectors.base import (
     SectionCollector,
     SectionDescriptor,
 )
+from status_page.collectors.external import ExternalSnapshotCollector
 from status_page.collectors.overview import OverviewCollector
 from status_page.history_store import FileSystemHistoryStore
-from status_page.models import GitMetadata, SectionCategory, SectionStatus
+from status_page.models import GitMetadata, HistoryPoint, SectionCategory, SectionSnapshot, SectionStatus
 from status_page.registry import CollectorRegistry, create_default_registry
 from status_page.tests.fakes import FakeGitReader, InMemoryHistoryStore
 from status_page.validator import ValidationError, validate_bundle
@@ -137,6 +138,46 @@ class SiteBuilderTest(unittest.TestCase):
                 BuildConfig(repo_dir=Path(tmp), out_dir=out_dir, write_history=False)
             )
             self.assertEqual(len(res2.snapshots[0].history), 1)
+
+    def test_separate_write_history_store_only_emits_generated_sections(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "out"
+            read_store = InMemoryHistoryStore()
+            write_store = InMemoryHistoryStore()
+            prior_overview = HistoryPoint("p0", _T0, {"trigger": "push"})
+            read_store.append_history("overview", prior_overview)
+            ext_snap = SectionSnapshot(
+                section_id="pipeline_health",
+                category=SectionCategory.PIPELINE,
+                title="Data Pipeline Health",
+                generated_at=_T0,
+                status=SectionStatus.OK,
+                summary="pipeline ok",
+                payload={"ok": True},
+            )
+            read_store.save_latest(ext_snap)
+            reg = CollectorRegistry((
+                OverviewCollector(),
+                ExternalSnapshotCollector(
+                    "pipeline_health", SectionCategory.PIPELINE, "Data Pipeline Health", "Pipeline metrics.",
+                ),
+            ))
+            builder = SiteBuilder(
+                reg, read_store, FakeClock(_T1), FakeGitReader(GitMetadata(_SHA, _SHORT, _T0)),
+                write_history_store=write_store,
+            )
+
+            res = builder.build(BuildConfig(repo_dir=Path(tmp), out_dir=out_dir))
+            by_id = {snap.section_id: snap for snap in res.snapshots}
+            self.assertEqual(len(by_id["overview"].history), 2)
+            self.assertEqual(by_id["pipeline_health"].summary, "pipeline ok")
+            self.assertEqual(read_store.load_history("overview"), (prior_overview,))
+            self.assertIsNone(read_store.meta_updated_at)
+            self.assertEqual(len(write_store.load_history("overview")), 1)
+            self.assertIsNotNone(write_store.load_latest("overview"))
+            self.assertIsNone(write_store.load_latest("pipeline_health"))
+            self.assertEqual(write_store.load_history("pipeline_health"), ())
+            self.assertEqual(write_store.meta_updated_at, _T1)
 
 
 class ValidateBundleTest(unittest.TestCase):
