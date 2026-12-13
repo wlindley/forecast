@@ -2,16 +2,23 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from enum import Enum
 from zoneinfo import ZoneInfo
 
 from forecast_data.models import (
-    Covariate, Observation, Quality, mw_to_kw, validate_5m_timestamp,
+    Covariate, Observation, Quality, mw_to_kw, to_epoch_utc, utc_grid_5m, validate_5m_timestamp,
 )
 
 NZ_SOURCE_ID = "nz_emi"
 NZ_TZ = ZoneInfo("Pacific/Auckland")
+
+
+def nz_trading_day_grid_utc(trading_date: date) -> tuple[int, ...]:
+    next_day = trading_date + timedelta(days=1)
+    start_nz = datetime(trading_date.year, trading_date.month, trading_date.day, tzinfo=NZ_TZ)
+    end_nz = datetime(next_day.year, next_day.month, next_day.day, tzinfo=NZ_TZ)
+    return utc_grid_5m(to_epoch_utc(start_nz), to_epoch_utc(end_nz))
 
 
 class ReconciliationType(str, Enum):
