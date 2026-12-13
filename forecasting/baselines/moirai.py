@@ -24,6 +24,7 @@ from forecasting.baselines._moirai_math import (
     DEFAULT_CONTEXT_STEPS,
     DEFAULT_TAIL_DF,
     MoiraiConfig,
+    PreparedGrid,
     prepare_dense_grid,
     resolve_target_quantile,
     validate_backend_quantiles,
@@ -98,26 +99,14 @@ class MoiraiForecaster(Forecaster):
     def config(self) -> MoiraiConfig:
         return self._config
 
-    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
-        validate_predict_inputs(context, request)
-        grid = prepare_dense_grid(context, request, self._config)
-        if grid is None:
-            return None
-        raw_levels, raw_values = self._backend.predict_quantiles(
-            grid.series,
-            request.horizon_steps,
-            model_id=self._config.model_id,
-            context_length=int(grid.series.size),
-        )
-        validated = validate_backend_quantiles(raw_levels, raw_values)
-        if validated is None:
-            return None
-        z_pred, tail_mode = resolve_target_quantile(
-            validated[0], validated[1], request.target_quantile, self._config.tail_df
-        )
-        predicted_kw = z_pred * grid.scale
-        if not math.isfinite(predicted_kw):
-            return None
+    def _build_forecast(
+        self,
+        context: ForecastContext,
+        request: ForecastRequest,
+        predicted_kw: float,
+        grid: PreparedGrid,
+        tail_mode: str,
+    ) -> Forecast:
         meta = (
             ("source_timestamp_utc", str(grid.latest_timestamp_utc)),
             ("staleness_seconds", str(grid.staleness_seconds)),
@@ -129,6 +118,25 @@ class MoiraiForecaster(Forecaster):
             context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
             predicted_kw, self._spec.name, self._spec.version, meta,
         )
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        validate_predict_inputs(context, request)
+        grid = prepare_dense_grid(context, request, self._config)
+        if grid is None:
+            return None
+        raw_levels, raw_values = self._backend.predict_quantiles(
+            grid.series, request.horizon_steps, model_id=self._config.model_id, context_length=int(grid.series.size),
+        )
+        validated = validate_backend_quantiles(raw_levels, raw_values)
+        if validated is None:
+            return None
+        z_pred, tail_mode = resolve_target_quantile(
+            validated[0], validated[1], request.target_quantile, self._config.tail_df
+        )
+        predicted_kw = z_pred * grid.scale
+        if not math.isfinite(predicted_kw):
+            return None
+        return self._build_forecast(context, request, predicted_kw, grid, tail_mode)
 
 
 class MoiraiCodec(ForecasterCodec):
