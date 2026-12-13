@@ -837,3 +837,98 @@ def eval_persistence_residual_quantile(
     return preds[:-1], (float(preds[-1]) if np.isfinite(preds[-1]) else None)
 
 
+def _sq_general_quantiles(
+    z_u: NDArray[np.float64],
+    ts_u: NDArray[np.int64],
+    inv_u: NDArray[np.intp],
+    q_orig: NDArray[np.int64],
+    q_asof: NDArray[np.int64],
+    tgt_wknd: NDArray[np.bool_],
+    day_is_weekend: NDArray[np.bool_],
+    target_quantile: float,
+) -> NDArray[np.float64]:
+    out = np.full(q_orig.size, np.nan, dtype=np.float64)
+    for i in range(q_orig.size):
+        u = int(inv_u[i])
+        lo_s, hi_s = max(0, int(q_orig[i]) - _SQ_LOOKBACK), int(q_asof[i])
+        all_m = (ts_u[u] >= lo_s) & (ts_u[u] <= hi_s) & np.isfinite(z_u[u])
+        typed_m = all_m & (day_is_weekend[None, :] == bool(tgt_wknd[i]))
+        chosen_m = typed_m if int(typed_m.sum()) >= _SQ_MIN_SAMPLES else all_m
+        if int(chosen_m.sum()) < _SQ_MIN_SAMPLES:
+            continue
+        vals = z_u[u][chosen_m]
+        ages = (int(q_orig[i]) - ts_u[u][chosen_m]).astype(np.float64)
+        w = np.power(2.0, -(ages - float(np.min(ages))) / _SQ_HALF_LIFE_SEC)
+        sum_w = float(np.sum(w))
+        q_adj = min(1.0, target_quantile * (1.0 + float(np.sum(w * w)) / (sum_w * sum_w)))
+        if q_adj >= 1.0:
+            out[i] = float(np.max(vals))
+        else:
+            order = np.argsort(vals, kind="mergesort")
+            out[i] = float(vals[order[min(int(np.searchsorted(np.cumsum(w[order]), q_adj * sum_w, side="left")), vals.size - 1)]])
+    return out
+
+
+def eval_seasonal_quantile(
+    hist: SharedHistory, eval_idx: NDArray[np.int32], request: ForecastRequest
+) -> tuple[NDArray[np.float64], float | None]:
+    q_idx = np.append(eval_idx, np.int32(hist.dense_z.size - 1))
+    lv = hist.last_valid[q_idx]
+    q_asof = hist.ts_start + q_idx.astype(np.int64) * INTERVAL_SECONDS
+    q_orig = q_asof.copy()
+    q_orig[-1] = request.origin_utc
+    cur_dt, cur_slot = _local_slot_for_ts(request.target_utc, hist.tz)
+    z_u, ts_u, inv_u = _gather_unique_slot_slices(
+        hist.day_grid_z, hist.day_grid_ts,
+        np.append(hist.tod_slot[eval_idx + request.horizon_steps], np.int16(cur_slot)), _SQ_SLOT_WINDOW,
+    )
+    tgt_wknd = np.append(hist.day_type[eval_idx + request.horizon_steps] == 1, cur_dt == 1)
+    max_samples = min(hist.n_days, 43) * (2 * _SQ_SLOT_WINDOW + 1)
+    if request.target_quantile * (1.0 + 1.0 / max_samples) >= 1.0:
+        eff_max, eff_cnt = _daily_window_max_and_count(
+            z_u, ts_u, inv_u, np.maximum(0, q_orig - _SQ_LOOKBACK)[:, None], q_asof[:, None],
+            h_steps_non_overlap=None,
+        )
+        q_val = _select_stratified_max(eff_max, eff_cnt, tgt_wknd, hist.day_is_weekend, _SQ_MIN_SAMPLES)
+    else:
+        q_val = _sq_general_quantiles(z_u, ts_u, inv_u, q_orig, q_asof, tgt_wknd, hist.day_is_weekend, request.target_quantile)
+    preds = np.where((lv >= 0) & np.isfinite(q_val), q_val * hist.dense_entities[np.maximum(lv, 0)], np.nan)
+    return preds[:-1], (float(preds[-1]) if np.isfinite(preds[-1]) else None)
+
+
+def _slice_history(history: SeriesHistory, start_utc: int, as_of_utc: int) -> SeriesHistory:
+    pts = history.points
+    lo = bisect_left(pts, start_utc, key=_GET_TS)
+    hi = bisect_right(pts, as_of_utc, lo=lo, key=_GET_TS)
+    covs: list[tuple[str, tuple[CovariatePoint, ...]]] = []
+    for name, cpts in history.covariates:
+        clo = bisect_left(cpts, start_utc, key=_GET_TS)
+        chi = bisect_right(cpts, as_of_utc, lo=clo, key=_GET_TS)
+        covs.append((name, cpts[clo:chi]))
+    eff_start = min(max(history.start_utc, start_utc), as_of_utc + INTERVAL_SECONDS)
+    return SeriesHistory(history.series, eff_start, as_of_utc, pts[lo:hi], tuple(covs))
+
+
+def slice_context_causal(context: ForecastContext, as_of_utc: int, lookback_seconds: int) -> ForecastContext:
+    start_utc = max(0, as_of_utc + INTERVAL_SECONDS - lookback_seconds)
+    target = _slice_history(context.target, start_utc, as_of_utc)
+    children = tuple(_slice_history(ch, start_utc, as_of_utc) for ch in context.children)
+    return ForecastContext(context.series, as_of_utc, context.timezone, target, children, context.cohort_size)
+
+
+def eval_generic_member(
+    member: Forecaster,
+    context: ForecastContext,
+    eval_origins: NDArray[np.int64],
+    request: ForecastRequest,
+) -> tuple[NDArray[np.float64], float | None]:
+    lookback = member.spec.history.lookback_seconds
+    preds = np.full(eval_origins.size, np.nan, dtype=np.float64)
+    for i, origin in enumerate(eval_origins.tolist()):
+        sub_ctx = slice_context_causal(context, origin, lookback)
+        sub_req = ForecastRequest(origin, request.horizon_seconds, request.target_quantile)
+        fc = member.predict(sub_ctx, sub_req)
+        if fc is not None:
+            preds[i] = fc.predicted_kw
+    cur_fc = member.predict(context, request)
+    return preds, (cur_fc.predicted_kw if cur_fc is not None else None)
