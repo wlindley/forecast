@@ -348,3 +348,114 @@ class FourierHarmonicCalibrationAndCodecTest(unittest.TestCase):
             model.predict("bad", req)  # type: ignore[arg-type]
         with self.assertRaises(TypeError):
             model.predict(ctx, "bad")  # type: ignore[arg-type]
+
+    def test_config_validation_codec_registry_and_latency(self) -> None:
+        bad_configs: tuple[dict[str, object], ...] = (
+            {"n_weeks": 0},
+            {"n_weeks": True},
+            {"diurnal_harmonics": -1},
+            {"diurnal_harmonics": 145},
+            {"weekly_harmonics": -1},
+            {"weekly_harmonics": 1009},
+            {"phi": -0.01},
+            {"phi": 1.0},
+            {"phi": math.nan},
+            {"max_staleness_seconds": 100},
+            {"max_missing_fraction": -0.1},
+            {"max_missing_fraction": 1.0},
+            {"residual_stride_seconds": 0},
+            {"residual_half_life_days": 0.0},
+            {"min_residual_samples": 0},
+            {"tail_threshold_quantile": 0.5},
+            {"tail_threshold_quantile": 1.0},
+            {"normalize_by_active_entities": 1},
+            {"unknown_param": 42},
+        )
+        for kwargs in bad_configs:
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    FourierHarmonicForecaster(None, **kwargs)
+
+        with self.assertRaises(TypeError):
+            FourierHarmonicForecaster(config="invalid")  # type: ignore[arg-type]
+
+        cfg = FourierHarmonicConfig(
+            n_weeks=2,
+            diurnal_harmonics=6,
+            weekly_harmonics=3,
+            phi=0.88,
+            max_staleness_seconds=1800,
+            max_missing_fraction=0.1,
+            residual_stride_seconds=900,
+            residual_half_life_days=7.0,
+            min_residual_samples=16,
+            tail_threshold_quantile=0.92,
+            normalize_by_active_entities=False,
+        )
+        model = FourierHarmonicForecaster(config=cfg)
+        codec = FourierHarmonicCodec()
+        self.assertIsInstance(codec, ForecasterCodec)
+        raw = codec.serialize(model)
+        parsed = json.loads(raw.decode("utf-8"))
+        self.assertEqual(parsed["format_version"], codec.format_version)
+        self.assertEqual(parsed["config"], cfg.to_dict())
+
+        reg = ForecasterRegistry()
+        reg.register_codec(codec)
+        store = InMemoryForecasterStore(reg)
+        manifest = store.save(model, ArtifactProvenance("fh-1", (NZ_SERIES,), T0, 3600, 0.999, T0))
+        loaded = store.load("fh-1").forecaster
+        assert isinstance(loaded, FourierHarmonicForecaster)
+        self.assertEqual(loaded.config, cfg)
+
+        with self.assertRaises(TypeError):
+            codec.serialize(PersistenceForecaster())
+        bad_manifest = ArtifactManifest(
+            manifest.artifact_id,
+            manifest.model_name,
+            manifest.model_version,
+            "999",
+            manifest.series,
+            manifest.trained_as_of_utc,
+            manifest.horizon_seconds,
+            manifest.target_quantile,
+            HistorySpec(manifest.history.lookback_seconds),
+            manifest.created_utc,
+            manifest.payload_sha256,
+            manifest.payload_bytes,
+        )
+        with self.assertRaises(ValueError):
+            codec.deserialize(raw, bad_manifest)
+        for bad_payload in (
+            b"not-json",
+            b"[]",
+            json.dumps({"format_version": "2", "config": cfg.to_dict()}).encode("utf-8"),
+            json.dumps({"format_version": "1", "config": {}}).encode("utf-8"),
+            json.dumps({"format_version": "1", "config": {**cfg.to_dict(), "extra": 1}}).encode("utf-8"),
+        ):
+            with self.assertRaises(ValueError):
+                codec.deserialize(bad_payload, manifest)
+
+        created = default_registry().create("fourier_harmonic", {"phi": 0.9, "n_weeks": 2})
+        assert isinstance(created, FourierHarmonicForecaster)
+        self.assertEqual(created.config.phi, 0.9)
+        self.assertEqual(created.config.n_weeks, 2)
+
+        n_steps = 4 * SLOTS_PER_WEEK
+        origin = T0 + (n_steps - 1) * INTERVAL_SECONDS
+        pts = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, _harmonic_signal(i), 1) for i in range(n_steps))
+        ctx = _make_context(pts, start_utc=T0, as_of_utc=origin)
+        req = ForecastRequest(origin_utc=origin, horizon_seconds=3600, target_quantile=0.999)
+        fast = FourierHarmonicForecaster(normalize_by_active_entities=False)
+        self.assertIsNotNone(fast.predict(ctx, req))
+        samples_ms: list[float] = []
+        for _ in range(20):
+            t_start = time.perf_counter()
+            fc = fast.predict(ctx, req)
+            samples_ms.append((time.perf_counter() - t_start) * 1000.0)
+            self.assertIsNotNone(fc)
+        self.assertLess(sorted(samples_ms)[len(samples_ms) // 2], 15.0)
+
+
+if __name__ == "__main__":
+    unittest.main()
