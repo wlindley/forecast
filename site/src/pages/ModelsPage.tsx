@@ -1,11 +1,12 @@
 import { useState, type ReactElement } from "react";
 import {
   DEFAULT_SORT_DIR,
+  aggregateLeaderboardByModel,
   filterBySlice,
   filterDistributions,
-  findMatchingTrace,
+  findTracesForModel,
+  resolveSelectedModelAlias,
   sortLeaderboard,
-  traceKeyOf,
   type LeaderboardSortKey,
   type ModelsFilter,
   type SortDirection,
@@ -35,11 +36,13 @@ function safeModelsPayload(raw: Readonly<Record<string, unknown>> | undefined): 
 export function ModelsPage({ entry, snapshot, timeZone }: PageProps): ReactElement {
   const data = safeModelsPayload(snapshot?.payload);
   const [filter, setFilter] = useState<ModelsFilter>({
-    seriesId: null, horizonSeconds: null, targetQuantile: null,
+    horizonSeconds: null, targetQuantile: null,
   });
-  const [sortKey, setSortKey] = useState<LeaderboardSortKey>("meanPinballKw");
+  const [sortKey, setSortKey] = useState<LeaderboardSortKey>("normalizedPinballPct");
   const [sortDir, setSortDir] = useState<SortDirection>("asc");
-  const [selectedTraceKey, setSelectedTraceKey] = useState<string | null>(null);
+  const [selectedModelAlias, setSelectedModelAlias] = useState<string | null>(null);
+  const [selectedTraceSeriesId, setSelectedTraceSeriesId] = useState<string | null>(null);
+  const [selectedMcSeriesId, setSelectedMcSeriesId] = useState<string | null>(null);
   const [traceViewMode, setTraceViewMode] = useState<TraceViewMode | null>(null);
 
   if (!snapshot || !data || (data.leaderboard.length === 0 && data.recentRuns.length === 0)) {
@@ -69,12 +72,20 @@ export function ModelsPage({ entry, snapshot, timeZone }: PageProps): ReactEleme
     }
   };
 
-  const filteredRows = sortLeaderboard(filterBySlice(data.leaderboard, filter), sortKey, sortDir);
+  const modelRows = sortLeaderboard(
+    aggregateLeaderboardByModel(filterBySlice(data.leaderboard, filter)),
+    sortKey,
+    sortDir,
+  );
   const filteredTraces = filterBySlice(data.traces, filter);
-  const activeTrace = findMatchingTrace(filteredTraces, selectedTraceKey);
-  const availableTraceKeys = new Set(filteredTraces.map(traceKeyOf));
+  const availableModelAliases = new Set(filteredTraces.map((t) => t.modelAlias));
+  const activeModelAlias = resolveSelectedModelAlias(modelRows, filteredTraces, selectedModelAlias);
+  const modelTraces = findTracesForModel(filteredTraces, activeModelAlias);
+  const validTraceSeries = selectedTraceSeriesId !== null && modelTraces.some((t) => t.seriesId === selectedTraceSeriesId)
+    ? selectedTraceSeriesId
+    : null;
   const resolvedViewMode: TraceViewMode =
-    traceViewMode ?? (activeTrace && activeTrace.detailTail.length > 0 ? "detail" : "hourly");
+    traceViewMode ?? (modelTraces.some((t) => t.detailTail.length > 0) ? "detail" : "hourly");
   const filteredDistributions = filterDistributions(data.monteCarloDistributions, filter);
 
   return (
@@ -88,21 +99,27 @@ export function ModelsPage({ entry, snapshot, timeZone }: PageProps): ReactEleme
         onFilterChange={setFilter}
       />
       <ModelsLeaderboardCard
-        entries={filteredRows}
+        rows={modelRows}
         sortKey={sortKey}
         sortDir={sortDir}
         onSort={handleSort}
-        selectedTraceKey={activeTrace ? traceKeyOf(activeTrace) : null}
-        availableTraceKeys={availableTraceKeys}
-        onSelectTrace={setSelectedTraceKey}
+        selectedModelAlias={activeModelAlias}
+        availableModelAliases={availableModelAliases}
+        onSelectModel={setSelectedModelAlias}
       />
       <ModelsTracePanel
-        trace={activeTrace}
+        traces={modelTraces}
+        selectedSeriesId={validTraceSeries}
+        onSelectSeries={setSelectedTraceSeriesId}
         viewMode={resolvedViewMode}
         onViewModeChange={setTraceViewMode}
         timeZone={timeZone}
       />
-      <MonteCarloChart distributions={filteredDistributions} />
+      <MonteCarloChart
+        distributions={filteredDistributions}
+        selectedSeriesId={selectedMcSeriesId}
+        onSelectSeries={setSelectedMcSeriesId}
+      />
       <RecentRunsCard runs={data.recentRuns} timeZone={timeZone} />
     </div>
   );
