@@ -46,7 +46,9 @@ and an immutable root-owned validator/activator (design:
 
 4. **Verify:** Run the **deploy** workflow manually via GitHub Actions →
    **Run workflow** (`workflow_dispatch`, default `ref: main`) and confirm a
-   green run and healthy `http://127.0.0.1:8080/api/health`.
+   green run and healthy `http://127.0.0.1:8080/api/health?mode=liveness`
+   (the default deploy probe, with 15s per-request timeout clamped to the 30s
+   deadline; backwards-compatible with older releases that ignore query params).
 
 ### Manual rollback or release inspection on `agents-vm`
 

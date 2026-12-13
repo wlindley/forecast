@@ -167,7 +167,7 @@ class DeployerTest(unittest.TestCase):
             http = FakeHttpClient([HttpResponse(500, "err"), HttpResponse(500, "err"), HttpResponse(200, '{"status":"ok"}')])
             deployer = Deployer(
                 paths, runner, http, FakeClock(),
-                health_cfg=HealthConfig(timeout_seconds=1.0, interval_seconds=1.0, request_timeout_seconds=1.0),
+                health_cfg=HealthConfig(timeout_seconds=1.5, interval_seconds=1.0, request_timeout_seconds=1.0),
             )
             outcome = deployer.deploy(src, SHA_A)
 
@@ -265,6 +265,37 @@ class DeployerTest(unittest.TestCase):
             ok_pkg.mkdir(parents=True)
             (ok_pkg / "unit_validator.py").write_text("older-sha\n", encoding="utf-8")
             self.assertTrue(deployer.deploy(drifted_ok, SHA_B).ok)
+
+    def test_check_health_clamps_request_timeout_to_remaining_deadline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = DeployPaths(Path(tmp) / "opt")
+            clock1 = FakeClock()
+            http1 = FakeHttpClient(
+                [TimeoutError("timed out"), HttpResponse(200, '{"status":"ok"}')],
+                on_get=lambda _u, t: clock1.sleep(t) if len(http1.timeouts) == 1 else None,
+            )
+            d1 = Deployer(
+                paths, FakeCommandRunner(), http1, clock1,
+                health_cfg=HealthConfig(timeout_seconds=30.0, interval_seconds=1.0, request_timeout_seconds=15.0),
+            )
+            out1 = d1.check_health()
+            self.assertTrue(out1.healthy)
+            self.assertEqual(http1.timeouts, [15.0, 14.0])
+
+            clock2 = FakeClock()
+            durations = iter((3.0, 1.0))
+            http2 = FakeHttpClient(
+                [TimeoutError("slow"), TimeoutError("slow")],
+                on_get=lambda _u, _t: clock2.sleep(next(durations)),
+            )
+            d2 = Deployer(
+                paths, FakeCommandRunner(), http2, clock2,
+                health_cfg=HealthConfig(timeout_seconds=5.0, interval_seconds=1.0, request_timeout_seconds=15.0),
+            )
+            out2 = d2.check_health()
+            self.assertFalse(out2.healthy)
+            self.assertEqual(out2.attempts, 2)
+            self.assertEqual(http2.timeouts, [5.0, 1.0])
 
 
 if __name__ == "__main__":

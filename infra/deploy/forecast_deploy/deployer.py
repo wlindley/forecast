@@ -130,8 +130,13 @@ class Deployer:
         deadline = self._clock.monotonic() + cfg.timeout_seconds
         attempts, last_status, last_detail = 0, None, "health check timed out"
         while True:
+            remaining = deadline - self._clock.monotonic()
+            if attempts > 0 and remaining <= 0:
+                return HealthOutcome(False, attempts, last_status, last_detail)
             attempts += 1
-            ok, last_status, last_detail = self._probe_once(cfg.url, cfg.request_timeout_seconds)
+            # Clamp per-request timeout to remaining deadline so slow rollbacks never pile up past timeout_seconds.
+            req_timeout = min(cfg.request_timeout_seconds, remaining) if remaining > 0 else cfg.request_timeout_seconds
+            ok, last_status, last_detail = self._probe_once(cfg.url, req_timeout)
             if ok:
                 return HealthOutcome(True, attempts, last_status, "ok")
             remaining = deadline - self._clock.monotonic()
