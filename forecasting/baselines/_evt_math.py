@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+import math
+from zoneinfo import ZoneInfo
+
+import numpy as np
+from numpy.typing import NDArray
+
+_SECONDS_PER_DAY = 86_400
+_HOURS_PER_DAY = 24
+_MAD_TO_SIGMA = 1.4826
+_MIN_HOUR_SAMPLES = 5
+_SIGMA_FLOOR = 1e-6
+_SIGMA_FLOOR_RATIO = 0.25
+_XI_ZERO_EPS = 1e-6
+
+
+@dataclass(frozen=True, slots=True)
+class GpdFit:
+    threshold: float
+    beta: float
+    xi: float
+    raw_xi: float
+    n_exceedances: int
+    clamped: bool
+
+
+def _utc_offset_seconds(ts_utc: int, tz: ZoneInfo) -> int:
+    offset = datetime.fromtimestamp(ts_utc, tz).utcoffset()
+    return int(offset.total_seconds()) if offset is not None else 0
+
+
+def local_hours(timestamps_utc: NDArray[np.int64], tz: ZoneInfo) -> NDArray[np.int16]:
+    if timestamps_utc.size == 0:
+        return np.empty(0, dtype=np.int16)
+    utc_days = timestamps_utc // _SECONDS_PER_DAY
+    d_min, d_max = int(utc_days.min()), int(utc_days.max())
+    bound_offs = [_utc_offset_seconds(d * _SECONDS_PER_DAY, tz) for d in range(d_min, d_max + 2)]
+    offsets = np.array(bound_offs[:-1], dtype=np.int64)[utc_days - d_min]
+    for i in range(len(bound_offs) - 1):
+        if bound_offs[i] != bound_offs[i + 1]:
+            mask = utc_days == (d_min + i)
+            offsets[mask] = np.array([_utc_offset_seconds(int(t), tz) for t in timestamps_utc[mask]], dtype=np.int64)
+    return (((timestamps_utc + offsets) % _SECONDS_PER_DAY) // 3600).astype(np.int16)
+
+
+def _mad_sigma(values: NDArray[np.float64]) -> float:
+    med = float(np.median(values))
+    return _MAD_TO_SIGMA * float(np.median(np.abs(values - med)))
+
+
+def compute_tod_sigma(
+    timestamps_utc: NDArray[np.int64], residuals: NDArray[np.float64], tz: ZoneInfo
+) -> NDArray[np.float64]:
+    sigma_global = _mad_sigma(residuals)
+    if sigma_global <= _SIGMA_FLOOR:
+        std_all = float(np.std(residuals))
+        if std_all <= _SIGMA_FLOOR:
+            return np.ones(_HOURS_PER_DAY, dtype=np.float64)
+        sigma_global = std_all
+    floor = max(_SIGMA_FLOOR_RATIO * sigma_global, _SIGMA_FLOOR)
+    hours = local_hours(timestamps_utc, tz)
+    sigma = np.empty(_HOURS_PER_DAY, dtype=np.float64)
+    for hour in range(_HOURS_PER_DAY):
+        vals = residuals[hours == hour]
+        if vals.size < _MIN_HOUR_SAMPLES:
+            nbr_mask = (hours == hour) | (hours == (hour - 1) % _HOURS_PER_DAY) | (hours == (hour + 1) % _HOURS_PER_DAY)
+            vals = residuals[nbr_mask]
+        sigma[hour] = max(_mad_sigma(vals), floor) if vals.size >= _MIN_HOUR_SAMPLES else max(sigma_global, floor)
+    return sigma
+
+
+def decluster_exceedances(
+    timestamps_utc: NDArray[np.int64], values: NDArray[np.float64], threshold: float, cluster_gap_seconds: int
+) -> NDArray[np.float64]:
+    if timestamps_utc.size != values.size:
+        raise ValueError("timestamps_utc and values must have equal length")
+    if timestamps_utc.size > 1 and bool(np.any(timestamps_utc[1:] < timestamps_utc[:-1])):
+        order = np.argsort(timestamps_utc, kind="mergesort")
+        timestamps_utc, values = timestamps_utc[order], values[order]
+    above = values > threshold
+    if not bool(np.any(above)):
+        return np.empty(0, dtype=np.float64)
+    ex_ts = timestamps_utc[above]
+    ex_vals = values[above] - threshold
+    new_cluster = np.empty(ex_ts.size, dtype=np.bool_)
+    new_cluster[0] = True
+    new_cluster[1:] = (ex_ts[1:] - ex_ts[:-1]) > cluster_gap_seconds
+    return np.maximum.reduceat(ex_vals, np.flatnonzero(new_cluster))
+
+
+def fit_gpd_pwm(
+    exceedances: NDArray[np.float64], threshold: float, xi_bounds: tuple[float, float] = (-0.2, 0.5)
+) -> GpdFit:
+    y = np.sort(np.asarray(exceedances, dtype=np.float64))
+    n = y.size
+    if n < 2 or not bool(np.all(np.isfinite(y))) or float(y[0]) <= 0.0:
+        raise ValueError("exceedances must contain at least 2 finite positive values")
+    a0 = float(np.mean(y))
+    weights = np.arange(n - 1, -1, -1, dtype=np.float64) / float(n - 1)
+    a1 = float(np.mean(weights * y))
+    denom = a0 - 2.0 * a1
+    xi_lo, xi_hi = xi_bounds
+    raw_xi = float("-inf") if denom <= 1e-12 * max(a0, 1.0) else 2.0 - (a0 / denom)
+    xi = min(max(raw_xi, xi_lo), xi_hi)
+    beta = a0 * (1.0 - xi)
+    return GpdFit(threshold=threshold, beta=beta, xi=xi, raw_xi=raw_xi, n_exceedances=n, clamped=(xi != raw_xi))
+
+
+def gpd_quantile(fit: GpdFit, target_quantile: float, threshold_quantile: float) -> float:
+    if not (threshold_quantile < target_quantile < 1.0):
+        raise ValueError(f"Expected {threshold_quantile} < target_quantile < 1.0, got {target_quantile}")
+    ratio = (1.0 - target_quantile) / (1.0 - threshold_quantile)
+    if abs(fit.xi) < _XI_ZERO_EPS:
+        return fit.threshold - fit.beta * math.log(ratio)
+    return fit.threshold + (fit.beta / fit.xi) * (math.pow(ratio, -fit.xi) - 1.0)
+
+
+def small_sample_tail_quantile(
+    z: NDArray[np.float64], threshold: float, target_quantile: float, threshold_quantile: float
+) -> float:
+    z_max = float(np.max(z))
+    spread = z_max - threshold
+    if spread <= 0.0:
+        return z_max
+    ratio = (1.0 - target_quantile) / (1.0 - threshold_quantile)
+    margin_factor = min(1.0, 0.2 * max(0.0, -math.log(ratio)))
+    return z_max + margin_factor * spread
