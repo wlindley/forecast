@@ -180,6 +180,22 @@ class DataSourceContractTest(unittest.TestCase):
         missing_unit = ReconcileUnit("2026-12-09", date(2026, 12, 9), T0, T0 + 300)
         self.assertIsNone(nz_no_live.fetch_reconcile_unit(missing_unit))
 
+    def test_nz_fetch_live_honors_lookback_minutes_with_and_without_cursor(self) -> None:
+        now = to_epoch_utc(datetime(2026, 12, 5, 13, 0, tzinfo=timezone.utc))
+        cases = (
+            (PollContext(now_utc=now, cursor=None, lookback_minutes=30, workers=1), 13),
+            (PollContext(now_utc=now, cursor=None, lookback_minutes=120, workers=1), 25),
+            (PollContext(now_utc=now, cursor=str(now - 300), overlap_minutes=15, lookback_minutes=30, workers=1), 5),
+            (PollContext(now_utc=now, cursor=str(now - 300), overlap_minutes=15, lookback_minutes=120, workers=1), 25),
+            (PollContext(now_utc=now, cursor=str(now + 1800), overlap_minutes=5, lookback_minutes=30, workers=1), 1),
+        )
+        for ctx, expected_calls in cases:
+            with self.subTest(cursor=ctx.cursor, lookback=ctx.lookback_minutes):
+                http = FakeHttpClient(handler=lambda _u, _h: b"[]")
+                src = NzEmiSource(NzEmiHistoricalClient(http), NzEmiLiveClient(http, "key"))
+                src.fetch_live(ctx)
+                self.assertEqual(len(http.calls), expected_calls)
+
     def test_source_registry_defaults_and_validation(self) -> None:
         reg = default_registry()
         self.assertEqual(reg.source_ids, ("nz_emi", "heatpump"))
