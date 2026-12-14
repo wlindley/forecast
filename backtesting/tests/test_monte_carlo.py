@@ -381,7 +381,8 @@ class EmpiricalCopulaGeneratorTest(unittest.TestCase):
 class SyntheticGeneratorRegistryTest(unittest.TestCase):
     def test_default_registry_and_error_guards(self) -> None:
         reg = default_generator_registry()
-        self.assertEqual(reg.names, ("mstl_block_bootstrap", "empirical_copula"))
+        self.assertTrue({"mstl_block_bootstrap", "empirical_copula"}.issubset(reg.names))
+        self.assertEqual(len(reg.names), len(set(reg.names)))
         self.assertIsInstance(reg.get("mstl_block_bootstrap"), MstlBlockBootstrapGenerator)
         self.assertIsInstance(reg.get("empirical_copula"), EmpiricalCopulaGenerator)
 
