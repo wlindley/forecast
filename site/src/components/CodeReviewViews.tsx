@@ -28,6 +28,13 @@ function numMetric(m: Readonly<Record<string, unknown>>, k: string): number | nu
   return typeof m[k] === "number" && Number.isFinite(m[k]) ? (m[k] as number) : null;
 }
 
+const COMPACT_DIM_HEADERS: Readonly<Record<CodeReviewDimensionId, string>> = {
+  d1_module_depth: "D1 Depth",
+  d2_cohesion_stamina: "D2 Cohesion",
+  d3_test_discipline: "D3 Tests",
+  d4_interface_ergonomics: "D4 Ergonomics",
+};
+
 function DimensionStripCard({
   dim, history, timeZone,
 }: {
@@ -38,31 +45,33 @@ function DimensionStripCard({
   const total = LEVEL_KEYS.reduce((acc, k) => acc + (dim.distribution[k] ?? 0), 0);
   const medKey = DIM_MEDIAN_KEYS[dim.id];
   return (
-    <div className="pincer-tile">
-      <div className="card-head" style={{ marginBottom: "0.45rem" }}>
-        <div>
-          <div className="kpi-label">{dim.shortLabel}</div>
-          <div className="meta">{dim.title} · {dim.authority}</div>
+    <div className="pincer-tile" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
+      <div>
+        <div className="card-head" style={{ marginBottom: "0.45rem" }}>
+          <div>
+            <div className="kpi-label">{dim.shortLabel}</div>
+            <div className="meta">{dim.title} · {dim.authority}</div>
+          </div>
+          <span className={anchorPillClass(dim.medianLevel)}>
+            Median: {dim.medianLabel}{dim.medianDelta30d !== null ? ` (${fmtDelta(dim.medianDelta30d)} 30d)` : ""}
+          </span>
         </div>
-        <span className={anchorPillClass(dim.medianLevel)}>
-          Median: {dim.medianLabel}{dim.medianDelta30d !== null ? ` (${fmtDelta(dim.medianDelta30d)} 30d)` : ""}
-        </span>
-      </div>
-      <div className="dist-strip" aria-label={`${dim.shortLabel} level distribution`}>
-        {LEVEL_KEYS.map((lvl) => {
-          const count = dim.distribution[lvl] ?? 0;
-          const pct = total > 0 ? Math.round((count / total) * 100) : 0;
-          const d30 = dim.distributionDelta30d ? dim.distributionDelta30d[lvl] : null;
-          return (
-            <div key={lvl} className="dist-row">
-              <span className="mono">{lvl} · {dim.anchorLabels[lvl]}</span>
-              <div className="bar-track">
-                <div className={`bar-fill ${Number(lvl) >= 4 ? "bar-fill--ok" : Number(lvl) === 3 ? "bar-fill--accent" : Number(lvl) === 2 ? "bar-fill--warn" : "bar-fill--err"}`} style={{ width: `${pct}%` }} />
+        <div className="dist-strip" aria-label={`${dim.shortLabel} level distribution`}>
+          {LEVEL_KEYS.map((lvl) => {
+            const count = dim.distribution[lvl] ?? 0;
+            const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+            const d30 = dim.distributionDelta30d ? dim.distributionDelta30d[lvl] : null;
+            return (
+              <div key={lvl} className="dist-row">
+                <span className="mono">{lvl} · {dim.anchorLabels[lvl]}</span>
+                <div className="bar-track">
+                  <div className={`bar-fill ${Number(lvl) >= 4 ? "bar-fill--ok" : Number(lvl) === 3 ? "bar-fill--accent" : Number(lvl) === 2 ? "bar-fill--warn" : "bar-fill--err"}`} style={{ width: `${pct}%` }} />
+                </div>
+                <span className="mono dist-count">{count}{d30 !== null ? ` (${fmtDelta(d30)})` : ""}</span>
               </div>
-              <span className="mono dist-count">{count}{d30 !== null ? ` (${fmtDelta(d30)})` : ""}</span>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
       <div style={{ marginTop: "0.65rem" }}>
         <QualityTrendChart
@@ -92,7 +101,7 @@ export function DimensionDistributionsCard({
           <span className="pill mono">{data.coverage.evaluatedModuleCount}/{data.coverage.eligibleModuleCount} modules</span>
         </div>
       </div>
-      <div className="split-grid">
+      <div className="grid-2x2">
         {data.dimensions.map((dim) => <DimensionStripCard key={dim.id} dim={dim} history={history} timeZone={timeZone} />)}
       </div>
     </section>
@@ -116,19 +125,23 @@ export function ModuleHeatmapCard({
           <table>
             <thead>
               <tr>
-                <th>Module</th><th>Hotspot</th><th>SLOC</th>
-                {data.dimensions.map((d) => <th key={d.id}>{d.shortLabel}</th>)}
+                <th>Module</th><th className="num">Hotspot</th><th className="num">SLOC</th>
+                {data.dimensions.map((d) => <th key={d.id} title={d.shortLabel}>{COMPACT_DIM_HEADERS[d.id] ?? d.shortLabel}</th>)}
                 <th>Model</th>
               </tr>
             </thead>
             <tbody>
               {ordered.map((mod) => (
-                <tr key={mod.path} className={mod.path === selectedPath ? "row--selected" : undefined}>
+                <tr
+                  key={mod.path}
+                  className={mod.path === selectedPath ? "row--selected row--clickable" : "row--clickable"}
+                  onClick={() => onSelect(mod.path)}
+                >
                   <td className="mono">
-                    <button type="button" className="link-btn mono" onClick={() => onSelect(mod.path)}>{mod.path}</button>
+                    <button type="button" className="link-btn mono" onClick={(e) => { e.stopPropagation(); onSelect(mod.path); }}>{mod.path}</button>
                   </td>
-                  <td className="mono">{mod.hotspotRank.toFixed(2)}</td>
-                  <td className="mono">{mod.sloc}</td>
+                  <td className="mono num">{mod.hotspotRank.toFixed(2)}</td>
+                  <td className="mono num">{mod.sloc}</td>
                   {data.dimensions.map((d) => {
                     const sc = mod.scores[d.id];
                     return (
