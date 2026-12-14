@@ -82,7 +82,8 @@ One shared bucket (`gs://${PROJECT_NUMBER}-forecast-data`) holds both `forecast-
 2. `infra/agents-vm/add-agent.sh forecast-agent` — isolated non-sudo `forecast-agent` user, `agy` CLI, tmpfiles, lingering.
 3. `infra/forecast-data/setup.sh` — isolated `forecast-data` user, `/opt/forecast-data`, `/var/lib/forecast-data`, `/etc/forecast-data/env`, systemd timers/services.
 4. `infra/deploy/setup.sh` — isolated `forecast-deploy` user, root-owned `/usr/local/libexec/forecast-deploy-apply`, sudoers policy, runner binary.
-5. `infra/forecast-backtest/setup.sh` — isolated `forecast-backtest` user, read-only `forecast-data-ro` ACLs, `forecast-backtest.slice`, runner service, runner binary.
+5. `infra/forecast-backtest/setup.sh` — isolated `forecast-backtest` user, read-only `forecast-data-ro` ACLs, `forecast-backtest.slice` (`CPUQuota=150%`, `CPUWeight=10`, `IOWeight=10`, `MemoryHigh=1800M`, `MemoryMax=2200M`, `MemorySwapMax=512M`), runner service (`Nice=19`, `IOSchedulingClass=idle`, native BLAS/OpenMP thread pools capped at `2`), runner binary.
+   - When installing optional neural/TSFM dependencies in `${FORECAST_BACKTEST_DIR}/venv` (`/var/lib/forecast-backtest/venv`), use the CPU-only PyTorch wheel (`pip install --index-url https://download.pytorch.org/whl/cpu torch`) to keep RAM and disk footprint minimal on `e2-medium`.
 
 ## 3. One-Time Secrets, Sign-In & Runner Registration
 
