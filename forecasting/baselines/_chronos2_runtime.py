@@ -4,13 +4,14 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-import importlib
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from chronos import Chronos2Pipeline
 import numpy as np
 from numpy.typing import NDArray
 from scipy import stats
+import torch
 
 from forecast_common.validation import require_non_empty_str
 
@@ -26,7 +27,6 @@ _IDX_Q50 = 10
 _IDX_Q95 = 19
 _IDX_Q99 = 20
 _SECONDS_PER_DAY = 86_400
-_INSTALL_HINT = "python3 -m pip install -r requirements.txt"
 
 
 @dataclass(frozen=True)
@@ -70,6 +70,10 @@ def coerce_quantile_matrix(raw: Any, prediction_length: int, n_quantiles: int) -
     return arr
 
 
+def _default_load_pipeline(model_id: str, device: str) -> Any:
+    return Chronos2Pipeline.from_pretrained(model_id, device_map=device)
+
+
 class TorchChronos2Backend(Chronos2Backend):
 
     def __init__(
@@ -77,12 +81,11 @@ class TorchChronos2Backend(Chronos2Backend):
         model_id: str,
         device: str = "cpu",
         *,
-        import_module: Callable[[str], Any] = importlib.import_module,
+        load_pipeline: Callable[[str, str], Any] = _default_load_pipeline,
     ) -> None:
         self._model_id = require_non_empty_str(model_id, "model_id", trimmed=True)
         self._device = require_non_empty_str(device, "device", trimmed=True)
-        self._import_module = import_module
-        self._torch: Any = None
+        self._load_pipeline = load_pipeline
         self._pipeline: Any = None
 
     @property
@@ -93,31 +96,19 @@ class TorchChronos2Backend(Chronos2Backend):
     def device(self) -> str:
         return self._device
 
-    def _load_runtime(self) -> tuple[Any, Any]:
-        if self._pipeline is not None:
-            return self._torch, self._pipeline
-        try:
-            torch_mod = self._import_module("torch")
-            chronos_mod = self._import_module("chronos")
-            pipeline_cls = getattr(chronos_mod, "Chronos2Pipeline")
-        except (ImportError, AttributeError) as exc:
-            raise ImportError(
-                f"Chronos2Forecaster requires 'torch' and 'chronos-forecasting' "
-                f"(install with: {_INSTALL_HINT}): {exc}"
-            ) from exc
-        pipeline = pipeline_cls.from_pretrained(self._model_id, device_map=self._device)
-        self._torch = torch_mod
-        self._pipeline = pipeline
-        return torch_mod, pipeline
+    def _get_pipeline(self) -> Any:
+        if self._pipeline is None:
+            self._pipeline = self._load_pipeline(self._model_id, self._device)
+        return self._pipeline
 
     def predict_quantiles(self, request: Chronos2InferenceRequest) -> NDArray[np.float64]:
-        torch_mod, pipeline = self._load_runtime()
+        pipeline = self._get_pipeline()
         item: dict[str, Any] = {"target": request.target}
         if request.past_covariates:
             item["past_covariates"] = dict(request.past_covariates)
         if request.future_covariates:
             item["future_covariates"] = dict(request.future_covariates)
-        with torch_mod.inference_mode():
+        with torch.inference_mode():
             result = pipeline.predict_quantiles(
                 [item],
                 prediction_length=request.prediction_length,
