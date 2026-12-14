@@ -28,41 +28,38 @@ function fmtNum(v: number | null, digits: number, suffix = ""): string {
 }
 
 export function ActiveForecasterHeaderCard({
-  title, status, data, active, timeZone,
+  title, status, data, active, timeZone, seriesSwitcher,
 }: {
   readonly title: string;
   readonly status: SectionStatus;
   readonly data: ActiveModelPayload;
   readonly active: ActiveForecasterTimelineEntry;
   readonly timeZone?: string;
+  readonly seriesSwitcher?: ReactElement;
 }): ReactElement {
   const tz = normalizeTimeZone(timeZone);
   const horizonLabel = data.horizonSeconds % 3600 === 0
     ? `${data.horizonSeconds / 3600}h`
     : `${Math.round(data.horizonSeconds / 60)}m`;
   return (
-    <section className="card">
-      <div className="card-head">
-        <div>
-          <h2>{title}</h2>
+    <section className="card card--compact">
+      <div className="run-header-bar">
+        <div className="run-header-main">
+          <div className="run-title-row">
+            <h2>{title}</h2>
+            <StatusBadge status={status} />
+            <span className="pill pill--accent mono" title={`Model: ${active.modelName} v${active.modelVersion}`}>
+              {active.forecasterId}
+            </span>
+            <span className="pill">{horizonLabel}</span>
+            <span className="pill">τ={data.objective.quantile}</span>
+          </div>
           <p className="meta">
-            As of <span title={formatUtcIso(data.asOfUtc)}>{formatLocalDateTime(data.asOfUtc, tz)}</span> · Timezone: {tz}
+            As of <span title={formatUtcIso(data.asOfUtc)}>{formatLocalDateTime(data.asOfUtc, tz)}</span> · Timezone: {tz} · Active since{" "}
+            <span title={formatUtcIso(active.effectiveFromUtc)}>{formatLocalDateTime(active.effectiveFromUtc, tz)}</span> · Switches: Sat/Sun (Pacific) · Pinball τ={data.objective.quantile} · {data.objective.ratioLabel} shortfall:excess
           </p>
         </div>
-        <StatusBadge status={status} />
-      </div>
-      <div className="pill-row">
-        <span className="pill pill--accent mono">{active.forecasterId}</span>
-        <span className="pill">Model: {active.modelName} v{active.modelVersion}</span>
-        <span className="pill" title={formatUtcIso(active.effectiveFromUtc)}>
-          Active since {formatLocalDateTime(active.effectiveFromUtc, tz)}
-        </span>
-        <span className="pill">Horizon: {horizonLabel}</span>
-        <span className="pill">Target: ≥ {(data.targetQuantile * 100).toFixed(1)}% coverage</span>
-        <span className="pill">Switches: Sat/Sun (Pacific)</span>
-        <span className="pill">
-          Pinball τ={data.objective.quantile} · {data.objective.ratioLabel} shortfall:excess · lower is better
-        </span>
+        {seriesSwitcher}
       </div>
     </section>
   );
@@ -73,7 +70,7 @@ function WindowKpiCard({ summary }: { readonly summary: ActiveModelWindowSummary
     <div className="window-card">
       <div className="card-head" style={{ marginBottom: "0.45rem" }}>
         <span className="kpi-label">{WINDOW_TITLES[summary.windowKey]}</span>
-        <span className={coverageTintClass(summary.coveragePct)}>{fmtNum(summary.coveragePct, 2, "%")}</span>
+        <span className={`${coverageTintClass(summary.coveragePct)} mono`}>{fmtNum(summary.coveragePct, 2, "%")}</span>
       </div>
       <div className="meta" style={{ marginBottom: "0.55rem" }}>
         Coverage (forecast ≥ actual): {summary.coveredSlots.toLocaleString("en-US")} /{" "}
@@ -82,19 +79,19 @@ function WindowKpiCard({ summary }: { readonly summary: ActiveModelWindowSummary
       <div className="diag-list">
         <div className="diag-row">
           <span className="meta">Objective (Pinball)</span>
-          <span className="mono">{fmtNum(summary.meanPinballKw, 3, " kW")} ({fmtNum(summary.normalizedPinballPct, 3, "%")})</span>
+          <span className="mono num">{fmtNum(summary.meanPinballKw, 3, " kW")} ({fmtNum(summary.normalizedPinballPct, 3, "%")})</span>
         </div>
         <div className="diag-row">
           <span className="meta">Mean Excess</span>
-          <span className="mono">{fmtNum(summary.meanExcessKw, 1, " kW")} ({fmtNum(summary.meanExcessPct, 2, "%")})</span>
+          <span className="mono num">{fmtNum(summary.meanExcessKw, 1, " kW")} ({fmtNum(summary.meanExcessPct, 2, "%")})</span>
         </div>
         <div className="diag-row">
           <span className="meta">Exceedances / Max Shortfall</span>
-          <span className="mono">{summary.exceedanceCount.toLocaleString("en-US")} · {fmtNum(summary.maxShortfallKw, 1, " kW")}</span>
+          <span className="mono num">{summary.exceedanceCount.toLocaleString("en-US")} · {fmtNum(summary.maxShortfallKw, 1, " kW")}</span>
         </div>
         <div className="diag-row">
           <span className="meta">Abstention Rate</span>
-          <span className="mono">{fmtNum(summary.abstentionRatePct, 2, "%")}</span>
+          <span className="mono num">{fmtNum(summary.abstentionRatePct, 2, "%")}</span>
         </div>
       </div>
     </div>
