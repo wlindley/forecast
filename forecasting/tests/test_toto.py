@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-from contextlib import nullcontext
 import json
 import math
 import pathlib
 import tempfile
-from types import SimpleNamespace
+from typing import Any
 import unittest
 
 import numpy as np
 from scipy import special
+import torch
 
 from forecast_data import INTERVAL_SECONDS
 from forecasting.artifact_store import InMemoryForecasterStore, LocalForecasterStore
@@ -328,7 +328,7 @@ class TotoExtrapolationAndForecastTest(unittest.TestCase):
 
 
 class TorchTotoBackendAndRegistryTest(unittest.TestCase):
-    def test_missing_runtime_raises_clear_import_error_and_registry_contract(self) -> None:
+    def test_registry_contract_and_backend_loader_validation(self) -> None:
         reg = default_registry()
         self.assertIn(TOTO_MODEL_NAME, reg.names)
         created = reg.create(TOTO_MODEL_NAME, {"checkpoint_id": "Datadog/Toto-2.0-4m"})
@@ -336,58 +336,25 @@ class TorchTotoBackendAndRegistryTest(unittest.TestCase):
         self.assertEqual(created.config.checkpoint_id, "Datadog/Toto-2.0-4m")
 
         with self.assertRaises(TypeError):
-            TorchTotoBackend(import_fn="bad")  # type: ignore[arg-type]
-
-        def fail_import(name: str) -> object:
-            raise ModuleNotFoundError(f"No module named {name!r}")
-
-        with self.assertRaises(ImportError) as exc_ctx:
-            TorchTotoBackend(import_fn=fail_import).predict_quantiles(
-                np.ones(12, dtype=np.float32),
-                np.ones(12, dtype=np.bool_),
-                horizon_steps=12,
-                checkpoint_id=DEFAULT_CHECKPOINT_ID,
-                device="cpu",
-                decode_block_size=None,
-            )
-        self.assertIn("torch", str(exc_ctx.exception))
-        self.assertIn("toto-models", str(exc_ctx.exception))
+            TorchTotoBackend(load_model="bad")  # type: ignore[arg-type]
 
     def test_torch_backend_tensor_wiring_caching_and_shape_handling(self) -> None:
-        load_calls: list[str] = []
-        forecast_calls: list[tuple[dict[str, np.ndarray], dict[str, object]]] = []
+        load_calls: list[tuple[str, str]] = []
+        forecast_calls: list[tuple[dict[str, Any], dict[str, object]]] = []
         next_output: list[np.ndarray] = [
             np.broadcast_to(np.arange(9, dtype=np.float64)[:, None, None, None], (9, 1, 1, 6)).copy()
         ]
 
         class _LoadedModel:
-            def to(self, _dev: object) -> _LoadedModel:
-                return self
-
-            def eval(self) -> _LoadedModel:
-                return self
-
-            def forecast(self, inputs: dict[str, np.ndarray], **kwargs: object) -> SimpleNamespace:
+            def forecast(self, inputs: dict[str, Any], **kwargs: object) -> torch.Tensor:
                 forecast_calls.append((inputs, kwargs))
-                arr = next_output[0]
-                return SimpleNamespace(detach=lambda: SimpleNamespace(cpu=lambda: SimpleNamespace(numpy=lambda: arr)))
+                return torch.as_tensor(next_output[0])
 
-        torch_mod = SimpleNamespace(
-            float32=np.float32,
-            bool=np.bool_,
-            long=np.int64,
-            device=lambda d: d,
-            as_tensor=lambda data, dtype=None, device=None: np.asarray(data, dtype=dtype),
-            zeros=lambda shape, dtype=None, device=None: np.zeros(shape, dtype=dtype),
-            inference_mode=nullcontext,
-        )
-        def _from_pretrained(cid: str) -> _LoadedModel:
-            load_calls.append(cid)
+        def _load_model(cid: str, device: str) -> _LoadedModel:
+            load_calls.append((cid, device))
             return _LoadedModel()
 
-        toto2_mod = SimpleNamespace(Toto2Model=SimpleNamespace(from_pretrained=_from_pretrained))
-        modules = {"torch": torch_mod, "toto2": toto2_mod}
-        backend = TorchTotoBackend(import_fn=modules.__getitem__)
+        backend = TorchTotoBackend(load_model=_load_model)
 
         vals = np.array([1.0, math.nan, 3.0, 4.0], dtype=np.float32)
         mask = np.array([True, False, True, True], dtype=np.bool_)
@@ -395,9 +362,9 @@ class TorchTotoBackendAndRegistryTest(unittest.TestCase):
             vals, mask, horizon_steps=6, checkpoint_id=DEFAULT_CHECKPOINT_ID, device="cpu", decode_block_size=512
         )
         self.assertEqual(out1.shape, (9, 6))
-        self.assertEqual(load_calls, [DEFAULT_CHECKPOINT_ID])
+        self.assertEqual(load_calls, [(DEFAULT_CHECKPOINT_ID, "cpu")])
         inputs1, kwargs1 = forecast_calls[0]
-        self.assertEqual(inputs1["target"].shape, (1, 1, 4))
+        self.assertEqual(tuple(inputs1["target"].shape), (1, 1, 4))
         self.assertEqual(float(inputs1["target"][0, 0, 1]), 0.0)
         self.assertTrue(kwargs1["has_missing_values"])
         self.assertEqual(kwargs1["decode_block_size"], 512)
@@ -412,7 +379,7 @@ class TorchTotoBackendAndRegistryTest(unittest.TestCase):
             decode_block_size=None,
         )
         self.assertEqual(out2.shape, (9, 4))
-        self.assertEqual(load_calls, [DEFAULT_CHECKPOINT_ID])
+        self.assertEqual(load_calls, [(DEFAULT_CHECKPOINT_ID, "cpu")])
         self.assertFalse(forecast_calls[1][1]["has_missing_values"])
         self.assertNotIn("decode_block_size", forecast_calls[1][1])
 
@@ -439,13 +406,6 @@ class TorchTotoBackendAndRegistryTest(unittest.TestCase):
         next_output[0] = np.ones((9, 2), dtype=np.float64)
         with self.assertRaises(RuntimeError):
             backend.predict_quantiles(
-                np.ones(4, dtype=np.float32), np.ones(4, dtype=np.bool_),
-                horizon_steps=3, checkpoint_id=DEFAULT_CHECKPOINT_ID, device="cpu", decode_block_size=None,
-            )
-
-        bad_mods = {"torch": torch_mod, "toto2": SimpleNamespace()}
-        with self.assertRaises(ImportError):
-            TorchTotoBackend(import_fn=bad_mods.__getitem__).predict_quantiles(
                 np.ones(4, dtype=np.float32), np.ones(4, dtype=np.bool_),
                 horizon_steps=3, checkpoint_id=DEFAULT_CHECKPOINT_ID, device="cpu", decode_block_size=None,
             )
