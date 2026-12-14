@@ -17,6 +17,9 @@ from issue_agent.manual_step_policy import (
     VerificationCheck,
     VerificationVerdict,
     classify_closed_manual_step,
+    format_manual_step_issue_body,
+    format_verification_comment,
+    format_verification_error_comment,
     has_source_ref,
     is_manual_step_issue,
     latest_verification_closed_at,
@@ -158,6 +161,34 @@ class VerificationVerdictAndFormatTest(unittest.TestCase):
                 path.write_text(raw, encoding="utf-8")
                 with self.assertRaises(ValueError):
                     parse_verification_verdict(path)
+
+    def test_formats_verification_comments_and_manual_step_issue_body(self) -> None:
+        failed = VerificationVerdict(
+            ManualStepVerdict.FAILED,
+            "Workflow trigger missing.",
+            (VerificationCheck("issue-agent.yml", CheckOutcome.FAILED, "closed not listed"),),
+        )
+        failed_md = format_verification_comment(175, _dt(2), failed, reopened=True)
+        self.assertIn(MARKER, failed_md)
+        self.assertIn(f"{VERIFY_MARKER_PREFIX} closed_at=2026-12-14T02:00:00Z verdict=failed -->", failed_md)
+        self.assertIn("`issue-agent.yml`", failed_md)
+        self.assertIn("reopened", failed_md.lower())
+
+        unverifiable = VerificationVerdict(ManualStepVerdict.UNVERIFIABLE, "Private console change.")
+        unv_md = format_verification_comment(175, _dt(2), unverifiable, reopened=False)
+        self.assertIn("verdict=unverifiable -->", unv_md)
+        self.assertIn("least-privilege", unv_md)
+
+        err_md = format_verification_error_comment(175, _dt(2), "runner timeout")
+        self.assertIn(f"{VERIFY_MARKER_PREFIX} closed_at=2026-12-14T02:00:00Z verdict=error -->", err_md)
+        self.assertIn("runner timeout", err_md)
+
+        body = format_manual_step_issue_body("Update workflow", "```bash\ngit pull\n```", "- Check file", source_ref="#173")
+        self.assertIn(MARKER, body)
+        self.assertIn(MANUAL_STEP_MARKER, body)
+        self.assertIn("Triggered by: #173", body)
+        self.assertIn("## Steps", body)
+        self.assertIn("## Verification", body)
 
 
 if __name__ == "__main__":

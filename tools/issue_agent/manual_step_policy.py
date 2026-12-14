@@ -8,9 +8,9 @@ from datetime import datetime
 from enum import Enum
 from pathlib import Path
 
-from forecast_common.clock import parse_iso_utc, require_utc
-from forecast_common.validation import require_non_empty_str
-from issue_agent.thread import Kind, Thread, Trust
+from forecast_common.clock import format_iso_utc, parse_iso_utc, require_utc
+from forecast_common.validation import require_non_empty_str, require_pos_int
+from issue_agent.thread import MARKER, Kind, Thread, Trust
 
 MANUAL_STEP_LABEL = "manual-step"
 MANUAL_STEP_MARKER = "<!-- forecast-agent:manual-step -->"
@@ -141,3 +141,69 @@ def parse_verification_verdict(verdict_path: Path) -> VerificationVerdict:
         raise ValueError("verification checks must be a list")
     checks = tuple(_parse_check(item) for item in raw_checks)
     return VerificationVerdict(ManualStepVerdict(raw_verdict), summary, checks)
+
+
+def format_verification_comment(
+    issue_number: int,
+    closed_at: datetime,
+    verdict: VerificationVerdict,
+    *,
+    reopened: bool,
+) -> str:
+    require_pos_int(issue_number, "issue_number")
+    closed_iso = format_iso_utc(closed_at)
+    blocks = [
+        f"🤖 **Agent:** Manual step verification {verdict.verdict.value} for #{issue_number}\n"
+        f"{MARKER}\n{VERIFY_MARKER_PREFIX} closed_at={closed_iso} verdict={verdict.verdict.value} -->",
+        f"**Summary:** {verdict.summary}",
+    ]
+    if verdict.checks:
+        lines = [f"- [{c.status.value.upper()}] `{c.name}`: {c.detail}" for c in verdict.checks]
+        blocks.append("**Checks:**\n" + "\n".join(lines))
+    if reopened:
+        blocks.append(
+            "This issue has been reopened because one or more verification checks failed. "
+            "Close it again once resolved to re-verify."
+        )
+    elif verdict.verdict is ManualStepVerdict.UNVERIFIABLE:
+        blocks.append(
+            "Leaving this issue closed because these steps cannot be directly verified "
+            "under least-privilege isolation."
+        )
+    return "\n\n".join(blocks)
+
+
+def format_verification_error_comment(issue_number: int, closed_at: datetime, reason: str) -> str:
+    require_pos_int(issue_number, "issue_number")
+    closed_iso = format_iso_utc(closed_at)
+    clean_reason = require_non_empty_str(reason, "reason").strip()
+    return (
+        f"🤖 **Agent:** Manual step verification could not complete for #{issue_number}\n"
+        f"{MARKER}\n{VERIFY_MARKER_PREFIX} closed_at={closed_iso} verdict=error -->\n\n"
+        f"**Reason:** {clean_reason}\n\n"
+        "Reopen and close this issue again to trigger a fresh verification run."
+    )
+
+
+def format_manual_step_issue_body(
+    summary: str,
+    steps_md: str,
+    verification_md: str,
+    *,
+    source_ref: str | None = None,
+) -> str:
+    clean_summary = require_non_empty_str(summary, "summary").strip()
+    clean_steps = require_non_empty_str(steps_md, "steps_md").strip()
+    clean_verification = require_non_empty_str(verification_md, "verification_md").strip()
+    blocks = [
+        f"🤖 **Agent:** Manual steps required: {clean_summary}\n{MARKER}\n{MANUAL_STEP_MARKER}",
+    ]
+    if source_ref is not None:
+        blocks.append(f"Triggered by: {require_non_empty_str(source_ref, 'source_ref').strip()}")
+    blocks.append(f"## Steps\n\n{clean_steps}")
+    blocks.append(f"## Verification\n\n{clean_verification}")
+    blocks.append(
+        'Close this issue once completed to trigger automated verification '
+        '(or close as "Not planned" to skip verification).'
+    )
+    return "\n\n".join(blocks)
