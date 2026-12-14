@@ -74,23 +74,23 @@ class ValidRunnerDirTest(unittest.TestCase):
 
 class ValidResourceLimitsTest(unittest.TestCase):
     def test_accepts_canonical_e2_medium_slice_limits(self) -> None:
-        res = call("valid_resource_limits", "10", "75%", "1024M", "1536M", "256M", "10")
+        res = call("valid_resource_limits", "10", "150%", "1800M", "2200M", "512M", "10")
         self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_rejects_out_of_bounds_or_inverted_limits(self) -> None:
         bad_cases = (
-            ("0", "75%", "1024M", "1536M", "256M", "10"),
-            ("10001", "75%", "1024M", "1536M", "256M", "10"),
-            ("10", "0%", "1024M", "1536M", "256M", "10"),
-            ("10", "101%", "1024M", "1536M", "256M", "10"),
-            ("10", "75", "1024M", "1536M", "256M", "10"),
-            ("10", "75%", "64M", "1536M", "256M", "10"),
-            ("10", "75%", "1536M", "1536M", "256M", "10"),
-            ("10", "75%", "1600M", "1536M", "256M", "10"),
-            ("10", "75%", "1024M", "2500M", "256M", "10"),
-            ("10", "75%", "1024M", "1536M", "2048M", "10"),
-            ("10", "75%", "1024M", "1536M", "256M", "0"),
-            ("10", "75%", "1024M", "1536M", "256M", "10001"),
+            ("0", "150%", "1800M", "2200M", "512M", "10"),
+            ("10001", "150%", "1800M", "2200M", "512M", "10"),
+            ("10", "0%", "1800M", "2200M", "512M", "10"),
+            ("10", "201%", "1800M", "2200M", "512M", "10"),
+            ("10", "150", "1800M", "2200M", "512M", "10"),
+            ("10", "150%", "64M", "2200M", "512M", "10"),
+            ("10", "150%", "2200M", "2200M", "512M", "10"),
+            ("10", "150%", "2300M", "2200M", "512M", "10"),
+            ("10", "150%", "1800M", "2561M", "512M", "10"),
+            ("10", "150%", "1800M", "2200M", "2048M", "10"),
+            ("10", "150%", "1800M", "2200M", "512M", "0"),
+            ("10", "150%", "1800M", "2200M", "512M", "10001"),
         )
         for args in bad_cases:
             with self.subTest(args=args):
@@ -131,7 +131,7 @@ class RenderConfigAndServiceTest(unittest.TestCase):
         self.assertEqual(env["FORECAST_ARTIFACT_BUCKET"], "gs://my-project-forecast-data/backtest-artifacts")
         self.assertEqual(env["CLOUDSDK_CONFIG"], "/var/lib/forecast-backtest/.gcloud")
         for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
-            self.assertEqual(env[var], "1")
+            self.assertEqual(env[var], "2")
         entries = env["PATH"].split(":")
         self.assertLess(entries.index("/usr/bin"), entries.index("/snap/google-cloud-cli/current/bin"))
         self.assertLess(entries.index("/snap/google-cloud-cli/current/bin"), entries.index("/snap/bin"))

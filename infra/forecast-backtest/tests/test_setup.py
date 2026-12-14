@@ -111,11 +111,11 @@ class SliceUnitTest(unittest.TestCase):
         expected = {
             "CPUAccounting": ["true"],
             "CPUWeight": ["10"],
-            "CPUQuota": ["75%"],
+            "CPUQuota": ["150%"],
             "MemoryAccounting": ["true"],
-            "MemoryHigh": ["1024M"],
-            "MemoryMax": ["1536M"],
-            "MemorySwapMax": ["256M"],
+            "MemoryHigh": ["1800M"],
+            "MemoryMax": ["2200M"],
+            "MemorySwapMax": ["512M"],
             "IOAccounting": ["true"],
             "IOWeight": ["10"],
         }
@@ -143,10 +143,10 @@ class RunnerServiceTemplateTest(unittest.TestCase):
         self.assertEqual(svc["UMask"], ["0027"])
         envs = set(svc.get("Environment", []))
         for cap in (
-            "OMP_NUM_THREADS=1",
-            "OPENBLAS_NUM_THREADS=1",
-            "MKL_NUM_THREADS=1",
-            "NUMEXPR_NUM_THREADS=1",
+            "OMP_NUM_THREADS=2",
+            "OPENBLAS_NUM_THREADS=2",
+            "MKL_NUM_THREADS=2",
+            "NUMEXPR_NUM_THREADS=2",
         ):
             self.assertIn(cap, envs)
 
