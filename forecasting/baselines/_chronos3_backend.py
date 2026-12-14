@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
-import importlib
 from typing import Any
 
+from chronos import Chronos3Pipeline
 import numpy as np
 from numpy.typing import NDArray
+import torch
 
 from forecast_common.validation import require_non_empty_str
 
@@ -21,10 +22,6 @@ CHRONOS3_NATIVE_QUANTILES: tuple[float, ...] = (
     0.999,
 )
 
-_INSTALL_HINT = (
-    "Chronos3Forecaster requires 'torch' and 'chronos-forecasting>=3.0'. "
-    "Install with: pip install -r requirements.txt"
-)
 _PIPELINE_CACHE: dict[tuple[str, str], Any] = {}
 
 
@@ -59,19 +56,13 @@ def normalize_quantile_output(raw: Any, prediction_length: int, n_quantiles: int
     return arr
 
 
-def _import_chronos3_runtime(import_module: Callable[[str], Any]) -> tuple[Any, Any]:
-    try:
-        torch_mod = import_module("torch")
-        chronos_mod = import_module("chronos")
-    except ImportError as exc:
-        raise ImportError(_INSTALL_HINT) from exc
-    pipeline_cls = getattr(chronos_mod, "Chronos3Pipeline", None)
-    if pipeline_cls is None:
-        raise ImportError(
-            "Installed 'chronos' package lacks Chronos3Pipeline. "
-            'Upgrade with: pip install "chronos-forecasting>=3.0"'
-        )
-    return torch_mod, pipeline_cls
+def _default_load_pipeline(model_id: str, device: str) -> Any:
+    key = (model_id, device)
+    pipeline = _PIPELINE_CACHE.get(key)
+    if pipeline is None:
+        pipeline = Chronos3Pipeline.from_pretrained(model_id, device_map=device)
+        _PIPELINE_CACHE[key] = pipeline
+    return pipeline
 
 
 class TorchChronos3Backend(Chronos3Backend):
@@ -81,11 +72,12 @@ class TorchChronos3Backend(Chronos3Backend):
         model_id: str = DEFAULT_MODEL_ID,
         device: str = DEFAULT_DEVICE,
         *,
-        import_module: Callable[[str], Any] = importlib.import_module,
+        load_pipeline: Callable[[str, str], Any] = _default_load_pipeline,
     ) -> None:
         self._model_id = require_non_empty_str(model_id, "model_id", trimmed=True)
         self._device = require_non_empty_str(device, "device", trimmed=True)
-        self._import_module = import_module
+        self._load_pipeline = load_pipeline
+        self._pipeline: Any = None
 
     @property
     def model_id(self) -> str:
@@ -95,14 +87,10 @@ class TorchChronos3Backend(Chronos3Backend):
     def device(self) -> str:
         return self._device
 
-    def _load_runtime(self) -> tuple[Any, Any]:
-        torch_mod, pipeline_cls = _import_chronos3_runtime(self._import_module)
-        key = (self._model_id, self._device)
-        pipeline = _PIPELINE_CACHE.get(key)
-        if pipeline is None:
-            pipeline = pipeline_cls.from_pretrained(self._model_id, device_map=self._device)
-            _PIPELINE_CACHE[key] = pipeline
-        return torch_mod, pipeline
+    def _get_pipeline(self) -> Any:
+        if self._pipeline is None:
+            self._pipeline = self._load_pipeline(self._model_id, self._device)
+        return self._pipeline
 
     def predict_quantiles(
         self,
@@ -113,13 +101,13 @@ class TorchChronos3Backend(Chronos3Backend):
         prediction_length: int,
         quantile_levels: tuple[float, ...],
     ) -> NDArray[np.float64]:
-        torch_mod, pipeline = self._load_runtime()
+        pipeline = self._get_pipeline()
         entry: dict[str, object] = {"target": np.asarray(target, dtype=np.float32)}
         if past_covariates:
             entry["past_covariates"] = {k: np.asarray(v, dtype=np.float32) for k, v in past_covariates.items()}
         if future_covariates:
             entry["future_covariates"] = {k: np.asarray(v, dtype=np.float32) for k, v in future_covariates.items()}
-        with torch_mod.inference_mode():
+        with torch.inference_mode():
             raw = pipeline.predict_quantiles(
                 inputs=[entry],
                 prediction_length=prediction_length,

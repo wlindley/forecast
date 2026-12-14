@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 import json
 import math
+from types import SimpleNamespace
 import unittest
 from zoneinfo import ZoneInfo
 
@@ -368,19 +369,25 @@ class Chronos3CodecBoundaryAndRegistryTest(unittest.TestCase):
         self.assertEqual(created.backend.model_id, DEFAULT_MODEL_ID)
         self.assertEqual(created.backend.device, DEFAULT_DEVICE)
 
-        def _fail_import(name: str) -> object:
-            raise ModuleNotFoundError(f"No module named {name!r}")
-
-        missing_model = Chronos3Forecaster(
-            backend=TorchChronos3Backend(import_module=_fail_import),
-        )
-        ctx = _make_context(30)
-        with self.assertRaises(ImportError) as err:
-            missing_model.predict(ctx, ForecastRequest(ctx.as_of_utc, 3600))
-        self.assertIn("torch", str(err.exception))
-        self.assertIn("chronos-forecasting>=3.0", str(err.exception))
-
         arr2d = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+        loads: list[tuple[str, str]] = []
+        pipeline = SimpleNamespace(
+            predict_quantiles=lambda *, inputs, prediction_length, quantile_levels: np.broadcast_to(
+                arr2d, (prediction_length, len(quantile_levels))
+            ).copy()
+        )
+
+        def _load_pipeline(model_id: str, device: str) -> object:
+            loads.append((model_id, device))
+            return pipeline
+
+        backend = TorchChronos3Backend(load_pipeline=_load_pipeline)
+        first = backend.predict_quantiles(np.ones(8), {}, {}, prediction_length=3, quantile_levels=(0.5, 0.999))
+        second = backend.predict_quantiles(np.ones(8), {}, {}, prediction_length=3, quantile_levels=(0.5, 0.999))
+        self.assertEqual(loads, [(DEFAULT_MODEL_ID, DEFAULT_DEVICE)])
+        np.testing.assert_array_equal(first, arr2d)
+        np.testing.assert_array_equal(second, arr2d)
+
         np.testing.assert_array_equal(normalize_quantile_output(arr2d, 3, 2), arr2d)
         np.testing.assert_array_equal(normalize_quantile_output((arr2d[None, :, :], arr2d[:, 0]), 3, 2), arr2d)
         np.testing.assert_array_equal(normalize_quantile_output(([arr2d[None, :, :]], None), 3, 2), arr2d)
