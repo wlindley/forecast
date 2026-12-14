@@ -111,11 +111,11 @@ class SliceUnitTest(unittest.TestCase):
         expected = {
             "CPUAccounting": ["true"],
             "CPUWeight": ["10"],
-            "CPUQuota": ["75%"],
+            "CPUQuota": ["150%"],
             "MemoryAccounting": ["true"],
-            "MemoryHigh": ["1024M"],
-            "MemoryMax": ["1536M"],
-            "MemorySwapMax": ["256M"],
+            "MemoryHigh": ["1800M"],
+            "MemoryMax": ["2200M"],
+            "MemorySwapMax": ["512M"],
             "IOAccounting": ["true"],
             "IOWeight": ["10"],
         }
@@ -143,10 +143,10 @@ class RunnerServiceTemplateTest(unittest.TestCase):
         self.assertEqual(svc["UMask"], ["0027"])
         envs = set(svc.get("Environment", []))
         for cap in (
-            "OMP_NUM_THREADS=1",
-            "OPENBLAS_NUM_THREADS=1",
-            "MKL_NUM_THREADS=1",
-            "NUMEXPR_NUM_THREADS=1",
+            "OMP_NUM_THREADS=2",
+            "OPENBLAS_NUM_THREADS=2",
+            "MKL_NUM_THREADS=2",
+            "NUMEXPR_NUM_THREADS=2",
         ):
             self.assertIn(cap, envs)
 
@@ -178,7 +178,7 @@ class LiveBacktestWorkflowTest(unittest.TestCase):
         self.assertNotRegex(non_comment, r"\bpull_request(_target)?\b")
         for expected in (
             "workflow_dispatch:", "push:", "branches: [main]", '"forecasting/**"',
-            "schedule:", 'cron: "0 11 * * 0"', "ref: main", "fetch-depth: 0",
+            "schedule:", 'cron: "0 20 * * 0"', "ref: main", "fetch-depth: 0",
             "runs-on: [self-hosted, forecast-backtest]", "group: forecast-backtest",
             "cancel-in-progress: false", "actions/upload-artifact@",
             "options: [verify, train_and_verify, monte_carlo]", 'default: "verify"',

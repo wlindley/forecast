@@ -360,6 +360,27 @@ class DiurnalRatioCalibrationAndContractTest(unittest.TestCase):
         assert isinstance(reg_dr, DiurnalRatioForecaster)
         self.assertEqual(reg_dr.config.ratio_window_seconds, 1200)
 
+    def test_evaluate_causal_point_residuals_matches_deterministic_point_and_is_causal(self) -> None:
+        n_steps = 10 * 288
+        as_of = T0 + (n_steps - 1) * INTERVAL_SECONDS
+        ctx = _make_context(
+            T0, n_steps,
+            lambda _ts, dt: 80.0 + 15.0 * math.sin(2.0 * math.pi * (dt.hour * 60 + dt.minute) / 1440.0),
+        )
+        model = DiurnalRatioForecaster(lookback_seconds=10 * DAY_SEC)
+        req = ForecastRequest(origin_utc=as_of, horizon_seconds=3600, target_quantile=0.5)
+        batch = model.evaluate_causal_point_residuals(ctx, req, lookback_seconds=7 * DAY_SEC, stride_seconds=3600)
+        assert batch is not None
+        self.assertGreater(batch.residuals.size, 100)
+        self.assertTrue(bool(np.all(np.diff(batch.target_timestamps_utc) > 0)))
+        self.assertLessEqual(int(batch.target_timestamps_utc[-1]), as_of)
+        self.assertAlmostEqual(float(np.max(np.abs(batch.residuals))), 0.0, places=5)
+        fc = model.predict(ctx, req)
+        assert fc is not None
+        self.assertAlmostEqual(batch.point_forecast * batch.scale, fc.predicted_kw, places=4)
+        stale_req = ForecastRequest(origin_utc=as_of + 7200, horizon_seconds=3600, target_quantile=0.5)
+        self.assertIsNone(model.evaluate_causal_point_residuals(ctx, stale_req, lookback_seconds=7 * DAY_SEC, stride_seconds=3600))
+
 
 if __name__ == "__main__":
     unittest.main()
