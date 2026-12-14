@@ -11,7 +11,7 @@ from forecast_data import INTERVAL_SECONDS
 from forecasting.base import DirectForecasterRegistration, Forecaster, ForecasterCodec, validate_predict_inputs
 from forecasting.baselines._chronos3_backend import (
     CHRONOS3_NATIVE_QUANTILES, DEFAULT_DEVICE, DEFAULT_MODEL_ID,
-    Chronos3Backend, TorchChronos3Backend, is_chronos3_available, normalize_quantile_output,
+    Chronos3Backend, TorchChronos3Backend, normalize_quantile_output,
 )
 from forecasting.baselines._chronos3_features import (
     DEFAULT_LOOKBACK_SECONDS, DEFAULT_MAX_STALENESS_SECONDS, DEFAULT_MIN_VALID_POINTS,
@@ -30,7 +30,7 @@ __all__ = [
     "DEFAULT_DEVICE", "DEFAULT_LOOKBACK_SECONDS", "DEFAULT_MAX_STALENESS_SECONDS", "DEFAULT_MIN_VALID_POINTS",
     "DEFAULT_MODEL_ID", "MAX_CONTEXT_STEPS", "MAX_LOOKBACK_SECONDS", "REGISTRATION",
     "Chronos3Backend", "Chronos3Codec", "Chronos3Config", "Chronos3Forecaster",
-    "TorchChronos3Backend", "is_chronos3_available", "normalize_quantile_output",
+    "TorchChronos3Backend", "normalize_quantile_output",
 ]
 
 
@@ -174,5 +174,4 @@ REGISTRATION = DirectForecasterRegistration(
     spec=Chronos3Forecaster().spec,
     factory=_build_chronos3_tiny,
     codecs=(Chronos3Codec(),),
-    is_available=is_chronos3_available,
 )

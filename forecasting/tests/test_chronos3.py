@@ -28,7 +28,6 @@ from forecasting.baselines.chronos3 import (
     Chronos3Config,
     Chronos3Forecaster,
     TorchChronos3Backend,
-    is_chronos3_available,
     normalize_quantile_output,
 )
 from forecasting.baselines.persistence import PersistenceForecaster
@@ -355,7 +354,7 @@ class Chronos3CodecBoundaryAndRegistryTest(unittest.TestCase):
             with self.subTest(bad_bytes=bad_bytes), self.assertRaises(ValueError):
                 codec.deserialize(bad_bytes, manifest)
 
-    def test_lazy_optional_dependency_boundary_and_output_normalization(self) -> None:
+    def test_runtime_boundary_and_output_normalization(self) -> None:
         reg = default_registry()
         self.assertIn(CHRONOS3_TINY_MODEL_NAME, reg.names)
         default_created = reg.create(CHRONOS3_TINY_MODEL_NAME)
@@ -369,13 +368,17 @@ class Chronos3CodecBoundaryAndRegistryTest(unittest.TestCase):
         self.assertEqual(created.backend.model_id, DEFAULT_MODEL_ID)
         self.assertEqual(created.backend.device, DEFAULT_DEVICE)
 
-        if not is_chronos3_available():
-            self.assertFalse(reg.is_available(CHRONOS3_TINY_MODEL_NAME))
-            ctx = _make_context(30)
-            with self.assertRaises(ImportError) as err:
-                created.predict(ctx, ForecastRequest(ctx.as_of_utc, 3600))
-            self.assertIn("pip install torch", str(err.exception))
-            self.assertIn("chronos-forecasting>=3.0", str(err.exception))
+        def _fail_import(name: str) -> object:
+            raise ModuleNotFoundError(f"No module named {name!r}")
+
+        missing_model = Chronos3Forecaster(
+            backend=TorchChronos3Backend(import_module=_fail_import),
+        )
+        ctx = _make_context(30)
+        with self.assertRaises(ImportError) as err:
+            missing_model.predict(ctx, ForecastRequest(ctx.as_of_utc, 3600))
+        self.assertIn("torch", str(err.exception))
+        self.assertIn("chronos-forecasting>=3.0", str(err.exception))
 
         arr2d = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
         np.testing.assert_array_equal(normalize_quantile_output(arr2d, 3, 2), arr2d)

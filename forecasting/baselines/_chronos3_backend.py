@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 import importlib
-import importlib.util
 from typing import Any
 
 import numpy as np
@@ -22,18 +21,11 @@ CHRONOS3_NATIVE_QUANTILES: tuple[float, ...] = (
     0.999,
 )
 
-_OPTIONAL_INSTALL_HINT = (
-    "Chronos3Forecaster requires optional dependencies 'torch' and 'chronos-forecasting>=3.0'. "
-    'Install with: pip install torch "chronos-forecasting>=3.0"'
+_INSTALL_HINT = (
+    "Chronos3Forecaster requires 'torch' and 'chronos-forecasting>=3.0'. "
+    "Install with: pip install -r requirements.txt"
 )
 _PIPELINE_CACHE: dict[tuple[str, str], Any] = {}
-
-
-def is_chronos3_available() -> bool:
-    return (
-        importlib.util.find_spec("torch") is not None
-        and importlib.util.find_spec("chronos") is not None
-    )
 
 
 class Chronos3Backend(ABC):
@@ -67,12 +59,12 @@ def normalize_quantile_output(raw: Any, prediction_length: int, n_quantiles: int
     return arr
 
 
-def _import_chronos3_runtime() -> tuple[Any, Any]:
+def _import_chronos3_runtime(import_module: Callable[[str], Any]) -> tuple[Any, Any]:
     try:
-        torch_mod = importlib.import_module("torch")
-        chronos_mod = importlib.import_module("chronos")
+        torch_mod = import_module("torch")
+        chronos_mod = import_module("chronos")
     except ImportError as exc:
-        raise ImportError(_OPTIONAL_INSTALL_HINT) from exc
+        raise ImportError(_INSTALL_HINT) from exc
     pipeline_cls = getattr(chronos_mod, "Chronos3Pipeline", None)
     if pipeline_cls is None:
         raise ImportError(
@@ -84,9 +76,16 @@ def _import_chronos3_runtime() -> tuple[Any, Any]:
 
 class TorchChronos3Backend(Chronos3Backend):
 
-    def __init__(self, model_id: str = DEFAULT_MODEL_ID, device: str = DEFAULT_DEVICE) -> None:
+    def __init__(
+        self,
+        model_id: str = DEFAULT_MODEL_ID,
+        device: str = DEFAULT_DEVICE,
+        *,
+        import_module: Callable[[str], Any] = importlib.import_module,
+    ) -> None:
         self._model_id = require_non_empty_str(model_id, "model_id", trimmed=True)
         self._device = require_non_empty_str(device, "device", trimmed=True)
+        self._import_module = import_module
 
     @property
     def model_id(self) -> str:
@@ -97,7 +96,7 @@ class TorchChronos3Backend(Chronos3Backend):
         return self._device
 
     def _load_runtime(self) -> tuple[Any, Any]:
-        torch_mod, pipeline_cls = _import_chronos3_runtime()
+        torch_mod, pipeline_cls = _import_chronos3_runtime(self._import_module)
         key = (self._model_id, self._device)
         pipeline = _PIPELINE_CACHE.get(key)
         if pipeline is None:

@@ -29,8 +29,6 @@ python3 tools/run_tests.py
 
 Pass one or more suite paths to run a subset (e.g. `python3 tools/run_tests.py forecast_common/tests quality/tests`).
 
-Optional foundation-model forecasters (`chronos3_tiny`) are excluded from core `requirements.txt`; install them separately when needed: `python3 -m pip install torch "chronos-forecasting>=3.0"`.
-
 ## Product Goals & Decisions
 
 Future agents should read and preserve these product-level goals and constraints when planning or implementing changes.

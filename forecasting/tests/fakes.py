@@ -16,6 +16,12 @@ from forecasting.base import (
     validate_predict_inputs,
 )
 from forecasting.baselines.chronos3 import Chronos3Backend
+from forecasting.baselines.timestral import (
+    TIMESTRAL_QUANTILE_LEVELS,
+    TimestralBackend,
+    TimestralInferenceInput,
+    TimestralQuantileForecast,
+)
 from forecasting.models import (
     Forecast,
     ForecastContext,
@@ -37,6 +43,26 @@ class DummyForecaster(Forecaster):
     def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
         validate_predict_inputs(context, request)
         return None
+
+
+class StubConstantForecaster(Forecaster):
+
+    def __init__(self, value_kw: float = 50.0, *, lookback_seconds: int = 3600, name: str = "stub_const") -> None:
+        self._value_kw = value_kw
+        self._spec = ForecasterSpec(name, "1", HistorySpec(lookback_seconds))
+        self.seen_as_of: list[int] = []
+
+    @property
+    def spec(self) -> ForecasterSpec:
+        return self._spec
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        validate_predict_inputs(context, request)
+        self.seen_as_of.append(context.as_of_utc)
+        return Forecast(
+            context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
+            self._value_kw, self._spec.name, self._spec.version,
+        )
 
 
 class StubOffsetForecaster(Forecaster):
@@ -221,3 +247,31 @@ class FakeChronos3Backend(Chronos3Backend):
         steps = np.arange(1, prediction_length + 1, dtype=np.float64)[:, None]
         quants = np.array(quantile_levels, dtype=np.float64)[None, :]
         return base + 0.5 * steps + 10.0 * quants
+
+
+class FakeTimestralBackend(TimestralBackend):
+
+    def __init__(
+        self,
+        *,
+        fixed_values: tuple[float, ...] | None = None,
+        quantile_levels: tuple[float, ...] = TIMESTRAL_QUANTILE_LEVELS,
+        spread: float = 10.0,
+        response_fn: Callable[[TimestralInferenceInput], TimestralQuantileForecast] | None = None,
+    ) -> None:
+        self.calls: list[TimestralInferenceInput] = []
+        self._fixed_values = fixed_values
+        self._quantile_levels = quantile_levels
+        self._spread = float(spread)
+        self._response_fn = response_fn
+
+    def predict_quantiles(self, inputs: TimestralInferenceInput) -> TimestralQuantileForecast:
+        self.calls.append(inputs)
+        if self._response_fn is not None:
+            return self._response_fn(inputs)
+        if self._fixed_values is not None:
+            return TimestralQuantileForecast(self._quantile_levels, self._fixed_values)
+        finite = inputs.context_values[np.isfinite(inputs.context_values)]
+        center = float(finite[-1]) if finite.size else 0.0
+        vals = tuple(center + self._spread * (q - 0.5) * 2.0 for q in self._quantile_levels)
+        return TimestralQuantileForecast(self._quantile_levels, vals)

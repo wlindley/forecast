@@ -175,7 +175,7 @@ class SourceResolutionAndWindowPinningTest(unittest.TestCase):
 class PlanIncrementalRunTest(unittest.TestCase):
     def test_empty_registry_selects_all_direct_and_skips_when_up_to_date(self) -> None:
         reg = default_registry()
-        direct_names = reg.available_names
+        direct_names = reg.names
         plan0 = plan_incremental_run(RunMode.VERIFY, reg, None, series_ids=CANONICAL_SERIES, repo_root=REPO_ROOT)
         self.assertFalse(plan0.is_empty)
         self.assertIsNone(plan0.pinned_window)
@@ -202,7 +202,7 @@ class PlanIncrementalRunTest(unittest.TestCase):
 
     def test_source_modification_version_bump_and_window_mismatch_selection(self) -> None:
         reg = default_registry()
-        direct_names = reg.available_names
+        direct_names = reg.names
         covered = CandidateRegistry(
             updated_at_utc=W1_END,
             candidates=tuple(_make_record(name) for name in direct_names),

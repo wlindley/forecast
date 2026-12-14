@@ -27,7 +27,7 @@ from status_page.models import SectionSnapshot
 
 from backtesting import RunLock, compute_spec_sha256, load_experiment_spec
 from backtesting.cli import main
-from backtesting.tests.fixtures import T0, RecordingObjectStore, build_test_registry
+from backtesting.tests.fixtures import T0, RecordingObjectStore, build_fast_direct_registry, build_test_registry
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 SMOKE_PRESET = REPO_ROOT / "backtesting" / "presets" / "canonical_smoke.yaml"
@@ -303,6 +303,7 @@ class CliRunEndToEndTest(unittest.TestCase):
                 "FORECAST_BACKTEST_DIR": str(bt_dir),
                 "FORECAST_ARTIFACT_BUCKET": "gs://test-bucket/backtest-artifacts",
             }
+            fast_reg = build_fast_direct_registry()
             code, stdout, stderr = _invoke(
                 [
                     "run", "--mode", "verify", "--models", "all,persistence",
@@ -311,11 +312,11 @@ class CliRunEndToEndTest(unittest.TestCase):
                     "--initial-train-days", "4", "--stride-seconds", "3600",
                     "--out-dir", str(root / "all_verify"), "--json",
                 ],
-                env=env, object_store=obj_store,
+                env=env, forecaster_registry=fast_reg, object_store=obj_store,
             )
             self.assertEqual(code, 0, stderr)
             payload = json.loads(stdout)
-            expected_direct = sorted(default_registry().available_names)
+            expected_direct = sorted(fast_reg.names)
             self.assertEqual(
                 sorted({r["model_alias"] for r in payload["results"]}),
                 expected_direct,
@@ -446,18 +447,6 @@ class CliRunEndToEndTest(unittest.TestCase):
                     self.assertNotEqual(ecode, 0)
                     self.assertIn("Error:", eerr)
 
-            if not default_registry().is_available("chronos3_tiny"):
-                c_opt, _, e_opt = _invoke([
-                    "run", "--mode", "verify", "--models", "chronos3_tiny",
-                    "--series", "heatpump/fleet_total",
-                    "--start-date", "2025-12-01", "--end-date", "2025-12-07",
-                    "--initial-train-days", "4", "--stride-seconds", "3600",
-                    "--data-dir", str(self.data_dir), "--out-dir", str(root / "opt_dep"),
-                ])
-                self.assertNotEqual(c_opt, 0)
-                self.assertIn("Error:", e_opt)
-                self.assertIn("chronos-forecasting>=3.0", e_opt)
-
     def test_run_incremental_changed_pins_window_merges_leaderboard_and_skips_noops(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -470,6 +459,7 @@ class CliRunEndToEndTest(unittest.TestCase):
             snap1, snap2, snap3 = root / "snap1.json", root / "snap2.json", root / "snap3.json"
             summary_md = root / "summary.md"
 
+            fast_reg = build_fast_direct_registry()
             c1, out1, err1 = _invoke(
                 [
                     "run", "--mode", "verify", "--models", "all",
@@ -479,10 +469,10 @@ class CliRunEndToEndTest(unittest.TestCase):
                     "--out-dir", str(root / "full"), "--snapshot-out", str(snap1),
                     "--summary-md", str(summary_md), "--json",
                 ],
-                env=env, object_store=obj_store,
+                env=env, forecaster_registry=fast_reg, object_store=obj_store,
             )
             self.assertEqual(c1, 0, err1)
-            expected_direct = set(default_registry().available_names)
+            expected_direct = set(fast_reg.names)
             self.assertEqual(json.loads(out1)["candidate_publish"]["registry_size"], len(expected_direct))
             self.assertIn("Backtest Summary", summary_md.read_text(encoding="utf-8"))
 
@@ -500,7 +490,7 @@ class CliRunEndToEndTest(unittest.TestCase):
                     "--previous-snapshot", str(snap1), "--merge-leaderboard",
                     "--summary-md", str(summary_md), "--json",
                 ],
-                env=env, object_store=obj_store, run_cmd=fake_docs_diff,
+                env=env, forecaster_registry=fast_reg, object_store=obj_store, run_cmd=fake_docs_diff,
             )
             self.assertEqual(c_skip, 0, err_skip)
             skip_payload = json.loads(out_skip)
@@ -523,7 +513,7 @@ class CliRunEndToEndTest(unittest.TestCase):
                     "--previous-snapshot", str(snap1), "--merge-leaderboard",
                     "--summary-md", str(summary_md), "--json",
                 ],
-                env=env, object_store=obj_store, run_cmd=fake_sq_diff,
+                env=env, forecaster_registry=fast_reg, object_store=obj_store, run_cmd=fake_sq_diff,
             )
             self.assertEqual(c2, 0, err2)
             p2 = json.loads(out2)

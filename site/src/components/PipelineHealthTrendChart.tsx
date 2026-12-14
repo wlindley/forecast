@@ -1,5 +1,6 @@
 import type { ReactElement } from "react";
 import { formatLocalIsoDate } from "../data/timeFormat";
+import { computeNiceTicks } from "./modelsTraceModel";
 import type {
   HistoryPoint,
   PipelineDailyCompletenessSeries,
@@ -37,7 +38,7 @@ function CompletenessChartCard({
   return (
     <div className="trend-card">
       <div className="trend-head">
-        <span className="kpi-label">{series.displayName} (30d daily 5m %)</span>
+        <span className="kpi-label">{series.displayName} · 30d 5m %</span>
         <span className="mono">{latestLabel}</span>
       </div>
       {coords.length === 0 ? (
@@ -63,6 +64,11 @@ function CompletenessChartCard({
   );
 }
 
+function niceUpper(rawMax: number): number {
+  const ticks = computeNiceTicks(0, Math.max(1, rawMax), 5);
+  return ticks[ticks.length - 1];
+}
+
 function FreshnessHistoryCard({
   history,
   timeZone,
@@ -79,7 +85,7 @@ function FreshnessHistoryCard({
     .filter((r): r is { readonly label: string; readonly hrs: number } => r !== null);
   const plotW = W - PAD_L - PAD_R;
   const plotH = H - PAD_T - PAD_B;
-  const maxY = Math.max(48, ...rows.map((r) => Math.ceil(r.hrs)));
+  const maxY = niceUpper(Math.max(48, ...rows.map((r) => r.hrs)));
   const coords = rows.map((r, i) => ({
     x: rows.length <= 1 ? PAD_L + plotW / 2 : PAD_L + (i / (rows.length - 1)) * plotW,
     y: PAD_T + plotH - (Math.max(0, r.hrs) / maxY) * plotH,
@@ -89,7 +95,7 @@ function FreshnessHistoryCard({
   return (
     <div className="trend-card">
       <div className="trend-head">
-        <span className="kpi-label">Backup Age History (hours)</span>
+        <span className="kpi-label">Backup Age (hours)</span>
         <span className="mono">{latest ? `${latest.hrs.toFixed(1)}h` : "—"}</span>
       </div>
       {coords.length === 0 ? (
