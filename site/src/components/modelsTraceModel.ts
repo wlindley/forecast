@@ -145,8 +145,10 @@ function bandPaths(pts: readonly (readonly [number, number | null, number | null
 }
 
 function formatKwTick(v: number): string {
-  if (Math.abs(v) >= 1000) return `${(v / 1000).toFixed(1)}k`;
-  return Number.isInteger(v) || Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1);
+  const abs = Math.abs(v);
+  if (abs >= 1_000_000) return `${Number((v / 1_000_000).toFixed(2))}M`;
+  if (abs >= 1000) return `${Number((v / 1000).toFixed(2))}k`;
+  return Number.isInteger(v) || abs >= 100 ? v.toFixed(0) : v.toFixed(1);
 }
 
 function formatPctTick(v: number): string {

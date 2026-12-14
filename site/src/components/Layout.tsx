@@ -59,18 +59,22 @@ function SidebarNav({
       {groupByCategory(sections).map(([category, items]) => (
         <div key={category} className="nav-group">
           <div className="nav-group-title">{CATEGORY_LABELS[category]}</div>
-          {items.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`nav-item ${item.id === activeSectionId ? "nav-item--active" : ""}`}
-              aria-current={item.id === activeSectionId ? "page" : undefined}
-              onClick={() => onNavigate(item.id)}
-            >
-              <span className={`dot dot--${item.status}`} aria-hidden="true" />
-              <span>{item.title}</span>
-            </button>
-          ))}
+          {items.map((item) => {
+            const active = item.id === activeSectionId;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                ref={active ? (el) => { el?.scrollIntoView?.({ block: "nearest", inline: "center" }); } : undefined}
+                className={`nav-item ${active ? "nav-item--active" : ""}`}
+                aria-current={active ? "page" : undefined}
+                onClick={() => onNavigate(item.id)}
+              >
+                <span className={`dot dot--${item.status}`} aria-hidden="true" />
+                <span>{item.title}</span>
+              </button>
+            );
+          })}
         </div>
       ))}
     </nav>
