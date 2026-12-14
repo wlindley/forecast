@@ -16,6 +16,7 @@ torch==2.11.0+cpu; sys_platform == "linux"
 torch>=2.10,<2.12; sys_platform != "linux"
 timestral @ git+https://github.com/mistralai/timestral.git@v1.0.0
 chronos-forecasting>=3.0,<4
+toto-models>=1.0,<2
 
 # Static type checking & branch coverage (run across packages as part of test & status-page suites).
 mypy>=1.10,<3

@@ -24,6 +24,7 @@ from forecasting.baselines.timestral import (
     TimestralInferenceInput,
     TimestralQuantileForecast,
 )
+from forecasting.baselines.toto import NATIVE_QUANTILES, TotoBackend
 from forecasting.models import (
     Forecast,
     ForecastContext,
@@ -274,6 +275,66 @@ class FakeChronos3Backend(Chronos3Backend):
         steps = np.arange(1, prediction_length + 1, dtype=np.float64)[:, None]
         quants = np.array(quantile_levels, dtype=np.float64)[None, :]
         return base + 0.5 * steps + 10.0 * quants
+
+
+@dataclass(frozen=True)
+class TotoBackendCall:
+
+    values: NDArray[np.float32]
+    valid_mask: NDArray[np.bool_]
+    horizon_steps: int
+    checkpoint_id: str
+    device: str
+    decode_block_size: int | None
+
+
+class FakeTotoBackend(TotoBackend):
+
+    def __init__(
+        self,
+        *,
+        fixed_quantiles: NDArray[np.float64] | None = None,
+        quantiles_fn: Callable[[NDArray[np.float32], NDArray[np.bool_], int], NDArray[np.float64]] | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self.calls: list[TotoBackendCall] = []
+        self._fixed_quantiles = fixed_quantiles
+        self._quantiles_fn = quantiles_fn
+        self._error = error
+
+    def predict_quantiles(
+        self,
+        values: NDArray[np.float32],
+        valid_mask: NDArray[np.bool_],
+        *,
+        horizon_steps: int,
+        checkpoint_id: str,
+        device: str,
+        decode_block_size: int | None,
+    ) -> NDArray[np.float64]:
+        self.calls.append(
+            TotoBackendCall(
+                values=values.copy(),
+                valid_mask=valid_mask.copy(),
+                horizon_steps=horizon_steps,
+                checkpoint_id=checkpoint_id,
+                device=device,
+                decode_block_size=decode_block_size,
+            )
+        )
+        if self._error is not None:
+            raise self._error
+        if self._quantiles_fn is not None:
+            return self._quantiles_fn(values, valid_mask, horizon_steps)
+        if self._fixed_quantiles is not None:
+            arr = np.asarray(self._fixed_quantiles, dtype=np.float64)
+            if arr.ndim == 1:
+                return np.repeat(arr[:, None], horizon_steps, axis=1)
+            return arr.copy()
+        valid_vals = values[valid_mask]
+        anchor = float(valid_vals[-1]) if valid_vals.size else 0.0
+        offsets = np.linspace(-4.0, 4.0, len(NATIVE_QUANTILES), dtype=np.float64)
+        return np.repeat((anchor + offsets)[:, None], horizon_steps, axis=1)
 
 
 class FakeTimestralBackend(TimestralBackend):
