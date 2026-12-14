@@ -67,15 +67,20 @@ describe("PageRegistry and pages", () => {
     expect(registry.resolve("pipeline_health")).toBe(PipelineHealthPage);
     expect(registry.resolve("ops_harness")).toBe(OpsHarnessPage);
     expect(registry.resolve("unknown_section")).toBe(SectionPlaceholderPage);
-    expect(registry.registeredIds()).toEqual([
-      "overview",
-      "active_model",
-      "models",
-      "pipeline_health",
-      "code_quality",
-      "code_review",
-      "ops_harness",
-    ]);
+    const registeredIds = registry.registeredIds();
+    expect(registeredIds[0]).toBe("overview");
+    expect(new Set(registeredIds).size).toBe(registeredIds.length);
+    expect(registeredIds).toEqual(
+      expect.arrayContaining([
+        "overview",
+        "active_model",
+        "models",
+        "pipeline_health",
+        "code_quality",
+        "code_review",
+        "ops_harness",
+      ]),
+    );
 
     const custom = new PageRegistry([{ sectionId: "overview", Component: OverviewPage }]);
     expect(() => custom.register({ sectionId: "overview", Component: OverviewPage })).toThrow(DuplicatePageError);

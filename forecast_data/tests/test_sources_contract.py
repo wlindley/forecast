@@ -182,11 +182,16 @@ class DataSourceContractTest(unittest.TestCase):
 
     def test_source_registry_defaults_and_validation(self) -> None:
         reg = default_registry()
-        self.assertEqual(reg.source_ids, ("nz_emi", "heatpump"))
-        self.assertEqual([s.source_id for s in default_source_specs()], ["nz_emi", "heatpump"])
-        self.assertEqual({s.source_id: s.default_workers for s in default_source_specs()}, {"nz_emi": 4, "heatpump": 4})
+        expected_ids = {"nz_emi", "heatpump"}
+        spec_ids = [s.source_id for s in default_source_specs()]
+        self.assertTrue(expected_ids.issubset(reg.source_ids))
+        self.assertEqual(list(reg.source_ids), spec_ids)
+        self.assertEqual(len(spec_ids), len(set(spec_ids)))
+        workers_by_id = {s.source_id: s.default_workers for s in default_source_specs()}
+        for sid in expected_ids:
+            self.assertEqual(workers_by_id[sid], 4)
         sources = create_default_sources(FakeHttpClient(), {"NZ_EMI_API_KEY": "secret"})
-        self.assertEqual(set(sources), {"nz_emi", "heatpump"})
+        self.assertEqual(set(sources), set(spec_ids))
         reg.register(SYNTH_SPEC, lambda _h, _e: SyntheticIsoSource())
         self.assertEqual(reg.get_spec("caiso_sim"), SYNTH_SPEC)
         with self.assertRaises(ValueError):

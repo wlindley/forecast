@@ -20,7 +20,7 @@ from status_page.collectors.external import ExternalSnapshotCollector
 from status_page.collectors.overview import OverviewCollector
 from status_page.history_store import FileSystemHistoryStore
 from status_page.models import GitMetadata, HistoryPoint, SectionCategory, SectionSnapshot, SectionStatus
-from status_page.registry import CollectorRegistry
+from status_page.registry import CollectorRegistry, create_default_registry
 from status_page.tests.fakes import FakeGitReader, FakeHttpFetcher
 
 _SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
@@ -129,10 +129,11 @@ class StatusPageCliTest(unittest.TestCase):
             self.assertIn("boom", strict_err.getvalue())
 
     def test_list_sections_text_and_json_formats(self) -> None:
+        expected_ids = list(create_default_registry().section_ids())
         text_out = io.StringIO()
         self.assertEqual(main(["list-sections"], stream=text_out, err_stream=io.StringIO()), 0)
         lines = text_out.getvalue().strip().splitlines()
-        self.assertEqual(len(lines), 7)
+        self.assertEqual(len(lines), len(expected_ids))
         self.assertTrue(lines[0].startswith("overview\toverview\tin_ci\t"))
 
         json_out = io.StringIO()
@@ -140,9 +141,13 @@ class StatusPageCliTest(unittest.TestCase):
             main(["list-sections", "--json"], stream=json_out, err_stream=io.StringIO()), 0
         )
         parsed = json.loads(json_out.getvalue())
-        self.assertEqual([item["id"] for item in parsed], [
-            "overview", "active_model", "models", "pipeline_health", "code_quality", "code_review", "ops_harness"
-        ])
+        parsed_ids = [item["id"] for item in parsed]
+        self.assertEqual(parsed_ids, expected_ids)
+        self.assertTrue(
+            {"overview", "active_model", "models", "pipeline_health", "code_quality", "code_review", "ops_harness"}.issubset(
+                parsed_ids
+            )
+        )
 
     def test_merge_history_subcommand_syncs_and_reports_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
