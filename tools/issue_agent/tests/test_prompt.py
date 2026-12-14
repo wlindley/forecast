@@ -105,6 +105,13 @@ class WorkerPromptTest(unittest.TestCase):
         self.assertIn("pickle", text.lower())
         self.assertNotIn("Per-module docs", text)
 
+    def test_includes_manual_step_handoff_guidance_and_marker(self):
+        t = make_thread(entry(OWNER, "add feature", 0))
+        text = worker_prompt(t, TRUST)
+        self.assertIn("manual-step", text)
+        self.assertIn(MANUAL_STEP_MARKER, text)
+        self.assertIn("## Verification", text)
+
 
 class ShepherdPromptTest(unittest.TestCase):
     def _pr(self, title: str = "Merge {failure_log}", *entries: Entry) -> PullRequestState:

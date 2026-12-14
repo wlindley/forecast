@@ -33,3 +33,20 @@ Keep `.github/workflows/*.yml` files **as small as possible** and put all shell 
 - **Testing & TDD**: Run `python3 tools/run_tests.py` (or targeted suite paths). No mocking frameworks (`unittest.mock`, `MagicMock`, `patch`); use minimal hand-written fakes only at external boundaries.
 - **Quality conformance ratchet**: Never add entries to `quality/contract/allowlist.json` or edit `quality/contract/layers.json` unless explicitly instructed.
 - **Workflow permissions**: The autonomous `issue-agent` (`forecast-agent[bot]`) intentionally lacks GitHub `workflows` permission and must never edit `.github/workflows/` (though it can freely edit and test `infra/workflows/*.sh`).
+
+## Manual Steps Handoff (Mandatory)
+
+Whenever an issue or PR requires manual steps from `wlindley` (for example: `.github/workflows/*.yml` edits or merges, `sudo bash infra/setup-vm.sh` / `infra/deploy/setup.sh`, Cloud Run deploys, GitHub App/ruleset/secret updates, or runner registration), create a dedicated GitHub issue:
+
+1. **Metadata**: Assign to `wlindley` and apply label `manual-step` (ensure the label exists idempotently with `gh label create manual-step --description "Manual steps required from repo owner" --color D93F0B --force`).
+2. **Marker header**: Begin the issue body with:
+   ```markdown
+   🤖 **Agent:** Manual steps required: <summary>
+   <!-- forecast-agent -->
+   <!-- forecast-agent:manual-step -->
+   ```
+3. **Required sections**:
+   - `Triggered by: #<number>` linking the originating issue or PR.
+   - `## Steps`: concrete, copy-paste-runnable step-by-step commands pre-filled with real values (clearly flag any interactive or secret-entry step).
+   - `## Verification`: exact observable checks confirming the steps succeeded (and explicitly note anything outside `forecast-agent`'s least-privilege visibility).
+4. **Cross-link & lifecycle**: Link the newly created `manual-step` issue from the originating thread. `issue-agent` ignores open `manual-step` issues and automatically verifies them when `wlindley` closes them — reopening on concrete check failure, leaving closed on pass or unverifiable steps, and skipping verification if closed as "Not planned".

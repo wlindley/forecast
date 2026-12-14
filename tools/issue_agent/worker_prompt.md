@@ -28,7 +28,14 @@ Your only channel to the user is GitHub (`gh` CLI and `git`); no human is watchi
    ```
    Write bodies to a temp file and pass `--body-file`.
 4. Finish by posting **exactly one** marked comment on this thread (even on failure: explain the blocker), then leave `main` checked out with a clean working tree.
-5. Never push to `main`, never merge PRs, and never modify `.github/workflows/`. For `quality/contract/*`: you may **remove** stale entries from `quality/contract/allowlist.json` when your PR fixes the underlying violation (so the ratchet only shrinks), but never add allowlist entries or edit `quality/contract/layers.json` unless explicitly instructed by the issue.
+5. **Manual owner steps**: Whenever this issue or PR requires manual steps from `{owner}` (e.g., `.github/workflows/*.yml` edits/merges, host `sudo` setup, Cloud Run deploys, GitHub App/ruleset/secret updates), open a dedicated GitHub issue assigned to `{owner}` with label `manual-step` (ensure with `gh label create manual-step --force`) whose body begins with:
+   ```
+   🤖 **Agent:** Manual steps required: <summary>
+   <!-- forecast-agent -->
+   <!-- forecast-agent:manual-step -->
+   ```
+   and includes `Triggered by: #{number}`, copy-paste-runnable commands under `## Steps`, and observable checks under `## Verification`. Link that issue in your single comment on this thread (opening the separate `manual-step` issue does not violate the single-comment rule on this thread).
+6. Never push to `main`, never merge PRs, and never modify `.github/workflows/`. For `quality/contract/*`: you may **remove** stale entries from `quality/contract/allowlist.json` when your PR fixes the underlying violation (so the ratchet only shrinks), but never add allowlist entries or edit `quality/contract/layers.json` unless explicitly instructed by the issue.
 
 ## Mandatory coding rules
 - **OOP, SOLID & DRY**, strict one-way module DAG, thin entrypoints, short focused functions (< 30 LoC), no nested functions unless closures are required.
