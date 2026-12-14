@@ -18,6 +18,7 @@ from forecasting.base import (
 )
 from forecasting.baselines.chronos2 import Chronos2Backend, Chronos2InferenceRequest
 from forecasting.baselines.chronos3 import Chronos3Backend
+from forecasting.baselines.flowstate import FLOWSTATE_QUANTILES, FlowStateBackend
 from forecasting.baselines.timestral import (
     TIMESTRAL_QUANTILE_LEVELS,
     TimestralBackend,
@@ -335,6 +336,39 @@ class FakeTotoBackend(TotoBackend):
         anchor = float(valid_vals[-1]) if valid_vals.size else 0.0
         offsets = np.linspace(-4.0, 4.0, len(NATIVE_QUANTILES), dtype=np.float64)
         return np.repeat((anchor + offsets)[:, None], horizon_steps, axis=1)
+
+
+class FakeFlowStateBackend(FlowStateBackend):
+
+    def __init__(
+        self,
+        *,
+        quantiles: tuple[float, ...] = FLOWSTATE_QUANTILES,
+        offsets: tuple[float, ...] | None = None,
+        scale: float = 1.0,
+        return_none: bool = False,
+        custom_fn: Callable[[NDArray[np.float64], int, float], tuple[tuple[float, ...], NDArray[np.float64]] | None] | None = None,
+    ) -> None:
+        self._quantiles = quantiles
+        self._offsets = offsets
+        self._scale = float(scale)
+        self._return_none = return_none
+        self._custom_fn = custom_fn
+        self.calls: list[tuple[NDArray[np.float64], int, float]] = []
+
+    def predict_quantiles(
+        self, values: NDArray[np.float64], *, horizon_steps: int, scale_factor: float
+    ) -> tuple[tuple[float, ...], NDArray[np.float64]] | None:
+        self.calls.append((values.copy(), horizon_steps, scale_factor))
+        if self._custom_fn is not None:
+            return self._custom_fn(values, horizon_steps, scale_factor)
+        if self._return_none:
+            return None
+        base = float(values[-1])
+        if self._offsets is not None:
+            return self._quantiles, np.asarray([base + o for o in self._offsets], dtype=np.float64)
+        offs = np.asarray([(q - 0.5) * 10.0 * self._scale for q in self._quantiles], dtype=np.float64)
+        return self._quantiles, base + offs
 
 
 class FakeTimestralBackend(TimestralBackend):
