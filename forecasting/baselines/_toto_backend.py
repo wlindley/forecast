@@ -3,7 +3,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 import importlib
-import importlib.util
 from typing import Any
 
 import numpy as np
@@ -11,13 +10,9 @@ from numpy.typing import NDArray
 
 NATIVE_QUANTILES: tuple[float, ...] = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
 _INSTALL_HINT = (
-    "TotoForecaster requires optional dependencies 'torch' and 'toto-models' (module 'toto2'); "
-    "install them with `python3 -m pip install torch toto-models`"
+    "TotoForecaster requires 'torch' and 'toto-models' (module 'toto2'); "
+    "install them with `python3 -m pip install -r requirements.txt`"
 )
-
-
-def is_toto_available() -> bool:
-    return importlib.util.find_spec("torch") is not None and importlib.util.find_spec("toto2") is not None
 
 
 class TotoBackend(ABC):
@@ -72,7 +67,7 @@ def _extract_quantile_matrix(raw_quantiles: Any, horizon_steps: int) -> NDArray[
     return np.asarray(matrix, dtype=np.float64)
 
 
-class LazyTotoBackend(TotoBackend):
+class TorchTotoBackend(TotoBackend):
 
     def __init__(self, *, import_fn: Callable[[str], Any] = importlib.import_module) -> None:
         if not callable(import_fn):

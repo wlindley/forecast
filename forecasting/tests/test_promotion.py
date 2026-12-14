@@ -15,7 +15,7 @@ from forecasting.boundaries.candidates import CandidateRecord, CandidateRegistry
 from forecasting.candidate_store import InMemoryCandidateRegistryStore
 from forecasting.canonical import ScheduleRuleError
 from forecasting.forecast_log import InMemoryForecastLogStore
-from forecasting.models import ArtifactProvenance, ForecasterSpec, HistorySpec, SeriesRef
+from forecasting.models import ArtifactProvenance, SeriesRef
 from forecasting.promotion import (
     PromotionOutcome,
     PromotionPolicy,
@@ -23,7 +23,7 @@ from forecasting.promotion import (
     promote_best_forecaster,
     sync_artifact_from_gcs,
 )
-from forecasting.registry import ForecasterRegistry, default_registry
+from forecasting.registry import default_registry
 from forecasting.runner import ForecasterResolver
 from forecasting.schedule_store import InMemoryForecasterScheduleStore
 from forecasting.tests.fakes import FakeObjectStore
@@ -117,15 +117,6 @@ class EvaluateCandidatesTest(unittest.TestCase):
             self.assertEqual(len(ev), 1)
             self.assertFalse(ev[0].eligible, f"Expected ineligible for {expected_substr}")
             self.assertTrue(any(expected_substr in r for r in ev[0].reasons), f"Expected {expected_substr!r} in {ev[0].reasons}")
-        opt_reg = ForecasterRegistry()
-        opt_reg.register(
-            ForecasterSpec("opt_model", "1", HistorySpec(300)),
-            lambda _p: PersistenceForecaster(),
-            is_available=lambda: False,
-        )
-        ev_opt = evaluate_candidates(CandidateRegistry(candidates=(_cand(model_name="opt_model"),)), opt_reg, now_utc=_NOW)
-        self.assertFalse(ev_opt[0].eligible)
-        self.assertTrue(any("optional dependencies" in r for r in ev_opt[0].reasons))
 
     def test_policy_validation(self) -> None:
         with self.assertRaises(ValueError):

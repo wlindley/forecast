@@ -10,7 +10,7 @@ from forecast_data import INTERVAL_SECONDS
 from forecasting.base import (
     DirectForecasterRegistration, Forecaster, ForecasterCodec, validate_predict_inputs,
 )
-from forecasting.baselines._toto_backend import NATIVE_QUANTILES, LazyTotoBackend, TotoBackend, is_toto_available
+from forecasting.baselines._toto_backend import NATIVE_QUANTILES, TorchTotoBackend, TotoBackend
 from forecasting.baselines._toto_math import (
     CONFIG_KEYS, DEFAULT_CHECKPOINT_ID, DEFAULT_CONTEXT_STEPS, DEFAULT_MAX_STALENESS_SECONDS,
     DEFAULT_MIN_VALID_POINTS, DEFAULT_TAIL_DF, MAX_CONTEXT_STEPS, TotoConfig,
@@ -28,8 +28,8 @@ __all__ = [
     "DEFAULT_CHECKPOINT_ID", "DEFAULT_CONTEXT_STEPS", "DEFAULT_MAX_STALENESS_SECONDS",
     "DEFAULT_MIN_VALID_POINTS", "DEFAULT_TAIL_DF", "MAX_CONTEXT_STEPS", "NATIVE_QUANTILES",
     "REGISTRATION", "TOTO_FORMAT_VERSION", "TOTO_MODEL_NAME", "TOTO_MODEL_VERSION",
-    "LazyTotoBackend", "TotoBackend", "TotoCodec", "TotoConfig", "TotoForecaster",
-    "extrapolate_toto_quantile", "is_toto_available",
+    "TorchTotoBackend", "TotoBackend", "TotoCodec", "TotoConfig", "TotoForecaster",
+    "extrapolate_toto_quantile",
 ]
 
 
@@ -65,7 +65,7 @@ class TotoForecaster(Forecaster):
         elif not isinstance(config, TotoConfig):
             raise TypeError(f"config must be TotoConfig, got {type(config).__name__}")
         if backend is None:
-            backend = LazyTotoBackend()
+            backend = TorchTotoBackend()
         elif not isinstance(backend, TotoBackend):
             raise TypeError(f"backend must implement TotoBackend, got {type(backend).__name__}")
         self._config = config
@@ -179,5 +179,4 @@ REGISTRATION = DirectForecasterRegistration(
     spec=TotoForecaster().spec,
     factory=_build_toto,
     codecs=(TotoCodec(),),
-    is_available=is_toto_available,
 )

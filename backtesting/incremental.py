@@ -240,9 +240,6 @@ def _select_model_if_needed(
     changed_set: frozenset[str],
     root: Path,
 ) -> SelectedModelReason | None:
-    is_avail = forecaster_registry.is_trainable_available if kind is ModelKind.TRAINABLE else forecaster_registry.is_available
-    if not is_avail(name):
-        return None
     key = (name, version)
     reasons: list[str] = []
     if key not in any_cov:

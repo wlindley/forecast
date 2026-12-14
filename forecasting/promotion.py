@@ -154,8 +154,6 @@ def _check_resolvability(cand: CandidateRecord, forecaster_registry: ForecasterR
         return [] if key in forecaster_registry.codec_keys else [f"missing codec for {cand.model_name}@{cand.model_version}"]
     if cand.model_name not in forecaster_registry.names:
         return [f"model {cand.model_name!r} not registered"]
-    if not forecaster_registry.is_available(cand.model_name):
-        return [f"model {cand.model_name!r} optional dependencies are not installed"]
     spec = forecaster_registry.get_spec(cand.model_name)
     if spec.version != cand.model_version:
         return [f"model version mismatch: candidate={cand.model_version!r}, local={spec.version!r}"]

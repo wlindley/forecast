@@ -303,9 +303,12 @@ class SeriesHistory:
     def as_dense_grid(self) -> tuple[HistoryPoint, ...]:
         if self.start_utc > self.as_of_utc:
             return ()
+        n_steps = (self.as_of_utc - self.start_utc) // INTERVAL_SECONDS + 1
+        if len(self.points) == n_steps:
+            return self.points
         by_ts = {pt.timestamp_utc: pt for pt in self.points}
         return tuple(
-            by_ts.get(ts, HistoryPoint(ts, None, 0))
+            by_ts[ts] if ts in by_ts else HistoryPoint(ts, None, 0)
             for ts in range(self.start_utc, self.as_of_utc + INTERVAL_SECONDS, INTERVAL_SECONDS)
         )
 

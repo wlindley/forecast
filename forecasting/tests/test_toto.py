@@ -22,12 +22,11 @@ from forecasting.baselines.toto import (
     TOTO_FORMAT_VERSION,
     TOTO_MODEL_NAME,
     TOTO_MODEL_VERSION,
-    LazyTotoBackend,
+    TorchTotoBackend,
     TotoCodec,
     TotoConfig,
     TotoForecaster,
     extrapolate_toto_quantile,
-    is_toto_available,
 )
 from forecasting.models import (
     ArtifactManifest,
@@ -328,31 +327,22 @@ class TotoExtrapolationAndForecastTest(unittest.TestCase):
             bad_shape_model.predict(valid_ctx, ForecastRequest(valid_ctx.as_of_utc))
 
 
-class LazyTotoBackendAndRegistryTest(unittest.TestCase):
-    def test_missing_optional_dependency_raises_clear_import_error_and_registry_contract(self) -> None:
+class TorchTotoBackendAndRegistryTest(unittest.TestCase):
+    def test_missing_runtime_raises_clear_import_error_and_registry_contract(self) -> None:
         reg = default_registry()
         self.assertIn(TOTO_MODEL_NAME, reg.names)
         created = reg.create(TOTO_MODEL_NAME, {"checkpoint_id": "Datadog/Toto-2.0-4m"})
         assert isinstance(created, TotoForecaster)
         self.assertEqual(created.config.checkpoint_id, "Datadog/Toto-2.0-4m")
 
-        if not is_toto_available():
-            self.assertFalse(reg.is_available(TOTO_MODEL_NAME))
-            self.assertNotIn(TOTO_MODEL_NAME, reg.available_names)
-            ctx = _build_context(REF_HP, T0, [10.0 + i for i in range(15)])
-            with self.assertRaises(ImportError) as err:
-                created.predict(ctx, ForecastRequest(ctx.as_of_utc))
-            self.assertIn("torch", str(err.exception))
-            self.assertIn("toto-models", str(err.exception))
-
         with self.assertRaises(TypeError):
-            LazyTotoBackend(import_fn="bad")  # type: ignore[arg-type]
+            TorchTotoBackend(import_fn="bad")  # type: ignore[arg-type]
 
         def fail_import(name: str) -> object:
             raise ModuleNotFoundError(f"No module named {name!r}")
 
         with self.assertRaises(ImportError) as exc_ctx:
-            LazyTotoBackend(import_fn=fail_import).predict_quantiles(
+            TorchTotoBackend(import_fn=fail_import).predict_quantiles(
                 np.ones(12, dtype=np.float32),
                 np.ones(12, dtype=np.bool_),
                 horizon_steps=12,
@@ -360,9 +350,10 @@ class LazyTotoBackendAndRegistryTest(unittest.TestCase):
                 device="cpu",
                 decode_block_size=None,
             )
+        self.assertIn("torch", str(exc_ctx.exception))
         self.assertIn("toto-models", str(exc_ctx.exception))
 
-    def test_lazy_backend_tensor_wiring_caching_and_shape_handling(self) -> None:
+    def test_torch_backend_tensor_wiring_caching_and_shape_handling(self) -> None:
         load_calls: list[str] = []
         forecast_calls: list[tuple[dict[str, np.ndarray], dict[str, object]]] = []
         next_output: list[np.ndarray] = [
@@ -396,7 +387,7 @@ class LazyTotoBackendAndRegistryTest(unittest.TestCase):
 
         toto2_mod = SimpleNamespace(Toto2Model=SimpleNamespace(from_pretrained=_from_pretrained))
         modules = {"torch": torch_mod, "toto2": toto2_mod}
-        backend = LazyTotoBackend(import_fn=modules.__getitem__)
+        backend = TorchTotoBackend(import_fn=modules.__getitem__)
 
         vals = np.array([1.0, math.nan, 3.0, 4.0], dtype=np.float32)
         mask = np.array([True, False, True, True], dtype=np.bool_)
@@ -454,7 +445,7 @@ class LazyTotoBackendAndRegistryTest(unittest.TestCase):
 
         bad_mods = {"torch": torch_mod, "toto2": SimpleNamespace()}
         with self.assertRaises(ImportError):
-            LazyTotoBackend(import_fn=bad_mods.__getitem__).predict_quantiles(
+            TorchTotoBackend(import_fn=bad_mods.__getitem__).predict_quantiles(
                 np.ones(4, dtype=np.float32), np.ones(4, dtype=np.bool_),
                 horizon_steps=3, checkpoint_id=DEFAULT_CHECKPOINT_ID, device="cpu", decode_block_size=None,
             )

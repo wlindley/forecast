@@ -1,5 +1,6 @@
 import { formatLocalAxisLabel, formatLocalDateTime, type AxisWindow } from "../data/timeFormat";
 import type { ActiveForecasterTimelineEntry, ActiveModelSeriesPayload } from "../data/types";
+import { computeNiceTicks } from "./modelsTraceModel";
 
 export const CHART_W = 760;
 export const CHART_H = 260;
@@ -27,6 +28,7 @@ interface Scale {
   readonly endUtc: number;
   readonly minY: number;
   readonly maxY: number;
+  readonly yTickVals: readonly number[];
   readonly xOf: (ts: number) => number;
   readonly yOf: (val: number) => number;
 }
@@ -36,15 +38,15 @@ const WINDOW_SECS: Readonly<Record<AxisWindow, number>> = { "24h": 86400, "7d": 
 function makeScale(startUtc: number, endUtc: number, vals: readonly number[]): Scale {
   const rawMin = vals.length > 0 ? Math.min(...vals) : 0;
   const rawMax = vals.length > 0 ? Math.max(...vals) : 1;
-  const pad = Math.max(1, (rawMax - rawMin) * 0.08);
-  const minY = rawMin >= 0 ? Math.max(0, rawMin - pad) : rawMin - pad;
-  const maxY = rawMax + pad;
+  const yTickVals = computeNiceTicks(rawMin, rawMax, 6);
+  const minY = yTickVals[0];
+  const maxY = yTickVals[yTickVals.length - 1];
   const spanX = Math.max(1, endUtc - startUtc);
   const spanY = Math.max(1e-6, maxY - minY);
   const plotW = CHART_W - PAD_L - PAD_R;
   const plotH = CHART_H - PAD_T - PAD_B;
   return {
-    startUtc, endUtc, minY, maxY,
+    startUtc, endUtc, minY, maxY, yTickVals,
     xOf: (ts) => PAD_L + Math.max(0, Math.min(1, (ts - startUtc) / spanX)) * plotW,
     yOf: (v) => PAD_T + plotH - Math.max(0, Math.min(1, (v - minY) / spanY)) * plotH,
   };
@@ -82,16 +84,13 @@ function buildBandPaths(pts: readonly (readonly [number, number | null, number |
 
 function formatKwTick(v: number): string {
   if (Math.abs(v) >= 1000) return `${(v / 1000).toFixed(1)}k`;
-  return Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1);
+  return Number.isInteger(v) || Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1);
 }
 
 function buildAxes(
   s: Scale, window: AxisWindow, timeZone?: string,
 ): { readonly yTicks: readonly AxisTick[]; readonly xTicks: readonly AxisTick[] } {
-  const yTicks = [0, 1, 2, 3].map((i) => {
-    const val = s.minY + ((s.maxY - s.minY) * i) / 3;
-    return { pos: s.yOf(val), label: formatKwTick(val) };
-  });
+  const yTicks = s.yTickVals.map((val) => ({ pos: s.yOf(val), label: formatKwTick(val) }));
   const xTicks = [0, 1, 2, 3, 4].map((i) => {
     const ts = Math.round(s.startUtc + ((s.endUtc - s.startUtc) * i) / 4);
     return { pos: s.xOf(ts), label: formatLocalAxisLabel(ts, window, timeZone) };

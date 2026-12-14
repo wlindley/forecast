@@ -176,16 +176,15 @@ class PlanIncrementalRunTest(unittest.TestCase):
     def test_empty_registry_selects_all_direct_and_skips_when_up_to_date(self) -> None:
         reg = default_registry()
         direct_names = reg.names
-        available_names = reg.available_names
         plan0 = plan_incremental_run(RunMode.VERIFY, reg, None, series_ids=CANONICAL_SERIES, repo_root=REPO_ROOT)
         self.assertFalse(plan0.is_empty)
         self.assertIsNone(plan0.pinned_window)
-        self.assertEqual([s.spec.name for s in plan0.selected], list(available_names))
+        self.assertEqual([s.spec.name for s in plan0.selected], list(direct_names))
         self.assertTrue(all(s.reasons == ("missing_from_candidates",) for s in plan0.selected))
 
         covered = CandidateRegistry(
             updated_at_utc=W1_END,
-            candidates=tuple(_make_record(name) for name in available_names),
+            candidates=tuple(_make_record(name) for name in direct_names),
         )
         plan_noop = plan_incremental_run(
             RunMode.VERIFY, reg, covered, series_ids=CANONICAL_SERIES,
@@ -291,17 +290,6 @@ class PlanIncrementalRunTest(unittest.TestCase):
         many_files = tuple(f"forecasting/f{i}.py" for i in range(12))
         md_many = format_incremental_skip_markdown(IncrementalPlan(RunMode.VERIFY, (), ("persistence",), None, None, many_files))
         self.assertIn("(+2 more)", md_many)
-
-        opt_reg = ForecasterRegistry()
-        opt_reg.register(PersistenceForecaster().spec, lambda _p: PersistenceForecaster())
-        opt_reg.register(
-            ForecasterSpec("opt_missing", "1", HistorySpec(INTERVAL_SECONDS)),
-            lambda _p: PersistenceForecaster(),
-            is_available=lambda: False,
-        )
-        plan_opt = plan_incremental_run(RunMode.VERIFY, opt_reg, None, series_ids=CANONICAL_SERIES, repo_root=REPO_ROOT)
-        self.assertEqual([s.spec.name for s in plan_opt.selected], ["persistence"])
-        self.assertEqual(plan_opt.skipped_models, ("opt_missing",))
 
 
 if __name__ == "__main__":
