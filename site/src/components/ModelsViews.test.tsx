@@ -140,6 +140,10 @@ describe("ModelsViews components", () => {
     expect(html).toContain('data-gcs-badge="1"');
     expect(html).toContain('data-artifact-badge="nightly-margin_v2-nz"');
     expect(html).toContain("row--selected");
+    expect(html).toContain("row--clickable");
+    expect(html).toContain("num--strong");
+    expect(html).toContain("quantile_margin v2.0.0");
+    expect(html).not.toContain(">persistence v1<");
   });
 
   it("renders ModelsTracePanel in single-series kW mode and multi-series normalized overlay mode", () => {
