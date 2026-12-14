@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy import stats
 
 from forecast_data import ObjectStore
 from forecasting.base import (
@@ -15,6 +16,7 @@ from forecasting.base import (
     validate_fit_inputs,
     validate_predict_inputs,
 )
+from forecasting.baselines.chronos2 import Chronos2Backend, Chronos2InferenceRequest
 from forecasting.baselines.chronos3 import Chronos3Backend
 from forecasting.baselines.timestral import (
     TIMESTRAL_QUANTILE_LEVELS,
@@ -192,6 +194,31 @@ class FakeObjectStore(ObjectStore):
                 rest = key[len(prefix):]
                 found.add(f"{prefix}{rest.split('/', 1)[0]}/" if "/" in rest else key)
         return tuple(sorted(found))
+
+
+class FakeChronos2Backend(Chronos2Backend):
+
+    def __init__(
+        self,
+        *,
+        predict_fn: Callable[[Chronos2InferenceRequest], NDArray[np.float64]] | None = None,
+        spread: float = 10.0,
+        tail_df: float = 4.5,
+    ) -> None:
+        self._predict_fn = predict_fn
+        self._spread = spread
+        self._tail_df = tail_df
+        self.requests: list[Chronos2InferenceRequest] = []
+
+    def predict_quantiles(self, request: Chronos2InferenceRequest) -> NDArray[np.float64]:
+        self.requests.append(request)
+        if self._predict_fn is not None:
+            return self._predict_fn(request)
+        finite = request.target[np.isfinite(request.target)]
+        anchor = float(finite[-1]) if finite.size else 0.0
+        offsets = np.asarray([float(stats.t.ppf(q, self._tail_df)) * self._spread for q in request.quantile_levels], dtype=np.float64)
+        steps = np.arange(1, request.prediction_length + 1, dtype=np.float64)[:, None]
+        return anchor + offsets[None, :] * (1.0 + 0.01 * (steps - 1.0))
 
 
 @dataclass(frozen=True)
