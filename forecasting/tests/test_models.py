@@ -118,6 +118,8 @@ class SeriesHistoryAndContextTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             hist.covariate("missing")
         self.assertEqual(hist.as_dense_grid(), (p0, HistoryPoint(T0 + INTERVAL_SECONDS, None, 0), p2))
+        dense_pts = (p0, HistoryPoint(T0 + INTERVAL_SECONDS, 4.0, 1), p2)
+        self.assertIs(SeriesHistory(ref, T0, T0 + 600, dense_pts).as_dense_grid(), dense_pts)
 
         empty = SeriesHistory(ref, T0 + INTERVAL_SECONDS, T0, ())
         self.assertIsNone(empty.latest_valid)
