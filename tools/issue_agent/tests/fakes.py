@@ -304,8 +304,13 @@ class FakeShepherdGit(ShepherdGit):
         assert self.snapshot is not None
         return self.snapshot
 
-    def inspect_resolution(self, cwd: str, conflicted_paths: frozenset[str]) -> ResolvedTreeState:
-        del cwd, conflicted_paths
+    def inspect_resolution(
+        self,
+        cwd: str,
+        conflicted_paths: frozenset[str],
+        clean_blobs: Mapping[str, tuple[str, str]] | None = None,
+    ) -> ResolvedTreeState:
+        del cwd, conflicted_paths, clean_blobs
         assert self.resolved_state is not None
         return self.resolved_state
 

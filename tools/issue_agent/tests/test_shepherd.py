@@ -220,6 +220,49 @@ class ShepherdConflictAndCiTest(unittest.TestCase):
         self.assertIn("AssertionError: expected 1 got 2", runner.calls[0][0])
         self.assertIn("Fixed off-by-one bug.", gh.comments[0][1])
 
+    def test_tier2_mechanical_test_adaptation_rearms_while_red_line_escalates(self) -> None:
+        snap = MergeSnapshot(
+            ours_sha=OURS, theirs_sha=THEIRS, base_sha="c" * 40,
+            clean_blobs={"pkg/tests/test_x.py": ("100644", "1" * 40)},
+            conflicted_paths=frozenset({"app.py"}),
+            structural_conflicts=(),
+            diff3_files={"app.py": make_conflict_snapshot().diff3_files["app.py"]},
+            conflicted_modes={"app.py": "100644"},
+        )
+        before = b"import unittest\nclass T(unittest.TestCase):\n    def test_a(self) -> None:\n        save(ref)\n        self.assertTrue(ok)\n"
+        after = b"import unittest\nclass T(unittest.TestCase):\n    def test_a(self) -> None:\n        save((ref,))\n        self.assertTrue(ok)\n"
+        state = ResolvedTreeState(
+            MERGED,
+            (OURS, THEIRS),
+            {"pkg/tests/test_x.py": ("100644", "9" * 40), "app.py": ("100644", "2" * 40)},
+            {"app.py": b"top\nfrom m import a, b, c, d\n", "pkg/tests/test_x.py": after},
+            (),
+            (),
+            {"pkg/tests/test_x.py": before},
+        )
+        git = FakeShepherdGit(up_to_date=False, merge_outcome=MergeOutcomeKind.CONFLICT, snapshot=snap, resolved_state=state)
+        gh = FakeShepherdGitHub()
+        runner = VerdictFakeRunner(verdict_payload=json.dumps({"verdict": "trivial", "summary": "Merged imports and updated test tuple."}))
+        res = Shepherd(git, gh, runner, TRUST).run(make_pr(), "/w", THEIRS)
+        self.assertEqual((res.ok, res.action), (True, ShepherdAction.RESOLVED_TRIVIAL))
+        self.assertEqual(gh.auto_enabled, [(42, MERGED)])
+
+        red_diff3 = parse_diff3(f"{M15_L} ours\na\n{M15_B} base\n{M15_E}\nb\n{M15_R} theirs\n")
+        assert red_diff3 is not None
+        snap_red = MergeSnapshot(
+            ours_sha=OURS, theirs_sha=THEIRS, base_sha="c" * 40,
+            clean_blobs={}, conflicted_paths=frozenset({"AGENTS.md"}),
+            structural_conflicts=(), diff3_files={"AGENTS.md": red_diff3},
+            conflicted_modes={"AGENTS.md": "100644"},
+        )
+        state_red = ResolvedTreeState(MERGED, (OURS, THEIRS), {"AGENTS.md": ("100644", "2" * 40)}, {"AGENTS.md": b"a\nb\n"}, (), ())
+        git_red = FakeShepherdGit(up_to_date=False, merge_outcome=MergeOutcomeKind.CONFLICT, snapshot=snap_red, resolved_state=state_red)
+        gh_red = FakeShepherdGitHub()
+        res_red = Shepherd(git_red, gh_red, runner, TRUST).run(make_pr(), "/w", THEIRS)
+        self.assertEqual((res_red.ok, res_red.action), (True, ShepherdAction.ESCALATED))
+        self.assertEqual(gh_red.auto_enabled, [])
+        self.assertIn("hard red-line path touched: AGENTS.md", gh_red.comments[0][1])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -240,6 +240,145 @@ class VerifyTrivialMergeTest(unittest.TestCase):
         )
         self.assertFalse(res_mark.is_trivial)
 
+    def test_tier1_imports_json_allowlist_and_identical_add_add(self) -> None:
+        imp_diff3 = parse_diff3(
+            "from __future__ import annotations\n"
+            + make_diff3_block(
+                "from forecast_data.models import A, B\n",
+                "from forecast_data.models import A\n",
+                "from forecast_data.models import (\n    A,\n    C,\n)\n",
+            )
+        )
+        assert imp_diff3 is not None
+        snap_imp = MergeSnapshot(
+            ours_sha="a" * 40, theirs_sha="b" * 40, base_sha="c" * 40,
+            clean_blobs={}, conflicted_paths=frozenset({"forecast_data/__init__.py"}),
+            structural_conflicts=(), diff3_files={"forecast_data/__init__.py": imp_diff3},
+        )
+        res_imp = verify_trivial_merge(
+            snap_imp,
+            {"forecast_data/__init__.py": ("100644", "2" * 40)},
+            {"forecast_data/__init__.py": b"from __future__ import annotations\nfrom forecast_data.models import (\n    A,\n    B,\n    C,\n)\n"},
+        )
+        self.assertTrue(res_imp.is_trivial, res_imp.reasons)
+
+        bad_py = verify_trivial_merge(
+            snap_imp,
+            {"forecast_data/__init__.py": ("100644", "2" * 40)},
+            {"forecast_data/__init__.py": b"from __future__ import annotations\nfrom forecast_data.models import (\n    A,\n    B,\n    C,\n"},
+        )
+        self.assertFalse(bad_py.is_trivial)
+
+        al_diff3 = parse_diff3(
+            '{\n  "schemaVersion": 1,\n  "entries": [\n'
+            + make_diff3_block(
+                '    {"id": "a"},\n    {"id": "c"}\n',
+                '    {"id": "a"},\n    {"id": "b"},\n    {"id": "c"}\n',
+                '    {"id": "a"},\n    {"id": "b"}\n',
+            )
+            + "  ]\n}\n"
+        )
+        assert al_diff3 is not None
+        snap_al = MergeSnapshot(
+            ours_sha="a" * 40, theirs_sha="b" * 40, base_sha="c" * 40,
+            clean_blobs={}, conflicted_paths=frozenset({"quality/contract/allowlist.json"}),
+            structural_conflicts=(), diff3_files={"quality/contract/allowlist.json": al_diff3},
+        )
+        res_al_shrink = verify_trivial_merge(
+            snap_al,
+            {"quality/contract/allowlist.json": ("100644", "2" * 40)},
+            {"quality/contract/allowlist.json": b'{\n  "schemaVersion": 1,\n  "entries": [\n    {"id": "a"}\n  ]\n}\n'},
+        )
+        self.assertTrue(res_al_shrink.is_trivial, res_al_shrink.reasons)
+
+        res_al_add = verify_trivial_merge(
+            snap_al,
+            {"quality/contract/allowlist.json": ("100644", "2" * 40)},
+            {"quality/contract/allowlist.json": b'{\n  "schemaVersion": 1,\n  "entries": [\n    {"id": "a"},\n    {"id": "new"}\n  ]\n}\n'},
+        )
+        self.assertFalse(res_al_add.is_trivial)
+
+        snap_id = MergeSnapshot(
+            ours_sha="a" * 40, theirs_sha="b" * 40, base_sha="c" * 40,
+            clean_blobs={}, conflicted_paths=frozenset({"shared.py"}),
+            structural_conflicts=(), diff3_files={},
+            conflicted_modes={"shared.py": "100644"},
+            identical_add_blobs={"shared.py": ("100644", "5" * 40)},
+        )
+        self.assertTrue(
+            verify_trivial_merge(snap_id, {"shared.py": ("100644", "5" * 40)}, {"shared.py": b"X = 1\n"}).is_trivial
+        )
+        self.assertFalse(
+            verify_trivial_merge(snap_id, {"shared.py": ("100644", "6" * 40)}, {"shared.py": b"X = 2\n"}).is_trivial
+        )
+
+    def test_red_line_paths_markdown_reflow_and_tier2_test_adaptation(self) -> None:
+        md_diff3 = parse_diff3(make_diff3_block("Keep both\nsides safely.\n", "Keep both sides.\n", "Keep both sides\nalways.\n"))
+        assert md_diff3 is not None
+        snap_readme = MergeSnapshot(
+            ours_sha="a" * 40, theirs_sha="b" * 40, base_sha="c" * 40,
+            clean_blobs={}, conflicted_paths=frozenset({"README.md"}),
+            structural_conflicts=(), diff3_files={"README.md": md_diff3},
+        )
+        self.assertTrue(
+            verify_trivial_merge(snap_readme, {"README.md": ("100644", "2" * 40)}, {"README.md": b"Keep both sides safely always.\n"}).is_trivial
+        )
+        for red_path in ("AGENTS.md", "infra/deploy/setup.sh", "quality/contract/layers.json"):
+            snap_red = MergeSnapshot(
+                ours_sha="a" * 40, theirs_sha="b" * 40, base_sha="c" * 40,
+                clean_blobs={}, conflicted_paths=frozenset({red_path}),
+                structural_conflicts=(), diff3_files={red_path: md_diff3},
+            )
+            res_red = verify_trivial_merge(
+                snap_red, {red_path: ("100644", "2" * 40)}, {red_path: b"Keep both sides safely always.\n"}
+            )
+            self.assertFalse(res_red.is_trivial, red_path)
+
+        test_diff3 = parse_diff3(
+            "import unittest\nclass T(unittest.TestCase):\n    def test_a(self) -> None:\n"
+            + make_diff3_block(
+                "        save(ref)\n        save(ref2)\n        self.assertEqual(2, n)\n",
+                "        save(ref)\n        self.assertEqual(1, n)\n",
+                "        save((ref,))\n        self.assertEqual(1, n)\n",
+            )
+        )
+        assert test_diff3 is not None
+        resolved_test = (
+            b"import unittest\nclass T(unittest.TestCase):\n    def test_a(self) -> None:\n"
+            b"        save((ref,))\n        save((ref2,))\n        self.assertEqual(2, n)\n"
+        )
+        clean_before = b"import unittest\nclass T2(unittest.TestCase):\n    def test_b(self) -> None:\n        save(ref)\n        self.assertTrue(ok)\n"
+        clean_after = b"import unittest\nclass T2(unittest.TestCase):\n    def test_b(self) -> None:\n        save((ref,))\n        self.assertTrue(ok)\n"
+        snap_t2 = MergeSnapshot(
+            ours_sha="a" * 40, theirs_sha="b" * 40, base_sha="c" * 40,
+            clean_blobs={"pkg/tests/test_other.py": ("100644", "1" * 40)},
+            conflicted_paths=frozenset({"pkg/tests/test_reg.py"}),
+            structural_conflicts=(), diff3_files={"pkg/tests/test_reg.py": test_diff3},
+        )
+        res_t2 = verify_trivial_merge(
+            snap_t2,
+            {"pkg/tests/test_other.py": ("100644", "9" * 40), "pkg/tests/test_reg.py": ("100644", "2" * 40)},
+            {"pkg/tests/test_other.py": clean_after, "pkg/tests/test_reg.py": resolved_test},
+            clean_before_texts={"pkg/tests/test_other.py": clean_before},
+        )
+        self.assertTrue(res_t2.is_trivial, res_t2.reasons)
+
+        prod_diff3 = parse_diff3(make_diff3_block("X = 2\n", "X = 1\n", "X = 3\n"))
+        assert prod_diff3 is not None
+        snap_mixed = MergeSnapshot(
+            ours_sha="a" * 40, theirs_sha="b" * 40, base_sha="c" * 40,
+            clean_blobs={},
+            conflicted_paths=frozenset({"pkg/prod.py", "pkg/tests/test_reg.py"}),
+            structural_conflicts=(),
+            diff3_files={"pkg/prod.py": prod_diff3, "pkg/tests/test_reg.py": test_diff3},
+        )
+        res_mixed = verify_trivial_merge(
+            snap_mixed,
+            {"pkg/prod.py": ("100644", "3" * 40), "pkg/tests/test_reg.py": ("100644", "2" * 40)},
+            {"pkg/prod.py": b"X = 2\n", "pkg/tests/test_reg.py": resolved_test},
+        )
+        self.assertFalse(res_mixed.is_trivial)
+
 
 class ParseAgentVerdictTest(unittest.TestCase):
     def test_parses_valid_trivial_and_significant_verdicts(self) -> None:

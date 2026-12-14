@@ -216,7 +216,7 @@ class Shepherd:
     def _commit_and_inspect_conflict(self, cwd: str, snapshot: MergeSnapshot) -> ResolvedTreeState | str:
         try:
             self._git.commit_merge(cwd)
-            state = self._git.inspect_resolution(cwd, snapshot.conflicted_paths)
+            state = self._git.inspect_resolution(cwd, snapshot.conflicted_paths, snapshot.clean_blobs)
         except Exception as exc:
             return f"failed to commit resolved merge ({type(exc).__name__})"
         return _merge_state_invalid_reason(snapshot, state) or state
@@ -225,7 +225,9 @@ class Shepherd:
         self, pr: PullRequestState, cwd: str, snapshot: MergeSnapshot,
         state: ResolvedTreeState, run_res: RunResult, verdict_path: Path,
     ) -> ShepherdResult:
-        det = verify_trivial_merge(snapshot, state.blobs, state.resolved_texts)
+        det = verify_trivial_merge(
+            snapshot, state.blobs, state.resolved_texts, clean_before_texts=state.clean_before_texts
+        )
         verdict = parse_agent_verdict(verdict_path)
         if det.is_trivial and not state.untracked_files and verdict.verdict is Verdict.TRIVIAL:
             self._git.push_branch(cwd, pr.head_ref)

@@ -26,8 +26,10 @@ Conflicted paths:
 2. Do **not** run `git push`, `git merge --abort`, or `gh`. Leave the resolved files ready in the working tree (do not leave untracked scratch files inside the repo).
 3. Run targeted unit tests to verify your resolution works.
 4. Classify your resolution strictly:
-   - `"trivial"`: ONLY if you kept both sides' changes strictly (at different line numbers / reordered, or disjointly merged onto a single line) with zero edits outside conflict hunks and zero changes to non-conflicted files.
-   - `"significant"`: ANY modification beyond that — choosing between conflicting values/logic, dropping either side, editing outside conflict hunks, modifying/adding/deleting non-conflicted files, or resolving delete/modify or add/add structural conflicts.
+   - `"trivial"`: ONLY if:
+     - Every conflicted file losslessly preserves both sides' semantics (disjoint insertions/reordering, deduplicating identical shared lines, collapsing redundant blank lines, multi-line wrapping or trailing-comma normalization inside balanced brackets, Python import regrouping/sorting, structural JSON merges of disjoint keys/arrays, identical add/add files, or Markdown prose reflow outside `AGENTS.md` and code/table blocks), OR
+     - Zero production files have non-trivial edits and only test files (`**/tests/**/*.py`, `*.test.ts(x)`) need small mechanical test-fixture alignment (<= 15 changed lines total, zero removed tests, zero added skips, non-decreasing assertions).
+   - `"significant"`: ANY modification beyond that — choosing between conflicting values/logic in production code, dropping either side, modifying non-conflicted production files, resolving delete/modify or non-identical add/add conflicts, weakening/removing tests, or touching any hard red-line path (`.github/workflows/`, `infra/deploy/`, `infra/agents-vm/`, `infra/budget-guard/`, `infra/webhook-dispatch/`, `AGENTS.md`, `quality/contract/layers.json`, or adding entries to `quality/contract/allowlist.json`).
 5. Write strict JSON to `{verdict_path}` (outside the repository):
    ```json
    {
