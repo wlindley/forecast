@@ -101,7 +101,7 @@ export function ForecastVsActualChart({
   const [window, setWindow] = useState<AxisWindow>(initialWindow);
   const tz = normalizeTimeZone(timeZone);
   const model = buildChartModel(series, timeline, horizonSeconds, asOfUtc, window, tz);
-  const showTruncation = window !== "24h" && series.exceedancesTruncated;
+  const showTruncation = window === "30d" && series.exceedancesTruncated;
 
   return (
     <section className="card">
