@@ -281,7 +281,7 @@ def plan_incremental_run(
     changed_set = frozenset(_normalize_rel_path(p) for p in changed_files if p.strip())
     pinned = resolve_pinned_window(candidate_registry, series_ids=req_ids, horizon_seconds=horizon, target_quantile=q)
     kind = ModelKind.TRAINABLE if valid_mode is RunMode.TRAIN_AND_VERIFY else ModelKind.DIRECT
-    specs = reg.available_trainable_specs if kind is ModelKind.TRAINABLE else reg.available_specs
+    specs = reg.trainable_specs if kind is ModelKind.TRAINABLE else reg.specs
     any_cov, pin_cov = _covered_model_keys(candidate_registry, kind, req_ids, horizon, q, pinned)
     selected: list[SelectedModelReason] = []
     skipped: list[str] = []

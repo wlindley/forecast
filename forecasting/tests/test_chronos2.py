@@ -21,7 +21,7 @@ from forecasting.baselines._chronos2_runtime import (
     MAX_CONTEXT_STEPS,
     NATIVE_QUANTILES,
     Chronos2InferenceRequest,
-    LazyChronos2Backend,
+    TorchChronos2Backend,
     build_calendar_covariates,
     coerce_quantile_matrix,
     extrapolate_quantile,
@@ -117,13 +117,12 @@ class _CodecLookupAdapter(CodecLookup):
         return self._codec
 
 
-class Chronos2LazyImportAndRegistryTest(unittest.TestCase):
-    def test_registry_discovery_and_missing_optional_deps_error(self) -> None:
+class Chronos2BackendAndRegistryTest(unittest.TestCase):
+    def test_registry_discovery_and_missing_runtime_error(self) -> None:
         reg = default_registry()
         self.assertIn(CHRONOS2_MODEL_NAME, reg.names)
         spec = reg.get_spec(CHRONOS2_MODEL_NAME)
         self.assertEqual(spec.version, CHRONOS2_MODEL_VERSION)
-        self.assertEqual(spec.optional_dependencies, ("torch", "chronos"))
         self.assertEqual(spec.history.lookback_seconds, MAX_CONTEXT_STEPS * INTERVAL_SECONDS)
 
         model = reg.create(CHRONOS2_MODEL_NAME, {"tail_df": 4.0, "max_staleness_seconds": 600})
@@ -134,16 +133,20 @@ class Chronos2LazyImportAndRegistryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             reg.create(CHRONOS2_MODEL_NAME, {"unknown_param": 1})
 
-        if not reg.is_available(CHRONOS2_MODEL_NAME):
-            self.assertNotIn(CHRONOS2_MODEL_NAME, reg.available_names)
-            ctx = _make_context(T0, 30, lambda i, _ts: 100.0 + float(i))
-            req = ForecastRequest(origin_utc=ctx.as_of_utc, horizon_seconds=3600, target_quantile=0.999)
-            with self.assertRaises(ImportError) as err:
-                model.predict(ctx, req)
-            self.assertIn("torch", str(err.exception))
-            self.assertIn("chronos-forecasting", str(err.exception))
+        def _fail_import(name: str) -> object:
+            raise ModuleNotFoundError(f"No module named {name!r}")
 
-    def test_lazy_backend_caches_pipeline_invokes_inference_mode_and_validates_output(self) -> None:
+        missing_model = Chronos2Forecaster(
+            backend=TorchChronos2Backend("amazon/chronos-2-small", "cpu", import_module=_fail_import)
+        )
+        ctx = _make_context(T0, 30, lambda i, _ts: 100.0 + float(i))
+        req = ForecastRequest(origin_utc=ctx.as_of_utc, horizon_seconds=3600, target_quantile=0.999)
+        with self.assertRaises(ImportError) as err:
+            missing_model.predict(ctx, req)
+        self.assertIn("torch", str(err.exception))
+        self.assertIn("chronos-forecasting", str(err.exception))
+
+    def test_torch_backend_caches_pipeline_invokes_inference_mode_and_validates_output(self) -> None:
         rec = _PipelineRecord(loaded_args=[], calls=[])
         torch_mod = ModuleType("torch")
 
@@ -164,7 +167,7 @@ class Chronos2LazyImportAndRegistryTest(unittest.TestCase):
         setattr(chronos_mod, "Chronos2Pipeline", _PipelineFactory)
         modules = {"torch": torch_mod, "chronos": chronos_mod}
 
-        backend = LazyChronos2Backend("amazon/chronos-2-small", "cpu", import_module=modules.__getitem__)
+        backend = TorchChronos2Backend("amazon/chronos-2-small", "cpu", import_module=modules.__getitem__)
         self.assertEqual(backend.model_id, "amazon/chronos-2-small")
         self.assertEqual(backend.device, "cpu")
         self.assertEqual(rec.loaded_args, [])
@@ -189,7 +192,7 @@ class Chronos2LazyImportAndRegistryTest(unittest.TestCase):
         self.assertNotIn("past_covariates", rec.calls[1][0][0])
 
         missing_cls_mod = ModuleType("chronos")
-        bad_backend = LazyChronos2Backend(
+        bad_backend = TorchChronos2Backend(
             "amazon/chronos-2-small", "cpu", import_module={"torch": torch_mod, "chronos": missing_cls_mod}.__getitem__
         )
         with self.assertRaises(ImportError):

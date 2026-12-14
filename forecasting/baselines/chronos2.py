@@ -25,7 +25,7 @@ from forecasting.baselines._chronos2_runtime import (
     NATIVE_QUANTILES,
     Chronos2Backend,
     Chronos2InferenceRequest,
-    LazyChronos2Backend,
+    TorchChronos2Backend,
     build_calendar_covariates,
     coerce_quantile_matrix,
     extrapolate_quantile,
@@ -49,7 +49,6 @@ DEFAULT_LOOKBACK_SECONDS = MAX_CONTEXT_STEPS * INTERVAL_SECONDS
 _IDX_Q50 = 10
 _IDX_Q95 = 19
 _IDX_Q99 = 20
-_OPTIONAL_DEPS: tuple[str, ...] = ("torch", "chronos")
 
 
 @dataclass(frozen=True)
@@ -173,14 +172,13 @@ class Chronos2Forecaster(Forecaster):
             raise TypeError(f"backend must be Chronos2Backend or None, got {type(backend).__name__}")
         self._config = _resolve_config(config, overrides)
         self._backend: Chronos2Backend = (
-            backend if backend is not None else LazyChronos2Backend(self._config.model_id, self._config.device)
+            backend if backend is not None else TorchChronos2Backend(self._config.model_id, self._config.device)
         )
         self._spec = ForecasterSpec(
             name=CHRONOS2_MODEL_NAME,
             version=CHRONOS2_MODEL_VERSION,
             history=HistorySpec(lookback_seconds=self._config.lookback_seconds),
             description="Zero-shot Amazon Chronos-2 small TSFM with local calendar covariates and Student-t tail extrapolation.",
-            optional_dependencies=_OPTIONAL_DEPS,
         )
 
     @property

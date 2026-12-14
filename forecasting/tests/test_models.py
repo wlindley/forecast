@@ -118,6 +118,8 @@ class SeriesHistoryAndContextTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             hist.covariate("missing")
         self.assertEqual(hist.as_dense_grid(), (p0, HistoryPoint(T0 + INTERVAL_SECONDS, None, 0), p2))
+        dense_pts = (p0, HistoryPoint(T0 + INTERVAL_SECONDS, 4.0, 1), p2)
+        self.assertIs(SeriesHistory(ref, T0, T0 + 600, dense_pts).as_dense_grid(), dense_pts)
 
         empty = SeriesHistory(ref, T0 + INTERVAL_SECONDS, T0, ())
         self.assertIsNone(empty.latest_valid)
@@ -209,11 +211,6 @@ class RequestForecastAndSpecTest(unittest.TestCase):
             ForecasterSpec("BAD", "1", HistorySpec())
         with self.assertRaises(ValueError):
             ForecasterSpec("ok", "1", "not_a_spec")  # type: ignore[arg-type]
-        opt_spec = ForecasterSpec("opt", "1", HistorySpec(), optional_dependencies=("torch", "chronos.chronos2"))
-        self.assertEqual(opt_spec.optional_dependencies, ("torch", "chronos.chronos2"))
-        for bad_deps in (["torch"], ("",), ("bad-pkg",), ("torch", "torch"), (123,)):
-            with self.subTest(bad_deps=bad_deps), self.assertRaises(ValueError):
-                ForecasterSpec("ok", "1", HistorySpec(), optional_dependencies=bad_deps)  # type: ignore[arg-type]
 
 
 class ArtifactModelsTest(unittest.TestCase):

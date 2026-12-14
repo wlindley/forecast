@@ -26,7 +26,7 @@ _IDX_Q50 = 10
 _IDX_Q95 = 19
 _IDX_Q99 = 20
 _SECONDS_PER_DAY = 86_400
-_INSTALL_HINT = "python3 -m pip install torch chronos-forecasting"
+_INSTALL_HINT = "python3 -m pip install -r requirements.txt"
 
 
 @dataclass(frozen=True)
@@ -70,7 +70,7 @@ def coerce_quantile_matrix(raw: Any, prediction_length: int, n_quantiles: int) -
     return arr
 
 
-class LazyChronos2Backend(Chronos2Backend):
+class TorchChronos2Backend(Chronos2Backend):
 
     def __init__(
         self,
@@ -102,7 +102,7 @@ class LazyChronos2Backend(Chronos2Backend):
             pipeline_cls = getattr(chronos_mod, "Chronos2Pipeline")
         except (ImportError, AttributeError) as exc:
             raise ImportError(
-                f"Chronos2Forecaster requires optional dependencies 'torch' and 'chronos-forecasting' "
+                f"Chronos2Forecaster requires 'torch' and 'chronos-forecasting' "
                 f"(install with: {_INSTALL_HINT}): {exc}"
             ) from exc
         pipeline = pipeline_cls.from_pretrained(self._model_id, device_map=self._device)

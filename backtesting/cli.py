@@ -251,14 +251,12 @@ def _parse_model_token(
 
 def _expand_all_models(mode: RunMode, reg: ForecasterRegistry) -> tuple[ModelCandidateSpec, ...]:
     if mode is RunMode.TRAIN_AND_VERIFY:
-        names = reg.available_trainable_names
-        if not names:
+        if not reg.trainable_names:
             raise ValueError("Cannot expand --models all: no trainable forecasters registered")
-        return tuple(ModelCandidateSpec(alias=n, name=n, kind=ModelKind.TRAINABLE) for n in names)
-    names = reg.available_names
-    if not names:
+        return tuple(ModelCandidateSpec(alias=n, name=n, kind=ModelKind.TRAINABLE) for n in reg.trainable_names)
+    if not reg.names:
         raise ValueError("Cannot expand --models all: no direct forecasters registered")
-    return tuple(ModelCandidateSpec(alias=n, name=n, kind=ModelKind.DIRECT) for n in names)
+    return tuple(ModelCandidateSpec(alias=n, name=n, kind=ModelKind.DIRECT) for n in reg.names)
 
 
 def _parse_model_tokens(
