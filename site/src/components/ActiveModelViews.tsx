@@ -127,7 +127,7 @@ export function TimelineAndExceedancesCards({
   const orderedTimeline = [...timeline].reverse();
   const worst = [...series.exceedances30d].sort((a, b) => b.shortfallKw - a.shortfallKw || b.tsUtc - a.tsUtc).slice(0, 10);
   return (
-    <div className="split-grid">
+    <div className="stack">
       <section className="card">
         <div className="card-head">
           <h2>Active Forecaster Timeline</h2>
@@ -160,14 +160,14 @@ export function TimelineAndExceedancesCards({
         ) : (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Time</th><th>Actual</th><th>Forecast</th><th>Shortfall</th><th>Active Forecaster</th></tr></thead>
+              <thead><tr><th>Time</th><th className="num">Actual</th><th className="num">Forecast</th><th className="num">Shortfall</th><th>Active Forecaster</th></tr></thead>
               <tbody>
                 {worst.map((e) => (
                   <tr key={`${e.tsUtc}-${e.shortfallKw}`}>
                     <td className="mono" title={formatUtcIso(e.tsUtc)}>{formatLocalDateTime(e.tsUtc, timeZone)}</td>
-                    <td className="mono">{e.actualKw.toFixed(1)} kW</td>
-                    <td className="mono">{e.forecastKw.toFixed(1)} kW</td>
-                    <td className="mono">{e.shortfallKw.toFixed(1)} kW</td>
+                    <td className="mono num">{e.actualKw.toFixed(1)} kW</td>
+                    <td className="mono num">{e.forecastKw.toFixed(1)} kW</td>
+                    <td className="mono num">{e.shortfallKw.toFixed(1)} kW</td>
                     <td className="mono">{e.forecasterId ?? "—"}</td>
                   </tr>
                 ))}

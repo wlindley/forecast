@@ -135,7 +135,9 @@ export function ForecastVsActualChart({
       {!model.hasData ? (
         <p className="meta">No forecast or actual points in this window yet.</p>
       ) : (
-        <ForecastSvg model={model} title={`${series.label} ${window} forecast vs actual chart`} />
+        <div className="svg-scroll-wrap">
+          <ForecastSvg model={model} title={`${series.label} ${window} forecast vs actual chart`} />
+        </div>
       )}
     </section>
   );
