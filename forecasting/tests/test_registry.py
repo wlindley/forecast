@@ -158,6 +158,27 @@ class ForecasterRegistryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             reg.register_codec(codec)
 
+        opt_spec = ForecasterSpec("opt_direct", "1", HistorySpec(300))
+        reg.register(opt_spec, _make_persistence, availability_check=lambda: False)
+        self.assertIn("opt_direct", reg.names)
+        self.assertFalse(reg.is_available("opt_direct"))
+        self.assertNotIn("opt_direct", reg.available_names)
+        self.assertNotIn(opt_spec, reg.available_specs)
+        with self.assertRaises(KeyError):
+            reg.is_available("missing")
+        with self.assertRaises(TypeError):
+            reg.register(ForecasterSpec("bad_avail", "1", HistorySpec(300)), _make_persistence, availability_check="no")  # type: ignore[arg-type]
+
+        opt_tr_spec = ForecasterSpec("opt_trainable", "1", HistorySpec(300))
+        reg.register_trainable(opt_tr_spec, _make_stub_trainable, availability_check=lambda: False)
+        self.assertFalse(reg.is_trainable_available("opt_trainable"))
+        self.assertNotIn("opt_trainable", reg.available_trainable_names)
+        self.assertIn("stub_trainable", reg.available_trainable_names)
+        with self.assertRaises(KeyError):
+            reg.is_trainable_available("missing")
+        with self.assertRaises(TypeError):
+            reg.register_trainable(ForecasterSpec("bad_tr_avail", "1", HistorySpec(300)), _make_stub_trainable, availability_check="no")  # type: ignore[arg-type]
+
     def test_public_exports_and_end_to_end_loader_predict_persist(self) -> None:
         for symbol in forecasting.__all__:
             self.assertTrue(hasattr(forecasting, symbol), symbol)
