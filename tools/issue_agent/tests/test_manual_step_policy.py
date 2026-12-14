@@ -1,18 +1,26 @@
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
 from datetime import datetime, timezone
+from pathlib import Path
 
 from issue_agent.manual_step_policy import (
     MANUAL_STEP_LABEL,
     MANUAL_STEP_MARKER,
     VERIFY_MARKER_PREFIX,
+    CheckOutcome,
     ClosedManualStepIssue,
     ManualStepEligibility,
+    ManualStepVerdict,
+    VerificationCheck,
+    VerificationVerdict,
     classify_closed_manual_step,
     has_source_ref,
     is_manual_step_issue,
     latest_verification_closed_at,
+    parse_verification_verdict,
 )
 from issue_agent.thread import MARKER, Entry, Kind, Thread, Trust
 
@@ -106,6 +114,50 @@ class ManualStepEligibilityTest(unittest.TestCase):
         issue_thread = Thread(Kind.ISSUE, 9, "I", "https://example.test/9", ())
         with self.assertRaises(ValueError):
             ClosedManualStepIssue(issue_thread, frozenset({MANUAL_STEP_LABEL}), datetime(2026, 1, 1), OWNER)
+
+
+class VerificationVerdictAndFormatTest(unittest.TestCase):
+    def test_parses_valid_verdicts_and_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "verdict.json"
+            payload = {
+                "verdict": "passed",
+                "summary": "All checks passed.",
+                "checks": [
+                    {"name": "workflow trigger", "status": "passed", "detail": "closed present"},
+                    {"name": "private secret", "status": "skipped", "detail": "not visible"},
+                ],
+            }
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            parsed = parse_verification_verdict(path)
+            self.assertEqual(parsed.verdict, ManualStepVerdict.PASSED)
+            self.assertEqual(parsed.summary, "All checks passed.")
+            self.assertEqual(
+                parsed.checks,
+                (
+                    VerificationCheck("workflow trigger", CheckOutcome.PASSED, "closed present"),
+                    VerificationCheck("private secret", CheckOutcome.SKIPPED, "not visible"),
+                ),
+            )
+
+    def test_rejects_missing_malformed_or_invalid_verdict_payloads(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            missing = Path(td) / "missing.json"
+            with self.assertRaises(ValueError):
+                parse_verification_verdict(missing)
+            path = Path(td) / "verdict.json"
+            bad_payloads = [
+                "{not-json",
+                "[]",
+                json.dumps({"verdict": "unknown", "summary": "ok"}),
+                json.dumps({"verdict": "passed", "summary": "   "}),
+                json.dumps({"verdict": "failed", "summary": "bad", "checks": "not-a-list"}),
+                json.dumps({"verdict": "failed", "summary": "bad", "checks": [{"name": "c", "status": "nope", "detail": "d"}]}),
+            ]
+            for raw in bad_payloads:
+                path.write_text(raw, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    parse_verification_verdict(path)
 
 
 if __name__ == "__main__":
