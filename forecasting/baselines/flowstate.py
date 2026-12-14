@@ -7,7 +7,7 @@ from forecasting.base import (
     DirectForecasterRegistration, Forecaster, ForecasterCodec, validate_param_keys, validate_predict_inputs,
 )
 from forecasting.baselines._flowstate_backend import (
-    FLOWSTATE_DEFAULT_MODEL_ID, FLOWSTATE_OPTIONAL_DEPS, FLOWSTATE_QUANTILES, FlowStateBackend, GraniteFlowStateBackend,
+    FLOWSTATE_DEFAULT_MODEL_ID, FLOWSTATE_QUANTILES, FlowStateBackend, GraniteFlowStateBackend,
 )
 from forecasting.baselines._flowstate_config import (
     FLOWSTATE_CONFIG_KEYS,
@@ -59,7 +59,6 @@ class FlowStateForecaster(Forecaster):
             name=FLOWSTATE_MODEL_NAME, version=FLOWSTATE_MODEL_VERSION,
             history=HistorySpec(lookback_seconds=self._config.lookback_seconds),
             description="Zero-shot Granite FlowState-r1 (18.5M) CPU TSFM with 5m scale_factor and Student-t tail.",
-            optional_dependencies=FLOWSTATE_OPTIONAL_DEPS,
         )
 
     @property
@@ -148,6 +147,6 @@ __all__ = [
     "FLOWSTATE_DEFAULT_MODEL_ID", "FLOWSTATE_DEFAULT_SCALE_FACTOR", "FLOWSTATE_DEFAULT_TAIL_DF",
     "FLOWSTATE_FORMAT_VERSION", "FLOWSTATE_MAX_CONTEXT_STEPS", "FLOWSTATE_MAX_TAIL_DF",
     "FLOWSTATE_MIN_TAIL_DF", "FLOWSTATE_MODEL_NAME", "FLOWSTATE_MODEL_VERSION",
-    "FLOWSTATE_OPTIONAL_DEPS", "FLOWSTATE_QUANTILES", "FlowStateBackend", "FlowStateCodec",
+    "FLOWSTATE_QUANTILES", "FlowStateBackend", "FlowStateCodec",
     "FlowStateConfig", "FlowStateForecaster", "GraniteFlowStateBackend", "REGISTRATION",
 ]

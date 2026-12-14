@@ -317,7 +317,7 @@ export function SpendAndQuotaCard({
 
       <div className="trend-card">
         <div className="trend-head">
-          <span className="kpi-label">Live Account Quota Utilization (`agy usage --json`)</span>
+          <span className="kpi-label">Live Account Quota Utilization <code className="code-tag">agy usage --json</code></span>
           <span className="meta">{quota.available ? "Live probe" : "Unavailable"}</span>
         </div>
         {!quota.available ? (
@@ -355,8 +355,8 @@ export function AutoDeployCard({
   return (
     <section className="card">
       <div className="card-head">
-        <h2>Auto-Deploy (`forecast-data`) Status</h2>
-        <span className="meta">Live release + recent `deploy.yml` runs</span>
+        <h2>Auto-Deploy <code className="code-tag">forecast-data</code> Status</h2>
+        <span className="meta">Live release + recent <code className="code-tag">deploy.yml</code> runs</span>
       </div>
       <div className="kpi-grid" style={{ marginBottom: "0.85rem" }}>
         <div className="pincer-tile">

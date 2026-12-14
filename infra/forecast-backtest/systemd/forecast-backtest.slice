@@ -3,16 +3,16 @@ Description=Isolated cgroup v2 resource slice for forecast backtesting and model
 Before=slices.target
 
 [Slice]
-# CPU: yield immediately under contention and leave >= 1.25 vCPU free on e2-medium (2 vCPU).
+# CPU: yield immediately under contention (CPUWeight=10) while allowing up to 1.5 vCPU on e2-medium (2 vCPU).
 CPUAccounting=true
 CPUWeight=10
-CPUQuota=75%
+CPUQuota=150%
 
-# Memory: soft reclaim at 1 GiB before affecting host services; confine hard OOM strictly to this slice.
+# Memory: soft reclaim at 1800 MiB before affecting host services; confine hard OOM at 2200 MiB (+512 MiB swap) strictly to this slice.
 MemoryAccounting=true
-MemoryHigh=1024M
-MemoryMax=1536M
-MemorySwapMax=256M
+MemoryHigh=1800M
+MemoryMax=2200M
+MemorySwapMax=512M
 
 # I/O: lowest priority so forecast-data SQLite/Parquet writes and forecast-agent are never starved.
 IOAccounting=true

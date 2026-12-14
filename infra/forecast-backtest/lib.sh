@@ -65,11 +65,11 @@ valid_resource_limits() {
   (( io_weight >= 1 && io_weight <= 10000 )) || return 1
   [[ ${cpu_quota} =~ ^[1-9][0-9]*%$ ]] || return 1
   local quota_pct=${cpu_quota%\%}
-  (( quota_pct >= 1 && quota_pct <= 100 )) || return 1
+  (( quota_pct >= 1 && quota_pct <= 200 )) || return 1
   [[ ${mem_high} =~ ^[1-9][0-9]*M$ && ${mem_max} =~ ^[1-9][0-9]*M$ ]] || return 1
   [[ ${mem_swap} =~ ^(0|[1-9][0-9]*)M$ ]] || return 1
   local high_m=${mem_high%M} max_m=${mem_max%M} swap_m=${mem_swap%M}
-  (( high_m >= 128 && max_m > high_m && max_m <= 2048 && swap_m <= 1024 )) || return 1
+  (( high_m >= 128 && max_m > high_m && max_m <= 2560 && swap_m <= 1024 )) || return 1
   return 0
 }
 
@@ -145,10 +145,10 @@ FORECAST_DATA_DIR=${data_dir}
 FORECAST_BACKTEST_DIR=${backtest_dir}
 FORECAST_ARTIFACT_BUCKET=${artifact_bucket}
 CLOUDSDK_CONFIG=${backtest_dir}/.gcloud
-OMP_NUM_THREADS=1
-OPENBLAS_NUM_THREADS=1
-MKL_NUM_THREADS=1
-NUMEXPR_NUM_THREADS=1
+OMP_NUM_THREADS=2
+OPENBLAS_NUM_THREADS=2
+MKL_NUM_THREADS=2
+NUMEXPR_NUM_THREADS=2
 PATH=${runtime_path}
 EOF
 }

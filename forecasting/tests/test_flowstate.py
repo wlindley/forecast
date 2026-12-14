@@ -15,7 +15,6 @@ from forecasting.baselines.flowstate import (
     FLOWSTATE_DEFAULT_SCALE_FACTOR,
     FLOWSTATE_MAX_CONTEXT_STEPS,
     FLOWSTATE_MODEL_NAME,
-    FLOWSTATE_OPTIONAL_DEPS,
     FLOWSTATE_QUANTILES,
     FlowStateCodec,
     FlowStateConfig,
@@ -88,11 +87,9 @@ class FlowStateConfigAndBoundaryTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             FlowStateForecaster(backend="bad")  # type: ignore[arg-type]
 
-    def test_lazy_registry_and_missing_optional_deps_raise_clear_import_error(self) -> None:
+    def test_registry_and_missing_runtime_raise_clear_import_error(self) -> None:
         reg = default_registry()
         self.assertIn(FLOWSTATE_MODEL_NAME, reg.names)
-        spec = reg.get_spec(FLOWSTATE_MODEL_NAME)
-        self.assertEqual(spec.optional_dependencies, FLOWSTATE_OPTIONAL_DEPS)
         model = reg.create(FLOWSTATE_MODEL_NAME, {"tail_df": 4.2, "context_steps": 128})
         self.assertIsInstance(model, FlowStateForecaster)
         assert isinstance(model, FlowStateForecaster)
@@ -101,13 +98,19 @@ class FlowStateConfigAndBoundaryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             reg.create(FLOWSTATE_MODEL_NAME, {"unknown_key": 1})
 
-        if not spec.is_available:
-            pts = _dense_points(32)
-            ctx = _make_context(pts)
-            req = ForecastRequest(pts[-1].timestamp_utc, horizon_seconds=3600, target_quantile=0.999)
-            with self.assertRaises(ImportError) as exc_info:
-                model.predict(ctx, req)
-            self.assertIn("pip install torch granite-tsfm", str(exc_info.exception))
+        def _fail_import(name: str) -> object:
+            raise ModuleNotFoundError(f"No module named {name!r}")
+
+        missing_model = FlowStateForecaster(
+            backend=GraniteFlowStateBackend(import_module=_fail_import),
+        )
+        pts = _dense_points(32)
+        ctx = _make_context(pts)
+        req = ForecastRequest(pts[-1].timestamp_utc, horizon_seconds=3600, target_quantile=0.999)
+        with self.assertRaises(ImportError) as exc_info:
+            missing_model.predict(ctx, req)
+        self.assertIn("torch", str(exc_info.exception))
+        self.assertIn("granite-tsfm", str(exc_info.exception))
 
     def test_backend_output_extraction_and_input_validation(self) -> None:
         arr = np.zeros((1, 9, 16, 1), dtype=np.float64)

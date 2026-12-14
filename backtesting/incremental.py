@@ -286,9 +286,6 @@ def plan_incremental_run(
     selected: list[SelectedModelReason] = []
     skipped: list[str] = []
     for spec in specs:
-        if not spec.is_available:
-            skipped.append(spec.name)
-            continue
         picked = _select_model_if_needed(
             reg, spec.name, spec.version, kind, any_cov=any_cov, pin_cov=pin_cov, changed_set=changed_set, root=root,
         )

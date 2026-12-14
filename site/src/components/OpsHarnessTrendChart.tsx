@@ -1,17 +1,23 @@
 import type { ReactElement } from "react";
 import type { OpsDailyTrendPoint } from "../data/types";
+import { computeNiceTicks } from "./modelsTraceModel";
 
 const W = 320;
 const H = 112;
-const PAD_L = 34;
+const PAD_L = 36;
 const PAD_R = 10;
 const PAD_T = 14;
 const PAD_B = 22;
 
+function niceUpper(rawMax: number): number {
+  const ticks = computeNiceTicks(0, Math.max(1, rawMax), 5);
+  return ticks[ticks.length - 1];
+}
+
 function RunsTrendCard({ days }: { readonly days: readonly OpsDailyTrendPoint[] }): ReactElement {
   const plotW = W - PAD_L - PAD_R;
   const plotH = H - PAD_T - PAD_B;
-  const maxRuns = Math.max(1, ...days.map((d) => d.totalRuns));
+  const maxRuns = niceUpper(Math.max(1, ...days.map((d) => d.totalRuns)));
   const total30d = days.reduce((acc, d) => acc + d.totalRuns, 0);
   const slotW = days.length > 0 ? plotW / days.length : plotW;
   const barW = Math.max(2, slotW - 1.5);
@@ -54,7 +60,7 @@ function RunsTrendCard({ days }: { readonly days: readonly OpsDailyTrendPoint[] 
 function SpendTrendCard({ days }: { readonly days: readonly OpsDailyTrendPoint[] }): ReactElement {
   const plotW = W - PAD_L - PAD_R;
   const plotH = H - PAD_T - PAD_B;
-  const maxUsd = Math.max(1, ...days.map((d) => d.estimatedUsd));
+  const maxUsd = niceUpper(Math.max(1, ...days.map((d) => d.estimatedUsd)));
   const totalUsd = days.reduce((acc, d) => acc + d.estimatedUsd, 0);
   const slotW = days.length > 0 ? plotW / days.length : plotW;
   const barW = Math.max(2, slotW - 1.5);

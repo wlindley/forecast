@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 import importlib
 from typing import Any
 
@@ -11,7 +11,6 @@ from numpy.typing import NDArray
 from forecast_common.validation import require_finite_float, require_non_empty_str, require_pos_int
 
 FLOWSTATE_DEFAULT_MODEL_ID = "ibm-granite/granite-timeseries-flowstate-r1"
-FLOWSTATE_OPTIONAL_DEPS: tuple[str, ...] = ("torch", "tsfm_public")
 FLOWSTATE_QUANTILES: tuple[float, ...] = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
 
 _MODEL_CACHE: dict[tuple[str, str | None, str], Any] = {}
@@ -29,27 +28,27 @@ class FlowStateBackend(ABC):
     ) -> tuple[tuple[float, ...], NDArray[np.float64]] | None: ...
 
 
-def _import_flowstate_runtime() -> tuple[Any, Any]:
+def _import_flowstate_runtime(import_module: Callable[[str], Any]) -> tuple[Any, Any]:
     missing: list[str] = []
     torch_mod: Any = None
     flowstate_cls: Any = None
     try:
-        torch_mod = importlib.import_module("torch")
+        torch_mod = import_module("torch")
     except ImportError:
         missing.append("torch")
     try:
-        tsfm_mod = importlib.import_module("tsfm_public")
+        tsfm_mod = import_module("tsfm_public")
         flowstate_cls = getattr(tsfm_mod, "FlowStateForPrediction", None)
         if flowstate_cls is None:
-            flowstate_mod = importlib.import_module("tsfm_public.models.flowstate")
+            flowstate_mod = import_module("tsfm_public.models.flowstate")
             flowstate_cls = getattr(flowstate_mod, "FlowStateForPrediction")
     except (ImportError, AttributeError):
         missing.append("granite-tsfm")
     if missing:
         joined = ", ".join(missing)
         raise ImportError(
-            f"FlowStateForecaster requires optional dependencies ({joined}); "
-            "install them with: python3 -m pip install torch granite-tsfm"
+            f"FlowStateForecaster requires dependencies ({joined}); "
+            "install them with: python3 -m pip install -r requirements.txt"
         )
     return torch_mod, flowstate_cls
 
@@ -113,10 +112,12 @@ class GraniteFlowStateBackend(FlowStateBackend):
         *,
         revision: str | None = None,
         device: str = "cpu",
+        import_module: Callable[[str], Any] = importlib.import_module,
     ) -> None:
         self._model_id = require_non_empty_str(model_id, "model_id", trimmed=True)
         self._revision = None if revision is None else require_non_empty_str(revision, "revision", trimmed=True)
         self._device = require_non_empty_str(device, "device", trimmed=True)
+        self._import_module = import_module
 
     @property
     def model_id(self) -> str:
@@ -131,7 +132,7 @@ class GraniteFlowStateBackend(FlowStateBackend):
         return self._device
 
     def _ensure_loaded(self) -> tuple[Any, Any]:
-        torch_mod, flowstate_cls = _import_flowstate_runtime()
+        torch_mod, flowstate_cls = _import_flowstate_runtime(self._import_module)
         key = (self._model_id, self._revision, self._device)
         predictor = _MODEL_CACHE.get(key)
         if predictor is None:
