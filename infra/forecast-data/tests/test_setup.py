@@ -105,7 +105,7 @@ class SystemdUnitsTest(unittest.TestCase):
         self.assertNotIn("0.0.0.0", web["Service"]["ExecStart"])
         fc = parse_unit(os.path.join(SYSTEMD_DIR, "forecast-data-forecast.service"))
         self.assertIn("-m forecasting.cli run", fc["Service"]["ExecStart"])
-        self.assertEqual(fc["Service"]["MemoryMax"], "512M")
+        self.assertEqual(fc["Service"]["MemoryMax"], "1536M")
         rec = parse_unit(os.path.join(SYSTEMD_DIR, "forecast-data-reconcile.service"))
         self.assertIn("--nz-days-back 14", rec["Service"]["ExecStart"])
 
@@ -118,7 +118,7 @@ class SystemdUnitsTest(unittest.TestCase):
             svc["Service"]["ExecStart"],
             "/opt/forecast-data/current/venv/bin/python -m forecasting.cli promote",
         )
-        self.assertEqual(svc["Service"]["MemoryMax"], "512M")
+        self.assertEqual(svc["Service"]["MemoryMax"], "1024M")
         tmr = parse_unit(os.path.join(SYSTEMD_DIR, "forecast-data-promote.timer"))
         self.assertEqual(tmr["Timer"]["OnCalendar"], "Sun *-*-* 17:00:00 America/Los_Angeles")
         self.assertEqual(tmr["Timer"]["RandomizedDelaySec"], "60s")

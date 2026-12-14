@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
-import importlib
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
+import torch
+from tsfm_public.models.flowstate import FlowStateForPrediction
 
 from forecast_common.validation import require_finite_float, require_non_empty_str, require_pos_int
 
@@ -26,31 +27,6 @@ class FlowStateBackend(ABC):
         horizon_steps: int,
         scale_factor: float,
     ) -> tuple[tuple[float, ...], NDArray[np.float64]] | None: ...
-
-
-def _import_flowstate_runtime(import_module: Callable[[str], Any]) -> tuple[Any, Any]:
-    missing: list[str] = []
-    torch_mod: Any = None
-    flowstate_cls: Any = None
-    try:
-        torch_mod = import_module("torch")
-    except ImportError:
-        missing.append("torch")
-    try:
-        tsfm_mod = import_module("tsfm_public")
-        flowstate_cls = getattr(tsfm_mod, "FlowStateForPrediction", None)
-        if flowstate_cls is None:
-            flowstate_mod = import_module("tsfm_public.models.flowstate")
-            flowstate_cls = getattr(flowstate_mod, "FlowStateForPrediction")
-    except (ImportError, AttributeError):
-        missing.append("granite-tsfm")
-    if missing:
-        joined = ", ".join(missing)
-        raise ImportError(
-            f"FlowStateForecaster requires dependencies ({joined}); "
-            "install them with: python3 -m pip install -r requirements.txt"
-        )
-    return torch_mod, flowstate_cls
 
 
 def _to_numpy_array(tensor_like: Any) -> NDArray[np.float64]:
@@ -104,6 +80,17 @@ def _validate_backend_inputs(values: NDArray[np.float64], horizon_steps: int, sc
         raise ValueError("values must be a non-empty 1D finite float64 array")
 
 
+def _default_load_predictor(model_id: str, revision: str | None, device: str) -> Any:
+    key = (model_id, revision, device)
+    predictor = _MODEL_CACHE.get(key)
+    if predictor is None:
+        kwargs: dict[str, object] = {} if revision is None else {"revision": revision}
+        predictor = FlowStateForPrediction.from_pretrained(model_id, **kwargs).to(device)
+        predictor.eval()
+        _MODEL_CACHE[key] = predictor
+    return predictor
+
+
 class GraniteFlowStateBackend(FlowStateBackend):
 
     def __init__(
@@ -112,12 +99,13 @@ class GraniteFlowStateBackend(FlowStateBackend):
         *,
         revision: str | None = None,
         device: str = "cpu",
-        import_module: Callable[[str], Any] = importlib.import_module,
+        load_predictor: Callable[[str, str | None, str], Any] = _default_load_predictor,
     ) -> None:
         self._model_id = require_non_empty_str(model_id, "model_id", trimmed=True)
         self._revision = None if revision is None else require_non_empty_str(revision, "revision", trimmed=True)
         self._device = require_non_empty_str(device, "device", trimmed=True)
-        self._import_module = import_module
+        self._load_predictor = load_predictor
+        self._predictor: Any = None
 
     @property
     def model_id(self) -> str:
@@ -131,19 +119,10 @@ class GraniteFlowStateBackend(FlowStateBackend):
     def device(self) -> str:
         return self._device
 
-    def _ensure_loaded(self) -> tuple[Any, Any]:
-        torch_mod, flowstate_cls = _import_flowstate_runtime(self._import_module)
-        key = (self._model_id, self._revision, self._device)
-        predictor = _MODEL_CACHE.get(key)
-        if predictor is None:
-            kwargs: dict[str, object] = {}
-            if self._revision is not None:
-                kwargs["revision"] = self._revision
-            predictor = flowstate_cls.from_pretrained(self._model_id, **kwargs)
-            predictor = predictor.to(self._device)
-            predictor.eval()
-            _MODEL_CACHE[key] = predictor
-        return torch_mod, predictor
+    def _get_predictor(self) -> Any:
+        if self._predictor is None:
+            self._predictor = self._load_predictor(self._model_id, self._revision, self._device)
+        return self._predictor
 
     def predict_quantiles(
         self,
@@ -153,9 +132,9 @@ class GraniteFlowStateBackend(FlowStateBackend):
         scale_factor: float,
     ) -> tuple[tuple[float, ...], NDArray[np.float64]] | None:
         _validate_backend_inputs(values, horizon_steps, scale_factor)
-        torch_mod, predictor = self._ensure_loaded()
-        tensor = torch_mod.tensor(values, dtype=torch_mod.float32, device=self._device).reshape(-1, 1, 1)
-        with torch_mod.inference_mode():
+        predictor = self._get_predictor()
+        tensor = torch.tensor(values, dtype=torch.float32, device=self._device).reshape(-1, 1, 1)
+        with torch.inference_mode():
             output = predictor(
                 tensor,
                 scale_factor=float(scale_factor),

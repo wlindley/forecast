@@ -87,7 +87,7 @@ class FlowStateConfigAndBoundaryTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             FlowStateForecaster(backend="bad")  # type: ignore[arg-type]
 
-    def test_registry_and_missing_runtime_raise_clear_import_error(self) -> None:
+    def test_registry_and_backend_predictor_caching(self) -> None:
         reg = default_registry()
         self.assertIn(FLOWSTATE_MODEL_NAME, reg.names)
         model = reg.create(FLOWSTATE_MODEL_NAME, {"tail_df": 4.2, "context_steps": 128})
@@ -98,19 +98,20 @@ class FlowStateConfigAndBoundaryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             reg.create(FLOWSTATE_MODEL_NAME, {"unknown_key": 1})
 
-        def _fail_import(name: str) -> object:
-            raise ModuleNotFoundError(f"No module named {name!r}")
+        arr = np.zeros((1, 9, 12, 1), dtype=np.float64)
+        arr[0, :, 11, 0] = np.linspace(10.0, 18.0, 9)
+        loads: list[tuple[str, str | None, str]] = []
 
-        missing_model = FlowStateForecaster(
-            backend=GraniteFlowStateBackend(import_module=_fail_import),
-        )
-        pts = _dense_points(32)
-        ctx = _make_context(pts)
-        req = ForecastRequest(pts[-1].timestamp_utc, horizon_seconds=3600, target_quantile=0.999)
-        with self.assertRaises(ImportError) as exc_info:
-            missing_model.predict(ctx, req)
-        self.assertIn("torch", str(exc_info.exception))
-        self.assertIn("granite-tsfm", str(exc_info.exception))
+        def _load_predictor(model_id: str, revision: str | None, device: str) -> object:
+            loads.append((model_id, revision, device))
+            return lambda tensor, *, scale_factor, prediction_length, batch_first: _RawOutputBox(arr)
+
+        backend = GraniteFlowStateBackend(revision="r1.1", load_predictor=_load_predictor)
+        first = backend.predict_quantiles(np.ones(16, dtype=np.float64), horizon_steps=12, scale_factor=0.1)
+        second = backend.predict_quantiles(np.ones(16, dtype=np.float64), horizon_steps=12, scale_factor=0.1)
+        self.assertEqual(loads, [(backend.model_id, "r1.1", "cpu")])
+        assert first is not None and second is not None
+        np.testing.assert_allclose(first[1], second[1])
 
     def test_backend_output_extraction_and_input_validation(self) -> None:
         arr = np.zeros((1, 9, 16, 1), dtype=np.float64)
