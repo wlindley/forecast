@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from issue_agent.boundaries import (
@@ -17,6 +17,7 @@ from issue_agent.conflict_check import (
     StructuralConflict,
     parse_diff3,
 )
+from issue_agent.conflict_test_guard import is_test_only_path
 from issue_agent.workspace import git_run
 
 _REGULAR_MODES: frozenset[str] = frozenset({"100644", "100755"})
@@ -55,7 +56,15 @@ def _parse_ls_tree(raw: str) -> dict[str, tuple[str, str]]:
     return blobs
 
 
+def _is_identical_add_add(stages: dict[int, tuple[str, str]]) -> bool:
+    if set(stages) != {2, 3}:
+        return False
+    return stages[2] == stages[3] and stages[2][0] in _REGULAR_MODES
+
+
 def _structural_reason(stages: dict[int, tuple[str, str]]) -> str | None:
+    if _is_identical_add_add(stages):
+        return None
     if set(stages) != {1, 2, 3}:
         if 1 not in stages and 2 in stages and 3 in stages:
             return "add/add conflict"
@@ -114,10 +123,16 @@ class GitShepherdRepo:
             return MergeOutcomeKind.CONFLICT
         raise RuntimeError(f"git merge failed unexpectedly (exit {done.returncode})")
 
-    def _build_diff3(self, cwd: str, path: str, stages: dict[int, tuple[str, str]]) -> Diff3File | StructuralConflict:
+    def _build_diff3(
+        self, cwd: str, path: str, stages: dict[int, tuple[str, str]]
+    ) -> Diff3File | tuple[str, str] | StructuralConflict:
         reason = _structural_reason(stages)
         if reason is not None:
             return StructuralConflict(path, reason)
+        if _is_identical_add_add(stages):
+            if b"\x00" in self._read_blob(cwd, stages[2][1]):
+                return StructuralConflict(path, "binary conflict")
+            return stages[2]
         for stage in (1, 2, 3):
             if b"\x00" in self._read_blob(cwd, stages[stage][1]):
                 return StructuralConflict(path, "binary conflict")
@@ -137,10 +152,14 @@ class GitShepherdRepo:
         structural: list[StructuralConflict] = []
         diff3_files: dict[str, Diff3File] = {}
         conflicted_modes: dict[str, str] = {}
+        identical_add_blobs: dict[str, tuple[str, str]] = {}
         for path in sorted(unmerged):
             result = self._build_diff3(cwd, path, unmerged[path])
             if isinstance(result, StructuralConflict):
                 structural.append(result)
+            elif isinstance(result, tuple):
+                identical_add_blobs[path] = result
+                conflicted_modes[path] = result[0]
             else:
                 diff3_files[path] = result
                 conflicted_modes[path] = unmerged[path][2][0]
@@ -153,6 +172,7 @@ class GitShepherdRepo:
             structural_conflicts=tuple(structural),
             diff3_files=diff3_files,
             conflicted_modes=conflicted_modes,
+            identical_add_blobs=identical_add_blobs,
         )
 
     def commit_merge(self, cwd: str) -> str:
@@ -161,16 +181,29 @@ class GitShepherdRepo:
             self._checked(["commit", "--no-edit"], cwd)
         return self._checked(["rev-parse", "HEAD"], cwd).strip()
 
-    def inspect_resolution(self, cwd: str, conflicted_paths: frozenset[str]) -> ResolvedTreeState:
+    def inspect_resolution(
+        self,
+        cwd: str,
+        conflicted_paths: frozenset[str],
+        clean_blobs: Mapping[str, tuple[str, str]] | None = None,
+    ) -> ResolvedTreeState:
         head_oid = self._checked(["rev-parse", "HEAD"], cwd).strip()
         rev_line = self._checked(["rev-list", "--parents", "-n", "1", "HEAD"], cwd).strip().split()
         parents = tuple(rev_line[1:])
         blobs = _parse_ls_tree(self._checked(["ls-tree", "-r", "-z", "HEAD"], cwd))
         texts = {p: self._read_blob(cwd, blobs[p][1]) for p in conflicted_paths if p in blobs}
+        clean_before: dict[str, bytes] = {}
+        if clean_blobs is not None:
+            for path, blob in blobs.items():
+                if path in conflicted_paths or path not in clean_blobs or blob == clean_blobs[path]:
+                    continue
+                if blob[0] == clean_blobs[path][0] and blob[0] in _REGULAR_MODES and is_test_only_path(path):
+                    texts[path] = self._read_blob(cwd, blob[1])
+                    clean_before[path] = self._read_blob(cwd, clean_blobs[path][1])
         untracked = tuple(p for p in self._checked(["ls-files", "--others", "--exclude-standard", "-z"], cwd).split("\0") if p)
         unmerged_raw = self._checked(["ls-files", "-u", "-z"], cwd)
         unmerged = tuple(sorted({e.split("\t", 1)[1] for e in unmerged_raw.split("\0") if e}))
-        return ResolvedTreeState(head_oid, parents, blobs, texts, untracked, unmerged)
+        return ResolvedTreeState(head_oid, parents, blobs, texts, untracked, unmerged, clean_before)
 
     def commit_all(self, cwd: str, message: str) -> str | None:
         if not self._checked(["status", "--porcelain"], cwd).strip():

@@ -3,6 +3,7 @@ from __future__ import annotations
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Mapping
 from pathlib import Path
 
 from issue_agent.boundaries import MergeOutcomeKind
@@ -121,6 +122,72 @@ class GitShepherdRepoTest(unittest.TestCase):
             repo.abort_merge(str(work))
             repo.abort_merge(str(work))
             self.assertEqual(_git(work, "rev-parse", "HEAD"), ours_sha)
+
+    def test_identical_add_add_and_clean_test_adaptation_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            _, work = _init_repo_pair(Path(td))
+            repo = GitShepherdRepo()
+            _git(work, "checkout", "-b", "pr-branch")
+            (work / "same.py").write_text("SAME = 1\n")
+            (work / "pkg" / "tests").mkdir(parents=True)
+            (work / "pkg" / "tests" / "test_x.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    def test_a(self) -> None:\n        save(ref)\n        self.assertEqual(1, 2)\n"
+            )
+            (work / "app.py").write_text("from m import a, b, c\n")
+            _git(work, "add", "-A")
+            _git(work, "commit", "-m", "pr changes")
+            _git(work, "push", "-u", "origin", "pr-branch")
+
+            _git(work, "checkout", "main")
+            (work / "same.py").write_text("SAME = 1\n")
+            (work / "app.py").write_text("from m import a, b, d\n")
+            _git(work, "add", "-A")
+            _git(work, "commit", "-m", "main changes")
+            _git(work, "push", "origin", "main")
+            main_sha = _git(work, "rev-parse", "origin/main")
+
+            ours_sha = repo.checkout_branch(str(work), "pr-branch")
+            self.assertEqual(repo.start_merge(str(work), "origin/main"), MergeOutcomeKind.CONFLICT)
+            snap = repo.snapshot_merge(str(work), ours_sha, main_sha)
+            self.assertEqual(snap.structural_conflicts, ())
+
+            (work / "app.py").write_text("from m import a, b, c, d\n")
+            (work / "pkg" / "tests" / "test_x.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    def test_a(self) -> None:\n        save((ref,))\n        self.assertEqual(1, 2)\n"
+            )
+            repo.commit_merge(str(work))
+            state = repo.inspect_resolution(str(work), snap.conflicted_paths, snap.clean_blobs)
+            self.assertIn("pkg/tests/test_x.py", state.clean_before_texts)
+            check = verify_trivial_merge(
+                snap, state.blobs, state.resolved_texts, clean_before_texts=state.clean_before_texts
+            )
+            self.assertTrue(check.is_trivial, check.reasons)
+
+    def test_snapshot_merge_classifies_identical_vs_binary_add_add(self) -> None:
+        oid_txt = "1" * 40
+        oid_bin = "2" * 40
+        ls_files = (
+            f"100644 {oid_txt} 2\tsame.py\0"
+            f"100644 {oid_txt} 3\tsame.py\0"
+            f"100644 {oid_bin} 2\timg.bin\0"
+            f"100644 {oid_bin} 3\timg.bin\0"
+        )
+
+        def fake_run(
+            argv: list[str], cwd: str | None = None, env: Mapping[str, str] | None = None
+        ) -> subprocess.CompletedProcess[str]:
+            del cwd, env
+            if argv[0] == "merge-base":
+                return subprocess.CompletedProcess(argv, 0, "b" * 40 + "\n", "")
+            if argv[:2] == ["ls-files", "-s"]:
+                return subprocess.CompletedProcess(argv, 0, ls_files, "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        blobs = {oid_txt: b"X = 1\n", oid_bin: b"\x00\x01"}
+        repo = GitShepherdRepo(run=fake_run, read_blob=lambda _cwd, oid: blobs[oid])
+        snap = repo.snapshot_merge("/w", "a" * 40, "c" * 40)
+        self.assertEqual(snap.identical_add_blobs, {"same.py": ("100644", oid_txt)})
+        self.assertEqual([(c.path, c.reason) for c in snap.structural_conflicts], [("img.bin", "binary conflict")])
 
     def test_commit_all_returns_none_when_clean_and_commits_when_dirty(self) -> None:
         with tempfile.TemporaryDirectory() as td:

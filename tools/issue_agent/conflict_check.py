@@ -1,26 +1,55 @@
 from __future__ import annotations
 
+import ast
+import functools
 import json
 import re
-from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from difflib import SequenceMatcher
 from enum import Enum
 from pathlib import Path
+
+from issue_agent.conflict_edit_walk import walk_3way_edits
+from issue_agent.conflict_rules import (
+    is_trivial_bracket_token_merge,
+    is_trivial_single_line_merge,
+    is_valid_shared_line_insert,
+)
+from issue_agent.conflict_structured import (
+    is_trivial_json_merge,
+    is_trivial_markdown_hunk,
+    is_trivial_python_import_hunk,
+)
+from issue_agent.conflict_test_guard import (
+    MAX_TEST_ADAPTATION_LINES,
+    allowlist_has_additions,
+    count_clean_test_adaptation_lines,
+    count_conflicted_test_adaptation_lines,
+    is_allowlist_path,
+    is_red_line_path,
+    is_test_only_path,
+)
 
 DEFAULT_MARKER_SIZE = 15
 _REGULAR_MODES: frozenset[str] = frozenset({"100644", "100755"})
 _CONFLICT_MARKER_RE = re.compile(r"^(?:<{7,}|>{7,})(?: |$)|^={7,}$")
-_TOKEN_RE = re.compile(
-    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[A-Za-z_]\w*|\d+(?:\.\d+)?'
-    r"|->|==|!=|<=|>=|:=|\*\*|//|[+\-*/%&|^]=|\S"
-)
 
-_SharedInsertCheck = Callable[[tuple[str, ...], tuple[str, ...], tuple[str, ...]], bool]
-_SingleConflictCheck = Callable[[str, str, str, str], bool]
-_SpanMap = Mapping[int, tuple[int, tuple[str, ...]]]
-_InsertMap = Mapping[int, tuple[str, ...]]
+__all__ = [
+    "AgentVerdict",
+    "ConflictHunk",
+    "DEFAULT_MARKER_SIZE",
+    "Diff3File",
+    "MergeSnapshot",
+    "StructuralConflict",
+    "TrivialCheckResult",
+    "Verdict",
+    "has_conflict_markers",
+    "is_trivial_hunk",
+    "is_trivial_single_line_merge",
+    "parse_agent_verdict",
+    "parse_diff3",
+    "verify_trivial_merge",
+]
 
 
 class Verdict(Enum):
@@ -50,6 +79,14 @@ class Diff3File:
         if len(self.clean_segments) != len(self.hunks) + 1:
             raise ValueError("clean_segments must have exactly len(hunks) + 1 entries")
 
+    def reconstruct_side(self, side: str) -> str:
+        parts: list[str] = []
+        for idx, hunk in enumerate(self.hunks):
+            parts.extend(self.clean_segments[idx])
+            parts.extend(getattr(hunk, side))
+        parts.extend(self.clean_segments[-1])
+        return "".join(parts)
+
 
 @dataclass(frozen=True)
 class StructuralConflict:
@@ -67,6 +104,7 @@ class MergeSnapshot:
     structural_conflicts: tuple[StructuralConflict, ...]
     diff3_files: Mapping[str, Diff3File]
     conflicted_modes: Mapping[str, str] = field(default_factory=dict)
+    identical_add_blobs: Mapping[str, tuple[str, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -102,8 +140,12 @@ def parse_diff3(text: str, marker_size: int = DEFAULT_MARKER_SIZE) -> Diff3File 
 
 
 def _step_diff3(
-    state: str, line: str, size: int,
-    segments: list[tuple[str, ...]], hunks: list[ConflictHunk], buf: dict[str, list[str]],
+    state: str,
+    line: str,
+    size: int,
+    segments: list[tuple[str, ...]],
+    hunks: list[ConflictHunk],
+    buf: dict[str, list[str]],
 ) -> str | None:
     if _is_marker(line, "<", size):
         if state != "clean":
@@ -125,127 +167,42 @@ def _step_diff3(
     return state
 
 
-def _leading_ws(line: str) -> str:
-    return line[: len(line) - len(line.lstrip(" \t"))]
-
-
-def _tokenize_line(line: str) -> tuple[str, ...]:
-    return tuple(_TOKEN_RE.findall(line.rstrip("\r\n")))
-
-
-def _index_edits(base: Sequence[str], side: Sequence[str]) -> tuple[_InsertMap, _SpanMap]:
-    inserts: dict[int, tuple[str, ...]] = {}
-    spans: dict[int, tuple[int, tuple[str, ...]]] = {}
-    for tag, i1, i2, j1, j2 in SequenceMatcher(None, base, side, autojunk=False).get_opcodes():
-        if tag == "insert":
-            inserts[i1] = tuple(side[j1:j2])
-        elif tag == "replace" and (i2 - i1) == (j2 - j1):
-            for off in range(i2 - i1):
-                spans[i1 + off] = (i1 + off + 1, (side[j1 + off],))
-        elif tag in ("replace", "delete"):
-            spans[i1] = (i2, tuple(side[j1:j2]))
-    return inserts, spans
-
-
-def _has_interior_touch(start: int, end: int, inserts: _InsertMap, spans: _SpanMap) -> bool:
-    return any(start < idx < end for idx in inserts) or any(s < end and e > start for s, (e, _) in spans.items())
-
-
-def _match_insert(
-    o_ins: tuple[str, ...] | None, t_ins: tuple[str, ...] | None,
-    resolved: tuple[str, ...], pos: int, shared_ok: _SharedInsertCheck,
-) -> int | None:
-    if o_ins is not None and t_ins is not None:
-        total = len(o_ins) + len(t_ins)
-        chunk = resolved[pos : pos + total]
-        return pos + total if len(chunk) == total and shared_ok(o_ins, t_ins, chunk) else None
-    ins = o_ins if o_ins is not None else t_ins
-    if ins is None:
-        return pos
-    return pos + len(ins) if resolved[pos : pos + len(ins)] == ins else None
-
-
-def _consume_span(
-    i: int, base: tuple[str, ...], o_ins: _InsertMap, o_spans: _SpanMap,
-    t_ins: _InsertMap, t_spans: _SpanMap, resolved: tuple[str, ...], pos: int,
-    single_ok: _SingleConflictCheck | None,
-) -> tuple[int, int] | None:
-    o_sp, t_sp = o_spans.get(i), t_spans.get(i)
-    if o_sp is None and t_sp is None:
-        return (i + 1, pos + 1) if pos < len(resolved) and resolved[pos] == base[i] else None
-    if o_sp is not None and t_sp is not None:
-        if o_sp == t_sp:
-            end, repl = o_sp
-            return (end, pos + len(repl)) if resolved[pos : pos + len(repl)] == repl else None
-        if single_ok and o_sp[0] == i + 1 and t_sp[0] == i + 1 and len(o_sp[1]) == 1 and len(t_sp[1]) == 1:
-            if pos < len(resolved) and single_ok(base[i], o_sp[1][0], t_sp[1][0], resolved[pos]):
-                return (i + 1, pos + 1)
-        return None
-    single = o_sp if o_sp is not None else t_sp
-    assert single is not None
-    end, repl = single
-    other_ins, other_spans = (t_ins, t_spans) if o_sp is not None else (o_ins, o_spans)
-    if _has_interior_touch(i, end, other_ins, other_spans):
-        return None
-    return (end, pos + len(repl)) if resolved[pos : pos + len(repl)] == repl else None
-
-
-def _walk_3way_edits(
-    base: tuple[str, ...], ours: tuple[str, ...], theirs: tuple[str, ...], resolved: tuple[str, ...],
-    shared_ok: _SharedInsertCheck, single_ok: _SingleConflictCheck | None = None,
-) -> bool:
-    o_ins, o_spans = _index_edits(base, ours)
-    t_ins, t_spans = _index_edits(base, theirs)
-    i, pos, n = 0, 0, len(base)
-    while i <= n:
-        next_pos = _match_insert(o_ins.get(i), t_ins.get(i), resolved, pos, shared_ok)
-        if next_pos is None:
-            return False
-        pos = next_pos
-        if i == n:
-            break
-        step = _consume_span(i, base, o_ins, o_spans, t_ins, t_spans, resolved, pos, single_ok)
-        if step is None:
-            return False
-        i, pos = step
-    return pos == len(resolved)
-
-
-def _token_shared_insert(o_ins: tuple[str, ...], t_ins: tuple[str, ...], chunk: tuple[str, ...]) -> bool:
-    return chunk == o_ins + t_ins or chunk == t_ins + o_ins
-
-
-def _line_shared_insert(o_ins: tuple[str, ...], t_ins: tuple[str, ...], chunk: tuple[str, ...]) -> bool:
-    return Counter(chunk) == Counter(o_ins + t_ins)
-
-
-def is_trivial_single_line_merge(base: str, ours: str, theirs: str, resolved: str) -> bool:
-    if not (_leading_ws(ours) == _leading_ws(theirs) == _leading_ws(resolved)):
-        return False
-    return _walk_3way_edits(
-        _tokenize_line(base), _tokenize_line(ours), _tokenize_line(theirs), _tokenize_line(resolved),
-        _token_shared_insert,
-    )
-
-
 def is_trivial_hunk(
-    base: tuple[str, ...], ours: tuple[str, ...], theirs: tuple[str, ...], resolved: tuple[str, ...],
+    base: tuple[str, ...],
+    ours: tuple[str, ...],
+    theirs: tuple[str, ...],
+    resolved: tuple[str, ...],
+    path: str = "",
 ) -> bool:
-    return _walk_3way_edits(base, ours, theirs, resolved, _line_shared_insert, is_trivial_single_line_merge)
+    single_check = functools.partial(is_trivial_single_line_merge, path=path)
+    if walk_3way_edits(base, ours, theirs, resolved, is_valid_shared_line_insert, single_check, max_shared_extra=2):
+        return True
+    if is_trivial_bracket_token_merge(base, ours, theirs, resolved, path):
+        return True
+    if path.endswith(".py") and is_trivial_python_import_hunk(base, ours, theirs, resolved):
+        return True
+    if path.endswith(".md") and not is_red_line_path(path):
+        return is_trivial_markdown_hunk(base, ours, theirs, resolved)
+    return False
 
 
-def _verify_file_hunks(diff3: Diff3File, resolved_lines: tuple[str, ...]) -> bool:
+def _verify_file_hunks(diff3: Diff3File, resolved_lines: tuple[str, ...], path: str = "") -> bool:
     first, last = diff3.clean_segments[0], diff3.clean_segments[-1]
     if resolved_lines[: len(first)] != first:
         return False
     end_limit = len(resolved_lines) - len(last)
     if end_limit < len(first) or resolved_lines[end_limit:] != last:
         return False
-    return _align_hunk(diff3, resolved_lines, 0, len(first), end_limit, {})
+    return _align_hunk(diff3, resolved_lines, 0, len(first), end_limit, path, {})
 
 
 def _align_hunk(
-    diff3: Diff3File, resolved: tuple[str, ...], hunk_idx: int, pos: int, end_limit: int,
+    diff3: Diff3File,
+    resolved: tuple[str, ...],
+    hunk_idx: int,
+    pos: int,
+    end_limit: int,
+    path: str,
     memo: dict[tuple[int, int], bool],
 ) -> bool:
     if hunk_idx == len(diff3.hunks):
@@ -255,15 +212,20 @@ def _align_hunk(
         return memo[key]
     hunk = diff3.hunks[hunk_idx]
     if hunk_idx == len(diff3.hunks) - 1:
-        ok = is_trivial_hunk(hunk.base, hunk.ours, hunk.theirs, resolved[pos:end_limit])
+        ok = is_trivial_hunk(hunk.base, hunk.ours, hunk.theirs, resolved[pos:end_limit], path)
     else:
-        ok = _match_next_segment(diff3, resolved, hunk_idx, pos, end_limit, memo)
+        ok = _match_next_segment(diff3, resolved, hunk_idx, pos, end_limit, path, memo)
     memo[key] = ok
     return ok
 
 
 def _match_next_segment(
-    diff3: Diff3File, resolved: tuple[str, ...], hunk_idx: int, pos: int, end_limit: int,
+    diff3: Diff3File,
+    resolved: tuple[str, ...],
+    hunk_idx: int,
+    pos: int,
+    end_limit: int,
+    path: str,
     memo: dict[tuple[int, int], bool],
 ) -> bool:
     hunk, seg = diff3.hunks[hunk_idx], diff3.clean_segments[hunk_idx + 1]
@@ -271,62 +233,196 @@ def _match_next_segment(
     for cand in range(pos, end_limit - seg_len + 1):
         if resolved[cand : cand + seg_len] != seg:
             continue
-        if is_trivial_hunk(hunk.base, hunk.ours, hunk.theirs, resolved[pos:cand]):
-            if _align_hunk(diff3, resolved, hunk_idx + 1, cand + seg_len, end_limit, memo):
+        if is_trivial_hunk(hunk.base, hunk.ours, hunk.theirs, resolved[pos:cand], path):
+            if _align_hunk(diff3, resolved, hunk_idx + 1, cand + seg_len, end_limit, path, memo):
                 return True
     return False
 
 
+def _decode_clean_utf8(raw: bytes | None) -> str | None:
+    if raw is None or b"\x00" in raw:
+        return None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return None if has_conflict_markers(text) else text
+
+
+def _classify_modified_clean_file(
+    path: str,
+    before_blob: tuple[str, str],
+    after_blob: tuple[str, str],
+    before_raw: bytes | None,
+    after_raw: bytes | None,
+) -> tuple[str, str | tuple[str, str, str]]:
+    if is_red_line_path(path):
+        return ("reason", f"hard red-line path touched: {path}")
+    same_mode = after_blob[0] == before_blob[0] and after_blob[0] in _REGULAR_MODES
+    before = _decode_clean_utf8(before_raw) if same_mode else None
+    after = _decode_clean_utf8(after_raw) if same_mode else None
+    if is_test_only_path(path) and before is not None and after is not None:
+        return ("test", (path, before, after))
+    return ("bad", path)
+
+
 def _check_tree_invariance(
-    snapshot: MergeSnapshot, resolved_blobs: Mapping[str, tuple[str, str]]
-) -> list[str]:
+    snapshot: MergeSnapshot,
+    resolved_blobs: Mapping[str, tuple[str, str]],
+    resolved_texts: Mapping[str, bytes],
+    clean_before_texts: Mapping[str, bytes],
+) -> tuple[list[str], list[tuple[str, str, str]]]:
     reasons: list[str] = []
+    clean_tests: list[tuple[str, str, str]] = []
     expected = set(snapshot.clean_blobs)
     actual = {p for p in resolved_blobs if p not in snapshot.conflicted_paths}
     if added := sorted(actual - expected):
         reasons.append(f"added files outside conflict: {', '.join(added)}")
     if deleted := sorted(expected - actual):
         reasons.append(f"deleted files outside conflict: {', '.join(deleted)}")
-    if modified := sorted(p for p in (expected & actual) if resolved_blobs[p] != snapshot.clean_blobs[p]):
-        reasons.append(f"modified non-conflicted files: {', '.join(modified)}")
-    return reasons
+    bad_modified: list[str] = []
+    for path in sorted(expected & actual):
+        if resolved_blobs[path] == snapshot.clean_blobs[path]:
+            continue
+        kind, item = _classify_modified_clean_file(
+            path, snapshot.clean_blobs[path], resolved_blobs[path], clean_before_texts.get(path), resolved_texts.get(path)
+        )
+        if kind == "reason" and isinstance(item, str):
+            reasons.append(item)
+        elif kind == "test" and isinstance(item, tuple):
+            clean_tests.append(item)
+        elif isinstance(item, str):
+            bad_modified.append(item)
+    if bad_modified:
+        reasons.append(f"modified non-conflicted files: {', '.join(bad_modified)}")
+    return reasons, clean_tests
 
 
-def _check_conflicted_file(
-    path: str, snapshot: MergeSnapshot,
-    resolved_blobs: Mapping[str, tuple[str, str]], resolved_texts: Mapping[str, bytes],
+def _check_identical_add(
+    path: str,
+    expected_blob: tuple[str, str],
+    actual_blob: tuple[str, str],
+    raw: bytes | None,
 ) -> str | None:
-    blob = resolved_blobs.get(path)
-    if blob is None:
-        return f"conflicted file deleted: {path}"
-    expected_mode = snapshot.conflicted_modes.get(path)
-    if blob[0] not in _REGULAR_MODES or (expected_mode is not None and blob[0] != expected_mode):
-        return f"mode changed on {path}: {blob[0]}"
-    raw, diff3 = resolved_texts.get(path), snapshot.diff3_files.get(path)
+    if actual_blob != expected_blob:
+        return f"identical add/add modified on {path}"
+    if raw is not None and _decode_clean_utf8(raw) is None:
+        return f"binary, non-UTF-8, or leftover conflict markers in {path}"
+    return None
+
+
+def _check_python_syntax(path: str, text: str) -> str | None:
+    if not path.endswith(".py"):
+        return None
+    try:
+        ast.parse(text)
+    except SyntaxError:
+        return f"invalid Python syntax in {path}"
+    return None
+
+
+def _decode_conflicted_text(
+    path: str,
+    raw: bytes | None,
+    diff3: Diff3File | None,
+) -> tuple[str | None, str | None]:
     if raw is None or diff3 is None or b"\x00" in raw:
-        return f"binary or unparseable conflict in {path}"
+        return None, f"binary or unparseable conflict in {path}"
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
-        return f"non-UTF-8 content in {path}"
+        return None, f"non-UTF-8 content in {path}"
     if has_conflict_markers(text):
-        return f"leftover conflict markers in {path}"
-    if not _verify_file_hunks(diff3, tuple(text.splitlines(keepends=True))):
-        return f"non-trivial edits in {path}"
-    return None
+        return None, f"leftover conflict markers in {path}"
+    if is_allowlist_path(path) and allowlist_has_additions(diff3.reconstruct_side("theirs"), text):
+        return None, f"allowlist.json entry addition requires owner review: {path}"
+    if syntax_err := _check_python_syntax(path, text):
+        return None, syntax_err
+    return text, None
+
+
+def _check_conflicted_file(
+    path: str,
+    snapshot: MergeSnapshot,
+    resolved_blobs: Mapping[str, tuple[str, str]],
+    resolved_texts: Mapping[str, bytes],
+) -> tuple[str, str | None]:
+    if is_red_line_path(path):
+        return ("error", f"hard red-line path touched: {path}")
+    blob = resolved_blobs.get(path)
+    if blob is None:
+        return ("error", f"conflicted file deleted: {path}")
+    expected_mode = snapshot.conflicted_modes.get(path)
+    if blob[0] not in _REGULAR_MODES or (expected_mode is not None and blob[0] != expected_mode):
+        return ("error", f"mode changed on {path}: {blob[0]}")
+    if path in snapshot.identical_add_blobs:
+        err = _check_identical_add(path, snapshot.identical_add_blobs[path], blob, resolved_texts.get(path))
+        return ("error", err) if err is not None else ("ok", None)
+    diff3 = snapshot.diff3_files.get(path)
+    text, err = _decode_conflicted_text(path, resolved_texts.get(path), diff3)
+    if err is not None or text is None or diff3 is None:
+        return ("error", err or f"binary or unparseable conflict in {path}")
+    if _verify_file_hunks(diff3, tuple(text.splitlines(keepends=True)), path):
+        return ("ok", None)
+    if path.endswith(".json") and is_trivial_json_merge(
+        diff3.reconstruct_side("base"), diff3.reconstruct_side("ours"), diff3.reconstruct_side("theirs"), text
+    ):
+        return ("ok", None)
+    return ("test_candidate", text) if is_test_only_path(path) else ("error", f"non-trivial edits in {path}")
+
+
+def _verify_test_adaptations(
+    snapshot: MergeSnapshot,
+    conflicted_tests: list[tuple[str, str]],
+    clean_tests: list[tuple[str, str, str]],
+) -> list[str]:
+    reasons: list[str] = []
+    total_lines = 0
+    for path, text in conflicted_tests:
+        diff3 = snapshot.diff3_files[path]
+        count = count_conflicted_test_adaptation_lines(
+            path, diff3.reconstruct_side("base"), diff3.reconstruct_side("ours"), diff3.reconstruct_side("theirs"), text
+        )
+        if count is None:
+            reasons.append(f"non-trivial edits in {path}")
+        else:
+            total_lines += count
+    for path, before, after in clean_tests:
+        count = count_clean_test_adaptation_lines(path, before, after)
+        if count is None:
+            reasons.append(f"modified non-conflicted test file failed guard: {path}")
+        else:
+            total_lines += count
+    if not reasons and total_lines > MAX_TEST_ADAPTATION_LINES:
+        reasons.append(f"test adaptation exceeds {MAX_TEST_ADAPTATION_LINES}-line limit ({total_lines} lines)")
+    return reasons
 
 
 def verify_trivial_merge(
     snapshot: MergeSnapshot,
     resolved_blobs: Mapping[str, tuple[str, str]],
     resolved_texts: Mapping[str, bytes],
+    *,
+    clean_before_texts: Mapping[str, bytes] | None = None,
 ) -> TrivialCheckResult:
     reasons: list[str] = [f"structural conflict ({c.path}: {c.reason})" for c in snapshot.structural_conflicts]
-    reasons.extend(_check_tree_invariance(snapshot, resolved_blobs))
+    tree_reasons, clean_tests = _check_tree_invariance(
+        snapshot, resolved_blobs, resolved_texts, clean_before_texts or {}
+    )
+    reasons.extend(tree_reasons)
+    conflicted_tests: list[tuple[str, str]] = []
     for path in sorted(snapshot.conflicted_paths):
-        issue = _check_conflicted_file(path, snapshot, resolved_blobs, resolved_texts)
-        if issue is not None:
-            reasons.append(issue)
+        kind, payload = _check_conflicted_file(path, snapshot, resolved_blobs, resolved_texts)
+        if kind == "error" and payload is not None:
+            reasons.append(payload)
+        elif kind == "test_candidate" and payload is not None:
+            conflicted_tests.append((path, payload))
+    if conflicted_tests or clean_tests:
+        if reasons:
+            reasons.extend(f"non-trivial edits in {p}" for p, _ in conflicted_tests)
+            reasons.extend(f"modified non-conflicted files: {p}" for p, _, _ in clean_tests)
+        else:
+            reasons.extend(_verify_test_adaptations(snapshot, conflicted_tests, clean_tests))
     return TrivialCheckResult(is_trivial=not reasons, reasons=tuple(reasons))
 
 
