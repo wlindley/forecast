@@ -9,6 +9,7 @@ from typing import Any
 
 from issue_agent.boundaries import (
     AgentRunner,
+    ManualStepGitHub,
     MergeOutcomeKind,
     ResolvedTreeState,
     RunResult,
@@ -22,6 +23,7 @@ from issue_agent.conflict_check import (
     parse_agent_verdict,
     verify_trivial_merge,
 )
+from issue_agent.manual_step_policy import format_manual_step_issue_body
 from issue_agent.prompt import shepherd_ci_fix_prompt, shepherd_conflict_prompt
 from issue_agent.shepherd_policy import (
     CheckStatus,
@@ -86,9 +88,16 @@ def _from_run(
 class Shepherd:
 
     def __init__(
-        self, git: ShepherdGit, gh: ShepherdGitHub, runner: AgentRunner, trust: Trust
+        self,
+        git: ShepherdGit,
+        gh: ShepherdGitHub,
+        runner: AgentRunner,
+        trust: Trust,
+        *,
+        manual_steps: ManualStepGitHub | None = None,
     ) -> None:
         self._git, self._gh, self._runner, self._trust = git, gh, runner, trust
+        self._manual_steps = manual_steps
 
     def run(self, pr: PullRequestState, cwd: str, main_oid: str) -> ShepherdResult:
         head = self._git.checkout_branch(cwd, pr.head_ref)
@@ -115,13 +124,37 @@ class Shepherd:
         body = format_escalation_comment(pr.thread.number, head_oid, title, reasons, summary, changed_files)
         self._gh.comment_pr(pr.thread.number, body)
 
+    def _ensure_workflow_manual_step(self, pr: PullRequestState, head: str, wf_files: list[str]) -> int | None:
+        if self._manual_steps is None:
+            return None
+        source_ref = f"#{pr.thread.number}"
+        if (existing := self._manual_steps.open_manual_step_issue_for_source(source_ref)) is not None:
+            return existing
+        files_md = "\n".join(f"- `{p}`" for p in wf_files)
+        steps_md = (
+            f"PR {source_ref} modifies workflow files:\n{files_md}\n\n"
+            f"Review and merge manually:\n```bash\ngh pr diff {pr.thread.number}\n"
+            f"gh pr merge {pr.thread.number} --merge --match-head-commit {head}\n```"
+        )
+        verification_md = (
+            f"- `gh pr view {pr.thread.number} --json state --jq .state` returns `MERGED`.\n"
+            f"- `git fetch origin && git merge-base --is-ancestor {head} origin/{pr.base_ref}` exits 0."
+        )
+        summary = f"merge PR {source_ref} (touches .github/workflows/)"
+        body = format_manual_step_issue_body(summary, steps_md, verification_md, source_ref=source_ref)
+        return self._manual_steps.create_manual_step_issue(f"Manual steps: {summary}", body, self._trust.owner)
+
     def _escalate_workflow(self, pr: PullRequestState, head: str, wf_files: list[str]) -> ShepherdResult:
         if err := self._disarm_or_error(pr.thread.number):
             return ShepherdResult(False, ShepherdAction.FAILED, err, head_oid=head)
+        issue_num = self._ensure_workflow_manual_step(pr, head, wf_files)
+        summary = "Manual merge is required for this PR."
+        if issue_num is not None:
+            summary = f"Manual merge is required for this PR (see manual-step issue #{issue_num})."
         self._post_escalation(
             pr, head, "touches .github/workflows/",
             ["forecast-agent[bot] lacks Workflows permission and cannot push or merge workflow edits"],
-            "Manual merge is required for this PR.", wf_files,
+            summary, wf_files,
         )
         return ShepherdResult(True, ShepherdAction.ESCALATED, head_oid=head)
 

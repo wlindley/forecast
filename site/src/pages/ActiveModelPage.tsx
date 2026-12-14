@@ -79,11 +79,13 @@ export function ActiveModelPage({ entry, snapshot, timeZone }: PageProps): React
         data={data}
         active={data.activeForecaster}
         timeZone={timeZone}
-      />
-      <SeriesSwitcher
-        seriesList={data.series}
-        selectedId={activeSeries.seriesId}
-        onSelect={setSelectedSeriesId}
+        seriesSwitcher={(
+          <SeriesSwitcher
+            seriesList={data.series}
+            selectedId={activeSeries.seriesId}
+            onSelect={setSelectedSeriesId}
+          />
+        )}
       />
       <TrailingWindowsCard series={activeSeries} />
       <ForecastVsActualChart
