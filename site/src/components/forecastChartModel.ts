@@ -83,8 +83,10 @@ function buildBandPaths(pts: readonly (readonly [number, number | null, number |
 }
 
 function formatKwTick(v: number): string {
-  if (Math.abs(v) >= 1000) return `${(v / 1000).toFixed(1)}k`;
-  return Number.isInteger(v) || Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1);
+  const abs = Math.abs(v);
+  if (abs >= 1_000_000) return `${Number((v / 1_000_000).toFixed(2))}M`;
+  if (abs >= 1000) return `${Number((v / 1000).toFixed(2))}k`;
+  return Number.isInteger(v) || abs >= 100 ? v.toFixed(0) : v.toFixed(1);
 }
 
 function buildAxes(
@@ -93,7 +95,10 @@ function buildAxes(
   const yTicks = s.yTickVals.map((val) => ({ pos: s.yOf(val), label: formatKwTick(val) }));
   const xTicks = [0, 1, 2, 3, 4].map((i) => {
     const ts = Math.round(s.startUtc + ((s.endUtc - s.startUtc) * i) / 4);
-    return { pos: s.xOf(ts), label: formatLocalAxisLabel(ts, window, timeZone) };
+    const label = window === "24h" && (i === 0 || i === 4)
+      ? `${formatLocalAxisLabel(ts, "7d", timeZone)} ${formatLocalAxisLabel(ts, "24h", timeZone)}`
+      : formatLocalAxisLabel(ts, window, timeZone);
+    return { pos: s.xOf(ts), label };
   });
   return { yTicks, xTicks };
 }
