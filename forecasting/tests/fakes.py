@@ -17,6 +17,7 @@ from forecasting.base import (
     validate_predict_inputs,
 )
 from forecasting.baselines.chronos2 import Chronos2Backend, Chronos2InferenceRequest
+from forecasting.baselines.chronos3 import Chronos3Backend
 from forecasting.baselines.timestral import (
     TIMESTRAL_QUANTILE_LEVELS,
     TimestralBackend,
@@ -219,6 +220,61 @@ class FakeChronos2Backend(Chronos2Backend):
         offsets = np.asarray([float(stats.t.ppf(q, self._tail_df)) * self._spread for q in request.quantile_levels], dtype=np.float64)
         steps = np.arange(1, request.prediction_length + 1, dtype=np.float64)[:, None]
         return anchor + offsets[None, :] * (1.0 + 0.01 * (steps - 1.0))
+
+
+@dataclass(frozen=True)
+class Chronos3Call:
+
+    target: NDArray[np.float64]
+    past_covariates: dict[str, NDArray[np.float64]]
+    future_covariates: dict[str, NDArray[np.float64]]
+    prediction_length: int
+    quantile_levels: tuple[float, ...]
+
+
+Chronos3Handler = Callable[
+    [
+        NDArray[np.float64],
+        Mapping[str, NDArray[np.float64]],
+        Mapping[str, NDArray[np.float64]],
+        int,
+        tuple[float, ...],
+    ],
+    NDArray[np.float64],
+]
+
+
+class FakeChronos3Backend(Chronos3Backend):
+
+    def __init__(self, handler: Chronos3Handler | None = None) -> None:
+        self._handler = handler
+        self.calls: list[Chronos3Call] = []
+
+    def predict_quantiles(
+        self,
+        target: NDArray[np.float64],
+        past_covariates: Mapping[str, NDArray[np.float64]],
+        future_covariates: Mapping[str, NDArray[np.float64]],
+        *,
+        prediction_length: int,
+        quantile_levels: tuple[float, ...],
+    ) -> NDArray[np.float64]:
+        self.calls.append(
+            Chronos3Call(
+                target=target.copy(),
+                past_covariates={k: v.copy() for k, v in past_covariates.items()},
+                future_covariates={k: v.copy() for k, v in future_covariates.items()},
+                prediction_length=prediction_length,
+                quantile_levels=quantile_levels,
+            )
+        )
+        if self._handler is not None:
+            return self._handler(target, past_covariates, future_covariates, prediction_length, quantile_levels)
+        valid = target[~np.isnan(target)]
+        base = float(valid[-1]) if valid.size else 0.0
+        steps = np.arange(1, prediction_length + 1, dtype=np.float64)[:, None]
+        quants = np.array(quantile_levels, dtype=np.float64)[None, :]
+        return base + 0.5 * steps + 10.0 * quants
 
 
 @dataclass(frozen=True)
