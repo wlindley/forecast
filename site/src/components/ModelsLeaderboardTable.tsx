@@ -1,25 +1,32 @@
 import type { ReactElement } from "react";
-import type { ModelsLeaderboardEntry } from "../data/types";
-import {
-  formatHorizonLabel, traceKeyOf,
-  type LeaderboardSortKey, type SortDirection,
+import type {
+  AggregatedModelRow,
+  LeaderboardSortKey,
+  SeriesStatusSummary,
+  SortDirection,
 } from "./modelsLeaderboard";
 
-const SORT_COLS: readonly { readonly key: LeaderboardSortKey; readonly label: string }[] = [
-  { key: "meanPinballKw", label: "Pinball (kW)" },
-  { key: "normalizedPinballPct", label: "wQL (%)" },
-  { key: "pinballSkillScore", label: "Skill" },
-  { key: "fallbackPinballKw", label: "Fallback PB" },
-  { key: "coveragePct", label: "Coverage" },
-  { key: "exceedanceCount", label: "Exceed." },
-  { key: "maxShortfallKw", label: "Max Shortfall" },
-  { key: "abstentionRatePct", label: "Abstain" },
-  { key: "maeKw", label: "MAE" },
-  { key: "rmseKw", label: "RMSE" },
-  { key: "runtimeSeconds", label: "Runtime" },
+interface SortColumnDef {
+  readonly key: LeaderboardSortKey;
+  readonly label: string;
+  readonly align: "left" | "right";
+}
+
+const SORT_COLS: readonly SortColumnDef[] = [
+  { key: "normalizedPinballPct", label: "Combined wQL (%)", align: "right" },
+  { key: "pinballSkillScore", label: "Avg Skill", align: "right" },
+  { key: "coveragePct", label: "Coverage", align: "left" },
+  { key: "exceedanceCount", label: "Exceed.", align: "right" },
+  { key: "abstentionRatePct", label: "Abstain", align: "right" },
+  { key: "runtimeSeconds", label: "Runtime", align: "right" },
 ];
 
 const fmt = (v: number | null, d: number, suffix = ""): string => (v === null ? "n/a" : `${v.toFixed(d)}${suffix}`);
+
+function fmtSkill(v: number | null): string {
+  if (v === null) return "n/a";
+  return v > 0 ? `+${v.toFixed(3)}` : v.toFixed(3);
+}
 
 function coveragePill(cov: number | null): string {
   if (cov === null) return "pill";
@@ -28,93 +35,150 @@ function coveragePill(cov: number | null): string {
   return "pill pill--err";
 }
 
-function LeaderboardRow({
-  row, hasTrace, selected, onSelectTrace,
-}: {
-  readonly row: ModelsLeaderboardEntry; readonly hasTrace: boolean;
-  readonly selected: boolean; readonly onSelectTrace: (key: string) => void;
-}): ReactElement {
-  const key = traceKeyOf(row);
-  const runtime = row.fitSeconds + row.predictSeconds;
+function seriesTooltip(s: SeriesStatusSummary): string {
+  const wql = s.normalizedPinballPct === null ? "n/a" : `${s.normalizedPinballPct.toFixed(3)}%`;
+  const cov = s.coveragePct === null ? "n/a" : `${s.coveragePct.toFixed(2)}%`;
+  return `${s.seriesId} · wQL ${wql} · Coverage ${cov} · ${s.exceedanceCount} exceedances`;
+}
+
+function SeriesStatusPills({ items }: { readonly items: readonly SeriesStatusSummary[] }): ReactElement {
   return (
-    <tr className={selected ? "row--selected" : undefined}>
-      <td>
-        <div>
+    <div className="pill-row pill-row--tight pill-row--nowrap">
+      {items.map((s) => (
+        <span
+          key={s.seriesId}
+          className={`${coveragePill(s.coveragePct)} mono`}
+          data-series-pill={s.seriesId}
+          title={seriesTooltip(s)}
+        >
+          {s.shortLabel} {fmt(s.coveragePct, 2, "%")}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function LeaderboardRow({
+  row, hasTrace, selected, onSelectModel,
+}: {
+  readonly row: AggregatedModelRow; readonly hasTrace: boolean;
+  readonly selected: boolean; readonly onSelectModel: (modelAlias: string) => void;
+}): ReactElement {
+  const showSubtitle = row.modelName !== row.modelAlias;
+  const rowClass = [selected ? "row--selected" : "", hasTrace ? "row--clickable" : ""].filter(Boolean).join(" ") || undefined;
+  return (
+    <tr
+      className={rowClass}
+      data-model-row={row.modelAlias}
+      onClick={hasTrace ? () => onSelectModel(row.modelAlias) : undefined}
+    >
+      <td title={`${row.modelName} v${row.modelVersion}`}>
+        <div className="model-cell-main">
           {hasTrace ? (
-            <button type="button" className="link-btn mono" onClick={() => onSelectTrace(key)}>{row.modelAlias}</button>
+            <button
+              type="button"
+              className="link-btn mono"
+              onClick={(e) => { e.stopPropagation(); onSelectModel(row.modelAlias); }}
+            >
+              {row.modelAlias}
+            </button>
           ) : (
             <span className="mono">{row.modelAlias}</span>
-          )}{" "}
-          <span className="pill">{row.modelKind}</span>
+          )}
+          <span className={`pill ${row.modelKind === "trainable" ? "pill--accent" : ""}`}>{row.modelKind}</span>
         </div>
-        <div className="meta">{row.modelName} v{row.modelVersion}</div>
-        {row.savedArtifact && (
-          <div className="pill-row" style={{ marginTop: "0.25rem", marginBottom: 0 }}>
-            <span className="pill pill--accent mono" data-artifact-badge={row.savedArtifact.artifactId}>{row.savedArtifact.artifactId}</span>
-            {row.savedArtifact.gcsUri && <span className="pill pill--ok" data-gcs-badge="1" title={row.savedArtifact.gcsUri}>GCS</span>}
+        {showSubtitle && <div className="meta">{row.modelName} v{row.modelVersion}</div>}
+        {row.savedArtifacts.length > 0 && (
+          <div className="pill-row pill-row--tight" style={{ marginTop: "0.25rem" }}>
+            {row.savedArtifacts.map((art) => (
+              <span key={art.artifactId} className="pill pill--accent mono" data-artifact-badge={art.artifactId}>
+                {art.artifactId}
+              </span>
+            ))}
+            {row.savedArtifacts.some((a) => a.gcsUri !== null) && (
+              <span className="pill pill--ok" data-gcs-badge="1">GCS</span>
+            )}
           </div>
         )}
       </td>
-      <td className="mono">{row.seriesId}<div className="meta">{formatHorizonLabel(row.horizonSeconds)} · τ={row.targetQuantile}</div></td>
-      <td className="mono">{fmt(row.meanPinballKw, 3)}</td>
-      <td className="mono">{fmt(row.normalizedPinballPct, 3, "%")}</td>
-      <td className="mono">{fmt(row.pinballSkillScore, 3)}</td>
-      <td className="mono">{fmt(row.fallbackPinballKw, 3)}</td>
-      <td><span className={coveragePill(row.coveragePct)}>{fmt(row.coveragePct, 2, "%")}</span></td>
-      <td className="mono">{row.exceedanceCount.toLocaleString("en-US")}</td>
-      <td className="mono">{fmt(row.maxShortfallKw, 1, " kW")}</td>
-      <td className="mono">{fmt(row.abstentionRatePct, 2, "%")}</td>
-      <td className="mono">{fmt(row.maeKw, 1)}</td>
-      <td className="mono">{fmt(row.rmseKw, 1)}</td>
-      <td className="mono" title={`fit ${row.fitSeconds.toFixed(2)}s · predict ${row.predictSeconds.toFixed(2)}s`}>{runtime.toFixed(2)}s</td>
+      <td className="mono num num--strong">{fmt(row.normalizedPinballPct, 3, "%")}</td>
+      <td className="mono num">{fmtSkill(row.pinballSkillScore)}</td>
+      <td><span className={`${coveragePill(row.coveragePct)} mono`}>{fmt(row.coveragePct, 2, "%")}</span></td>
+      <td><SeriesStatusPills items={row.seriesBreakdown} /></td>
+      <td className="mono num">{row.exceedanceCount.toLocaleString("en-US")}</td>
+      <td className="mono num">{fmt(row.abstentionRatePct, 2, "%")}</td>
+      <td className="mono num" title={`fit ${row.fitSeconds.toFixed(2)}s · predict ${row.predictSeconds.toFixed(2)}s`}>
+        {row.runtimeSeconds.toFixed(2)}s
+      </td>
     </tr>
   );
 }
 
 export function ModelsLeaderboardCard({
-  entries, sortKey, sortDir, onSort, selectedTraceKey, availableTraceKeys, onSelectTrace,
+  rows, sortKey, sortDir, onSort, selectedModelAlias, availableModelAliases, onSelectModel,
 }: {
-  readonly entries: readonly ModelsLeaderboardEntry[]; readonly sortKey: LeaderboardSortKey;
+  readonly rows: readonly AggregatedModelRow[]; readonly sortKey: LeaderboardSortKey;
   readonly sortDir: SortDirection; readonly onSort: (key: LeaderboardSortKey) => void;
-  readonly selectedTraceKey: string | null; readonly availableTraceKeys: ReadonlySet<string>;
-  readonly onSelectTrace: (traceKey: string) => void;
+  readonly selectedModelAlias: string | null; readonly availableModelAliases: ReadonlySet<string>;
+  readonly onSelectModel: (modelAlias: string) => void;
 }): ReactElement {
   return (
     <section className="card">
       <div className="card-head">
         <h2>Model Leaderboard</h2>
-        <span className="meta">{entries.length} evaluated row{entries.length === 1 ? "" : "s"} · click column headers to sort</span>
+        <span className="meta">
+          {rows.length} evaluated model{rows.length === 1 ? "" : "s"} · equal-weighted across series · click column headers to sort
+        </span>
       </div>
-      {entries.length === 0 ? (
-        <p className="meta">No leaderboard rows match the active filters.</p>
+      {rows.length === 0 ? (
+        <p className="meta">No leaderboard models match the active filters.</p>
       ) : (
         <div className="table-wrap">
-          <table>
+          <table className="leaderboard-table">
             <thead>
               <tr>
-                <th>Model</th><th>Series / Horizon</th>
-                {SORT_COLS.map((c) => {
-                  const active = sortKey === c.key;
-                  const ariaSort = active ? (sortDir === "asc" ? "ascending" : "descending") : "none";
-                  return (
-                    <th key={c.key} aria-sort={ariaSort}>
-                      <button type="button" className={`sort-btn ${active ? "sort-btn--active" : ""}`} onClick={() => onSort(c.key)}>
-                        {c.label}{active ? (sortDir === "asc" ? " ▲" : " ▼") : ""}
-                      </button>
-                    </th>
-                  );
-                })}
+                <th>Model</th>
+                {SORT_COLS.slice(0, 3).map((c) => (
+                  <SortHeaderCell key={c.key} col={c} sortKey={sortKey} sortDir={sortDir} onSort={onSort} />
+                ))}
+                <th>Per-Series Coverage</th>
+                {SORT_COLS.slice(3).map((c) => (
+                  <SortHeaderCell key={c.key} col={c} sortKey={sortKey} sortDir={sortDir} onSort={onSort} />
+                ))}
               </tr>
             </thead>
             <tbody>
-              {entries.map((row) => {
-                const key = traceKeyOf(row);
-                return <LeaderboardRow key={key} row={row} hasTrace={availableTraceKeys.has(key)} selected={key === selectedTraceKey} onSelectTrace={onSelectTrace} />;
-              })}
+              {rows.map((row) => (
+                <LeaderboardRow
+                  key={row.modelAlias}
+                  row={row}
+                  hasTrace={availableModelAliases.has(row.modelAlias)}
+                  selected={row.modelAlias === selectedModelAlias}
+                  onSelectModel={onSelectModel}
+                />
+              ))}
             </tbody>
           </table>
         </div>
       )}
     </section>
+  );
+}
+
+function SortHeaderCell({
+  col, sortKey, sortDir, onSort,
+}: {
+  readonly col: SortColumnDef;
+  readonly sortKey: LeaderboardSortKey; readonly sortDir: SortDirection;
+  readonly onSort: (key: LeaderboardSortKey) => void;
+}): ReactElement {
+  const active = sortKey === col.key;
+  const ariaSort = active ? (sortDir === "asc" ? "ascending" : "descending") : "none";
+  return (
+    <th aria-sort={ariaSort} className={col.align === "right" ? "num" : undefined}>
+      <button type="button" className={`sort-btn ${active ? "sort-btn--active" : ""}`} onClick={() => onSort(col.key)}>
+        {col.label}{active ? (sortDir === "asc" ? " ▲" : " ▼") : ""}
+      </button>
+    </th>
   );
 }
