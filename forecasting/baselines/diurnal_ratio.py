@@ -96,6 +96,14 @@ class DiurnalRatioConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class CausalPointResiduals:
+    point_forecast: float
+    target_timestamps_utc: NDArray[np.int64]
+    residuals: NDArray[np.float64]
+    scale: float
+
+
+@dataclass(frozen=True, slots=True)
 class _HistoryArrays:
     ts_start: int
     dense_z: NDArray[np.float64]
@@ -295,10 +303,10 @@ def _eval_batch_points(
 
 
 def _select_calibration_origins(
-    hist: _HistoryArrays, cfg: DiurnalRatioConfig, h_steps: int
+    hist: _HistoryArrays, cfg: DiurnalRatioConfig, h_steps: int, window_seconds: int, stride_seconds: int
 ) -> tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int32]]:
-    stride_steps = cfg.calibration_stride_seconds // INTERVAL_SECONDS
-    max_origins = cfg.calibration_window_seconds // cfg.calibration_stride_seconds
+    stride_steps = stride_seconds // INTERVAL_SECONDS
+    max_origins = window_seconds // stride_seconds
     s_max = (hist.dense_z.size - 1) - h_steps
     if s_max < 0:
         empty = np.empty(0, dtype=np.int32)
@@ -317,6 +325,22 @@ def _select_calibration_origins(
     win_steps = cfg.ratio_window_seconds // INTERVAL_SECONDS
     win_ends = np.where((s_idx - lv) < win_steps, s_idx, lv).astype(np.int32)
     return s_idx, win_ends, day_k
+
+
+def _eval_origin_point(
+    hist: _HistoryArrays, prof_stack: NDArray[np.float64], request: ForecastRequest,
+    tz: ZoneInfo, cfg: DiurnalRatioConfig, gamma: float, staleness: int,
+) -> tuple[float, bool, float, int]:
+    _, tgt_dt, tgt_slot = _project_local_time(np.array([request.target_utc], dtype=np.int64), tz)
+    win_steps = cfg.ratio_window_seconds // INTERVAL_SECONDS
+    origin_idx = (request.origin_utc - hist.ts_start) // INTERVAL_SECONDS
+    latest_idx = (request.origin_utc - staleness - hist.ts_start) // INTERVAL_SECONDS
+    win_end = origin_idx if (origin_idx - latest_idx) < win_steps else latest_idx
+    full_day = np.array([hist.day_grid.shape[1]], dtype=np.int32)
+    z_pts, is_mult, reg_vals = _eval_batch_points(
+        hist, prof_stack, full_day, np.array([win_end], dtype=np.int32), tgt_dt, tgt_slot, cfg, gamma
+    )
+    return float(z_pts[0]), bool(is_mult[0]), float(reg_vals[0]), int(tgt_slot[0])
 
 
 def _weighted_conformal_quantile(
@@ -338,7 +362,9 @@ def _calibrate_conformal(
     hist: _HistoryArrays, cfg: DiurnalRatioConfig, request: ForecastRequest, gamma: float
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], float, int, float] | None:
     h_steps = request.horizon_seconds // INTERVAL_SECONDS
-    s_idx, win_ends, day_k = _select_calibration_origins(hist, cfg, h_steps)
+    s_idx, win_ends, day_k = _select_calibration_origins(
+        hist, cfg, h_steps, cfg.calibration_window_seconds, cfg.calibration_stride_seconds
+    )
     if s_idx.size < cfg.min_calibration_samples:
         return None
     prof_stack, has_prof = _build_causal_profiles(
@@ -394,34 +420,9 @@ class DiurnalRatioForecaster(Forecaster):
     def config(self) -> DiurnalRatioConfig:
         return self._config
 
-    def _build_forecast(
-        self, context: ForecastContext, request: ForecastRequest, hist: _HistoryArrays, prof_stack: NDArray[np.float64],
-        sigma_tod: NDArray[np.float64], tz: ZoneInfo, gamma: float, q_u: float, n_cal: int, n_eff: float, staleness: int,
-    ) -> Forecast:
-        _, tgt_dt, tgt_slot = _project_local_time(np.array([request.target_utc], dtype=np.int64), tz)
-        slot_i = int(tgt_slot[0])
-        win_steps = self._config.ratio_window_seconds // INTERVAL_SECONDS
-        origin_idx = (request.origin_utc - hist.ts_start) // INTERVAL_SECONDS
-        latest_idx = (request.origin_utc - staleness - hist.ts_start) // INTERVAL_SECONDS
-        win_end = origin_idx if (origin_idx - latest_idx) < win_steps else latest_idx
-        full_day = np.array([hist.day_grid.shape[1]], dtype=np.int32)
-        z_pts, is_mult, reg_vals = _eval_batch_points(
-            hist, prof_stack, full_day, np.array([win_end], dtype=np.int32), tgt_dt, tgt_slot, self._config, gamma
-        )
-        margin_z = q_u * float(sigma_tod[slot_i])
-        predicted_kw = (float(z_pts[0]) + margin_z) * hist.scale
-        mode = "multiplicative" if bool(is_mult[0]) else "additive"
-        reg_key = "regime_factor" if mode == "multiplicative" else "regime_shift"
-        metadata = (
-            ("mode", mode), (reg_key, f"{float(reg_vals[0]):.6f}"), ("conformal_margin_kw", f"{margin_z * hist.scale:.6f}"),
-            ("calibration_samples", str(n_cal)), ("n_eff", f"{n_eff:.2f}"), ("staleness_seconds", str(staleness)),
-        )
-        return Forecast(
-            context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
-            predicted_kw, self._spec.name, self._spec.version, metadata=metadata,
-        )
-
-    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+    def _prepare_history(
+        self, context: ForecastContext, request: ForecastRequest
+    ) -> tuple[_HistoryArrays, ZoneInfo, float, int] | None:
         validate_predict_inputs(context, request)
         latest = context.target.latest_valid
         if latest is None or latest.load_kw is None:
@@ -434,6 +435,59 @@ class DiurnalRatioForecaster(Forecaster):
         if hist is None:
             return None
         gamma = 0.5 ** (request.horizon_seconds / float(self._config.damping_half_life_seconds))
+        return hist, tz, gamma, staleness
+
+    def _build_forecast(
+        self, context: ForecastContext, request: ForecastRequest, hist: _HistoryArrays, prof_stack: NDArray[np.float64],
+        sigma_tod: NDArray[np.float64], tz: ZoneInfo, gamma: float, q_u: float, n_cal: int, n_eff: float, staleness: int,
+    ) -> Forecast:
+        z_pt, is_mult, reg_val, slot_i = _eval_origin_point(hist, prof_stack, request, tz, self._config, gamma, staleness)
+        margin_z = q_u * float(sigma_tod[slot_i])
+        predicted_kw = (z_pt + margin_z) * hist.scale
+        mode = "multiplicative" if is_mult else "additive"
+        reg_key = "regime_factor" if mode == "multiplicative" else "regime_shift"
+        metadata = (
+            ("mode", mode), (reg_key, f"{reg_val:.6f}"), ("conformal_margin_kw", f"{margin_z * hist.scale:.6f}"),
+            ("calibration_samples", str(n_cal)), ("n_eff", f"{n_eff:.2f}"), ("staleness_seconds", str(staleness)),
+        )
+        return Forecast(
+            context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
+            predicted_kw, self._spec.name, self._spec.version, metadata=metadata,
+        )
+
+    def evaluate_causal_point_residuals(
+        self, context: ForecastContext, request: ForecastRequest, lookback_seconds: int, stride_seconds: int
+    ) -> CausalPointResiduals | None:
+        prepared = self._prepare_history(context, request)
+        if prepared is None:
+            return None
+        hist, tz, gamma, staleness = prepared
+        h_steps = request.horizon_seconds // INTERVAL_SECONDS
+        s_idx, win_ends, day_k = _select_calibration_origins(hist, self._config, h_steps, lookback_seconds, stride_seconds)
+        prof_stack, has_prof = _build_causal_profiles(
+            hist.day_grid, hist.day_is_weekend, set(day_k.tolist()), hist.grid_has_nan
+        )
+        if not has_prof[hist.day_grid.shape[1]]:
+            return None
+        z_pt, _, _, _ = _eval_origin_point(hist, prof_stack, request, tz, self._config, gamma, staleness)
+        if not math.isfinite(z_pt):
+            return None
+        ok = has_prof[day_k]
+        if not bool(np.any(ok)):
+            return CausalPointResiduals(z_pt, np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64), hist.scale)
+        s_ok, w_ok, d_ok = s_idx[ok][::-1], win_ends[ok][::-1], day_k[ok][::-1]
+        t_idx = s_ok + h_steps
+        z_hat, _, _ = _eval_batch_points(
+            hist, prof_stack, d_ok, w_ok, hist.dense_day_type[t_idx], hist.dense_tod_slot[t_idx], self._config, gamma
+        )
+        target_ts = hist.ts_start + t_idx.astype(np.int64) * INTERVAL_SECONDS
+        return CausalPointResiduals(z_pt, target_ts, hist.dense_z[t_idx] - z_hat, hist.scale)
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        prepared = self._prepare_history(context, request)
+        if prepared is None:
+            return None
+        hist, tz, gamma, staleness = prepared
         cal = _calibrate_conformal(hist, self._config, request, gamma)
         if cal is None:
             return None

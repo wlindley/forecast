@@ -77,9 +77,9 @@ function SectionHealthTable({
           </thead>
           <tbody>
             {entries.map((item) => (
-              <tr key={item.id}>
+              <tr key={item.id} className="row--clickable" onClick={() => onNavigate(item.id)}>
                 <td>
-                  <button type="button" className="link-btn" onClick={() => onNavigate(item.id)}>
+                  <button type="button" className="link-btn" onClick={(e) => { e.stopPropagation(); onNavigate(item.id); }}>
                     {item.title}
                   </button>
                 </td>

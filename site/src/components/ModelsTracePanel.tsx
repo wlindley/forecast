@@ -226,7 +226,7 @@ function OverlayTraceBody({
       {!model.hasData ? (
         <p className="meta">No trace points available in this view mode.</p>
       ) : (
-        <OverlayTraceSvg model={model} title={title} />
+        <div className="svg-scroll-wrap"><OverlayTraceSvg model={model} title={title} /></div>
       )}
     </>
   );
@@ -258,7 +258,7 @@ function SingleTraceBody({
       {!model.hasData ? (
         <p className="meta">No trace points available in this view mode.</p>
       ) : (
-        <TraceSvg model={model} title={title} />
+        <div className="svg-scroll-wrap"><TraceSvg model={model} title={title} /></div>
       )}
     </>
   );

@@ -74,6 +74,12 @@ export function QualityTrendChart({
   const versionMarkers = points.filter(
     (pt, idx) => idx > 0 && pt.versionTag !== "" && pt.versionTag !== points[idx - 1]?.versionTag,
   );
+  let lastLabelX = -Infinity;
+  const markersWithLabelFlag = versionMarkers.map((mk) => {
+    const showLabel = mk.x - lastLabelX >= 68 && mk.x <= W - PAD_R - 48;
+    if (showLabel) lastLabelX = mk.x;
+    return { mk, showLabel };
+  });
   return (
     <div className="trend-card">
       <div className="trend-head">
@@ -88,10 +94,11 @@ export function QualityTrendChart({
           <line x1={PAD_L} y1={H - PAD_B} x2={W - PAD_R} y2={H - PAD_B} stroke="var(--border)" strokeWidth="1" />
           <text x={PAD_L - 4} y={PAD_T + 4} textAnchor="end" fontSize="9" fill="var(--muted)">{maxY}</text>
           <text x={PAD_L - 4} y={H - PAD_B + 3} textAnchor="end" fontSize="9" fill="var(--muted)">{minY}</text>
-          {versionMarkers.map((mk) => (
+          {markersWithLabelFlag.map(({ mk, showLabel }) => (
             <g key={`ver-${mk.x}-${mk.versionTag}`} data-version-marker={mk.versionTag}>
+              <title>{`Toolchain ${mk.versionTag} (${mk.label})`}</title>
               <line x1={mk.x} y1={PAD_T} x2={mk.x} y2={H - PAD_B} stroke="var(--warn)" strokeWidth="1" strokeDasharray="3 2" />
-              <text x={mk.x + 2} y={PAD_T + 8} fontSize="8" fill="var(--warn)">{mk.versionTag.slice(0, 16)}</text>
+              {showLabel && <text x={mk.x + 2} y={PAD_T + 8} fontSize="8" fill="var(--warn)">{mk.versionTag.slice(0, 14)}</text>}
             </g>
           ))}
           <path d={buildStepPath(points)} fill="none" stroke="var(--accent)" strokeWidth="2" />
