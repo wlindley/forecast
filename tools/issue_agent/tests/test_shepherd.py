@@ -14,7 +14,12 @@ from issue_agent.shepherd_policy import (
     ReviewDecision,
     ReviewState,
 )
-from issue_agent.tests.fakes import FakeShepherdGit, FakeShepherdGitHub, VerdictFakeRunner
+from issue_agent.tests.fakes import (
+    FakeManualStepGitHub,
+    FakeShepherdGit,
+    FakeShepherdGitHub,
+    VerdictFakeRunner,
+)
 from issue_agent.thread import MARKER, Entry, Kind, Thread, Trust
 
 OWNER = "wlindley"
@@ -108,6 +113,27 @@ class ShepherdFastPathTest(unittest.TestCase):
         self.assertEqual(gh.auto_disabled, [42])
         self.assertIn(ESCALATION_MARKER_PREFIX, gh.comments[0][1])
         self.assertEqual(runner.calls, [])
+
+    def test_workflow_escalation_opens_deduplicated_manual_step_issue(self) -> None:
+        git_wf = FakeShepherdGit(changed=(".github/workflows/issue-agent.yml",))
+        gh, runner = FakeShepherdGitHub(), VerdictFakeRunner()
+        ms = FakeManualStepGitHub(next_issue_number=310)
+        res1 = Shepherd(git_wf, gh, runner, TRUST, manual_steps=ms).run(make_pr(), "/w", THEIRS)
+        self.assertEqual((res1.ok, res1.action), (True, ShepherdAction.ESCALATED))
+        self.assertEqual(len(ms.created), 1)
+        title, body, assignee = ms.created[0]
+        self.assertIn("#42", title)
+        self.assertEqual(assignee, OWNER)
+        self.assertIn("Triggered by: #42", body)
+        self.assertIn(f"gh pr merge 42 --merge --match-head-commit {OURS}", body)
+        self.assertIn("#310", gh.comments[0][1])
+
+        ms_existing = FakeManualStepGitHub(existing_by_source={"#42": 310})
+        gh2 = FakeShepherdGitHub()
+        res2 = Shepherd(git_wf, gh2, runner, TRUST, manual_steps=ms_existing).run(make_pr(), "/w", THEIRS)
+        self.assertEqual((res2.ok, res2.action), (True, ShepherdAction.ESCALATED))
+        self.assertEqual(ms_existing.created, [])
+        self.assertIn("#310", gh2.comments[0][1])
 
 
 class ShepherdConflictAndCiTest(unittest.TestCase):

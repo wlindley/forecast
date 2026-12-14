@@ -8,10 +8,14 @@ from pathlib import Path
 
 from issue_agent.agy_runner import RunResult
 from issue_agent.dispatch import OfflineEnv, _parse_args, dispatch
+from issue_agent.manual_step_policy import MANUAL_STEP_LABEL, MANUAL_STEP_MARKER, ClosedManualStepIssue
+from issue_agent.manual_step_verifier import ManualStepVerifier
 from issue_agent.shepherd import Shepherd
 from issue_agent.shepherd_policy import CheckStatus, PullRequestState, ReviewDecision, ReviewState
 from issue_agent.tests.fakes import (
     FakeClock,
+    FakeManualStepGitHub,
+    FakeManualStepSource,
     FakeShepherdGit,
     FakeShepherdGitHub,
     FakeShepherdPRSource,
@@ -383,6 +387,67 @@ class ShepherdDispatchTest(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
             self.assertIn("0 pending", out.getvalue())
+
+
+def _make_closed_manual_step(number: int, closed_minute: int = 10) -> ClosedManualStepIssue:
+    t0 = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
+    t_close = datetime(2026, 1, 1, 0, closed_minute, tzinfo=timezone.utc)
+    entries = (Entry("forecast-agent[bot]", f"{MARKER}\n{MANUAL_STEP_MARKER}\nsteps", t0),)
+    thread = Thread(Kind.ISSUE, number, f"Manual {number}", f"https://example.test/{number}", entries)
+    return ClosedManualStepIssue(thread, frozenset({MANUAL_STEP_LABEL}), t_close, OWNER, "COMPLETED")
+
+
+class ManualStepDispatchTest(unittest.TestCase):
+    def test_verifies_closed_manual_step_logs_ops_compatible_record_and_deduplicates(self) -> None:
+        issue = _make_closed_manual_step(175, closed_minute=10)
+        gh = FakeManualStepGitHub()
+        payload = json.dumps({"verdict": "passed", "summary": "Verified.", "checks": []})
+        v_runner = VerdictFakeRunner(
+            RunResult(True, model="sonnet", usage={"total_tokens": 77}, output="PRIVATE VERIFY OUTPUT"),
+            payload,
+        )
+        verifier = ManualStepVerifier(gh, v_runner, TRUST)
+        ms_source = FakeManualStepSource(polls=[[issue], [issue]])
+        ws = FakeWorkspace()
+        out = io.StringIO()
+        release = threading.Event()
+
+        class SlowWorker:
+            def run(self, prompt: str, cwd: str, model: str | None = None) -> RunResult:
+                del prompt, cwd, model
+                release.wait(timeout=0.05)
+                return RunResult(True)
+
+        with tempfile.TemporaryDirectory() as td:
+            rc = dispatch(
+                FakeSource([make_thread(10)]), SlowWorker(), TRUST, "/src", Path(td),
+                max_workers=2, workspace=ws, poll_interval_s=0.01, pickup_window_s=10.0, out=out,
+                manual_step_verifier=verifier, manual_step_source=ms_source,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(ws.opened.count("/work/verify-175"), 1)
+            self.assertIn("verify issue #175: passed (ok)", out.getvalue())
+            self.assertNotIn("PRIVATE VERIFY OUTPUT", out.getvalue())
+            logs = list(Path(td).glob("*-verify-175.json"))
+            self.assertEqual(len(logs), 1)
+            record = json.loads(logs[0].read_text())
+            self.assertEqual(record["kind"], "issue")
+            self.assertEqual(record["action"], "manual_step_verify:passed")
+            self.assertEqual(record["number"], 175)
+
+    def test_manual_step_poll_failure_warns_safely_without_aborting(self) -> None:
+        gh = FakeManualStepGitHub()
+        verifier = ManualStepVerifier(gh, VerdictFakeRunner(), TRUST)
+        ms_source = FakeManualStepSource(polls=[RuntimeError("secret gh error")])
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as td:
+            rc = dispatch(
+                FakeSource([]), FakeRunner([]), TRUST, "/w", Path(td), out=out,
+                manual_step_verifier=verifier, manual_step_source=ms_source,
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("RuntimeError", out.getvalue())
+            self.assertNotIn("secret gh error", out.getvalue())
 
 
 if __name__ == "__main__":

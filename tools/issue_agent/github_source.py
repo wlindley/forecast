@@ -7,6 +7,12 @@ from typing import Callable, Iterable, Mapping
 
 from forecast_common.clock import parse_iso_utc
 from issue_agent.boundaries import EnvFactory, GhRunner
+from issue_agent.manual_step_policy import (
+    MANUAL_STEP_LABEL,
+    ClosedManualStepIssue,
+    is_manual_step_issue,
+    latest_verification_closed_at,
+)
 from issue_agent.shepherd_policy import (
     GITHUB_ACTIONS_APP_ID,
     REQUIRED_CHECK_NAME,
@@ -26,6 +32,7 @@ _PR_STATE_FIELDS = (
     "number,title,url,author,body,createdAt,"
     "headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,autoMergeRequest"
 )
+_CLOSED_MANUAL_STEP_FIELDS = "number,title,url,author,body,createdAt,closedAt,labels,stateReason"
 
 Runner = GhRunner
 
@@ -47,6 +54,16 @@ def make_gh_runner(
 def _login(author: dict) -> str:
     login = author.get("login", "")
     return login.removeprefix("app/") + "[bot]" if author.get("is_bot") else login
+
+
+def _label_names(raw: dict) -> frozenset[str]:
+    names: set[str] = set()
+    for item in raw.get("labels") or ():
+        if isinstance(item, str) and item.strip():
+            names.add(item.strip())
+        elif isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip():
+            names.add(item["name"].strip())
+    return frozenset(names)
 
 
 def _pos_int(value: object) -> int | None:
@@ -126,8 +143,8 @@ class GitHubSource:
         self._repo, self._owner, self._run = repo, owner, run
         self._trust = Trust(owner, agent_logins)
 
-    def _list(self, noun: str, fields: str, *filters: str) -> list[dict]:
-        out = self._run([noun, "list", "-R", self._repo, "--state", "open", *filters,
+    def _list(self, noun: str, fields: str, *filters: str, state: str = "open") -> list[dict]:
+        out = self._run([noun, "list", "-R", self._repo, "--state", state, *filters,
                          "--limit", "100", "--json", fields])
         return json.loads(out)
 
@@ -146,11 +163,40 @@ class GitHubSource:
         return Thread(kind, raw["number"], raw["title"], raw["url"], entries)
 
     def issues(self) -> list[Thread]:
-        raws = self._list("issue", "number,title,url,author,body,createdAt",
+        raws = self._list("issue", "number,title,url,author,body,createdAt,labels",
                           "--author", self._owner)
-        return [self._thread(Kind.ISSUE, r,
-                             self._entries(f"issues/{r['number']}/comments", EntryKind.ISSUE_COMMENT))
-                for r in raws]
+        return [
+            self._thread(Kind.ISSUE, r, self._entries(f"issues/{r['number']}/comments", EntryKind.ISSUE_COMMENT))
+            for r in raws
+            if not is_manual_step_issue(r.get("body") or "", _label_names(r))
+        ]
+
+    def _build_closed_manual_step(self, raw: dict) -> ClosedManualStepIssue | None:
+        closed_raw = raw.get("closedAt")
+        labels = _label_names(raw)
+        if not isinstance(closed_raw, str) or not closed_raw.strip():
+            return None
+        if not is_manual_step_issue(raw.get("body") or "", labels):
+            return None
+        if not self._trust.admits(_entry(raw, EntryKind.ISSUE_BODY)):
+            return None
+        reason = raw.get("stateReason") if isinstance(raw.get("stateReason"), str) else None
+        if (reason or "").strip().upper() == "NOT_PLANNED":
+            return None
+        closed_at = parse_iso_utc(closed_raw, "closedAt")
+        comments = self._entries(f"issues/{raw['number']}/comments", EntryKind.ISSUE_COMMENT)
+        thread = self._thread(Kind.ISSUE, raw, comments)
+        verified_at = latest_verification_closed_at(thread, self._trust)
+        if verified_at is not None and verified_at >= closed_at:
+            return None
+        detail = self._api_obj(f"issues/{raw['number']}")
+        closed_by_raw = detail.get("closed_by")
+        closed_by = _login(closed_by_raw) if isinstance(closed_by_raw, dict) else ""
+        return ClosedManualStepIssue(thread, labels, closed_at, closed_by or None, reason)
+
+    def closed_manual_step_issues(self) -> list[ClosedManualStepIssue]:
+        raws = self._list("issue", _CLOSED_MANUAL_STEP_FIELDS, "--label", MANUAL_STEP_LABEL, state="closed")
+        return [item for r in raws if (item := self._build_closed_manual_step(r)) is not None]
 
     def _pr_entries_and_decisions(self, number: int) -> tuple[list[Entry], tuple[ReviewDecision, ...]]:
         raw_reviews = self._api(f"pulls/{number}/reviews")

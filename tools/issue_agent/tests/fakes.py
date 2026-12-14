@@ -12,6 +12,8 @@ from issue_agent.boundaries import (
     AgentRunner,
     GhRunner,
     GitRunner,
+    ManualStepGitHub,
+    ManualStepSource,
     MergeOutcomeKind,
     MonotonicClock,
     ResolvedTreeState,
@@ -24,6 +26,7 @@ from issue_agent.boundaries import (
     WorkspaceFactory,
 )
 from issue_agent.conflict_check import MergeSnapshot
+from issue_agent.manual_step_policy import ClosedManualStepIssue
 from issue_agent.shepherd_policy import PullRequestState
 from issue_agent.thread import Thread
 
@@ -84,8 +87,9 @@ class FakeGh(GhRunner):
         api: Mapping[str, list[dict[str, Any]]] | None = None,
         pages: Mapping[str, list[list[dict[str, Any]]]] | None = None,
         objects: Mapping[str, dict[str, Any]] | None = None,
+        closed_issues: Iterable[dict[str, Any]] = (),
     ) -> None:
-        self.issues, self.prs = issues, prs
+        self.issues, self.prs, self.closed_issues = issues, prs, closed_issues
         self.calls: list[list[str]] = []
         self.pages = {path: [items] for path, items in (api or {}).items()} | dict(pages or {})
         self.objects = dict(objects or {})
@@ -99,6 +103,8 @@ class FakeGh(GhRunner):
             if "--slurp" not in args:
                 return json.dumps(self.objects.get(path, {}))
             return json.dumps(self.pages.get(path, [[]]))
+        if args[0] == "issue" and "--state" in args and args[args.index("--state") + 1] == "closed":
+            return json.dumps(list(self.closed_issues))
         return json.dumps(list(self.issues if args[0] == "issue" else self.prs))
 
 
@@ -378,3 +384,65 @@ class FakeShepherdPRSource(ShepherdPRSource):
 
     def main_head_oid(self) -> str:
         return self._main_oid
+
+
+class FakeManualStepGitHub(ManualStepGitHub):
+
+    def __init__(
+        self,
+        *,
+        fail_reopen: bool = False,
+        existing_by_source: Mapping[str, int] | None = None,
+        next_issue_number: int = 300,
+    ) -> None:
+        self._fail_reopen = fail_reopen
+        self._existing = dict(existing_by_source or {})
+        self._next = next_issue_number
+        self.comments: list[tuple[int, str]] = []
+        self.reopened: list[int] = []
+        self.created: list[tuple[str, str, str]] = []
+        self.events: list[str] = []
+
+    def comment_issue(self, number: int, body: str) -> None:
+        self.comments.append((number, body))
+        self.events.append(f"comment:{number}")
+
+    def reopen_issue(self, number: int) -> None:
+        self.reopened.append(number)
+        self.events.append(f"reopen:{number}")
+        if self._fail_reopen:
+            raise RuntimeError("reopen failed")
+
+    def open_manual_step_issue_for_source(self, source_ref: str) -> int | None:
+        return self._existing.get(source_ref)
+
+    def create_manual_step_issue(self, title: str, body: str, assignee: str) -> int:
+        num = self._next
+        self._next += 1
+        self.created.append((title, body, assignee))
+        self.events.append(f"create:{num}")
+        return num
+
+
+class FakeManualStepSource(ManualStepSource):
+
+    def __init__(
+        self,
+        issues: Iterable[ClosedManualStepIssue] = (),
+        *,
+        polls: Iterable[list[ClosedManualStepIssue] | Exception] | None = None,
+    ) -> None:
+        self._issues = list(issues)
+        self._polls = list(polls) if polls is not None else None
+        self._idx = 0
+        self.calls = 0
+
+    def closed_manual_step_issues(self) -> list[ClosedManualStepIssue]:
+        self.calls += 1
+        if self._polls is not None:
+            item = self._polls[min(self._idx, len(self._polls) - 1)]
+            self._idx += 1
+            if isinstance(item, Exception):
+                raise item
+            return list(item)
+        return list(self._issues)
