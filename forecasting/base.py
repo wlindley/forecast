@@ -178,17 +178,13 @@ ForecasterFactory = Callable[[Mapping[str, object]], Forecaster]
 TrainableForecasterFactory = Callable[[Mapping[str, object]], TrainableForecaster]
 
 
-def _validate_registration_fields(
-    spec: object, factory: object, codecs: object, availability_check: object = None
-) -> None:
+def _validate_registration_fields(spec: object, factory: object, codecs: object) -> None:
     if not isinstance(spec, ForecasterSpec):
         raise TypeError(f"spec must be ForecasterSpec, got {type(spec).__name__}")
     if not callable(factory):
         raise TypeError(f"factory must be callable, got {type(factory).__name__}")
     if not isinstance(codecs, tuple) or not all(isinstance(c, ForecasterCodec) for c in codecs):
         raise TypeError("codecs must be a tuple of ForecasterCodec instances")
-    if availability_check is not None and not callable(availability_check):
-        raise TypeError(f"availability_check must be callable or None, got {type(availability_check).__name__}")
 
 
 @dataclass(frozen=True)
@@ -197,10 +193,9 @@ class DirectForecasterRegistration:
     spec: ForecasterSpec
     factory: ForecasterFactory
     codecs: tuple[ForecasterCodec, ...] = ()
-    availability_check: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
-        _validate_registration_fields(self.spec, self.factory, self.codecs, self.availability_check)
+        _validate_registration_fields(self.spec, self.factory, self.codecs)
 
 
 @dataclass(frozen=True)
@@ -209,10 +204,9 @@ class TrainableForecasterRegistration:
     spec: ForecasterSpec
     factory: TrainableForecasterFactory
     codecs: tuple[ForecasterCodec, ...] = ()
-    availability_check: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
-        _validate_registration_fields(self.spec, self.factory, self.codecs, self.availability_check)
+        _validate_registration_fields(self.spec, self.factory, self.codecs)
 
 
 ForecasterRegistration = DirectForecasterRegistration | TrainableForecasterRegistration

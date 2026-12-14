@@ -8,9 +8,8 @@ from forecast_common.validation import require_finite_float, require_non_empty_s
 from forecast_data import INTERVAL_SECONDS
 from forecasting.base import DirectForecasterRegistration, Forecaster, ForecasterCodec, validate_predict_inputs
 from forecasting.baselines._timestral_backend import (
-    LazyTimestralBackend,
+    TorchTimestralBackend,
     extract_horizon_quantiles,
-    timestral_dependencies_available,
 )
 from forecasting.baselines._timestral_math import (
     MAX_CONTEXT_STEPS,
@@ -152,7 +151,7 @@ class TimestralForecaster(Forecaster):
         self._config = _resolve_config(config, overrides)
         if backend is not None and not isinstance(backend, TimestralBackend):
             raise TypeError(f"backend must implement TimestralBackend, got {type(backend).__name__}")
-        self._backend: TimestralBackend = backend if backend is not None else LazyTimestralBackend()
+        self._backend: TimestralBackend = backend if backend is not None else TorchTimestralBackend()
         self._spec = ForecasterSpec(
             name=TIMESTRAL_MODEL_NAME,
             version=TIMESTRAL_MODEL_VERSION,
@@ -258,5 +257,4 @@ REGISTRATION = DirectForecasterRegistration(
     spec=TimestralForecaster().spec,
     factory=_build_timestral,
     codecs=(TimestralCodec(),),
-    availability_check=timestral_dependencies_available,
 )

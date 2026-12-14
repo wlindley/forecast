@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import functools
 import json
 import math
 import pathlib
@@ -24,6 +25,7 @@ from forecasting import (
     PersistenceForecaster,
     SeriesRef,
     TrainableForecaster,
+    default_registry,
     validate_fit_inputs,
     validate_param_keys,
     validate_predict_inputs,
@@ -192,6 +194,22 @@ def build_test_registry(
         _BlueprintFactory(fit_log, fit_series_log, fail_on_call),
     )
     reg.register_codec(QuantileMarginCodec())
+    return reg
+
+
+def _create_from_registry(source: ForecasterRegistry, name: str, params: Mapping[str, object]) -> Forecaster:
+    return source.create(name, params)
+
+
+def build_fast_direct_registry(
+    names: Sequence[str] = ("persistence", "seasonal_quantile"),
+) -> ForecasterRegistry:
+    source = default_registry()
+    reg = ForecasterRegistry()
+    for name in names:
+        spec = source.get_spec(name)
+        reg.register(spec, functools.partial(_create_from_registry, source, name))
+        reg.register_codec(source.get_codec(spec.name, spec.version))
     return reg
 
 

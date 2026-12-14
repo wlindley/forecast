@@ -21,15 +21,14 @@ from forecasting.baselines.timestral import (
     TIMESTRAL_MODEL_NAME,
     TIMESTRAL_MODEL_VERSION,
     TIMESTRAL_QUANTILE_LEVELS,
-    LazyTimestralBackend,
     TimestralCodec,
     TimestralConfig,
     TimestralForecaster,
     TimestralInferenceInput,
     TimestralQuantileForecast,
+    TorchTimestralBackend,
     extract_horizon_quantiles,
     extract_target_quantile,
-    timestral_dependencies_available,
 )
 from forecasting.baselines.persistence import PersistenceForecaster
 from forecasting.models import (
@@ -287,7 +286,7 @@ class TimestralQuantileAbstentionAndCodecTest(unittest.TestCase):
         self.assertIsNotNone(ok_fc)
         self.assertEqual(len(backend.calls), 1)
 
-    def test_lazy_backend_import_error_and_horizon_extraction(self) -> None:
+    def test_torch_backend_caching_and_horizon_extraction(self) -> None:
         arr = np.zeros((1, 1, 12, len(TIMESTRAL_QUANTILE_LEVELS)), dtype=np.float32)
         arr[0, 0, 11, :] = np.linspace(10.0, 30.0, len(TIMESTRAL_QUANTILE_LEVELS))
         extracted = extract_horizon_quantiles(SimpleNamespace(quantiles=arr, quantile_levels=TIMESTRAL_QUANTILE_LEVELS), 12)
@@ -300,18 +299,25 @@ class TimestralQuantileAbstentionAndCodecTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             extract_horizon_quantiles(np.zeros((1, 1, 4, 21)), 12)
 
-        if not timestral_dependencies_available():
-            lazy = LazyTimestralBackend()
-            inp = TimestralInferenceInput(DEFAULT_MODEL_ID, np.ones(32, dtype=np.float32), 12)
-            with self.assertRaises(ImportError) as ctx_err:
-                lazy.predict_quantiles(inp)
-            self.assertIn("torch", str(ctx_err.exception))
-            self.assertIn("timestral", str(ctx_err.exception))
+        loads: list[tuple[str, str, bool]] = []
+        fake_model = SimpleNamespace(
+            forecast=lambda ctx, **kw: SimpleNamespace(quantiles=arr, quantile_levels=TIMESTRAL_QUANTILE_LEVELS)
+        )
+
+        def _load_model(model_id: str, device: str, local_files_only: bool) -> object:
+            loads.append((model_id, device, local_files_only))
+            return fake_model
+
+        backend = TorchTimestralBackend(load_model=_load_model)
+        inp = TimestralInferenceInput(DEFAULT_MODEL_ID, np.ones(32, dtype=np.float32), 12)
+        first = backend.predict_quantiles(inp)
+        second = backend.predict_quantiles(inp)
+        self.assertEqual(loads, [(DEFAULT_MODEL_ID, "cpu", False)])
+        self.assertEqual(first, second)
 
     def test_codec_roundtrip_errors_and_registry_integration(self) -> None:
         reg = default_registry()
         self.assertIn(TIMESTRAL_MODEL_NAME, reg.names)
-        self.assertEqual(reg.is_available(TIMESTRAL_MODEL_NAME), timestral_dependencies_available())
 
         created = reg.create(TIMESTRAL_MODEL_NAME, {"model_id": TIMESTRAL_5M_MODEL_ID, "tail_method": "pareto"})
         assert isinstance(created, TimestralForecaster)
