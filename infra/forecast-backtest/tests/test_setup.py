@@ -178,7 +178,7 @@ class LiveBacktestWorkflowTest(unittest.TestCase):
         self.assertNotRegex(non_comment, r"\bpull_request(_target)?\b")
         for expected in (
             "workflow_dispatch:", "push:", "branches: [main]", '"forecasting/**"',
-            "schedule:", 'cron: "0 11 * * 0"', "ref: main", "fetch-depth: 0",
+            "schedule:", 'cron: "0 20 * * 0"', "ref: main", "fetch-depth: 0",
             "runs-on: [self-hosted, forecast-backtest]", "group: forecast-backtest",
             "cancel-in-progress: false", "actions/upload-artifact@",
             "options: [verify, train_and_verify, monte_carlo]", 'default: "verify"',
