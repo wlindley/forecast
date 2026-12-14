@@ -77,7 +77,7 @@ export function ModuleDrillDownCard({
         </div>
         <span className="pill mono">Hotspot {module.hotspotRank.toFixed(2)} · {module.sloc} SLOC</span>
       </div>
-      <div className="split-grid">
+      <div className="grid-2x2">
         {dimensions.map((dim) => {
           const score = module.scores[dim.id];
           return (
@@ -91,7 +91,7 @@ export function ModuleDrillDownCard({
               <p className="meta" style={{ marginBottom: "0.55rem" }}>{anchorTextFor(dim, score.level)}</p>
               <div className="pill-row" aria-label={`Deterministic proxies for ${dim.shortLabel}`}>
                 {proxyChipsFor(dim.id, module.proxies).map((chip) => (
-                  <span key={chip} className="pill mono">{chip}</span>
+                  <span key={chip} className="pill mono" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>{chip}</span>
                 ))}
               </div>
               {score.findings.length === 0 ? (
