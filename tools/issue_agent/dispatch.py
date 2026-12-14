@@ -19,10 +19,15 @@ from forecast_common.validation import require_finite_float, require_pos_int
 from issue_agent.agy_runner import AgyRunner, make_subprocess_exec, subprocess_exec
 from issue_agent.app_token import DEFAULT_KEY_PATH, AppConfig, TokenCache
 from issue_agent.boundaries import (
-    AgentRunner, EnvFactory, MonotonicClock, RunResult,
+    AgentRunner, EnvFactory, ManualStepSource, MonotonicClock, RunResult,
     ShepherdPRSource, ThreadSource, WorkspaceFactory,
 )
 from issue_agent.github_source import GitHubSource, gh, make_gh_runner
+from issue_agent.manual_step_github import GitHubManualStepClient
+from issue_agent.manual_step_policy import (
+    ClosedManualStepIssue, ManualStepEligibility, classify_closed_manual_step,
+)
+from issue_agent.manual_step_verifier import ManualStepVerifier, VerifyAction, VerifyResult
 from issue_agent.model_policy import FallbackRunner, ModelChains
 from issue_agent.prompt import worker_prompt
 from issue_agent.shepherd import Shepherd, ShepherdAction, ShepherdResult
@@ -151,6 +156,44 @@ def _shepherd_summary_line(pr: PullRequestState, result: ShepherdResult, duratio
             f"model={model} {duration_s:.1f}s {tokens} tokens")
 
 
+def _write_verify_log(log_dir: Path, stamp: datetime, issue: ClosedManualStepIssue,
+                      result: VerifyResult, duration_s: float) -> Path:
+    log_dir.mkdir(parents=True, exist_ok=True)
+    name = f"{stamp.strftime('%Y%m%dT%H%M%SZ')}-verify-{issue.thread.number}.json"
+    path = log_dir / name
+    record = {
+        "timestamp": stamp.isoformat(),
+        "kind": "issue",
+        "number": issue.thread.number,
+        "url": issue.thread.url,
+        "action": f"manual_step_verify:{result.action.value}",
+        "model": result.model,
+        "ok": result.ok,
+        "error": result.error,
+        "duration_s": round(duration_s, 2),
+        "usage": dict(result.usage),
+        "output": result.output,
+    }
+    path.write_text(json.dumps(record, indent=2) + "\n")
+    return path
+
+
+def _verify_summary_line(issue: ClosedManualStepIssue, result: VerifyResult, duration_s: float) -> str:
+    status = "ok" if result.ok else f"error ({result.error})"
+    model = result.model or "(none)"
+    tokens = result.usage.get("total_tokens", 0)
+    return (f"verify issue #{issue.thread.number}: {result.action.value} ({status}) "
+            f"model={model} {duration_s:.1f}s {tokens} tokens")
+
+
+@dataclass(frozen=True)
+class _DispatchExtras:
+    shepherd: Shepherd | None = None
+    pr_source: ShepherdPRSource | None = None
+    manual_step_verifier: ManualStepVerifier | None = None
+    manual_step_source: ManualStepSource | None = None
+
+
 class _Dispatcher:
 
     def __init__(
@@ -165,19 +208,22 @@ class _Dispatcher:
         out: TextIO,
         mono: MonotonicClock,
         utc_now: Callable[[], datetime],
-        shepherd: Shepherd | None = None,
-        pr_source: ShepherdPRSource | None = None,
+        extras: _DispatchExtras | None = None,
     ):
+        ext = extras or _DispatchExtras()
         self._source, self._runner, self._trust = source, runner, trust
         self._workspace, self._log_dir, self._config = workspace, log_dir, config
         self._out, self._mono, self._utc_now = out, mono, utc_now
-        self._shepherd, self._pr_source = shepherd, pr_source
+        self._shepherd, self._pr_source = ext.shepherd, ext.pr_source
+        self._verifier, self._manual_step_source = ext.manual_step_verifier, ext.manual_step_source
         self._out_lock = threading.Lock()
         self._queue: deque[Thread] = deque()
         self._shepherd_queue: deque[tuple[PullRequestState, str]] = deque()
+        self._verify_queue: deque[ClosedManualStepIssue] = deque()
         self._in_flight: dict[Future[bool], int] = {}
         self._dispatched: dict[int, Fingerprint] = {}
         self._dispatched_shepherd: dict[int, ShepherdFingerprint] = {}
+        self._dispatched_verify: dict[int, datetime] = {}
         self._failed = False
 
     def _emit(self, line: str) -> None:
@@ -189,6 +235,7 @@ class _Dispatcher:
             set(self._in_flight.values())
             | {t.number for t in self._queue}
             | {pr.thread.number for pr, _ in self._shepherd_queue}
+            | {item.thread.number for item in self._verify_queue}
         )
 
     def _acknowledge(self, thread: Thread) -> None:
@@ -229,10 +276,27 @@ class _Dispatcher:
             self._shepherd_queue.append((pr, main_oid))
             claimed.add(pr.thread.number)
 
+    def _enqueue_manual_steps(self, issues: list[ClosedManualStepIssue]) -> None:
+        claimed = self._claimed_numbers()
+        eligible = sorted(
+            (i for i in issues if classify_closed_manual_step(i, self._trust) is ManualStepEligibility.ELIGIBLE),
+            key=lambda i: i.thread.number,
+        )
+        for item in eligible:
+            num = item.thread.number
+            if num in claimed or self._dispatched_verify.get(num) == item.closed_at:
+                continue
+            self._dispatched_verify[num] = item.closed_at
+            self._verify_queue.append(item)
+            claimed.add(num)
+
     def _fill_slots(self, pool: ThreadPoolExecutor) -> None:
         while self._shepherd_queue and len(self._in_flight) < self._config.max_workers:
             pr, main_oid = self._shepherd_queue.popleft()
             self._in_flight[pool.submit(self._run_shepherd, pr, main_oid)] = pr.thread.number
+        while self._verify_queue and len(self._in_flight) < self._config.max_workers:
+            item = self._verify_queue.popleft()
+            self._in_flight[pool.submit(self._run_verify, item)] = item.thread.number
         while self._queue and len(self._in_flight) < self._config.max_workers:
             thread = self._queue.popleft()
             self._in_flight[pool.submit(self._run_thread, thread)] = thread.number
@@ -268,6 +332,19 @@ class _Dispatcher:
         self._emit(_shepherd_summary_line(pr, result, duration))
         return result.ok
 
+    def _run_verify(self, issue: ClosedManualStepIssue) -> bool:
+        assert self._verifier is not None
+        start = self._mono()
+        try:
+            with self._workspace.open(f"verify-{issue.thread.number}") as work_cwd:
+                result = self._verifier.verify(issue, work_cwd)
+        except Exception as exc:
+            result = VerifyResult(False, VerifyAction.ERROR, f"verifier error ({type(exc).__name__})")
+        duration = self._mono() - start
+        _write_verify_log(self._log_dir, self._utc_now(), issue, result, duration)
+        self._emit(_verify_summary_line(issue, result, duration))
+        return result.ok
+
     def _poll_more(self) -> list[Thread]:
         try:
             return self._source.pending()
@@ -287,21 +364,33 @@ class _Dispatcher:
             self._emit(f"dispatch: warn: shepherd poll failed ({type(exc).__name__})")
             return [], ""
 
+    def _poll_manual_steps(self) -> list[ClosedManualStepIssue]:
+        if self._verifier is None or self._manual_step_source is None:
+            return []
+        try:
+            return self._manual_step_source.closed_manual_step_issues()
+        except Exception as exc:
+            self._emit(f"dispatch: warn: manual-step poll failed ({type(exc).__name__})")
+            return []
+
     def _can_poll(self, run_start: float, next_poll_at: float) -> bool:
         cfg = self._config
-        if cfg.poll_interval_s <= 0 or self._queue or self._shepherd_queue:
+        if cfg.poll_interval_s <= 0 or self._queue or self._shepherd_queue or self._verify_queue:
             return False
         if len(self._in_flight) >= cfg.max_workers:
             return False
         now = self._mono()
         return (now - run_start) < cfg.pickup_window_s and (next_poll_at - run_start) < cfg.pickup_window_s
 
+    def _enqueue_polled(self, threads: list[Thread]) -> None:
+        prs, main_oid = self._poll_shepherd()
+        self._enqueue_shepherd(prs, main_oid)
+        self._enqueue_manual_steps(self._poll_manual_steps())
+        self._enqueue_new(threads)
+
     def run(self) -> int:
-        initial = self._source.pending()
-        initial_prs, main_oid = self._poll_shepherd()
-        self._enqueue_shepherd(initial_prs, main_oid)
-        self._enqueue_new(initial)
-        if not self._queue and not self._shepherd_queue:
+        self._enqueue_polled(self._source.pending())
+        if not self._queue and not self._shepherd_queue and not self._verify_queue:
             self._emit("dispatch: 0 pending threads")
             return 0
         run_start = self._mono() if self._config.poll_interval_s > 0 else 0.0
@@ -313,9 +402,7 @@ class _Dispatcher:
                 done, _ = wait(set(self._in_flight), timeout=timeout, return_when=FIRST_COMPLETED)
                 self._reap(done)
                 if not done and self._in_flight and self._can_poll(run_start, next_poll_at):
-                    prs, poll_main = self._poll_shepherd()
-                    self._enqueue_shepherd(prs, poll_main)
-                    self._enqueue_new(self._poll_more())
+                    self._enqueue_polled(self._poll_more())
                     next_poll_at = self._mono() + self._config.poll_interval_s
                 self._fill_slots(pool)
         return 1 if self._failed else 0
@@ -337,12 +424,14 @@ def dispatch(
     utc_now: Callable[[], datetime] = _DEFAULT_CLOCK.now_utc,
     shepherd: Shepherd | None = None,
     pr_source: ShepherdPRSource | None = None,
+    manual_step_verifier: ManualStepVerifier | None = None,
+    manual_step_source: ManualStepSource | None = None,
 ) -> int:
     config = DispatchConfig(max_workers, poll_interval_s, pickup_window_s)
     factory = workspace if workspace is not None else StaticWorkspace(cwd)
+    extras = _DispatchExtras(shepherd, pr_source, manual_step_verifier, manual_step_source)
     return _Dispatcher(source, runner, trust, factory, log_dir, config,
-                       out=out, mono=mono, utc_now=utc_now,
-                       shepherd=shepherd, pr_source=pr_source).run()
+                       out=out, mono=mono, utc_now=utc_now, extras=extras).run()
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -374,21 +463,22 @@ def main(argv: list[str] | None = None) -> int:
     source = GitHubSource(args.repo, args.owner, gh_run, agent_logins=args.agent_logins)
     runner = FallbackRunner(AgyRunner(agy_exec), chains.heavy)
     shepherd_runner = FallbackRunner(AgyRunner(make_subprocess_exec(OfflineEnv())), chains.heavy)
+    manual_step_gh = GitHubManualStepClient(args.repo, gh_run)
     shepherd = Shepherd(
         GitShepherdRepo(env_factory=env_factory),
         GitHubShepherdClient(args.repo, gh_run),
         shepherd_runner,
         trust,
+        manual_steps=manual_step_gh,
     )
+    verifier = ManualStepVerifier(manual_step_gh, runner, trust)
     workspace = GitCloneWorkspace(args.cwd, env_factory=env_factory)
     return dispatch(
         source, runner, trust, args.cwd, args.log_dir,
-        max_workers=args.max_workers,
-        workspace=workspace,
-        poll_interval_s=args.poll_interval,
-        pickup_window_s=args.pickup_window,
-        shepherd=shepherd,
-        pr_source=source,
+        max_workers=args.max_workers, workspace=workspace,
+        poll_interval_s=args.poll_interval, pickup_window_s=args.pickup_window,
+        shepherd=shepherd, pr_source=source,
+        manual_step_verifier=verifier, manual_step_source=source,
     )
 
 

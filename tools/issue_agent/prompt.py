@@ -4,15 +4,21 @@ import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from forecast_common.clock import format_iso_utc
+from issue_agent.manual_step_policy import ClosedManualStepIssue
 from issue_agent.shepherd_policy import PullRequestState
 from issue_agent.thread import Entry, Thread, Trust
 
 TEMPLATE_PATH = Path(__file__).with_name("worker_prompt.md")
 SHEPHERD_TEMPLATE_PATH = Path(__file__).with_name("shepherd_prompt.md")
+VERIFIER_TEMPLATE_PATH = Path(__file__).with_name("verifier_prompt.md")
 _SHEPHERD_SPLIT = "<!-- template:ci-fix -->"
 _PLACEHOLDER = re.compile(r"\{(kind|number|title|url|owner|transcript)\}")
 _SHEPHERD_PLACEHOLDER = re.compile(
     r"\{(number|title|head_ref|base_ref|url|owner|transcript|conflicted_paths|failure_log|verdict_path)\}"
+)
+_VERIFIER_PLACEHOLDER = re.compile(
+    r"\{(number|title|url|owner|closed_at|transcript|verdict_path)\}"
 )
 
 
@@ -89,3 +95,22 @@ def shepherd_ci_fix_prompt(
     log_text = failure_log.strip() or "(no failure log available)"
     values = {**_shepherd_values(pr, trust, verdict_path), "conflicted_paths": "", "failure_log": log_text}
     return _render_shepherd(ci_tpl, values)
+
+
+def manual_step_verifier_prompt(
+    issue: ClosedManualStepIssue,
+    trust: Trust,
+    verdict_path: str | Path,
+    template: str | None = None,
+) -> str:
+    body = VERIFIER_TEMPLATE_PATH.read_text(encoding="utf-8") if template is None else template
+    values = {
+        "number": str(issue.thread.number),
+        "title": issue.thread.title,
+        "url": issue.thread.url,
+        "owner": trust.owner,
+        "closed_at": format_iso_utc(issue.closed_at),
+        "transcript": _transcript(issue.thread, trust),
+        "verdict_path": str(verdict_path),
+    }
+    return _VERIFIER_PLACEHOLDER.sub(lambda m: values[m.group(1)], body)

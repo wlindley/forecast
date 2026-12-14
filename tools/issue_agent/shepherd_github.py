@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import os
 import subprocess
-import tempfile
 
 from forecast_common.validation import require_non_empty_str, require_pos_int
 from issue_agent.boundaries import GhRunner
+from issue_agent.manual_step_github import temp_body_file
 
 
 def _error_text(exc: subprocess.CalledProcessError) -> str:
@@ -65,16 +64,8 @@ class GitHubShepherdClient:
     def comment_pr(self, number: int, body: str) -> None:
         require_pos_int(number, "pr number")
         require_non_empty_str(body, "comment body")
-        fd, tmp_path = tempfile.mkstemp(prefix="shepherd-comment-", suffix=".md")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(body)
+        with temp_body_file(body, prefix="shepherd-comment-") as tmp_path:
             self._run(["pr", "comment", str(number), "-R", self._repo, "--body-file", tmp_path])
-        finally:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
 
     def fetch_failed_job_log(
         self,

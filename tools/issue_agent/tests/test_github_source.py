@@ -5,6 +5,7 @@ from contextlib import redirect_stdout
 from typing import Any
 
 from issue_agent.github_source import GitHubSource, main, make_gh_runner
+from issue_agent.manual_step_policy import MANUAL_STEP_LABEL, MANUAL_STEP_MARKER, VERIFY_MARKER_PREFIX
 from issue_agent.shepherd_policy import CheckStatus, ReviewState
 from issue_agent.tests.fakes import FakeGh
 from issue_agent.thread import MARKER, CodeLocation, Kind
@@ -282,6 +283,39 @@ class PullRequestStatesTest(unittest.TestCase):
         self.assertEqual(states[0].failed_check_run_id, 202)
         self.assertEqual(states[1].check_status, CheckStatus.PENDING)
         self.assertFalse(any(sha_unapproved in " ".join(c) for c in fake.calls))
+
+
+class ManualStepSourceTest(unittest.TestCase):
+    def test_open_manual_step_issues_by_label_or_marker_are_ignored(self) -> None:
+        by_label = raw(10, "run cmd") | {"labels": [{"name": MANUAL_STEP_LABEL}]}
+        by_marker = raw(11, f"{MANUAL_STEP_MARKER}\nrun cmd") | {"labels": []}
+        normal = raw(12, "build feature") | {"labels": [{"name": "enhancement"}]}
+        fake = FakeGh(issues=[by_label, by_marker, normal])
+        found = GitHubSource(REPO, OWNER, fake, agent_logins={BOT}).pending()
+        self.assertEqual([t.number for t in found], [12])
+        self.assertFalse(any("issues/10/comments" in " ".join(c) for c in fake.calls))
+        self.assertFalse(any("issues/11/comments" in " ".join(c) for c in fake.calls))
+
+    def test_closed_manual_step_issues_filters_and_fetches_closed_by_only_for_unverified(self) -> None:
+        base = {"labels": [{"name": MANUAL_STEP_LABEL}], "closedAt": "2026-01-01T00:10:00Z", "stateReason": "COMPLETED"}
+        eligible = raw(20, f"{MARKER}\n{MANUAL_STEP_MARKER}\nsteps", GH_BOT) | base
+        not_planned = raw(21, f"{MARKER}\n{MANUAL_STEP_MARKER}\nsteps", GH_BOT) | base | {"stateReason": "NOT_PLANNED"}
+        already_verified = raw(22, f"{MARKER}\n{MANUAL_STEP_MARKER}\nsteps", GH_BOT) | base
+        untrusted = raw(23, f"{MANUAL_STEP_MARKER}\nspoof", {"login": "mallory"}) | base
+        api = {
+            f"repos/{REPO}/issues/20/comments": [],
+            f"repos/{REPO}/issues/22/comments": [
+                rest(f"{MARKER}\n{VERIFY_MARKER_PREFIX} closed_at=2026-01-01T00:10:00Z verdict=passed -->", 11, login=BOT),
+            ],
+        }
+        objects = {f"repos/{REPO}/issues/20": {"closed_by": {"login": OWNER}}}
+        fake = FakeGh(closed_issues=[eligible, not_planned, already_verified, untrusted], api=api, objects=objects)
+        found = GitHubSource(REPO, OWNER, fake, agent_logins={BOT}).closed_manual_step_issues()
+        self.assertEqual([i.thread.number for i in found], [20])
+        self.assertEqual(found[0].closed_by, OWNER)
+        self.assertFalse(any(c == ["api", f"repos/{REPO}/issues/21"] for c in fake.calls))
+        self.assertFalse(any(c == ["api", f"repos/{REPO}/issues/22"] for c in fake.calls))
+        self.assertFalse(any(c == ["api", f"repos/{REPO}/issues/23"] for c in fake.calls))
 
 
 if __name__ == "__main__":
