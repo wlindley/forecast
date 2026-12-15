@@ -46,7 +46,15 @@ describe("modelsTraceModel axis polish", () => {
     );
     expect(html).toContain('data-peak-ref="1"');
     expect(html).toContain("var(--series-0-bg, var(--panel-alt))");
-    expect(html).toContain("pill pill--err");
+    expect(html).not.toContain("pill pill--err");
+    expect(html).not.toContain('data-exceedance-marker="1"');
+    expect(html).toContain('data-exceedance-strip="1"');
+    expect(html).toContain('data-exceedance-strip-series="heatpump:fleet_total"');
+    expect(html).toContain('data-exceedance-strip-series="nz_emi:total:NZ"');
+    expect(html).toContain('data-pinball-chart="1"');
+    expect(html).toContain('data-pinball-mode="step"');
+    expect(html).toContain("Combined wQL (τ=0.999):");
+    expect(html.split('class="svg-scroll-wrap"').length - 1).toBe(3);
   });
 
   it("renders untruncated exceedance strip and pinball loss chart in single-series view", () => {
@@ -63,6 +71,9 @@ describe("modelsTraceModel axis polish", () => {
     );
     expect(html).toContain('data-exceedance-strip="1"');
     expect(html).toContain('data-pinball-chart="1"');
+    expect(html).toContain('data-pinball-mode="step"');
+    expect(html.indexOf(">Per-5m</button>")).toBeGreaterThan(-1);
+    expect(html.indexOf(">Per-5m</button>")).toBeLessThan(html.indexOf(">Cumulative</button>"));
     expect(html).toContain('data-pinball-baseline="1"');
     expect(html).toContain("Shortfall Cost");
   });

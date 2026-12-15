@@ -51,10 +51,6 @@ function ChartLegend({ window, hasSwitches }: { readonly window: AxisWindow; rea
           Hourly Min–Max Band
         </span>
       )}
-      <span className="legend-item">
-        <span className="legend-dot legend-dot--err" />
-        5m Exceedance (actual &gt; forecast)
-      </span>
       {hasSwitches && (
         <span className="legend-item">
           <span className="legend-line legend-line--switch" />
@@ -87,11 +83,6 @@ function ForecastSvg({ model, title }: { readonly model: ChartModel; readonly ti
       ))}
       {model.actualPath && <path d={model.actualPath} fill="none" stroke="var(--text)" strokeWidth="1.8" />}
       {model.forecastPath && <path d={model.forecastPath} fill="none" stroke="var(--accent)" strokeWidth="1.8" strokeDasharray="5 3" />}
-      {model.exceedances.map((pt) => (
-        <circle key={pt.key} cx={pt.x} cy={pt.y} r="3.1" fill="var(--err)" data-exceedance-marker="1">
-          <title>{pt.tooltip}</title>
-        </circle>
-      ))}
       {model.xTicks.map((t, i) => (
         <text
           key={`x-${i}`} x={t.pos} y={CHART_H - 12}
@@ -113,7 +104,6 @@ export function ForecastVsActualChart({
   const tz = normalizeTimeZone(timeZone);
   const startUtc = asOfUtc - WINDOW_SECS[window];
   const model = buildChartModel(series, timeline, horizonSeconds, asOfUtc, window, tz);
-  const showTruncation = window === "30d" && series.exceedancesTruncated;
   const switchInputs: readonly PinballSwitchInput[] = timeline.slice(1).map((entry) => ({
     key: `${entry.effectiveFromUtc}-${entry.forecasterId}`,
     tsUtc: entry.effectiveFromUtc + horizonSeconds,
@@ -154,12 +144,6 @@ export function ForecastVsActualChart({
         </div>
       </div>
       <ChartLegend window={window} hasSwitches={model.switches.length > 0} />
-      {showTruncation && (
-        <p className="meta" style={{ marginBottom: "0.5rem" }}>
-          Showing top {series.exceedances30d.length.toLocaleString("en-US")} of{" "}
-          {series.totalExceedances30d.toLocaleString("en-US")} 5m exceedances by shortfall (all metrics exact 5m).
-        </p>
-      )}
       {!model.hasData ? (
         <p className="meta">No forecast or actual points in this window yet.</p>
       ) : (

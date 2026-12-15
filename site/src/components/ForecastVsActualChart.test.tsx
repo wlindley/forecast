@@ -8,7 +8,7 @@ describe("ForecastVsActualChart", () => {
   const payload = parseActiveModelPayload(makeSampleActiveModelPayload());
   const series = payload.series[0];
 
-  it("renders 30d hourly envelope, switch marker, and 5m exceedance markers in local time", () => {
+  it("renders 30d hourly envelope, switch marker, and untruncated exceedance strip without red dots", () => {
     const html = renderToStaticMarkup(
       <ForecastVsActualChart
         series={series}
@@ -22,9 +22,14 @@ describe("ForecastVsActualChart", () => {
     expect(html).toContain("Hourly Peak Actual");
     expect(html).toContain("Active Forecaster");
     expect(html).toContain('data-switch-marker="quantile-v2@2"');
-    expect(html).toContain('data-exceedance-marker="1"');
+    expect(html).not.toContain('data-exceedance-marker="1"');
+    expect(html).not.toContain("5m Exceedance (actual &gt; forecast)");
+    expect(html).not.toContain("legend-dot--err");
     expect(html).toContain('data-exceedance-strip="1"');
     expect(html).toContain('data-pinball-chart="1"');
+    expect(html).toContain('data-pinball-mode="step"');
+    expect(html.indexOf(">Hourly</button>")).toBeGreaterThan(-1);
+    expect(html.indexOf(">Hourly</button>")).toBeLessThan(html.indexOf(">Cumulative</button>"));
     expect(html).toContain("Exceedance Strip (untruncated):");
     expect(html).toContain("Axis in local time (America/New_York)");
     expect(html).toContain("EST");
@@ -32,7 +37,7 @@ describe("ForecastVsActualChart", () => {
     expect(html).not.toContain("Showing top");
   });
 
-  it("renders 24h exact 5-minute view and 7d view cleanly across timezones", () => {
+  it("renders 24h exact 5-minute view and 7d view cleanly across timezones without exceedance dots", () => {
     const html24 = renderToStaticMarkup(
       <ForecastVsActualChart
         series={series}
@@ -46,7 +51,11 @@ describe("ForecastVsActualChart", () => {
     expect(html24).toContain("Exact 5m Actual");
     expect(html24).toContain("Axis in local time (America/Los_Angeles)");
     expect(html24).toContain("PST");
-    expect(html24).toContain('data-exceedance-marker="1"');
+    expect(html24).not.toContain('data-exceedance-marker="1"');
+    expect(html24).toContain('data-exceedance-strip="1"');
+    expect(html24).toContain('data-pinball-mode="step"');
+    expect(html24.indexOf(">Per-5m</button>")).toBeGreaterThan(-1);
+    expect(html24.indexOf(">Per-5m</button>")).toBeLessThan(html24.indexOf(">Cumulative</button>"));
 
     const html7d = renderToStaticMarkup(
       <ForecastVsActualChart
@@ -59,10 +68,11 @@ describe("ForecastVsActualChart", () => {
       />,
     );
     expect(html7d).toContain("Hourly Peak Actual");
-    expect(html7d).toContain('data-exceedance-marker="1"');
+    expect(html7d).not.toContain('data-exceedance-marker="1"');
+    expect(html7d).toContain('data-exceedance-strip="1"');
   });
 
-  it("renders truncation notice when exceedances30d is capped and handles empty series", () => {
+  it("omits truncation notice even when exceedances30d is capped and handles empty series", () => {
     const truncated = { ...series, totalExceedances30d: 4120, exceedancesTruncated: true };
     const htmlTrunc = renderToStaticMarkup(
       <ForecastVsActualChart
@@ -72,7 +82,8 @@ describe("ForecastVsActualChart", () => {
         asOfUtc={payload.asOfUtc}
       />,
     );
-    expect(htmlTrunc).toContain("Showing top 1 of 4,120");
+    expect(htmlTrunc).not.toContain("Showing top");
+    expect(htmlTrunc).toContain("Exceedance Strip (untruncated):");
 
     const empty = { ...series, detail24h: [], hourly30d: [], exceedances30d: [], totalExceedances30d: 0, exceedancesTruncated: false };
     const htmlEmpty = renderToStaticMarkup(

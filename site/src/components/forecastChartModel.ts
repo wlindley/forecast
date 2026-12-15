@@ -9,7 +9,6 @@ export const PAD_R = 16;
 export const PAD_T = 22;
 export const PAD_B = 34;
 
-export interface ChartMarker { readonly key: string; readonly x: number; readonly y: number; readonly tooltip: string; }
 export interface SwitchMarker { readonly key: string; readonly x: number; readonly label: string; readonly tooltip: string; }
 export interface AxisTick { readonly pos: number; readonly label: string; }
 export interface ChartModel {
@@ -17,7 +16,6 @@ export interface ChartModel {
   readonly bandPaths: readonly string[];
   readonly actualPath: string;
   readonly forecastPath: string;
-  readonly exceedances: readonly ChartMarker[];
   readonly switches: readonly SwitchMarker[];
   readonly yTicks: readonly AxisTick[];
   readonly xTicks: readonly AxisTick[];
@@ -116,12 +114,6 @@ function buildSwitches(
     }));
 }
 
-function exceedanceTooltip(
-  ts: number, actual: number, forecast: number, shortfall: number, fcId: string | null, timeZone?: string,
-): string {
-  return `${formatLocalDateTime(ts, timeZone)} · Actual ${actual.toFixed(1)} kW > Forecast ${forecast.toFixed(1)} kW (shortfall ${shortfall.toFixed(1)} kW · ${fcId ?? "unknown"})`;
-}
-
 function build24hModel(
   series: ActiveModelSeriesPayload, timeline: readonly ActiveForecasterTimelineEntry[],
   horizonSeconds: number, startUtc: number, asOfUtc: number, timeZone?: string,
@@ -129,17 +121,11 @@ function build24hModel(
   const pts = series.detail24h.filter((p) => p.tsUtc >= startUtc && p.tsUtc <= asOfUtc);
   const vals = pts.flatMap((p) => [p.actualKw, p.forecastKw]).filter((v): v is number => v !== null);
   const s = makeScale(startUtc, asOfUtc, vals);
-  const exceedances: ChartMarker[] = pts
-    .filter((p) => p.isExceedance && p.actualKw !== null && p.forecastKw !== null)
-    .map((p) => ({
-      key: `exc-${p.tsUtc}`, x: s.xOf(p.tsUtc), y: s.yOf(p.actualKw as number),
-      tooltip: exceedanceTooltip(p.tsUtc, p.actualKw as number, p.forecastKw as number, (p.actualKw as number) - (p.forecastKw as number), p.forecasterId, timeZone),
-    }));
   return {
     hasData: vals.length > 0, bandPaths: [],
     actualPath: buildLinePath(pts.map((p) => [p.tsUtc, p.actualKw] as const), s),
     forecastPath: buildLinePath(pts.map((p) => [p.tsUtc, p.forecastKw] as const), s),
-    exceedances, switches: buildSwitches(timeline, horizonSeconds, s, timeZone), ...buildAxes(s, "24h", timeZone),
+    switches: buildSwitches(timeline, horizonSeconds, s, timeZone), ...buildAxes(s, "24h", timeZone),
   };
 }
 
@@ -148,23 +134,17 @@ function buildEnvelopeModel(
   horizonSeconds: number, startUtc: number, asOfUtc: number, window: AxisWindow, timeZone?: string,
 ): ChartModel {
   const buckets = series.hourly30d.filter((b) => b.bucketStartUtc + 3600 >= startUtc && b.bucketStartUtc <= asOfUtc);
-  const excs = series.exceedances30d.filter((e) => e.tsUtc >= startUtc && e.tsUtc <= asOfUtc);
-  const vals = [
-    ...buckets.flatMap((b) => [b.actualMinKw, b.actualMaxKw, b.forecastAtMaxActualKw]),
-    ...excs.flatMap((e) => [e.actualKw, e.forecastKw]),
-  ].filter((v): v is number => v !== null);
+  const vals = buckets
+    .flatMap((b) => [b.actualMinKw, b.actualMaxKw, b.forecastAtMaxActualKw])
+    .filter((v): v is number => v !== null);
   const s = makeScale(startUtc, asOfUtc, vals);
   const mid = (bStart: number): number => Math.max(startUtc, Math.min(asOfUtc, bStart + 1800));
-  const exceedances: ChartMarker[] = excs.map((e) => ({
-    key: `exc-${e.tsUtc}`, x: s.xOf(e.tsUtc), y: s.yOf(e.actualKw),
-    tooltip: exceedanceTooltip(e.tsUtc, e.actualKw, e.forecastKw, e.shortfallKw, e.forecasterId, timeZone),
-  }));
   return {
     hasData: vals.length > 0,
     bandPaths: buildBandPaths(buckets.map((b) => [mid(b.bucketStartUtc), b.actualMinKw, b.actualMaxKw] as const), s),
     actualPath: buildLinePath(buckets.map((b) => [mid(b.bucketStartUtc), b.actualMaxKw] as const), s),
     forecastPath: buildLinePath(buckets.map((b) => [mid(b.bucketStartUtc), b.forecastAtMaxActualKw] as const), s),
-    exceedances, switches: buildSwitches(timeline, horizonSeconds, s, timeZone), ...buildAxes(s, window, timeZone),
+    switches: buildSwitches(timeline, horizonSeconds, s, timeZone), ...buildAxes(s, window, timeZone),
   };
 }
 

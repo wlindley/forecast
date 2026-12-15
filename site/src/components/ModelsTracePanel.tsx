@@ -1,20 +1,23 @@
 import { useState, type ReactElement } from "react";
 import { normalizeTimeZone } from "../data/timeFormat";
 import type { ModelsTrace } from "../data/types";
-import { formatHorizonLabel } from "./modelsLeaderboard";
+import { formatHorizonLabel, shortSeriesLabel } from "./modelsLeaderboard";
 import {
   TRACE_H, TRACE_PAD_B, TRACE_PAD_L, TRACE_PAD_R, TRACE_PAD_T, TRACE_W,
   buildOverlayTraceChartModel, buildTraceChartModel, seriesColorForIndex, seriesTintBgForIndex,
   type OverlayTraceChartModel, type TraceChartModel, type TraceViewMode,
 } from "./modelsTraceModel";
 import {
+  buildCombinedWqlModel,
   buildDetailExceedanceStrip,
   buildDetailPinballModel,
   buildHourlyExceedanceStrip,
   buildHourlyPinballModel,
+  buildOverlayExceedanceStrips,
+  type CombinedWqlSeriesInput,
   type PinballDisplayMode,
 } from "./pinballDiagnostics";
-import { PinballDiagnosticsStrip } from "./PinballDiagnosticsStrip";
+import { OverlayPinballDiagnosticsStrip, PinballDiagnosticsStrip } from "./PinballDiagnosticsStrip";
 
 function TraceSvg({ model, title }: { readonly model: TraceChartModel; readonly title: string }): ReactElement {
   return (
@@ -30,9 +33,6 @@ function TraceSvg({ model, title }: { readonly model: TraceChartModel; readonly 
       {model.baselinePath && <path d={model.baselinePath} fill="none" stroke="var(--muted)" strokeWidth="1.2" strokeDasharray="3 3" />}
       {model.actualPath && <path d={model.actualPath} fill="none" stroke="var(--text)" strokeWidth="1.8" />}
       {model.forecastPath && <path d={model.forecastPath} fill="none" stroke="var(--accent)" strokeWidth="1.8" strokeDasharray="5 3" />}
-      {model.exceedances.map((pt) => (
-        <circle key={pt.key} cx={pt.x} cy={pt.y} r="3.1" fill="var(--err)" data-exceedance-marker="1"><title>{pt.tooltip}</title></circle>
-      ))}
       {model.xTicks.map((t, i) => (
         <text key={`x-${i}`} x={t.pos} y={TRACE_H - 12} textAnchor={i === 0 ? "start" : i === model.xTicks.length - 1 ? "end" : "middle"} fontSize="10" fill="var(--muted)">{t.label}</text>
       ))}
@@ -61,9 +61,6 @@ function OverlayTraceSvg({ model, title }: { readonly model: OverlayTraceChartMo
         <g key={curve.seriesId} data-overlay-series={curve.seriesId}>
           {curve.actualPath && <path d={curve.actualPath} fill="none" stroke={curve.color} strokeWidth="1.8" />}
           {curve.forecastPath && <path d={curve.forecastPath} fill="none" stroke={curve.color} strokeWidth="1.6" strokeDasharray="5 3" opacity="0.85" />}
-          {curve.exceedances.map((pt) => (
-            <circle key={pt.key} cx={pt.x} cy={pt.y} r="3.1" fill="var(--err)" data-exceedance-marker="1"><title>{pt.tooltip}</title></circle>
-          ))}
         </g>
       ))}
       {model.xTicks.map((t, i) => (
@@ -137,13 +134,12 @@ function OverlayLegend({
           </button>
         );
       })}
-      <span className="pill pill--err"><span className="legend-dot legend-dot--err" />Exceedance</span>
     </div>
   );
 }
 
 export function ModelsTracePanel({
-  traces, selectedSeriesId, onSelectSeries, viewMode, onViewModeChange, timeZone,
+  traces, selectedSeriesId, onSelectSeries, viewMode, onViewModeChange, timeZone, initialHiddenSeries = [],
 }: {
   readonly traces: readonly ModelsTrace[];
   readonly selectedSeriesId: string | null;
@@ -151,8 +147,9 @@ export function ModelsTracePanel({
   readonly viewMode: TraceViewMode;
   readonly onViewModeChange: (mode: TraceViewMode) => void;
   readonly timeZone?: string;
+  readonly initialHiddenSeries?: readonly string[];
 }): ReactElement | null {
-  const [hiddenSeries, setHiddenSeries] = useState<ReadonlySet<string>>(() => new Set());
+  const [hiddenSeries, setHiddenSeries] = useState<ReadonlySet<string>>(() => new Set(initialHiddenSeries));
   if (traces.length === 0) return null;
 
   const tz = normalizeTimeZone(timeZone);
@@ -223,6 +220,19 @@ function OverlayTraceBody({
   readonly timeZone: string;
 }): ReactElement {
   const model = buildOverlayTraceChartModel(traces, viewMode, colorBySeries, timeZone);
+  const seriesInputs: readonly CombinedWqlSeriesInput[] = traces.map((t, idx) => ({
+    seriesId: t.seriesId,
+    shortLabel: shortSeriesLabel(t.seriesId),
+    color: colorBySeries.get(t.seriesId) ?? seriesColorForIndex(idx),
+    detailPoints: t.detailTail,
+    hourlyBuckets: t.hourly,
+    exceedances: t.exceedances,
+  }));
+  const tau = traces[0]?.targetQuantile ?? 0.999;
+  const strips = buildOverlayExceedanceStrips(seriesInputs, viewMode, model.startUtc, model.endUtc, timeZone);
+  const buildCombinedWql = (mode: PinballDisplayMode) => (
+    buildCombinedWqlModel(seriesInputs, viewMode, tau, model.startUtc, model.endUtc, mode, timeZone)
+  );
   return (
     <>
       <OverlayLegend
@@ -234,7 +244,16 @@ function OverlayTraceBody({
       {!model.hasData ? (
         <p className="meta">No trace points available in this view mode.</p>
       ) : (
-        <div className="svg-scroll-wrap"><OverlayTraceSvg model={model} title={title} /></div>
+        <>
+          <div className="svg-scroll-wrap"><OverlayTraceSvg model={model} title={title} /></div>
+          <OverlayPinballDiagnosticsStrip
+            strips={strips}
+            buildCombinedWql={buildCombinedWql}
+            tau={tau}
+            stepLabel={viewMode === "detail" ? "Per-5m" : "Hourly"}
+            titlePrefix={`${traces[0].modelAlias} overlay`}
+          />
+        </>
       )}
     </>
   );
@@ -270,13 +289,7 @@ function SingleTraceBody({
         <span className="legend-item"><span className="legend-line legend-line--forecast" />Forecast</span>
         {model.baselinePath && <span className="legend-item"><span className="legend-line legend-line--baseline" />Persistence Baseline</span>}
         {viewMode === "hourly" && <span className="legend-item"><span className="legend-swatch" />Hourly Min–Max Band</span>}
-        <span className="legend-item"><span className="legend-dot legend-dot--err" />Exceedance (actual &gt; forecast)</span>
       </div>
-      {trace.exceedancesTruncated && (
-        <p className="meta" style={{ marginBottom: "0.5rem" }}>
-          Showing top {trace.exceedances.length.toLocaleString("en-US")} of {trace.totalExceedances.toLocaleString("en-US")} exceedances by shortfall.
-        </p>
-      )}
       {!model.hasData ? (
         <p className="meta">No trace points available in this view mode.</p>
       ) : (
