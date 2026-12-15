@@ -30,9 +30,6 @@ function TraceSvg({ model, title }: { readonly model: TraceChartModel; readonly 
       {model.baselinePath && <path d={model.baselinePath} fill="none" stroke="var(--muted)" strokeWidth="1.2" strokeDasharray="3 3" />}
       {model.actualPath && <path d={model.actualPath} fill="none" stroke="var(--text)" strokeWidth="1.8" />}
       {model.forecastPath && <path d={model.forecastPath} fill="none" stroke="var(--accent)" strokeWidth="1.8" strokeDasharray="5 3" />}
-      {model.exceedances.map((pt) => (
-        <circle key={pt.key} cx={pt.x} cy={pt.y} r="3.1" fill="var(--err)" data-exceedance-marker="1"><title>{pt.tooltip}</title></circle>
-      ))}
       {model.xTicks.map((t, i) => (
         <text key={`x-${i}`} x={t.pos} y={TRACE_H - 12} textAnchor={i === 0 ? "start" : i === model.xTicks.length - 1 ? "end" : "middle"} fontSize="10" fill="var(--muted)">{t.label}</text>
       ))}
@@ -61,9 +58,6 @@ function OverlayTraceSvg({ model, title }: { readonly model: OverlayTraceChartMo
         <g key={curve.seriesId} data-overlay-series={curve.seriesId}>
           {curve.actualPath && <path d={curve.actualPath} fill="none" stroke={curve.color} strokeWidth="1.8" />}
           {curve.forecastPath && <path d={curve.forecastPath} fill="none" stroke={curve.color} strokeWidth="1.6" strokeDasharray="5 3" opacity="0.85" />}
-          {curve.exceedances.map((pt) => (
-            <circle key={pt.key} cx={pt.x} cy={pt.y} r="3.1" fill="var(--err)" data-exceedance-marker="1"><title>{pt.tooltip}</title></circle>
-          ))}
         </g>
       ))}
       {model.xTicks.map((t, i) => (
@@ -137,7 +131,6 @@ function OverlayLegend({
           </button>
         );
       })}
-      <span className="pill pill--err"><span className="legend-dot legend-dot--err" />Exceedance</span>
     </div>
   );
 }
@@ -270,13 +263,7 @@ function SingleTraceBody({
         <span className="legend-item"><span className="legend-line legend-line--forecast" />Forecast</span>
         {model.baselinePath && <span className="legend-item"><span className="legend-line legend-line--baseline" />Persistence Baseline</span>}
         {viewMode === "hourly" && <span className="legend-item"><span className="legend-swatch" />Hourly Min–Max Band</span>}
-        <span className="legend-item"><span className="legend-dot legend-dot--err" />Exceedance (actual &gt; forecast)</span>
       </div>
-      {trace.exceedancesTruncated && (
-        <p className="meta" style={{ marginBottom: "0.5rem" }}>
-          Showing top {trace.exceedances.length.toLocaleString("en-US")} of {trace.totalExceedances.toLocaleString("en-US")} exceedances by shortfall.
-        </p>
-      )}
       {!model.hasData ? (
         <p className="meta">No trace points available in this view mode.</p>
       ) : (

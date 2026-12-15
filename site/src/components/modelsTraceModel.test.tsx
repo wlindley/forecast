@@ -46,7 +46,8 @@ describe("modelsTraceModel axis polish", () => {
     );
     expect(html).toContain('data-peak-ref="1"');
     expect(html).toContain("var(--series-0-bg, var(--panel-alt))");
-    expect(html).toContain("pill pill--err");
+    expect(html).not.toContain("pill pill--err");
+    expect(html).not.toContain('data-exceedance-marker="1"');
   });
 
   it("renders untruncated exceedance strip and pinball loss chart in single-series view", () => {

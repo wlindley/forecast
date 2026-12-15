@@ -104,6 +104,7 @@ describe("modelsTraceModel overlay normalization", () => {
       "America/Los_Angeles",
     );
     expect(model.hasData).toBe(true);
+    expect(model.endUtc).toBeGreaterThan(model.startUtc);
     expect(model.curves).toHaveLength(2);
     expect(model.curves[0].actualPath).toBe(model.curves[1].actualPath);
     expect(model.yTicks[model.yTicks.length - 1].label).toContain("%");
@@ -163,7 +164,9 @@ describe("ModelsViews components", () => {
     expect(detailHtml).toContain("Axis in local time (America/New_York)");
     expect(detailHtml).toContain("2026-12-11 14:30 EST");
     expect(detailHtml).not.toContain("Pacific Time");
-    expect(detailHtml).toContain('data-exceedance-marker="1"');
+    expect(detailHtml).not.toContain('data-exceedance-marker="1"');
+    expect(detailHtml).not.toContain("Exceedance (actual &gt; forecast)");
+    expect(detailHtml).not.toContain("legend-dot--err");
     expect(detailHtml).not.toContain("All Series (Overlay)");
 
     const truncTrace = { ...trace, totalExceedances: 312, exceedancesTruncated: true };
@@ -179,7 +182,8 @@ describe("ModelsViews components", () => {
     );
     expect(hourlyHtml).toContain("Hourly Peak Actual");
     expect(hourlyHtml).toContain("Hourly Min–Max Band");
-    expect(hourlyHtml).toContain("Showing top 1 of 312 exceedances by shortfall.");
+    expect(hourlyHtml).not.toContain('data-exceedance-marker="1"');
+    expect(hourlyHtml).not.toContain("Showing top");
 
     const secondSeriesTrace = { ...trace, seriesId: "nz_emi:total:NZ" };
     const overlayHtml = renderToStaticMarkup(
@@ -195,6 +199,8 @@ describe("ModelsViews components", () => {
     expect(overlayHtml).toContain("All Series (Overlay)");
     expect(overlayHtml).toContain("Normalized (% of series max actual)");
     expect(overlayHtml).toContain('data-overlay-chart="1"');
+    expect(overlayHtml).not.toContain('data-exceedance-marker="1"');
+    expect(overlayHtml).not.toContain("pill pill--err");
     expect(overlayHtml).toContain('data-overlay-series="heatpump:fleet_total"');
     expect(overlayHtml).toContain('data-overlay-series="nz_emi:total:NZ"');
     expect(overlayHtml).toContain('data-overlay-toggle="heatpump:fleet_total"');
