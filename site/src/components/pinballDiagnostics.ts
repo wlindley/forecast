@@ -1,0 +1,523 @@
+import { formatLocalDateTime, type AxisWindow } from "../data/timeFormat";
+import { computeNiceTicks, formatTraceXTick } from "./modelsTraceModel";
+
+export const DIAG_W = 760;
+export const DIAG_PAD_L = 62;
+export const DIAG_PAD_R = 16;
+export const STRIP_H = 26;
+export const STRIP_BAR_Y = 6;
+export const STRIP_BAR_H = 14;
+export const PINBALL_H = 132;
+export const PINBALL_PAD_T = 16;
+export const PINBALL_PAD_B = 28;
+
+export type PinballDisplayMode = "cumulative" | "step";
+
+export interface PinballDetailInput {
+  readonly tsUtc: number;
+  readonly actualKw: number | null;
+  readonly forecastKw: number | null;
+  readonly baselineKw?: number | null;
+  readonly isExceedance: boolean;
+}
+
+export interface PinballHourlyInput {
+  readonly bucketStartUtc: number;
+  readonly actualMeanKw: number | null;
+  readonly actualMaxKw: number | null;
+  readonly forecastAtMaxActualKw: number | null;
+  readonly forecastMeanKw: number | null;
+  readonly exceedanceCount: number;
+  readonly slotCount: number;
+}
+
+export interface PinballExceedanceInput {
+  readonly tsUtc: number;
+  readonly shortfallKw: number;
+}
+
+export interface PinballSwitchInput {
+  readonly key: string;
+  readonly tsUtc: number;
+  readonly label: string;
+}
+
+export interface ExceedanceStripCell {
+  readonly key: string;
+  readonly x: number;
+  readonly width: number;
+  readonly opacity: number;
+  readonly count: number;
+  readonly tooltip: string;
+}
+
+export interface ExceedanceStripModel {
+  readonly cells: readonly ExceedanceStripCell[];
+  readonly totalExceedances: number;
+  readonly affectedBuckets: number;
+  readonly totalBuckets: number;
+  readonly isHourly: boolean;
+}
+
+export interface PinballAxisTick {
+  readonly pos: number;
+  readonly label: string;
+}
+
+export interface PinballBar {
+  readonly key: string;
+  readonly x: number;
+  readonly width: number;
+  readonly excessY: number;
+  readonly excessH: number;
+  readonly shortfallY: number;
+  readonly shortfallH: number;
+  readonly tooltip: string;
+}
+
+export interface PinballSwitchLine {
+  readonly key: string;
+  readonly x: number;
+  readonly label: string;
+}
+
+export interface PinballSummary {
+  readonly meanPinballKw: number | null;
+  readonly meanShortfallPinballKw: number | null;
+  readonly meanExcessPinballKw: number | null;
+  readonly shortfallSharePct: number | null;
+  readonly baselineMeanPinballKw: number | null;
+  readonly isEstimated: boolean;
+}
+
+export interface PinballChartModel {
+  readonly hasData: boolean;
+  readonly mode: PinballDisplayMode;
+  readonly unitLabel: string;
+  readonly excessAreaPath: string;
+  readonly shortfallAreaPath: string;
+  readonly totalLinePath: string;
+  readonly baselinePath: string;
+  readonly bars: readonly PinballBar[];
+  readonly switches: readonly PinballSwitchLine[];
+  readonly yTicks: readonly PinballAxisTick[];
+  readonly xTicks: readonly PinballAxisTick[];
+  readonly summary: PinballSummary;
+}
+
+interface PinballStepPoint {
+  readonly tsUtc: number;
+  readonly spanSeconds: number;
+  readonly weightHours: number;
+  readonly shortfallKw: number;
+  readonly excessKw: number;
+  readonly baselineKw: number | null;
+}
+
+export function computeSlotPinball(
+  actualKw: number,
+  forecastKw: number,
+  tau: number,
+): { readonly shortfallCost: number; readonly excessCost: number; readonly total: number } {
+  const shortfallCost = tau * Math.max(0, actualKw - forecastKw);
+  const excessCost = (1 - tau) * Math.max(0, forecastKw - actualKw);
+  return { shortfallCost, excessCost, total: shortfallCost + excessCost };
+}
+
+function makeXOf(startUtc: number, endUtc: number): (ts: number) => number {
+  const spanX = Math.max(1, endUtc - startUtc);
+  const plotW = DIAG_W - DIAG_PAD_L - DIAG_PAD_R;
+  return (ts: number) => DIAG_PAD_L + Math.max(0, Math.min(1, (ts - startUtc) / spanX)) * plotW;
+}
+
+export function formatPinballTick(v: number): string {
+  const abs = Math.abs(v);
+  if (abs >= 1_000_000) return `${Number((v / 1_000_000).toFixed(2))}M`;
+  if (abs >= 1000) return `${Number((v / 1000).toFixed(2))}k`;
+  if (abs >= 100 || Number.isInteger(v)) return v.toFixed(0);
+  if (abs >= 10) return v.toFixed(1);
+  return v.toFixed(2);
+}
+
+export function buildDetailExceedanceStrip(
+  points: readonly PinballDetailInput[],
+  startUtc: number,
+  endUtc: number,
+  timeZone?: string,
+): ExceedanceStripModel {
+  const xOf = makeXOf(startUtc, endUtc);
+  const plotW = DIAG_W - DIAG_PAD_L - DIAG_PAD_R;
+  const tickW = Math.max(2, plotW / Math.max(1, points.length));
+  const cells: ExceedanceStripCell[] = [];
+  for (const pt of points) {
+    if (!pt.isExceedance || pt.tsUtc < startUtc || pt.tsUtc > endUtc) continue;
+    const x = Math.max(DIAG_PAD_L, xOf(pt.tsUtc) - tickW / 2);
+    cells.push({
+      key: `strip-d-${pt.tsUtc}`,
+      x,
+      width: tickW,
+      opacity: 0.9,
+      count: 1,
+      tooltip: `${formatLocalDateTime(pt.tsUtc, timeZone)} · 5m exceedance`,
+    });
+  }
+  return {
+    cells,
+    totalExceedances: cells.length,
+    affectedBuckets: cells.length,
+    totalBuckets: points.length,
+    isHourly: false,
+  };
+}
+
+export function buildHourlyExceedanceStrip(
+  buckets: readonly PinballHourlyInput[],
+  startUtc: number,
+  endUtc: number,
+  timeZone?: string,
+): ExceedanceStripModel {
+  const xOf = makeXOf(startUtc, endUtc);
+  const cells: ExceedanceStripCell[] = [];
+  let totalExceedances = 0;
+  for (const b of buckets) {
+    if (b.exceedanceCount <= 0) continue;
+    totalExceedances += b.exceedanceCount;
+    const x0 = xOf(Math.max(startUtc, b.bucketStartUtc));
+    const x1 = xOf(Math.min(endUtc, b.bucketStartUtc + 3600));
+    const rate = b.exceedanceCount / Math.max(1, b.slotCount);
+    cells.push({
+      key: `strip-h-${b.bucketStartUtc}`,
+      x: x0,
+      width: Math.max(1.8, x1 - x0),
+      opacity: Number((0.35 + 0.65 * Math.min(1, rate)).toFixed(2)),
+      count: b.exceedanceCount,
+      tooltip: `${formatLocalDateTime(b.bucketStartUtc, timeZone)} · ${b.exceedanceCount}/${b.slotCount} slots exceeded`,
+    });
+  }
+  return {
+    cells,
+    totalExceedances,
+    affectedBuckets: cells.length,
+    totalBuckets: buckets.length,
+    isHourly: true,
+  };
+}
+
+function groupExceedancesByHour(
+  exceedances: readonly PinballExceedanceInput[],
+): Map<number, { sum: number; count: number }> {
+  const byHour = new Map<number, { sum: number; count: number }>();
+  for (const e of exceedances) {
+    const bStart = Math.floor((e.tsUtc - 300) / 3600) * 3600;
+    const prev = byHour.get(bStart);
+    if (prev) {
+      prev.sum += e.shortfallKw;
+      prev.count += 1;
+    } else {
+      byHour.set(bStart, { sum: e.shortfallKw, count: 1 });
+    }
+  }
+  return byHour;
+}
+
+function detailSteps(points: readonly PinballDetailInput[], tau: number): readonly PinballStepPoint[] {
+  const steps: PinballStepPoint[] = [];
+  for (const p of points) {
+    if (p.actualKw === null || p.forecastKw === null) continue;
+    const { shortfallCost, excessCost } = computeSlotPinball(p.actualKw, p.forecastKw, tau);
+    const baselineKw = p.baselineKw !== undefined && p.baselineKw !== null
+      ? computeSlotPinball(p.actualKw, p.baselineKw, tau).total
+      : null;
+    steps.push({
+      tsUtc: p.tsUtc,
+      spanSeconds: 300,
+      weightHours: 300 / 3600,
+      shortfallKw: shortfallCost,
+      excessKw: excessCost,
+      baselineKw,
+    });
+  }
+  return steps;
+}
+
+function hourlySteps(
+  buckets: readonly PinballHourlyInput[],
+  exceedances: readonly PinballExceedanceInput[],
+  tau: number,
+): readonly PinballStepPoint[] {
+  const excByHour = groupExceedancesByHour(exceedances);
+  const steps: PinballStepPoint[] = [];
+  for (const b of buckets) {
+    if (b.slotCount <= 0) continue;
+    if (b.actualMeanKw === null && b.actualMaxKw === null) continue;
+    if (b.forecastMeanKw === null && b.forecastAtMaxActualKw === null) continue;
+    const exc = excByHour.get(b.bucketStartUtc);
+    let shortfallKw = 0;
+    if (b.exceedanceCount > 0) {
+      if (exc && exc.count > 0) {
+        shortfallKw = (tau * exc.sum * (b.exceedanceCount / exc.count)) / b.slotCount;
+      } else if (b.actualMaxKw !== null && b.forecastAtMaxActualKw !== null) {
+        shortfallKw = tau * Math.max(0, b.actualMaxKw - b.forecastAtMaxActualKw) * (b.exceedanceCount / b.slotCount);
+      }
+    }
+    const covFrac = Math.max(0, (b.slotCount - b.exceedanceCount) / b.slotCount);
+    const excessKw = b.actualMeanKw !== null && b.forecastMeanKw !== null
+      ? (1 - tau) * Math.max(0, b.forecastMeanKw - b.actualMeanKw) * covFrac
+      : 0;
+    steps.push({
+      tsUtc: b.bucketStartUtc + 1800,
+      spanSeconds: 3600,
+      weightHours: (b.slotCount * 300) / 3600,
+      shortfallKw,
+      excessKw,
+      baselineKw: null,
+    });
+  }
+  return steps;
+}
+
+function summarizeSteps(steps: readonly PinballStepPoint[], isEstimated: boolean): PinballSummary {
+  if (steps.length === 0) {
+    return {
+      meanPinballKw: null,
+      meanShortfallPinballKw: null,
+      meanExcessPinballKw: null,
+      shortfallSharePct: null,
+      baselineMeanPinballKw: null,
+      isEstimated,
+    };
+  }
+  let wSum = 0;
+  let sfSum = 0;
+  let exSum = 0;
+  let baseSum = 0;
+  let baseW = 0;
+  for (const s of steps) {
+    wSum += s.weightHours;
+    sfSum += s.shortfallKw * s.weightHours;
+    exSum += s.excessKw * s.weightHours;
+    if (s.baselineKw !== null) {
+      baseSum += s.baselineKw * s.weightHours;
+      baseW += s.weightHours;
+    }
+  }
+  const meanShortfall = wSum > 0 ? sfSum / wSum : null;
+  const meanExcess = wSum > 0 ? exSum / wSum : null;
+  const meanTotal = meanShortfall !== null && meanExcess !== null ? meanShortfall + meanExcess : null;
+  const shortfallSharePct = meanTotal !== null && meanTotal > 0 && meanShortfall !== null
+    ? (meanShortfall / meanTotal) * 100
+    : meanTotal === 0 ? 0 : null;
+  return {
+    meanPinballKw: meanTotal,
+    meanShortfallPinballKw: meanShortfall,
+    meanExcessPinballKw: meanExcess,
+    shortfallSharePct,
+    baselineMeanPinballKw: baseW > 0 ? baseSum / baseW : null,
+    isEstimated,
+  };
+}
+
+function buildAreaPolygon(
+  xs: readonly number[],
+  loYs: readonly number[],
+  hiYs: readonly number[],
+): string {
+  if (xs.length < 2) return "";
+  const upper = xs.map((x, i) => `${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${hiYs[i].toFixed(1)}`);
+  const lower = [...xs].reverse().map((x, idx) => {
+    const orig = xs.length - 1 - idx;
+    return `L ${x.toFixed(1)} ${loYs[orig].toFixed(1)}`;
+  });
+  return `${upper.join(" ")} ${lower.join(" ")} Z`;
+}
+
+function buildPolyline(xs: readonly number[], ys: readonly number[]): string {
+  if (xs.length === 0) return "";
+  return xs.map((x, i) => `${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${ys[i].toFixed(1)}`).join(" ");
+}
+
+function buildPinballModelFromSteps(
+  steps: readonly PinballStepPoint[],
+  startUtc: number,
+  endUtc: number,
+  mode: PinballDisplayMode,
+  switches: readonly PinballSwitchInput[],
+  isEstimated: boolean,
+  timeZone?: string,
+  _window?: AxisWindow,
+): PinballChartModel {
+  const summary = summarizeSteps(steps, isEstimated);
+  const xOf = makeXOf(startUtc, endUtc);
+  const plotH = PINBALL_H - PINBALL_PAD_T - PINBALL_PAD_B;
+  const span = Math.max(1, endUtc - startUtc);
+  const xTicks: PinballAxisTick[] = [0, 1, 2, 3, 4].map((i) => {
+    const ts = Math.round(startUtc + (span * i) / 4);
+    return { pos: xOf(ts), label: formatTraceXTick(ts, span, timeZone) };
+  });
+  const switchLines: PinballSwitchLine[] = switches
+    .filter((sw) => sw.tsUtc >= startUtc && sw.tsUtc <= endUtc)
+    .map((sw) => ({ key: sw.key, x: xOf(sw.tsUtc), label: sw.label }));
+
+  if (steps.length === 0) {
+    return {
+      hasData: false,
+      mode,
+      unitLabel: mode === "cumulative" ? "kWh" : "kW",
+      excessAreaPath: "",
+      shortfallAreaPath: "",
+      totalLinePath: "",
+      baselinePath: "",
+      bars: [],
+      switches: switchLines,
+      yTicks: [],
+      xTicks,
+      summary,
+    };
+  }
+
+  if (mode === "cumulative") {
+    return buildCumulativeModel(steps, xOf, plotH, switchLines, xTicks, summary);
+  }
+  return buildStepBarsModel(steps, startUtc, endUtc, xOf, plotH, switchLines, xTicks, summary, timeZone);
+}
+
+function buildCumulativeModel(
+  steps: readonly PinballStepPoint[],
+  xOf: (ts: number) => number,
+  plotH: number,
+  switches: readonly PinballSwitchLine[],
+  xTicks: readonly PinballAxisTick[],
+  summary: PinballSummary,
+): PinballChartModel {
+  const xs: number[] = [];
+  const cumEx: number[] = [];
+  const cumTot: number[] = [];
+  const baseXs: number[] = [];
+  const cumBase: number[] = [];
+  let exAcc = 0;
+  let sfAcc = 0;
+  let baseAcc = 0;
+  for (const s of steps) {
+    exAcc += s.excessKw * s.weightHours;
+    sfAcc += s.shortfallKw * s.weightHours;
+    const x = xOf(s.tsUtc);
+    xs.push(x);
+    cumEx.push(exAcc);
+    cumTot.push(exAcc + sfAcc);
+    if (s.baselineKw !== null) {
+      baseAcc += s.baselineKw * s.weightHours;
+      baseXs.push(x);
+      cumBase.push(baseAcc);
+    }
+  }
+  const maxVal = Math.max(0.001, ...cumTot, ...cumBase);
+  const yTickVals = computeNiceTicks(0, maxVal, 4);
+  const maxY = yTickVals[yTickVals.length - 1];
+  const yOf = (v: number): number => PINBALL_PAD_T + plotH - Math.max(0, Math.min(1, v / maxY)) * plotH;
+  const zeroYs = xs.map(() => yOf(0));
+  const exYs = cumEx.map(yOf);
+  const totYs = cumTot.map(yOf);
+  return {
+    hasData: true,
+    mode: "cumulative",
+    unitLabel: "kWh",
+    excessAreaPath: buildAreaPolygon(xs, zeroYs, exYs),
+    shortfallAreaPath: buildAreaPolygon(xs, exYs, totYs),
+    totalLinePath: buildPolyline(xs, totYs),
+    baselinePath: buildPolyline(baseXs, cumBase.map(yOf)),
+    bars: [],
+    switches,
+    yTicks: yTickVals.map((val) => ({ pos: yOf(val), label: formatPinballTick(val) })),
+    xTicks,
+    summary,
+  };
+}
+
+function buildStepBarsModel(
+  steps: readonly PinballStepPoint[],
+  startUtc: number,
+  endUtc: number,
+  xOf: (ts: number) => number,
+  plotH: number,
+  switches: readonly PinballSwitchLine[],
+  xTicks: readonly PinballAxisTick[],
+  summary: PinballSummary,
+  timeZone?: string,
+): PinballChartModel {
+  const totals = steps.map((s) => s.excessKw + s.shortfallKw);
+  const baseVals = steps.map((s) => s.baselineKw).filter((v): v is number => v !== null);
+  const maxVal = Math.max(0.001, ...totals, ...baseVals);
+  const yTickVals = computeNiceTicks(0, maxVal, 4);
+  const maxY = yTickVals[yTickVals.length - 1];
+  const yOf = (v: number): number => PINBALL_PAD_T + plotH - Math.max(0, Math.min(1, v / maxY)) * plotH;
+  const baseY = yOf(0);
+  const plotW = DIAG_W - DIAG_PAD_L - DIAG_PAD_R;
+  const spanSec = Math.max(1, endUtc - startUtc);
+  const bars: PinballBar[] = steps.map((s) => {
+    const rawW = (s.spanSeconds / spanSec) * plotW;
+    const width = Math.max(1.5, rawW * 0.85);
+    const x = Math.max(DIAG_PAD_L, xOf(s.tsUtc) - width / 2);
+    const exTop = yOf(s.excessKw);
+    const totTop = yOf(s.excessKw + s.shortfallKw);
+    return {
+      key: `pbar-${s.tsUtc}`,
+      x,
+      width,
+      excessY: exTop,
+      excessH: Math.max(0, baseY - exTop),
+      shortfallY: totTop,
+      shortfallH: Math.max(0, exTop - totTop),
+      tooltip: `${formatLocalDateTime(s.tsUtc, timeZone)} · Pinball ${(s.excessKw + s.shortfallKw).toFixed(2)} kW (shortfall ${s.shortfallKw.toFixed(2)} · excess ${s.excessKw.toFixed(2)})`,
+    };
+  });
+  const baseXs: number[] = [];
+  const baseYs: number[] = [];
+  for (const s of steps) {
+    if (s.baselineKw === null) continue;
+    baseXs.push(xOf(s.tsUtc));
+    baseYs.push(yOf(s.baselineKw));
+  }
+  return {
+    hasData: true,
+    mode: "step",
+    unitLabel: "kW",
+    excessAreaPath: "",
+    shortfallAreaPath: "",
+    totalLinePath: "",
+    baselinePath: buildPolyline(baseXs, baseYs),
+    bars,
+    switches,
+    yTicks: yTickVals.map((val) => ({ pos: yOf(val), label: formatPinballTick(val) })),
+    xTicks,
+    summary,
+  };
+}
+
+export function buildDetailPinballModel(
+  points: readonly PinballDetailInput[],
+  tau: number,
+  startUtc: number,
+  endUtc: number,
+  mode: PinballDisplayMode,
+  switches: readonly PinballSwitchInput[] = [],
+  timeZone?: string,
+): PinballChartModel {
+  const filtered = points.filter((p) => p.tsUtc >= startUtc && p.tsUtc <= endUtc);
+  return buildPinballModelFromSteps(detailSteps(filtered, tau), startUtc, endUtc, mode, switches, false, timeZone);
+}
+
+export function buildHourlyPinballModel(
+  buckets: readonly PinballHourlyInput[],
+  exceedances: readonly PinballExceedanceInput[],
+  tau: number,
+  startUtc: number,
+  endUtc: number,
+  mode: PinballDisplayMode,
+  switches: readonly PinballSwitchInput[] = [],
+  timeZone?: string,
+): PinballChartModel {
+  const filtered = buckets.filter((b) => b.bucketStartUtc + 3600 >= startUtc && b.bucketStartUtc <= endUtc);
+  return buildPinballModelFromSteps(
+    hourlySteps(filtered, exceedances, tau), startUtc, endUtc, mode, switches, true, timeZone,
+  );
+}
