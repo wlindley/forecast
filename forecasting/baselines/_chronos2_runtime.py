@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -44,6 +44,11 @@ class Chronos2Backend(ABC):
     @abstractmethod
     def predict_quantiles(self, request: Chronos2InferenceRequest) -> NDArray[np.float64]: ...
 
+    def predict_quantiles_batch(
+        self, requests: Sequence[Chronos2InferenceRequest]
+    ) -> list[NDArray[np.float64]]:
+        return [self.predict_quantiles(req) for req in requests]
+
 
 def _to_numpy_array(value: Any) -> NDArray[np.float64]:
     if hasattr(value, "detach"):
@@ -68,6 +73,30 @@ def coerce_quantile_matrix(raw: Any, prediction_length: int, n_quantiles: int) -
     if not np.isfinite(arr).all():
         raise ValueError("Chronos-2 backend returned non-finite quantile predictions")
     return arr
+
+
+def coerce_quantile_batch(
+    raw: Any, batch_size: int, prediction_length: int, n_quantiles: int
+) -> list[NDArray[np.float64]]:
+    if batch_size == 1:
+        return [coerce_quantile_matrix(raw, prediction_length, n_quantiles)]
+    if isinstance(raw, (list, tuple)):
+        if len(raw) != batch_size:
+            raise ValueError(f"Chronos-2 backend returned {len(raw)} batch items, expected {batch_size}")
+        return [coerce_quantile_matrix(item, prediction_length, n_quantiles) for item in raw]
+    arr = _to_numpy_array(raw)
+    if arr.ndim not in (3, 4) or arr.shape[0] != batch_size:
+        raise ValueError(f"Chronos-2 backend batch shape {arr.shape} incompatible with batch_size={batch_size}")
+    return [coerce_quantile_matrix(arr[i], prediction_length, n_quantiles) for i in range(batch_size)]
+
+
+def _build_pipeline_item(request: Chronos2InferenceRequest) -> dict[str, Any]:
+    item: dict[str, Any] = {"target": request.target}
+    if request.past_covariates:
+        item["past_covariates"] = dict(request.past_covariates)
+    if request.future_covariates:
+        item["future_covariates"] = dict(request.future_covariates)
+    return item
 
 
 def _default_load_pipeline(model_id: str, device: str) -> Any:
@@ -102,20 +131,26 @@ class TorchChronos2Backend(Chronos2Backend):
         return self._pipeline
 
     def predict_quantiles(self, request: Chronos2InferenceRequest) -> NDArray[np.float64]:
+        return self.predict_quantiles_batch((request,))[0]
+
+    def predict_quantiles_batch(
+        self, requests: Sequence[Chronos2InferenceRequest]
+    ) -> list[NDArray[np.float64]]:
+        if not requests:
+            return []
+        first = requests[0]
+        if any(r.prediction_length != first.prediction_length or r.quantile_levels != first.quantile_levels for r in requests[1:]):
+            return [self.predict_quantiles(r) for r in requests]
         pipeline = self._get_pipeline()
-        item: dict[str, Any] = {"target": request.target}
-        if request.past_covariates:
-            item["past_covariates"] = dict(request.past_covariates)
-        if request.future_covariates:
-            item["future_covariates"] = dict(request.future_covariates)
+        items = [_build_pipeline_item(r) for r in requests]
         with torch.inference_mode():
             result = pipeline.predict_quantiles(
-                [item],
-                prediction_length=request.prediction_length,
-                quantile_levels=list(request.quantile_levels),
+                items,
+                prediction_length=first.prediction_length,
+                quantile_levels=list(first.quantile_levels),
             )
         raw_quantiles = result[0] if isinstance(result, tuple) else result
-        return coerce_quantile_matrix(raw_quantiles, request.prediction_length, len(request.quantile_levels))
+        return coerce_quantile_batch(raw_quantiles, len(requests), first.prediction_length, len(first.quantile_levels))
 
 
 def _utc_offset_seconds(ts_utc: int, tz: ZoneInfo) -> int:

@@ -107,7 +107,7 @@ class _PipelineRecord:
             self.inference_mode_entries += 1
         self.calls.append((inputs, prediction_length, list(quantile_levels)))
         arr = np.tile(np.linspace(10.0, 30.0, len(quantile_levels), dtype=np.float64), (1, prediction_length, 1))
-        return ([_TensorWrapper(arr)], np.full((1, prediction_length), 20.0, dtype=np.float64))
+        return ([_TensorWrapper(arr) for _ in inputs], np.full((len(inputs), prediction_length), 20.0, dtype=np.float64))
 
 
 class _CodecLookupAdapter(CodecLookup):
@@ -125,7 +125,8 @@ class Chronos2BackendAndRegistryTest(unittest.TestCase):
         self.assertIn(CHRONOS2_MODEL_NAME, reg.names)
         spec = reg.get_spec(CHRONOS2_MODEL_NAME)
         self.assertEqual(spec.version, CHRONOS2_MODEL_VERSION)
-        self.assertEqual(spec.history.lookback_seconds, MAX_CONTEXT_STEPS * INTERVAL_SECONDS)
+        self.assertEqual(spec.history.lookback_seconds, Chronos2Config().lookback_seconds)
+        self.assertEqual(spec.history.lookback_seconds, 512 * INTERVAL_SECONDS)
 
         self.assertEqual(DEFAULT_CHRONOS2_MODEL_ID, "autogluon/chronos-2-small")
         self.assertEqual(Chronos2Config().model_id, DEFAULT_CHRONOS2_MODEL_ID)
@@ -135,6 +136,7 @@ class Chronos2BackendAndRegistryTest(unittest.TestCase):
         self.assertEqual(model.config.model_id, DEFAULT_CHRONOS2_MODEL_ID)
         self.assertEqual(model.config.tail_df, 4.0)
         self.assertEqual(model.config.max_staleness_seconds, 600)
+        self.assertEqual(model.preferred_batch_size, 8)
         with self.assertRaises(ValueError):
             reg.create(CHRONOS2_MODEL_NAME, {"unknown_param": 1})
 
@@ -158,13 +160,15 @@ class Chronos2BackendAndRegistryTest(unittest.TestCase):
             quantile_levels=NATIVE_QUANTILES,
         )
         out1 = backend.predict_quantiles(inf_req)
-        out2 = backend.predict_quantiles(
-            Chronos2InferenceRequest(np.arange(32, dtype=np.float32), {}, {}, 12, NATIVE_QUANTILES)
-        )
+        req2 = Chronos2InferenceRequest(np.arange(32, dtype=np.float32), {}, {}, 12, NATIVE_QUANTILES)
+        out2 = backend.predict_quantiles(req2)
+        batch_out = backend.predict_quantiles_batch((inf_req, req2))
         self.assertEqual(out1.shape, (12, len(NATIVE_QUANTILES)))
         self.assertEqual(out2.shape, (12, len(NATIVE_QUANTILES)))
+        self.assertEqual(len(batch_out), 2)
+        self.assertEqual(len(rec.calls[-1][0]), 2)
         self.assertEqual(rec.loaded_args, [(DEFAULT_CHRONOS2_MODEL_ID, "cpu")])
-        self.assertEqual(rec.inference_mode_entries, 2)
+        self.assertEqual(rec.inference_mode_entries, 3)
         self.assertIn("past_covariates", rec.calls[0][0][0])
         self.assertIn("future_covariates", rec.calls[0][0][0])
         self.assertNotIn("past_covariates", rec.calls[1][0][0])
@@ -188,7 +192,7 @@ class Chronos2PredictAndCovariatesTest(unittest.TestCase):
             entities_fn=lambda i: 2 + (i % 3),
         )
         backend = FakeChronos2Backend(spread=2.0)
-        model = Chronos2Forecaster(backend=backend)
+        model = Chronos2Forecaster(backend=backend, lookback_seconds=MAX_CONTEXT_STEPS * INTERVAL_SECONDS)
         req = ForecastRequest(origin_utc=ctx.as_of_utc, horizon_seconds=3600, target_quantile=0.50)
         fc = model.predict(ctx, req)
         assert fc is not None

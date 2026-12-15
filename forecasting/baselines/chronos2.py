@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
 import json
 from zoneinfo import ZoneInfo
@@ -44,7 +44,9 @@ CHRONOS2_MODEL_NAME = "chronos2_small"
 CHRONOS2_MODEL_VERSION = "1"
 CHRONOS2_FORMAT_VERSION = "1"
 DEFAULT_CHRONOS2_MODEL_ID = "autogluon/chronos-2-small"
-DEFAULT_LOOKBACK_SECONDS = MAX_CONTEXT_STEPS * INTERVAL_SECONDS
+DEFAULT_CONTEXT_STEPS = 512
+DEFAULT_LOOKBACK_SECONDS = DEFAULT_CONTEXT_STEPS * INTERVAL_SECONDS
+DEFAULT_CHRONOS2_BATCH_SIZE = 8
 
 _IDX_Q50 = 10
 _IDX_Q95 = 19
@@ -222,15 +224,17 @@ class Chronos2Forecaster(Forecaster):
             ("valid_points", str(prepared.valid_count)),
         )
 
-    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
-        validate_predict_inputs(context, request)
-        prepared = _prepare_context(context, request, self._config)
-        if prepared is None:
-            return None
-        inf_req = self._build_inference_request(prepared, context, request)
-        q_matrix = coerce_quantile_matrix(
-            self._backend.predict_quantiles(inf_req), inf_req.prediction_length, len(NATIVE_QUANTILES)
-        )
+    @property
+    def preferred_batch_size(self) -> int:
+        return DEFAULT_CHRONOS2_BATCH_SIZE
+
+    def _build_forecast(
+        self,
+        context: ForecastContext,
+        request: ForecastRequest,
+        prepared: _PreparedContext,
+        q_matrix: NDArray[np.float64],
+    ) -> Forecast:
         horizon_q = np.maximum.accumulate(q_matrix[-1])
         pred_norm, tail_mode = extrapolate_quantile(horizon_q, request.target_quantile, self._config.tail_df)
         return Forecast(
@@ -243,6 +247,37 @@ class Chronos2Forecaster(Forecaster):
             model_version=self._spec.version,
             metadata=self._format_metadata(prepared, horizon_q, tail_mode),
         )
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        validate_predict_inputs(context, request)
+        prepared = _prepare_context(context, request, self._config)
+        if prepared is None:
+            return None
+        inf_req = self._build_inference_request(prepared, context, request)
+        q_matrix = coerce_quantile_matrix(
+            self._backend.predict_quantiles(inf_req), inf_req.prediction_length, len(NATIVE_QUANTILES)
+        )
+        return self._build_forecast(context, request, prepared, q_matrix)
+
+    def predict_batch(
+        self, items: Sequence[tuple[ForecastContext, ForecastRequest]]
+    ) -> list[Forecast | None]:
+        if not items:
+            return []
+        results: list[Forecast | None] = [None] * len(items)
+        valid: list[tuple[int, ForecastContext, ForecastRequest, _PreparedContext, Chronos2InferenceRequest]] = []
+        for idx, (context, request) in enumerate(items):
+            validate_predict_inputs(context, request)
+            prepared = _prepare_context(context, request, self._config)
+            if prepared is not None:
+                valid.append((idx, context, request, prepared, self._build_inference_request(prepared, context, request)))
+        if not valid:
+            return results
+        q_batch = self._backend.predict_quantiles_batch([e[4] for e in valid])
+        for (idx, context, request, prepared, inf_req), raw_q in zip(valid, q_batch):
+            q_matrix = coerce_quantile_matrix(raw_q, inf_req.prediction_length, len(NATIVE_QUANTILES))
+            results[idx] = self._build_forecast(context, request, prepared, q_matrix)
+        return results
 
 
 class Chronos2Codec(ForecasterCodec):
