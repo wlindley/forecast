@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
 import json
 
@@ -39,7 +39,9 @@ TIMESTRAL_FORMAT_VERSION = "1"
 
 DEFAULT_MODEL_ID = "mistralai/Timestral-28M"
 TIMESTRAL_5M_MODEL_ID = "mistralai/Timestral-5M"
-DEFAULT_LOOKBACK_SECONDS = 28 * 86_400
+DEFAULT_CONTEXT_STEPS = 512
+DEFAULT_LOOKBACK_SECONDS = DEFAULT_CONTEXT_STEPS * INTERVAL_SECONDS
+DEFAULT_TIMESTRAL_BATCH_SIZE = 8
 DEFAULT_MAX_STALENESS_SECONDS = 3_600
 DEFAULT_MIN_VALID_POINTS = 32
 DEFAULT_NORMALIZE_BY_ACTIVE_ENTITIES = True
@@ -196,13 +198,20 @@ class TimestralForecaster(Forecaster):
         )
         return inputs, valid_count, staleness, latest.active_entities
 
-    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
-        validate_predict_inputs(context, request)
-        prepared = self._build_inference_input(context, request)
-        if prepared is None:
-            return None
-        inputs, valid_count, staleness, latest_entities = prepared
-        q_fc = self._backend.predict_quantiles(inputs)
+    @property
+    def preferred_batch_size(self) -> int:
+        return DEFAULT_TIMESTRAL_BATCH_SIZE
+
+    def _build_forecast(
+        self,
+        context: ForecastContext,
+        request: ForecastRequest,
+        inputs: TimestralInferenceInput,
+        valid_count: int,
+        staleness: int,
+        latest_entities: int,
+        q_fc: TimestralQuantileForecast,
+    ) -> Forecast:
         raw_pred, extrap, q50, q95, q99 = extract_target_quantile(
             q_fc, request.target_quantile, tail_method=self._config.tail_method, student_t_df=self._config.student_t_df
         )
@@ -215,6 +224,35 @@ class TimestralForecaster(Forecaster):
             context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
             pred_kw, self._spec.name, self._spec.version, metadata=meta,
         )
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        validate_predict_inputs(context, request)
+        prepared = self._build_inference_input(context, request)
+        if prepared is None:
+            return None
+        inputs, valid_count, staleness, latest_entities = prepared
+        q_fc = self._backend.predict_quantiles(inputs)
+        return self._build_forecast(context, request, inputs, valid_count, staleness, latest_entities, q_fc)
+
+    def predict_batch(
+        self, items: Sequence[tuple[ForecastContext, ForecastRequest]]
+    ) -> list[Forecast | None]:
+        if not items:
+            return []
+        results: list[Forecast | None] = [None] * len(items)
+        valid: list[tuple[int, ForecastContext, ForecastRequest, TimestralInferenceInput, int, int, int]] = []
+        for idx, (context, request) in enumerate(items):
+            validate_predict_inputs(context, request)
+            prepared = self._build_inference_input(context, request)
+            if prepared is not None:
+                inputs, valid_count, staleness, latest_entities = prepared
+                valid.append((idx, context, request, inputs, valid_count, staleness, latest_entities))
+        if not valid:
+            return results
+        q_batch = self._backend.predict_quantiles_batch([v[3] for v in valid])
+        for (idx, context, request, inputs, valid_count, staleness, latest_entities), q_fc in zip(valid, q_batch):
+            results[idx] = self._build_forecast(context, request, inputs, valid_count, staleness, latest_entities, q_fc)
+        return results
 
 
 class TimestralCodec(ForecasterCodec):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 import math
@@ -87,6 +88,11 @@ class TimestralBackend(ABC):
 
     @abstractmethod
     def predict_quantiles(self, inputs: TimestralInferenceInput) -> TimestralQuantileForecast: ...
+
+    def predict_quantiles_batch(
+        self, inputs_batch: Sequence[TimestralInferenceInput]
+    ) -> list[TimestralQuantileForecast]:
+        return [self.predict_quantiles(inp) for inp in inputs_batch]
 
 
 def materialize_context_grid(
