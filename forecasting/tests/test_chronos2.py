@@ -29,6 +29,7 @@ from forecasting.baselines.chronos2 import (
     CHRONOS2_FORMAT_VERSION,
     CHRONOS2_MODEL_NAME,
     CHRONOS2_MODEL_VERSION,
+    DEFAULT_CHRONOS2_MODEL_ID,
     Chronos2Codec,
     Chronos2Config,
     Chronos2Forecaster,
@@ -126,9 +127,12 @@ class Chronos2BackendAndRegistryTest(unittest.TestCase):
         self.assertEqual(spec.version, CHRONOS2_MODEL_VERSION)
         self.assertEqual(spec.history.lookback_seconds, MAX_CONTEXT_STEPS * INTERVAL_SECONDS)
 
+        self.assertEqual(DEFAULT_CHRONOS2_MODEL_ID, "autogluon/chronos-2-small")
+        self.assertEqual(Chronos2Config().model_id, DEFAULT_CHRONOS2_MODEL_ID)
         model = reg.create(CHRONOS2_MODEL_NAME, {"tail_df": 4.0, "max_staleness_seconds": 600})
         self.assertIsInstance(model, Chronos2Forecaster)
         assert isinstance(model, Chronos2Forecaster)
+        self.assertEqual(model.config.model_id, DEFAULT_CHRONOS2_MODEL_ID)
         self.assertEqual(model.config.tail_df, 4.0)
         self.assertEqual(model.config.max_staleness_seconds, 600)
         with self.assertRaises(ValueError):
@@ -141,8 +145,8 @@ class Chronos2BackendAndRegistryTest(unittest.TestCase):
             rec.loaded_args.append((model_id, device))
             return rec
 
-        backend = TorchChronos2Backend("amazon/chronos-2-small", "cpu", load_pipeline=_load_pipeline)
-        self.assertEqual(backend.model_id, "amazon/chronos-2-small")
+        backend = TorchChronos2Backend(DEFAULT_CHRONOS2_MODEL_ID, "cpu", load_pipeline=_load_pipeline)
+        self.assertEqual(backend.model_id, DEFAULT_CHRONOS2_MODEL_ID)
         self.assertEqual(backend.device, "cpu")
         self.assertEqual(rec.loaded_args, [])
 
@@ -159,7 +163,7 @@ class Chronos2BackendAndRegistryTest(unittest.TestCase):
         )
         self.assertEqual(out1.shape, (12, len(NATIVE_QUANTILES)))
         self.assertEqual(out2.shape, (12, len(NATIVE_QUANTILES)))
-        self.assertEqual(rec.loaded_args, [("amazon/chronos-2-small", "cpu")])
+        self.assertEqual(rec.loaded_args, [(DEFAULT_CHRONOS2_MODEL_ID, "cpu")])
         self.assertEqual(rec.inference_mode_entries, 2)
         self.assertIn("past_covariates", rec.calls[0][0][0])
         self.assertIn("future_covariates", rec.calls[0][0][0])
@@ -340,7 +344,7 @@ class Chronos2AbstentionConfigAndCodecTest(unittest.TestCase):
     def test_config_validation_and_constructor_guards(self) -> None:
         bad_kwargs: list[dict[str, object]] = [
             {"model_id": ""},
-            {"model_id": "  amazon/chronos-2-small  "},
+            {"model_id": f"  {DEFAULT_CHRONOS2_MODEL_ID}  "},
             {"device": ""},
             {"lookback_seconds": 0},
             {"lookback_seconds": 150},
@@ -364,11 +368,11 @@ class Chronos2AbstentionConfigAndCodecTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             Chronos2Forecaster(backend="bad")  # type: ignore[arg-type]
         with self.assertRaises(ValueError):
-            Chronos2Config.from_dict({"model_id": "amazon/chronos-2-small"})
+            Chronos2Config.from_dict({"model_id": DEFAULT_CHRONOS2_MODEL_ID})
 
     def test_codec_utf8_json_roundtrip_and_rejection_guards(self) -> None:
         cfg = Chronos2Config(
-            model_id="amazon/chronos-2-small",
+            model_id=DEFAULT_CHRONOS2_MODEL_ID,
             lookback_seconds=7 * 86400,
             max_staleness_seconds=1800,
             min_valid_points=12,
