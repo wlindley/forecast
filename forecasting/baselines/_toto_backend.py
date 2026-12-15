@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -25,6 +25,23 @@ class TotoBackend(ABC):
         device: str,
         decode_block_size: int | None,
     ) -> NDArray[np.float64]: ...
+
+    def predict_quantiles_batch(
+        self,
+        items: Sequence[tuple[NDArray[np.float32], NDArray[np.bool_]]],
+        *,
+        horizon_steps: int,
+        checkpoint_id: str,
+        device: str,
+        decode_block_size: int | None,
+    ) -> list[NDArray[np.float64]]:
+        return [
+            self.predict_quantiles(
+                v, m, horizon_steps=horizon_steps, checkpoint_id=checkpoint_id,
+                device=device, decode_block_size=decode_block_size,
+            )
+            for v, m in items
+        ]
 
 
 def _to_numpy_float64(raw: Any) -> NDArray[np.float64]:
@@ -51,6 +68,22 @@ def _extract_quantile_matrix(raw_quantiles: Any, horizon_steps: int) -> NDArray[
     if matrix.shape != expected:
         raise RuntimeError(f"Unexpected Toto quantile output shape {matrix.shape}, expected {expected}")
     return np.asarray(matrix, dtype=np.float64)
+
+
+def _extract_quantile_batch(raw_quantiles: Any, batch_size: int, horizon_steps: int) -> list[NDArray[np.float64]]:
+    arr = _to_numpy_float64(raw_quantiles)
+    if batch_size == 1:
+        return [_extract_quantile_matrix(arr, horizon_steps)]
+    expected = (len(NATIVE_QUANTILES), horizon_steps)
+    if arr.ndim == 4 and arr.shape[1] == batch_size:
+        mats = [np.asarray(arr[:, i, 0, :horizon_steps], dtype=np.float64) for i in range(batch_size)]
+    elif arr.ndim == 3 and arr.shape[1] == batch_size:
+        mats = [np.asarray(arr[:, i, :horizon_steps], dtype=np.float64) for i in range(batch_size)]
+    else:
+        raise RuntimeError(f"Unexpected Toto batch quantile shape {arr.shape} for batch_size={batch_size}")
+    if any(m.shape != expected for m in mats):
+        raise RuntimeError(f"Unexpected Toto batch quantile slice shape {[m.shape for m in mats]}, expected {expected}")
+    return mats
 
 
 def _default_load_model(checkpoint_id: str, device: str) -> Any:
@@ -83,18 +116,55 @@ class TorchTotoBackend(TotoBackend):
         device: str,
         decode_block_size: int | None,
     ) -> NDArray[np.float64]:
-        model = self._get_model(checkpoint_id, device)
+        return self.predict_quantiles_batch(
+            ((values, valid_mask),), horizon_steps=horizon_steps, checkpoint_id=checkpoint_id,
+            device=device, decode_block_size=decode_block_size,
+        )[0]
+
+    def _run_equal_len_batch(
+        self,
+        model: Any,
+        items: Sequence[tuple[NDArray[np.float32], NDArray[np.bool_]]],
+        *,
+        horizon_steps: int,
+        device: str,
+        decode_block_size: int | None,
+    ) -> list[NDArray[np.float64]]:
         dev = torch.device(device)
-        clean = np.where(valid_mask, values, np.float32(0.0)).astype(np.float32, copy=False)
-        target = torch.as_tensor(clean, dtype=torch.float32, device=dev).reshape(1, 1, -1)
-        target_mask = torch.as_tensor(valid_mask, dtype=torch.bool, device=dev).reshape(1, 1, -1)
-        series_ids = torch.zeros((1, 1), dtype=torch.long, device=dev)
-        kwargs: dict[str, Any] = {"horizon": horizon_steps, "has_missing_values": not bool(valid_mask.all())}
+        bsz = len(items)
+        clean = np.stack([np.where(m, v, np.float32(0.0)).astype(np.float32, copy=False) for v, m in items], axis=0)
+        mask_arr = np.stack([m for _, m in items], axis=0)
+        target = torch.as_tensor(clean, dtype=torch.float32, device=dev).unsqueeze(1)
+        target_mask = torch.as_tensor(mask_arr, dtype=torch.bool, device=dev).unsqueeze(1)
+        series_ids = torch.zeros((bsz, 1), dtype=torch.long, device=dev)
+        kwargs: dict[str, Any] = {"horizon": horizon_steps, "has_missing_values": not bool(mask_arr.all())}
         if decode_block_size is not None:
             kwargs["decode_block_size"] = decode_block_size
         with torch.inference_mode():
-            raw = model.forecast(
-                {"target": target, "target_mask": target_mask, "series_ids": series_ids},
-                **kwargs,
+            raw = model.forecast({"target": target, "target_mask": target_mask, "series_ids": series_ids}, **kwargs)
+        return _extract_quantile_batch(raw, bsz, horizon_steps)
+
+    def predict_quantiles_batch(
+        self,
+        items: Sequence[tuple[NDArray[np.float32], NDArray[np.bool_]]],
+        *,
+        horizon_steps: int,
+        checkpoint_id: str,
+        device: str,
+        decode_block_size: int | None,
+    ) -> list[NDArray[np.float64]]:
+        if not items:
+            return []
+        model = self._get_model(checkpoint_id, device)
+        results: list[NDArray[np.float64] | None] = [None] * len(items)
+        by_len: dict[int, list[int]] = {}
+        for idx, (values, _) in enumerate(items):
+            by_len.setdefault(int(values.size), []).append(idx)
+        for indices in by_len.values():
+            sub_items = [items[i] for i in indices]
+            mats = self._run_equal_len_batch(
+                model, sub_items, horizon_steps=horizon_steps, device=device, decode_block_size=decode_block_size
             )
-        return _extract_quantile_matrix(raw, horizon_steps)
+            for idx, mat in zip(indices, mats):
+                results[idx] = mat
+        return [m for m in results if m is not None]

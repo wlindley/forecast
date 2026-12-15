@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import json
 
 import numpy as np
@@ -23,6 +23,7 @@ from forecasting.models import (
 TOTO_MODEL_NAME = "toto_2_22m"
 TOTO_MODEL_VERSION = "1"
 TOTO_FORMAT_VERSION = "1"
+TOTO_DEFAULT_BATCH_SIZE = 8
 
 __all__ = [
     "DEFAULT_CHECKPOINT_ID", "DEFAULT_CONTEXT_STEPS", "DEFAULT_MAX_STALENESS_SECONDS",
@@ -88,43 +89,19 @@ class TotoForecaster(Forecaster):
     def config(self) -> TotoConfig:
         return self._config
 
-    def _run_backend_and_build_forecast(
-        self,
-        context: ForecastContext,
-        request: ForecastRequest,
-        latest: HistoryPoint,
-        values: NDArray[np.float32],
-        valid_mask: NDArray[np.bool_],
-        valid_count: int,
-    ) -> Forecast | None:
-        staleness = request.origin_utc - latest.timestamp_utc
-        horizon_steps = (request.horizon_seconds + staleness) // INTERVAL_SECONDS
-        q_matrix = self._backend.predict_quantiles(
-            values, valid_mask, horizon_steps=horizon_steps, checkpoint_id=self._config.checkpoint_id,
-            device=self._config.device, decode_block_size=self._config.decode_block_size,
-        )
-        if q_matrix.ndim != 2 or q_matrix.shape[0] != len(NATIVE_QUANTILES) or q_matrix.shape[1] < horizon_steps:
-            raise RuntimeError(f"Backend returned invalid quantile shape {q_matrix.shape}")
-        step_q = np.asarray(q_matrix[:, horizon_steps - 1], dtype=np.float64)
-        if not bool(np.isfinite(step_q).all()):
-            return None
-        sorted_q = np.sort(step_q)
-        pred_unit, tail_extrap = extrapolate_toto_quantile(sorted_q, request.target_quantile, self._config.tail_df)
-        scale = float(latest.active_entities) if self._config.normalize_by_active_entities else 1.0
-        metadata = _build_toto_metadata(
-            self._config, latest, staleness, int(values.size), valid_count, sorted_q, scale, tail_extrap,
-        )
-        return Forecast(
-            context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
-            pred_unit * scale, self._spec.name, self._spec.version, metadata=metadata,
-        )
+    @property
+    def preferred_batch_size(self) -> int:
+        return TOTO_DEFAULT_BATCH_SIZE
 
-    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+    def _prepare_item(
+        self, context: ForecastContext, request: ForecastRequest
+    ) -> tuple[HistoryPoint, NDArray[np.float32], NDArray[np.bool_], int, int, int] | None:
         validate_predict_inputs(context, request)
         latest = latest_valid_clamped(context.target.points, context.as_of_utc)
         if latest is None:
             return None
-        if request.origin_utc - latest.timestamp_utc > self._config.max_staleness_seconds:
+        staleness = request.origin_utc - latest.timestamp_utc
+        if staleness > self._config.max_staleness_seconds:
             return None
         grid = materialize_context_grid(
             context.target.points,
@@ -136,7 +113,70 @@ class TotoForecaster(Forecaster):
         if grid is None:
             return None
         values, valid_mask, valid_count = grid
-        return self._run_backend_and_build_forecast(context, request, latest, values, valid_mask, valid_count)
+        horizon_steps = (request.horizon_seconds + staleness) // INTERVAL_SECONDS
+        return latest, values, valid_mask, valid_count, staleness, horizon_steps
+
+    def _build_forecast(
+        self,
+        context: ForecastContext,
+        request: ForecastRequest,
+        latest: HistoryPoint,
+        context_len: int,
+        valid_count: int,
+        staleness: int,
+        horizon_steps: int,
+        q_matrix: NDArray[np.float64],
+    ) -> Forecast | None:
+        if q_matrix.ndim != 2 or q_matrix.shape[0] != len(NATIVE_QUANTILES) or q_matrix.shape[1] < horizon_steps:
+            raise RuntimeError(f"Backend returned invalid quantile shape {q_matrix.shape}")
+        step_q = np.asarray(q_matrix[:, horizon_steps - 1], dtype=np.float64)
+        if not bool(np.isfinite(step_q).all()):
+            return None
+        sorted_q = np.sort(step_q)
+        pred_unit, tail_extrap = extrapolate_toto_quantile(sorted_q, request.target_quantile, self._config.tail_df)
+        scale = float(latest.active_entities) if self._config.normalize_by_active_entities else 1.0
+        metadata = _build_toto_metadata(
+            self._config, latest, staleness, context_len, valid_count, sorted_q, scale, tail_extrap,
+        )
+        return Forecast(
+            context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
+            pred_unit * scale, self._spec.name, self._spec.version, metadata=metadata,
+        )
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        prepared = self._prepare_item(context, request)
+        if prepared is None:
+            return None
+        latest, values, valid_mask, valid_count, staleness, horizon_steps = prepared
+        q_matrix = self._backend.predict_quantiles(
+            values, valid_mask, horizon_steps=horizon_steps, checkpoint_id=self._config.checkpoint_id,
+            device=self._config.device, decode_block_size=self._config.decode_block_size,
+        )
+        return self._build_forecast(context, request, latest, int(values.size), valid_count, staleness, horizon_steps, q_matrix)
+
+    def predict_batch(
+        self, items: Sequence[tuple[ForecastContext, ForecastRequest]]
+    ) -> list[Forecast | None]:
+        if not items:
+            return []
+        results: list[Forecast | None] = [None] * len(items)
+        by_horizon: dict[int, list[tuple[int, ForecastContext, ForecastRequest, HistoryPoint, NDArray[np.float32], NDArray[np.bool_], int, int]]] = {}
+        for idx, (context, request) in enumerate(items):
+            prepared = self._prepare_item(context, request)
+            if prepared is None:
+                continue
+            latest, values, valid_mask, valid_count, staleness, horizon_steps = prepared
+            by_horizon.setdefault(horizon_steps, []).append(
+                (idx, context, request, latest, values, valid_mask, valid_count, staleness)
+            )
+        for horizon_steps, group in by_horizon.items():
+            q_batch = self._backend.predict_quantiles_batch(
+                [(g[4], g[5]) for g in group], horizon_steps=horizon_steps, checkpoint_id=self._config.checkpoint_id,
+                device=self._config.device, decode_block_size=self._config.decode_block_size,
+            )
+            for g, q_mat in zip(group, q_batch):
+                results[g[0]] = self._build_forecast(g[1], g[2], g[3], int(g[4].size), g[6], g[7], horizon_steps, q_mat)
+        return results
 
 
 class TotoCodec(ForecasterCodec):
