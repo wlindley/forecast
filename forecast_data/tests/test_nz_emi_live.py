@@ -90,80 +90,117 @@ class NzEmiLiveParserTest(unittest.TestCase):
 
 
 class NzEmiLiveClientTest(unittest.TestCase):
-    def test_rejects_empty_api_key_or_non_positive_max_intervals(self):
+    def test_rejects_empty_api_key_invalid_window_and_bad_workers(self):
         with self.assertRaises(NzEmiAuthError):
             NzEmiLiveClient(FakeHttpClient(), "   ")
-        with self.assertRaises(ValueError):
-            NzEmiLiveClient(FakeHttpClient(), "key", max_intervals_per_request=0)
-        with self.assertRaises(ValueError):
-            NzEmiLiveClient(FakeHttpClient(), "key", max_intervals_per_request=True)
         client = NzEmiLiveClient(FakeHttpClient(), "key")
         t0 = to_epoch_utc(datetime(2026, 12, 4, 0, 0, tzinfo=timezone.utc))
         self.assertEqual(client.fetch_window(t0, t0).observations, ())
         with self.assertRaises(ValueError):
             client.fetch_window(t0 + 300, t0)
+        for bad_workers in (0, -1, True):
+            with self.subTest(workers=bad_workers), self.assertRaises(ValueError):
+                client.fetch_window(t0, t0 + 300, workers=bad_workers)
 
-    def test_fetch_window_uses_emi_valid_odata_filter_and_chunks_intervals(self):
+    def test_fetch_window_queries_exact_nz_interval_datetimes_with_optional_poc(self):
         t0 = to_epoch_utc(datetime(2026, 12, 5, 11, 0, tzinfo=timezone.utc))
         t1 = t0 + 900
-        rows_chunk0 = [
-            {"PointOfConnectionCode": "ARI1102", "FiveMinuteIntervalDatetime": "2026-12-06T00:00:00", "RunDateTime": "2026-12-05T10:59:00Z", "SPDLoadMegawatt": 2.0, "SPDGenerationMegawatt": 10.0, "DollarsPerMegawattHour": 30.0},
-            {"PointOfConnectionCode": "ARI1102", "FiveMinuteIntervalDatetime": "2026-12-06T00:00:00", "RunDateTime": "2026-12-05T10:59:00Z", "SPDLoadMegawatt": 5.5, "SPDGenerationMegawatt": 0.0, "DollarsPerMegawattHour": 30.0},
-        ]
-        rows_chunk1 = [
-            {"PointOfConnectionCode": "ARI1102", "FiveMinuteIntervalDatetime": "2026-12-06T00:10:00", "RunDateTime": "2026-12-05T11:09:00Z", "SPDLoadMegawatt": 4.0, "SPDGenerationMegawatt": 0.0, "DollarsPerMegawattHour": 25.0},
-        ]
+        rows_by_dt = {
+            "2026-12-06T00:00": [
+                {"PointOfConnectionCode": "ARI1102", "FiveMinuteIntervalDatetime": "2026-12-06T00:00:00", "RunDateTime": "2026-12-05T10:59:00Z", "SPDLoadMegawatt": 2.0, "SPDGenerationMegawatt": 10.0, "DollarsPerMegawattHour": 30.0},
+                {"PointOfConnectionCode": "ARI1102", "FiveMinuteIntervalDatetime": "2026-12-06T00:00:00", "RunDateTime": "2026-12-05T10:59:00Z", "SPDLoadMegawatt": 5.5, "SPDGenerationMegawatt": 0.0, "DollarsPerMegawattHour": 30.0},
+            ],
+            "2026-12-06T00:05": [],
+            "2026-12-06T00:10": [
+                {"PointOfConnectionCode": "ARI1102", "FiveMinuteIntervalDatetime": "2026-12-06T00:10:00", "RunDateTime": "2026-12-05T11:09:00Z", "SPDLoadMegawatt": 4.0, "SPDGenerationMegawatt": 0.0, "DollarsPerMegawattHour": 25.0},
+            ],
+        }
 
         def handler(url: str, _headers: Mapping[str, str] | None) -> bytes:
             flt = parse_qs(urlparse(url).query)["$filter"][0]
-            return json.dumps(rows_chunk0 if "ge 1" in flt else rows_chunk1).encode()
+            for label, payload in rows_by_dt.items():
+                if f"datetime'{label}'" in flt:
+                    return json.dumps(payload).encode()
+            return b"[]"
 
-        http = FakeHttpClient(handler=handler)
-        client = NzEmiLiveClient(http, "super-secret-key", base_url="https://emi.test/rtd/", max_intervals_per_request=2)
-        batch = client.fetch_window(t0, t1, poc="ARI1102")
-        self.assertEqual(len(http.calls), 2)
-        self.assertEqual(http.calls[0].headers[API_KEY_HEADER], "super-secret-key")
-        self.assertEqual(http.calls[0].headers["Accept"], "application/json")
-        self.assertNotIn("+", urlparse(http.calls[0].url).query)
-        q0 = parse_qs(urlparse(http.calls[0].url).query)
-        q1 = parse_qs(urlparse(http.calls[1].url).query)
-        self.assertEqual(set(q0.keys()), {"$filter"})
-        self.assertEqual(q0["$filter"][0], "FiveMinuteIntervalDatetime eq datetime'2026-12-06T00:00' and FiveMinuteIntervalNumber ge 1 and FiveMinuteIntervalNumber le 2 and PointOfConnectionCode eq 'ARI1102'")
-        self.assertEqual(q1["$filter"][0], "FiveMinuteIntervalDatetime eq datetime'2026-12-06T00:00' and FiveMinuteIntervalNumber eq 3 and PointOfConnectionCode eq 'ARI1102'")
-        self.assertEqual([(o.timestamp_utc, o.load_kw) for o in batch.observations], [(t0, 7500.0), (t0 + 600, 4000.0)])
+        expected_filters = [
+            "FiveMinuteIntervalDatetime eq datetime'2026-12-06T00:00' and PointOfConnectionCode eq 'ARI1102'",
+            "FiveMinuteIntervalDatetime eq datetime'2026-12-06T00:05' and PointOfConnectionCode eq 'ARI1102'",
+            "FiveMinuteIntervalDatetime eq datetime'2026-12-06T00:10' and PointOfConnectionCode eq 'ARI1102'",
+        ]
+        for workers in (1, 2):
+            with self.subTest(workers=workers):
+                http = FakeHttpClient(handler=handler)
+                client = NzEmiLiveClient(http, "super-secret-key", base_url="https://emi.test/rtd/")
+                batch = client.fetch_window(t0, t1, poc="ARI1102", workers=workers)
+                self.assertEqual(len(http.calls), 3)
+                self.assertEqual(http.calls[0].headers[API_KEY_HEADER], "super-secret-key")
+                self.assertEqual(http.calls[0].headers["Accept"], "application/json")
+                self.assertNotIn("+", urlparse(http.calls[0].url).query)
+                queries = [parse_qs(urlparse(call.url).query) for call in http.calls]
+                self.assertTrue(all(set(q.keys()) == {"$filter"} for q in queries))
+                filters = [q["$filter"][0] for q in queries]
+                self.assertEqual(sorted(filters), expected_filters)
+                self.assertEqual([(o.timestamp_utc, o.load_kw) for o in batch.observations], [(t0, 7500.0), (t0 + 600, 4000.0)])
 
-    def test_fetch_window_splits_across_nz_midnight_without_double_counting(self):
+    def test_fetch_window_spans_nz_midnight_without_double_counting(self):
         t0 = to_epoch_utc(datetime(2026, 12, 6, 10, 50, tzinfo=timezone.utc))
         t1 = to_epoch_utc(datetime(2026, 12, 6, 11, 10, tzinfo=timezone.utc))
-        shared_payload = json.dumps([
-            {"PointOfConnectionCode": "BEN2201", "FiveMinuteIntervalDatetime": "2026-12-06T23:55:00", "RunDateTime": "2026-12-06T10:54:00Z", "SPDLoadMegawatt": 3.0, "SPDGenerationMegawatt": 0.0, "DollarsPerMegawattHour": 10.0},
-            {"PointOfConnectionCode": "BEN2201", "FiveMinuteIntervalDatetime": "2026-12-07T00:00:00", "RunDateTime": "2026-12-06T10:59:00Z", "SPDLoadMegawatt": 4.0, "SPDGenerationMegawatt": 0.0, "DollarsPerMegawattHour": 12.0},
-        ]).encode()
-        http = FakeHttpClient(handler=lambda _u, _h: shared_payload)
+        rows_by_dt = {
+            "2026-12-06T23:55": [
+                {"PointOfConnectionCode": "BEN2201", "FiveMinuteIntervalDatetime": "2026-12-06T23:55:00", "RunDateTime": "2026-12-06T10:54:00Z", "SPDLoadMegawatt": 3.0, "SPDGenerationMegawatt": 0.0, "DollarsPerMegawattHour": 10.0},
+            ],
+            "2026-12-07T00:00": [
+                {"PointOfConnectionCode": "BEN2201", "FiveMinuteIntervalDatetime": "2026-12-07T00:00:00", "RunDateTime": "2026-12-06T10:59:00Z", "SPDLoadMegawatt": 4.0, "SPDGenerationMegawatt": 0.0, "DollarsPerMegawattHour": 12.0},
+            ],
+        }
+
+        def handler(url: str, _headers: Mapping[str, str] | None) -> bytes:
+            flt = parse_qs(urlparse(url).query)["$filter"][0]
+            for label, payload in rows_by_dt.items():
+                if f"datetime'{label}'" in flt:
+                    return json.dumps(payload).encode()
+            return b"[]"
+
+        http = FakeHttpClient(handler=handler)
         client = NzEmiLiveClient(http, "key", base_url="https://emi.test/rtd/")
         batch = client.fetch_window(t0, t1)
-        self.assertEqual(len(http.calls), 2)
-        f0 = parse_qs(urlparse(http.calls[0].url).query)["$filter"][0]
-        f1 = parse_qs(urlparse(http.calls[1].url).query)["$filter"][0]
-        self.assertEqual(f0, "FiveMinuteIntervalDatetime eq datetime'2026-12-06T00:00' and FiveMinuteIntervalNumber ge 287 and FiveMinuteIntervalNumber le 288")
-        self.assertEqual(f1, "FiveMinuteIntervalDatetime eq datetime'2026-12-07T00:00' and FiveMinuteIntervalNumber ge 1 and FiveMinuteIntervalNumber le 2")
+        filters = [parse_qs(urlparse(call.url).query)["$filter"][0] for call in http.calls]
+        self.assertEqual(filters, [
+            "FiveMinuteIntervalDatetime eq datetime'2026-12-06T23:50'",
+            "FiveMinuteIntervalDatetime eq datetime'2026-12-06T23:55'",
+            "FiveMinuteIntervalDatetime eq datetime'2026-12-07T00:00'",
+            "FiveMinuteIntervalDatetime eq datetime'2026-12-07T00:05'",
+        ])
         self.assertEqual([(o.timestamp_utc, o.load_kw) for o in batch.observations], [(t0 + 300, 3000.0), (t0 + 600, 4000.0)])
 
-    def test_fetch_window_handles_dst_fallback_half_open_filtering(self):
+    def test_fetch_window_handles_dst_fallback_single_fold_and_both_folds(self):
         t0 = to_epoch_utc(datetime(2026, 4, 4, 13, 0, tzinfo=timezone.utc))
-        t1 = t0 + 3600
-        payload = json.dumps([
+        both_folds_payload = json.dumps([
             {"PointOfConnectionCode": "ARI1102", "FiveMinuteIntervalDatetime": "2026-04-05T02:00:00", "RunDateTime": "2026-04-04T12:59:00Z", "SPDLoadMegawatt": 2.0, "SPDGenerationMegawatt": 10.0, "DollarsPerMegawattHour": 30.0},
             {"PointOfConnectionCode": "ARI1102", "FiveMinuteIntervalDatetime": "2026-04-05T02:00:00", "RunDateTime": "2026-04-04T13:59:00Z", "SPDLoadMegawatt": 99.0, "SPDGenerationMegawatt": 0.0, "DollarsPerMegawattHour": 30.0},
         ]).encode()
-        http = FakeHttpClient(handler=lambda _u, _h: payload)
-        client = NzEmiLiveClient(http, "key", base_url="https://emi.test/rtd/")
-        batch = client.fetch_window(t0, t1, poc="ARI1102")
-        self.assertEqual(len(http.calls), 1)
-        flt = parse_qs(urlparse(http.calls[0].url).query)["$filter"][0]
-        self.assertIn("FiveMinuteIntervalDatetime eq datetime'2026-04-05T00:00'", flt)
-        self.assertIn("FiveMinuteIntervalNumber ge 13 and FiveMinuteIntervalNumber le 48", flt)
-        self.assertEqual([(o.timestamp_utc, o.load_kw) for o in batch.observations], [(t0, 2000.0)])
+
+        def handler(url: str, _headers: Mapping[str, str] | None) -> bytes:
+            flt = parse_qs(urlparse(url).query)["$filter"][0]
+            return both_folds_payload if "datetime'2026-04-05T02:00'" in flt else b"[]"
+
+        http_single = FakeHttpClient(handler=handler)
+        single = NzEmiLiveClient(http_single, "key", base_url="https://emi.test/rtd/").fetch_window(t0, t0 + 300, poc="ARI1102")
+        self.assertEqual(len(http_single.calls), 1)
+        self.assertEqual(
+            parse_qs(urlparse(http_single.calls[0].url).query)["$filter"][0],
+            "FiveMinuteIntervalDatetime eq datetime'2026-04-05T02:00' and PointOfConnectionCode eq 'ARI1102'",
+        )
+        self.assertEqual([(o.timestamp_utc, o.load_kw) for o in single.observations], [(t0, 2000.0)])
+
+        http_both = FakeHttpClient(handler=handler)
+        both = NzEmiLiveClient(http_both, "key", base_url="https://emi.test/rtd/").fetch_window(t0, t0 + 3900, poc="ARI1102")
+        self.assertEqual(len(http_both.calls), 12)
+        self.assertEqual(
+            [(o.timestamp_utc, o.load_kw) for o in both.observations],
+            [(t0, 2000.0), (t0 + 3600, 99000.0)],
+        )
 
     def test_fetch_window_maps_401_and_403_to_auth_error_without_leaking_key(self):
         secret = "TOP-SECRET-NZ-KEY-999"

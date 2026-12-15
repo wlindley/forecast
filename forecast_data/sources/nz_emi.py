@@ -96,6 +96,16 @@ def _iter_dates(start_date: date, end_date: date) -> tuple[date, ...]:
     return tuple(start_date + timedelta(days=i) for i in range(span))
 
 
+def _resolve_live_start_utc(now_aligned: int, ctx: PollContext, default_lookback_minutes: int) -> int:
+    lookback_minutes = max(ctx.lookback_minutes, 0)
+    if ctx.cursor is not None and ctx.cursor.isdigit():
+        cursor_start = min(now_aligned, max(0, int(ctx.cursor) - ctx.overlap_minutes * 60))
+        if lookback_minutes > default_lookback_minutes:
+            return min(cursor_start, max(0, now_aligned - lookback_minutes * 60))
+        return cursor_start
+    return max(0, now_aligned - max(lookback_minutes, default_lookback_minutes) * 60)
+
+
 class NzEmiSource(DataSource):
 
     def __init__(
@@ -144,11 +154,8 @@ class NzEmiSource(DataSource):
         if self._live is None:
             raise NzEmiAuthError("NZ EMI live client not configured (set NZ_EMI_API_KEY)")
         now_aligned = align_5m_floor(ctx.now_utc)
-        if ctx.cursor is not None and ctx.cursor.isdigit():
-            start_utc = max(0, int(ctx.cursor) - ctx.overlap_minutes * 60)
-        else:
-            start_utc = max(0, now_aligned - self._default_live_lookback_minutes * 60)
-        batch = self._live.fetch_window(start_utc, now_aligned + INTERVAL_SECONDS)
+        start_utc = _resolve_live_start_utc(now_aligned, ctx, self._default_live_lookback_minutes)
+        batch = self._live.fetch_window(start_utc, now_aligned + INTERVAL_SECONDS, workers=ctx.workers)
         if not batch.observations:
             return PollBatch(SourceBatch((), ()), succeeded_items=1, failed_items=0, new_cursor=None)
         latest_ts = max(o.timestamp_utc for o in batch.observations)
