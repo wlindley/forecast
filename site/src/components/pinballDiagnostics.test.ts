@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildCombinedWqlModel,
   buildDetailExceedanceStrip,
   buildDetailPinballModel,
   buildHourlyExceedanceStrip,
   buildHourlyPinballModel,
+  buildOverlayExceedanceStrips,
   computeSlotPinball,
   formatPinballTick,
 } from "./pinballDiagnostics";
@@ -98,5 +100,149 @@ describe("pinballDiagnostics", () => {
     expect(formatPinballTick(12.5)).toBe("12.5");
     expect(formatPinballTick(250)).toBe("250");
     expect(formatPinballTick(2500)).toBe("2.5k");
+  });
+
+  it("builds stacked per-series exceedance strips with untruncated counts and labeled tooltips", () => {
+    const startUtc = 1797100800;
+    const rows = buildOverlayExceedanceStrips(
+      [
+        {
+          seriesId: "heatpump:fleet_total", shortLabel: "HP", color: "var(--series-0)",
+          detailPoints: [
+            { tsUtc: startUtc + 300, actualKw: 100, forecastKw: 120, isExceedance: false },
+            { tsUtc: startUtc + 600, actualKw: 130, forecastKw: 120, isExceedance: true },
+          ],
+          hourlyBuckets: [
+            { bucketStartUtc: startUtc, actualMeanKw: 100, actualMaxKw: 130, forecastAtMaxActualKw: 120, forecastMeanKw: 120, exceedanceCount: 2, slotCount: 12 },
+          ],
+        },
+        {
+          seriesId: "nz_emi:total:NZ", shortLabel: "NZ", color: "var(--series-1)",
+          detailPoints: [
+            { tsUtc: startUtc + 300, actualKw: 500000, forecastKw: 600000, isExceedance: false },
+            { tsUtc: startUtc + 600, actualKw: 500000, forecastKw: 600000, isExceedance: false },
+          ],
+          hourlyBuckets: [
+            { bucketStartUtc: startUtc, actualMeanKw: 500000, actualMaxKw: 520000, forecastAtMaxActualKw: 500000, forecastMeanKw: 510000, exceedanceCount: 5, slotCount: 12 },
+          ],
+        },
+      ],
+      "detail", startUtc, startUtc + 3600, "UTC",
+    );
+    expect(rows.map((r) => [r.shortLabel, r.strip.totalExceedances])).toEqual([["HP", 1], ["NZ", 0]]);
+    expect(rows[0].strip.cells[0].tooltip).toMatch(/^HP · /);
+
+    const hourlyRows = buildOverlayExceedanceStrips(
+      [
+        {
+          seriesId: "heatpump:fleet_total", shortLabel: "HP", color: "var(--series-0)",
+          hourlyBuckets: [
+            { bucketStartUtc: startUtc, actualMeanKw: 100, actualMaxKw: 130, forecastAtMaxActualKw: 120, forecastMeanKw: 120, exceedanceCount: 2, slotCount: 12 },
+          ],
+        },
+        {
+          seriesId: "nz_emi:total:NZ", shortLabel: "NZ", color: "var(--series-1)",
+          hourlyBuckets: [
+            { bucketStartUtc: startUtc, actualMeanKw: 500000, actualMaxKw: 520000, forecastAtMaxActualKw: 500000, forecastMeanKw: 510000, exceedanceCount: 5, slotCount: 12 },
+          ],
+        },
+      ],
+      "hourly", startUtc, startUtc + 3600, "UTC",
+    );
+    expect(hourlyRows.map((r) => r.strip.totalExceedances)).toEqual([2, 5]);
+    expect(hourlyRows[1].strip.cells[0].tooltip).toMatch(/^NZ · /);
+    expect(hourlyRows[0].strip.cells[0].key).not.toBe(hourlyRows[1].strip.cells[0].key);
+  });
+
+  it("computes equal-weighted Combined wQL (%) invariant to series load scale in detail and hourly modes", () => {
+    const startUtc = 1797100800;
+    const smallDetail = [
+      { tsUtc: startUtc + 300, actualKw: 100, forecastKw: 200, baselineKw: 90, isExceedance: false },
+      { tsUtc: startUtc + 600, actualKw: 100, forecastKw: 90, baselineKw: 100, isExceedance: true },
+    ];
+    const largePerfectDetail = [
+      { tsUtc: startUtc + 300, actualKw: 500000, forecastKw: 500000, baselineKw: 450000, isExceedance: false },
+      { tsUtc: startUtc + 600, actualKw: 500000, forecastKw: 500000, baselineKw: 500000, isExceedance: false },
+    ];
+    const series = [
+      { seriesId: "heatpump:fleet_total", shortLabel: "HP", color: "var(--series-0)", detailPoints: smallDetail },
+      { seriesId: "nz_emi:total:NZ", shortLabel: "NZ", color: "var(--series-1)", detailPoints: largePerfectDetail },
+    ];
+    const step = buildCombinedWqlModel(series, "detail", 0.999, startUtc, startUtc + 3600, "step", "UTC");
+    expect(step.hasData).toBe(true);
+    expect(step.unitLabel).toBe("%");
+    expect(step.bars).toHaveLength(2);
+    expect(step.baselinePath).not.toBe("");
+    expect(step.summary.seriesCount).toBe(2);
+    expect(step.summary.isEstimated).toBe(false);
+    expect(step.summary.meanShortfallWqlPct).toBeCloseTo(4.995 / 2, 5);
+    expect(step.summary.meanExcessWqlPct).toBeCloseTo(0.05 / 2, 5);
+    expect(step.summary.meanWqlPct).toBeCloseTo(5.045 / 2, 5);
+    expect(step.summary.baselineMeanWqlPct).toBeCloseTo(4.995, 5);
+
+    const cum = buildCombinedWqlModel(series, "detail", 0.999, startUtc, startUtc + 3600, "cumulative", "UTC");
+    expect(cum.unitLabel).toBe("%");
+    expect(cum.shortfallAreaPath).not.toBe("");
+    expect(cum.totalLinePath).not.toBe("");
+    expect(cum.baselinePath).not.toBe("");
+
+    const hourlySeries = [
+      {
+        seriesId: "heatpump:fleet_total", shortLabel: "HP", color: "var(--series-0)",
+        hourlyBuckets: [
+          { bucketStartUtc: startUtc, actualMeanKw: 100, actualMaxKw: 120, forecastAtMaxActualKw: 100, forecastMeanKw: 110, exceedanceCount: 1, slotCount: 12 },
+        ],
+        exceedances: [{ tsUtc: startUtc + 300, shortfallKw: 20 }],
+      },
+      {
+        seriesId: "nz_emi:total:NZ", shortLabel: "NZ", color: "var(--series-1)",
+        hourlyBuckets: [
+          { bucketStartUtc: startUtc, actualMeanKw: 500000, actualMaxKw: 600000, forecastAtMaxActualKw: 500000, forecastMeanKw: 550000, exceedanceCount: 1, slotCount: 12 },
+        ],
+        exceedances: [{ tsUtc: startUtc + 300, shortfallKw: 100000 }],
+      },
+    ];
+    const singleSmall = buildCombinedWqlModel([hourlySeries[0]], "hourly", 0.999, startUtc, startUtc + 3600, "step", "UTC");
+    const bothHourly = buildCombinedWqlModel(hourlySeries, "hourly", 0.999, startUtc, startUtc + 3600, "step", "UTC");
+    expect(bothHourly.summary.isEstimated).toBe(true);
+    expect(bothHourly.summary.seriesCount).toBe(2);
+    expect(bothHourly.summary.meanWqlPct).toBeCloseTo(singleSmall.summary.meanWqlPct!, 6);
+  });
+
+  it("handles empty, non-positive-load, and partially overlapping series cleanly in Combined wQL", () => {
+    const startUtc = 1797100800;
+    const empty = buildCombinedWqlModel([], "detail", 0.999, startUtc, startUtc + 3600, "step", "UTC");
+    expect(empty.hasData).toBe(false);
+    expect(empty.summary.seriesCount).toBe(0);
+    expect(empty.summary.meanWqlPct).toBeNull();
+
+    const mixed = buildCombinedWqlModel(
+      [
+        {
+          seriesId: "zero_load", shortLabel: "ZERO", color: "var(--series-0)",
+          detailPoints: [{ tsUtc: startUtc + 300, actualKw: 0, forecastKw: 10, isExceedance: false }],
+        },
+        {
+          seriesId: "all_null", shortLabel: "NULL", color: "var(--series-1)",
+          detailPoints: [{ tsUtc: startUtc + 300, actualKw: null, forecastKw: 10, isExceedance: false }],
+        },
+        {
+          seriesId: "a", shortLabel: "A", color: "var(--series-2)",
+          detailPoints: [
+            { tsUtc: startUtc + 300, actualKw: 100, forecastKw: 200, isExceedance: false },
+            { tsUtc: startUtc + 600, actualKw: 100, forecastKw: 200, isExceedance: false },
+          ],
+        },
+        {
+          seriesId: "b", shortLabel: "B", color: "var(--series-3)",
+          detailPoints: [{ tsUtc: startUtc + 600, actualKw: 100, forecastKw: 300, isExceedance: false }],
+        },
+      ],
+      "detail", 0.999, startUtc, startUtc + 3600, "step", "UTC",
+    );
+    expect(mixed.hasData).toBe(true);
+    expect(mixed.summary.seriesCount).toBe(2);
+    expect(mixed.bars).toHaveLength(2);
+    expect(mixed.summary.meanExcessWqlPct).toBeCloseTo((0.1 + 0.2) / 2, 5);
   });
 });
