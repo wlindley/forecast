@@ -125,7 +125,7 @@ class Chronos2BackendAndRegistryTest(unittest.TestCase):
         self.assertIn(CHRONOS2_MODEL_NAME, reg.names)
         spec = reg.get_spec(CHRONOS2_MODEL_NAME)
         self.assertEqual(spec.version, CHRONOS2_MODEL_VERSION)
-        self.assertEqual(spec.history.lookback_seconds, MAX_CONTEXT_STEPS * INTERVAL_SECONDS)
+        self.assertEqual(spec.history.lookback_seconds, 512 * INTERVAL_SECONDS)
 
         self.assertEqual(DEFAULT_CHRONOS2_MODEL_ID, "autogluon/chronos-2-small")
         self.assertEqual(Chronos2Config().model_id, DEFAULT_CHRONOS2_MODEL_ID)
@@ -188,7 +188,7 @@ class Chronos2PredictAndCovariatesTest(unittest.TestCase):
             entities_fn=lambda i: 2 + (i % 3),
         )
         backend = FakeChronos2Backend(spread=2.0)
-        model = Chronos2Forecaster(backend=backend)
+        model = Chronos2Forecaster(backend=backend, lookback_seconds=MAX_CONTEXT_STEPS * INTERVAL_SECONDS)
         req = ForecastRequest(origin_utc=ctx.as_of_utc, horizon_seconds=3600, target_quantile=0.50)
         fc = model.predict(ctx, req)
         assert fc is not None
