@@ -1,7 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import json
+
+import numpy as np
+from numpy.typing import NDArray
 
 from forecasting.base import (
     DirectForecasterRegistration, Forecaster, ForecasterCodec, validate_param_keys, validate_predict_inputs,
@@ -11,6 +14,7 @@ from forecasting.baselines._flowstate_backend import (
 )
 from forecasting.baselines._flowstate_config import (
     FLOWSTATE_CONFIG_KEYS,
+    FLOWSTATE_DEFAULT_CONTEXT_STEPS,
     FLOWSTATE_DEFAULT_SCALE_FACTOR,
     FLOWSTATE_DEFAULT_TAIL_DF,
     FLOWSTATE_FORMAT_VERSION,
@@ -24,6 +28,8 @@ from forecasting.baselines._flowstate_config import (
 )
 from forecasting.baselines._flowstate_math import PreparedFlowStateGrid, extract_target_quantile, prepare_flowstate_grid
 from forecasting.models import ArtifactManifest, Forecast, ForecastContext, ForecasterSpec, ForecastRequest, HistorySpec
+
+FLOWSTATE_DEFAULT_BATCH_SIZE = 8
 
 
 def _build_metadata(
@@ -69,33 +75,68 @@ class FlowStateForecaster(Forecaster):
     def config(self) -> FlowStateConfig:
         return self._config
 
-    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+    @property
+    def preferred_batch_size(self) -> int:
+        return FLOWSTATE_DEFAULT_BATCH_SIZE
+
+    def _prepare_grid(self, context: ForecastContext, request: ForecastRequest) -> PreparedFlowStateGrid | None:
         validate_predict_inputs(context, request)
         cfg = self._config
-        grid = prepare_flowstate_grid(
+        return prepare_flowstate_grid(
             context, request, context_steps=cfg.context_steps, min_valid_steps=cfg.min_valid_steps,
             max_staleness_seconds=cfg.max_staleness_seconds, max_gap_steps=cfg.max_gap_steps,
             max_missing_fraction=cfg.max_missing_fraction,
             normalize_by_active_entities=cfg.normalize_by_active_entities,
         )
-        if grid is None:
-            return None
-        backend_out = self._backend.predict_quantiles(
-            grid.values, horizon_steps=grid.effective_horizon_steps, scale_factor=cfg.scale_factor
-        )
+
+    def _build_forecast(
+        self,
+        context: ForecastContext,
+        request: ForecastRequest,
+        grid: PreparedFlowStateGrid,
+        backend_out: tuple[tuple[float, ...], NDArray[np.float64]] | None,
+    ) -> Forecast | None:
         if backend_out is None:
             return None
         levels, q_vals = backend_out
         raw_pred, extrapolated = extract_target_quantile(
-            levels, q_vals, target_quantile=request.target_quantile, tail_df=cfg.tail_df
+            levels, q_vals, target_quantile=request.target_quantile, tail_df=self._config.tail_df
         )
         predicted_kw = raw_pred * grid.scale_entities if grid.scale_entities is not None else raw_pred
         return Forecast(
             series=context.series, origin_utc=request.origin_utc, horizon_seconds=request.horizon_seconds,
             target_quantile=request.target_quantile, predicted_kw=predicted_kw,
             model_name=self._spec.name, model_version=self._spec.version,
-            metadata=_build_metadata(cfg, grid, extrapolated),
+            metadata=_build_metadata(self._config, grid, extrapolated),
         )
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        grid = self._prepare_grid(context, request)
+        if grid is None:
+            return None
+        backend_out = self._backend.predict_quantiles(
+            grid.values, horizon_steps=grid.effective_horizon_steps, scale_factor=self._config.scale_factor
+        )
+        return self._build_forecast(context, request, grid, backend_out)
+
+    def predict_batch(
+        self, items: Sequence[tuple[ForecastContext, ForecastRequest]]
+    ) -> list[Forecast | None]:
+        if not items:
+            return []
+        results: list[Forecast | None] = [None] * len(items)
+        by_horizon: dict[int, list[tuple[int, ForecastContext, ForecastRequest, PreparedFlowStateGrid]]] = {}
+        for idx, (context, request) in enumerate(items):
+            grid = self._prepare_grid(context, request)
+            if grid is not None:
+                by_horizon.setdefault(grid.effective_horizon_steps, []).append((idx, context, request, grid))
+        for horizon_steps, group in by_horizon.items():
+            outs = self._backend.predict_quantiles_batch(
+                [g[3].values for g in group], horizon_steps=horizon_steps, scale_factor=self._config.scale_factor
+            )
+            for (idx, context, request, grid), out in zip(group, outs):
+                results[idx] = self._build_forecast(context, request, grid, out)
+        return results
 
 
 class FlowStateCodec(ForecasterCodec):

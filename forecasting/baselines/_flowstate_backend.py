@@ -28,6 +28,18 @@ class FlowStateBackend(ABC):
         scale_factor: float,
     ) -> tuple[tuple[float, ...], NDArray[np.float64]] | None: ...
 
+    def predict_quantiles_batch(
+        self,
+        values_batch: Sequence[NDArray[np.float64]],
+        *,
+        horizon_steps: int,
+        scale_factor: float,
+    ) -> list[tuple[tuple[float, ...], NDArray[np.float64]] | None]:
+        return [
+            self.predict_quantiles(v, horizon_steps=horizon_steps, scale_factor=scale_factor)
+            for v in values_batch
+        ]
+
 
 def _to_numpy_array(tensor_like: Any) -> NDArray[np.float64]:
     obj = tensor_like
@@ -51,24 +63,37 @@ def _resolve_quantile_levels(count: int, config_quantiles: object) -> tuple[floa
     raise ValueError(f"Unsupported FlowState quantile dimension: {count}")
 
 
+def extract_flowstate_quantiles_batch(
+    raw_output: Any,
+    *,
+    batch_size: int,
+    horizon_steps: int,
+    config_quantiles: object = None,
+) -> list[tuple[tuple[float, ...], NDArray[np.float64]] | None]:
+    require_pos_int(horizon_steps, "horizon_steps")
+    payload = getattr(raw_output, "prediction_outputs", raw_output)
+    arr = _to_numpy_array(payload)
+    if arr.ndim != 4 or arr.shape[0] < batch_size or arr.shape[3] < 1:
+        raise ValueError(f"Unexpected FlowState prediction_outputs shape: {arr.shape!r}")
+    if arr.shape[2] < horizon_steps:
+        return [None] * batch_size
+    levels = _resolve_quantile_levels(int(arr.shape[1]), config_quantiles)
+    results: list[tuple[tuple[float, ...], NDArray[np.float64]] | None] = []
+    for i in range(batch_size):
+        q_values = np.ascontiguousarray(arr[i, :, horizon_steps - 1, 0], dtype=np.float64)
+        results.append((levels, q_values) if np.all(np.isfinite(q_values)) else None)
+    return results
+
+
 def extract_flowstate_quantiles(
     raw_output: Any,
     *,
     horizon_steps: int,
     config_quantiles: object = None,
 ) -> tuple[tuple[float, ...], NDArray[np.float64]] | None:
-    require_pos_int(horizon_steps, "horizon_steps")
-    payload = getattr(raw_output, "prediction_outputs", raw_output)
-    arr = _to_numpy_array(payload)
-    if arr.ndim != 4 or arr.shape[0] < 1 or arr.shape[3] < 1:
-        raise ValueError(f"Unexpected FlowState prediction_outputs shape: {arr.shape!r}")
-    if arr.shape[2] < horizon_steps:
-        return None
-    q_values = np.ascontiguousarray(arr[0, :, horizon_steps - 1, 0], dtype=np.float64)
-    if not np.all(np.isfinite(q_values)):
-        return None
-    levels = _resolve_quantile_levels(int(q_values.shape[0]), config_quantiles)
-    return levels, q_values
+    return extract_flowstate_quantiles_batch(
+        raw_output, batch_size=1, horizon_steps=horizon_steps, config_quantiles=config_quantiles
+    )[0]
 
 
 def _validate_backend_inputs(values: NDArray[np.float64], horizon_steps: int, scale_factor: float) -> None:
@@ -131,15 +156,35 @@ class GraniteFlowStateBackend(FlowStateBackend):
         horizon_steps: int,
         scale_factor: float,
     ) -> tuple[tuple[float, ...], NDArray[np.float64]] | None:
-        _validate_backend_inputs(values, horizon_steps, scale_factor)
+        return self.predict_quantiles_batch((values,), horizon_steps=horizon_steps, scale_factor=scale_factor)[0]
+
+    def predict_quantiles_batch(
+        self,
+        values_batch: Sequence[NDArray[np.float64]],
+        *,
+        horizon_steps: int,
+        scale_factor: float,
+    ) -> list[tuple[tuple[float, ...], NDArray[np.float64]] | None]:
+        if not values_batch:
+            return []
+        for values in values_batch:
+            _validate_backend_inputs(values, horizon_steps, scale_factor)
         predictor = self._get_predictor()
-        tensor = torch.tensor(values, dtype=torch.float32, device=self._device).reshape(-1, 1, 1)
-        with torch.inference_mode():
-            output = predictor(
-                tensor,
-                scale_factor=float(scale_factor),
-                prediction_length=int(horizon_steps),
-                batch_first=False,
-            )
         cfg_q = getattr(getattr(predictor, "config", None), "quantiles", None)
-        return extract_flowstate_quantiles(output, horizon_steps=horizon_steps, config_quantiles=cfg_q)
+        results: list[tuple[tuple[float, ...], NDArray[np.float64]] | None] = [None] * len(values_batch)
+        by_len: dict[int, list[int]] = {}
+        for idx, values in enumerate(values_batch):
+            by_len.setdefault(int(values.size), []).append(idx)
+        for indices in by_len.values():
+            stacked = np.stack([values_batch[i] for i in indices], axis=1).astype(np.float32, copy=False)
+            tensor = torch.as_tensor(stacked, dtype=torch.float32, device=self._device).unsqueeze(-1)
+            with torch.inference_mode():
+                output = predictor(
+                    tensor, scale_factor=float(scale_factor), prediction_length=int(horizon_steps), batch_first=False
+                )
+            batch_out = extract_flowstate_quantiles_batch(
+                output, batch_size=len(indices), horizon_steps=horizon_steps, config_quantiles=cfg_q
+            )
+            for idx, item in zip(indices, batch_out):
+                results[idx] = item
+        return results
