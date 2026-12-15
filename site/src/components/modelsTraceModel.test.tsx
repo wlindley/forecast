@@ -48,6 +48,13 @@ describe("modelsTraceModel axis polish", () => {
     expect(html).toContain("var(--series-0-bg, var(--panel-alt))");
     expect(html).not.toContain("pill pill--err");
     expect(html).not.toContain('data-exceedance-marker="1"');
+    expect(html).toContain('data-exceedance-strip="1"');
+    expect(html).toContain('data-exceedance-strip-series="heatpump:fleet_total"');
+    expect(html).toContain('data-exceedance-strip-series="nz_emi:total:NZ"');
+    expect(html).toContain('data-pinball-chart="1"');
+    expect(html).toContain('data-pinball-mode="step"');
+    expect(html).toContain("Combined wQL (τ=0.999):");
+    expect(html.split('class="svg-scroll-wrap"').length - 1).toBe(3);
   });
 
   it("renders untruncated exceedance strip and pinball loss chart in single-series view", () => {

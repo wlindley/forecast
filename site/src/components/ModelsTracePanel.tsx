@@ -1,20 +1,23 @@
 import { useState, type ReactElement } from "react";
 import { normalizeTimeZone } from "../data/timeFormat";
 import type { ModelsTrace } from "../data/types";
-import { formatHorizonLabel } from "./modelsLeaderboard";
+import { formatHorizonLabel, shortSeriesLabel } from "./modelsLeaderboard";
 import {
   TRACE_H, TRACE_PAD_B, TRACE_PAD_L, TRACE_PAD_R, TRACE_PAD_T, TRACE_W,
   buildOverlayTraceChartModel, buildTraceChartModel, seriesColorForIndex, seriesTintBgForIndex,
   type OverlayTraceChartModel, type TraceChartModel, type TraceViewMode,
 } from "./modelsTraceModel";
 import {
+  buildCombinedWqlModel,
   buildDetailExceedanceStrip,
   buildDetailPinballModel,
   buildHourlyExceedanceStrip,
   buildHourlyPinballModel,
+  buildOverlayExceedanceStrips,
+  type CombinedWqlSeriesInput,
   type PinballDisplayMode,
 } from "./pinballDiagnostics";
-import { PinballDiagnosticsStrip } from "./PinballDiagnosticsStrip";
+import { OverlayPinballDiagnosticsStrip, PinballDiagnosticsStrip } from "./PinballDiagnosticsStrip";
 
 function TraceSvg({ model, title }: { readonly model: TraceChartModel; readonly title: string }): ReactElement {
   return (
@@ -136,7 +139,7 @@ function OverlayLegend({
 }
 
 export function ModelsTracePanel({
-  traces, selectedSeriesId, onSelectSeries, viewMode, onViewModeChange, timeZone,
+  traces, selectedSeriesId, onSelectSeries, viewMode, onViewModeChange, timeZone, initialHiddenSeries = [],
 }: {
   readonly traces: readonly ModelsTrace[];
   readonly selectedSeriesId: string | null;
@@ -144,8 +147,9 @@ export function ModelsTracePanel({
   readonly viewMode: TraceViewMode;
   readonly onViewModeChange: (mode: TraceViewMode) => void;
   readonly timeZone?: string;
+  readonly initialHiddenSeries?: readonly string[];
 }): ReactElement | null {
-  const [hiddenSeries, setHiddenSeries] = useState<ReadonlySet<string>>(() => new Set());
+  const [hiddenSeries, setHiddenSeries] = useState<ReadonlySet<string>>(() => new Set(initialHiddenSeries));
   if (traces.length === 0) return null;
 
   const tz = normalizeTimeZone(timeZone);
@@ -216,6 +220,19 @@ function OverlayTraceBody({
   readonly timeZone: string;
 }): ReactElement {
   const model = buildOverlayTraceChartModel(traces, viewMode, colorBySeries, timeZone);
+  const seriesInputs: readonly CombinedWqlSeriesInput[] = traces.map((t, idx) => ({
+    seriesId: t.seriesId,
+    shortLabel: shortSeriesLabel(t.seriesId),
+    color: colorBySeries.get(t.seriesId) ?? seriesColorForIndex(idx),
+    detailPoints: t.detailTail,
+    hourlyBuckets: t.hourly,
+    exceedances: t.exceedances,
+  }));
+  const tau = traces[0]?.targetQuantile ?? 0.999;
+  const strips = buildOverlayExceedanceStrips(seriesInputs, viewMode, model.startUtc, model.endUtc, timeZone);
+  const buildCombinedWql = (mode: PinballDisplayMode) => (
+    buildCombinedWqlModel(seriesInputs, viewMode, tau, model.startUtc, model.endUtc, mode, timeZone)
+  );
   return (
     <>
       <OverlayLegend
@@ -227,7 +244,16 @@ function OverlayTraceBody({
       {!model.hasData ? (
         <p className="meta">No trace points available in this view mode.</p>
       ) : (
-        <div className="svg-scroll-wrap"><OverlayTraceSvg model={model} title={title} /></div>
+        <>
+          <div className="svg-scroll-wrap"><OverlayTraceSvg model={model} title={title} /></div>
+          <OverlayPinballDiagnosticsStrip
+            strips={strips}
+            buildCombinedWql={buildCombinedWql}
+            tau={tau}
+            stepLabel={viewMode === "detail" ? "Per-5m" : "Hourly"}
+            titlePrefix={`${traces[0].modelAlias} overlay`}
+          />
+        </>
       )}
     </>
   );

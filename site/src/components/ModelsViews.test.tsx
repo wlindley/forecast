@@ -205,6 +205,84 @@ describe("ModelsViews components", () => {
     expect(overlayHtml).toContain('data-overlay-series="nz_emi:total:NZ"');
     expect(overlayHtml).toContain('data-overlay-toggle="heatpump:fleet_total"');
     expect(overlayHtml).toContain("% peak");
+    expect(overlayHtml).toContain("Exceedance Strips (untruncated):");
+    expect(overlayHtml).toContain('data-exceedance-strip-series="heatpump:fleet_total"');
+    expect(overlayHtml).toContain('data-exceedance-strip-series="nz_emi:total:NZ"');
+    expect(overlayHtml).toContain("Combined wQL (τ=0.999):");
+    expect(overlayHtml).toContain('data-pinball-mode="step"');
+    expect(overlayHtml).toContain("Shortfall Cost");
+    expect(overlayHtml).toContain("Excess Cost");
+    expect(overlayHtml.indexOf(">Per-5m</button>")).toBeGreaterThan(-1);
+    expect(overlayHtml.indexOf(">Per-5m</button>")).toBeLessThan(overlayHtml.indexOf(">Cumulative</button>"));
+
+    const zeroErrorNzTrace = {
+      ...secondSeriesTrace,
+      detailTail: secondSeriesTrace.detailTail.map((p) => ({
+        ...p,
+        actualKw: p.actualKw === null ? null : p.actualKw * 5000,
+        forecastKw: p.actualKw === null ? null : p.actualKw * 5000,
+        isExceedance: false,
+      })),
+    };
+    const bothOverlayHtml = renderToStaticMarkup(
+      <ModelsTracePanel
+        traces={[trace, zeroErrorNzTrace]}
+        selectedSeriesId={null}
+        onSelectSeries={() => {}}
+        viewMode="detail"
+        onViewModeChange={() => {}}
+        timeZone="America/Los_Angeles"
+      />,
+    );
+    const hiddenNzHtml = renderToStaticMarkup(
+      <ModelsTracePanel
+        traces={[trace, zeroErrorNzTrace]}
+        selectedSeriesId={null}
+        onSelectSeries={() => {}}
+        viewMode="detail"
+        onViewModeChange={() => {}}
+        timeZone="America/Los_Angeles"
+        initialHiddenSeries={["nz_emi:total:NZ"]}
+      />,
+    );
+    expect(hiddenNzHtml).toContain('data-exceedance-strip-series="heatpump:fleet_total"');
+    expect(hiddenNzHtml).not.toContain('data-exceedance-strip-series="nz_emi:total:NZ"');
+    const extractWql = (markup: string): string => {
+      const m = markup.match(/Combined wQL \(τ=0\.999\): <strong class="mono">([^<]+)<\/strong>/);
+      return m ? m[1] : "";
+    };
+    expect(extractWql(bothOverlayHtml)).not.toBe("");
+    expect(extractWql(hiddenNzHtml)).not.toBe("");
+    expect(extractWql(hiddenNzHtml)).not.toBe(extractWql(bothOverlayHtml));
+
+    const allHiddenHtml = renderToStaticMarkup(
+      <ModelsTracePanel
+        traces={[trace, secondSeriesTrace]}
+        selectedSeriesId={null}
+        onSelectSeries={() => {}}
+        viewMode="detail"
+        onViewModeChange={() => {}}
+        timeZone="America/Los_Angeles"
+        initialHiddenSeries={["heatpump:fleet_total", "nz_emi:total:NZ"]}
+      />,
+    );
+    expect(allHiddenHtml).toContain("No trace points available in this view mode.");
+    expect(allHiddenHtml).not.toContain('data-exceedance-strip="1"');
+    expect(allHiddenHtml).not.toContain('data-pinball-chart="1"');
+
+    const overlayHourlyHtml = renderToStaticMarkup(
+      <ModelsTracePanel
+        traces={[trace, secondSeriesTrace]}
+        selectedSeriesId={null}
+        onSelectSeries={() => {}}
+        viewMode="hourly"
+        onViewModeChange={() => {}}
+        timeZone="America/Los_Angeles"
+      />,
+    );
+    expect(overlayHourlyHtml).toContain("estimated from hourly buckets");
+    expect(overlayHourlyHtml.indexOf(">Hourly</button>")).toBeGreaterThan(-1);
+    expect(overlayHourlyHtml.indexOf(">Hourly</button>")).toBeLessThan(overlayHourlyHtml.indexOf(">Cumulative</button>"));
 
     const singleFromMultiHtml = renderToStaticMarkup(
       <ModelsTracePanel
