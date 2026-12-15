@@ -589,30 +589,93 @@ def _fit_trainable_for_window(
     return fitted, max(0.0, time.perf_counter() - t0)
 
 
+_PROGRESS_LOG_INTERVAL_SECONDS = 30.0
+
+
+def _format_duration(seconds: float) -> str:
+    if seconds >= 3600.0:
+        return f"{seconds / 3600.0:.1f}h"
+    if seconds >= 60.0:
+        return f"{seconds / 60.0:.1f}m"
+    return f"{seconds:.1f}s"
+
+
+def _format_progress_line(model_name: str, series_id: str, done: int, total: int, elapsed_s: float) -> str:
+    pct = 100.0 * done / max(1, total)
+    rate = done / max(elapsed_s, 1e-9)
+    rem_s = (total - done) / max(rate, 1e-9)
+    return (
+        f"[backtest] {model_name} {series_id}: {done}/{total} origins "
+        f"({pct:.1f}%, {_format_duration(elapsed_s)} elapsed, ~{_format_duration(rem_s)} remaining)"
+    )
+
+
+def _predict_origin_slice(
+    forecaster: Forecaster,
+    loader: ContextLoader,
+    env: _EvalEnv,
+    history: HistorySpec,
+    origin_slice: Sequence[int],
+    batch_size: int,
+) -> tuple[list[Forecast | None], float]:
+    if batch_size <= 1:
+        origin_utc = origin_slice[0]
+        ctx = loader.load_context(env.series, as_of_utc=origin_utc, history_spec=history)
+        req = ForecastRequest(origin_utc, env.horizon_seconds, env.target_quantile)
+        t0 = time.perf_counter()
+        pred = forecaster.predict(ctx, req)
+        return [pred], max(0.0, time.perf_counter() - t0)
+    batch = [
+        (loader.load_context(env.series, as_of_utc=o, history_spec=history), ForecastRequest(o, env.horizon_seconds, env.target_quantile))
+        for o in origin_slice
+    ]
+    t0 = time.perf_counter()
+    preds = list(forecaster.predict_batch(batch))
+    elapsed = max(0.0, time.perf_counter() - t0)
+    if len(preds) != len(origin_slice):
+        raise ValueError(f"{forecaster.spec.name}.predict_batch returned {len(preds)} items, expected {len(origin_slice)}")
+    return preds, elapsed
+
+
+def _maybe_log_progress(
+    model_name: str, series_id: str, done: int, total: int, eval_start: float, last_log: float
+) -> float:
+    now = time.perf_counter()
+    if done < total and now - last_log >= _PROGRESS_LOG_INTERVAL_SECONDS:
+        print(_format_progress_line(model_name, series_id, done, total, now - eval_start), file=sys.stderr, flush=True)
+        return now
+    return last_log
+
+
 def _evaluate_forecaster_on_origins(
     forecaster: Forecaster, env: _EvalEnv, origins: tuple[int, ...]
 ) -> tuple[tuple[EvaluatedSlot, ...], float]:
-    h = forecaster.spec.history
+    h, batch_size = forecaster.spec.history, max(1, forecaster.preferred_batch_size)
     forecasts: dict[int, Forecast | None] = {}
     actuals: dict[int, float | None] = {}
-    predict_seconds = 0.0
+    predict_seconds, done, total = 0.0, 0, len(origins)
+    eval_start = last_log = time.perf_counter()
     for win in iter_staged_chunks(
         env.loader, env.series, eval_start_utc=origins[0], eval_end_utc=origins[-1] + INTERVAL_SECONDS,
         horizon_seconds=env.horizon_seconds, max_lookback_seconds=h.lookback_seconds, config=env.staging_config,
         covariates=h.covariates, include_children=h.include_children, children_lookback_seconds=h.children_lookback_seconds,
     ):
         lo, hi = bisect_left(origins, win.chunk_start_utc), bisect_left(origins, win.chunk_end_utc)
-        for origin_utc in origins[lo:hi]:
-            ctx = win.loader.load_context(env.series, as_of_utc=origin_utc, history_spec=h)
-            req = ForecastRequest(origin_utc, env.horizon_seconds, env.target_quantile)
-            t0 = time.perf_counter()
-            forecasts[origin_utc + env.horizon_seconds] = forecaster.predict(ctx, req)
-            predict_seconds += max(0.0, time.perf_counter() - t0)
-            actual_pt = win.loader.load_actual(env.series, origin_utc + env.horizon_seconds)
-            actuals[origin_utc + env.horizon_seconds] = None if actual_pt is None else actual_pt.load_kw
+        for idx in range(lo, hi, batch_size):
+            origin_slice = origins[idx : min(hi, idx + batch_size)]
+            preds, elapsed = _predict_origin_slice(forecaster, win.loader, env, h, origin_slice, batch_size)
+            predict_seconds += elapsed
+            for origin_utc, pred in zip(origin_slice, preds):
+                target_utc = origin_utc + env.horizon_seconds
+                forecasts[target_utc] = pred
+                actual_pt = win.loader.load_actual(env.series, target_utc)
+                actuals[target_utc] = None if actual_pt is None else actual_pt.load_kw
+            done += len(origin_slice)
+            last_log = _maybe_log_progress(forecaster.spec.name, env.series.canonical_id, done, total, eval_start, last_log)
     targets = tuple(o + env.horizon_seconds for o in origins)
     slots = evaluate_slots(targets, actuals, forecasts, horizon_seconds=env.horizon_seconds, quantile=env.target_quantile)
     return slots, predict_seconds
+
 
 
 def _resolve_peak_days(

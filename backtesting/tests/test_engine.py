@@ -23,6 +23,7 @@ from backtesting.engine import (
     SavedArtifactRecord,
     SeriesModelResult,
     TrialUnitRecord,
+    _format_progress_line,
     build_artifact_id,
     fit_and_save_final_model,
     merge_evaluation_summaries,
@@ -53,6 +54,7 @@ from backtesting.tests.fixtures import (
     SERIES_HP,
     SERIES_NZ,
     T0,
+    BatchedQuantileMarginForecaster,
     MaxPredMetric,
     QuantileMarginForecaster,
     RecordingObjectStore,
@@ -376,6 +378,33 @@ class MonteCarloEngineTest(unittest.TestCase):
                 MonteCarloSpec(T0, cal_end, duration_seconds=6 * 3600, generator="empirical_copula", trials=1, train_on_synthetic=False),
                 subset, policy, loader, horizon_seconds=3600, target_quantile=0.999, forecaster_registry=reg, forecaster_store=store,
             )
+
+    def test_batched_evaluation_parity_and_progress_formatting(self) -> None:
+        loader = make_diurnal_loader(T0, steps=120)
+        subset = HistorySubset(T0, T0 + 10 * 3600)
+        policy = WalkForwardPolicy("expanding", initial_train_seconds=3 * 3600, origin_stride_seconds=1800)
+        batch_sizes: list[int] = []
+        reg = build_test_registry()
+        single_fc = QuantileMarginForecaster(5.0)
+        batched_fc = BatchedQuantileMarginForecaster(5.0, batch_size=4, batch_sizes_log=batch_sizes)
+        reg.register(single_fc.spec, lambda _p: single_fc)
+        res_single = run_walk_forward_candidate(
+            ModelCandidateSpec("s", "quantile_margin", ModelKind.DIRECT), SERIES, subset, policy, loader,
+            horizon_seconds=3600, target_quantile=0.999, forecaster_registry=reg,
+        )
+        reg_b = build_test_registry()
+        reg_b.register(batched_fc.spec, lambda _p: batched_fc)
+        res_batched = run_walk_forward_candidate(
+            ModelCandidateSpec("b", "quantile_margin", ModelKind.DIRECT), SERIES, subset, policy, loader,
+            horizon_seconds=3600, target_quantile=0.999, forecaster_registry=reg_b,
+        )
+        self.assertGreater(len(batch_sizes), 0)
+        self.assertTrue(all(1 <= sz <= 4 for sz in batch_sizes))
+        self.assertAlmostEqual(res_batched.overall.mean_pinball_kw or 0.0, res_single.overall.mean_pinball_kw or 0.0, places=12)
+        self.assertEqual(res_batched.overall.evaluated_slots, res_single.overall.evaluated_slots)
+        self.assertIn("25.0%", _format_progress_line("m", "s", 10, 40, 30.0))
+        self.assertIn("1.5m remaining", _format_progress_line("m", "s", 10, 40, 30.0))
+        self.assertIn("1.0h elapsed", _format_progress_line("m", "s", 1, 2, 3600.0))
 
 
 if __name__ == "__main__":

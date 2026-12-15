@@ -70,6 +70,25 @@ class QuantileMarginForecaster(Forecaster):
         )
 
 
+class BatchedQuantileMarginForecaster(QuantileMarginForecaster):
+
+    def __init__(self, margin_kw: float, *, batch_size: int = 4, batch_sizes_log: list[int] | None = None) -> None:
+        super().__init__(margin_kw)
+        self._batch_size = int(batch_size)
+        self._batch_sizes_log = batch_sizes_log
+
+    @property
+    def preferred_batch_size(self) -> int:
+        return self._batch_size
+
+    def predict_batch(
+        self, items: Sequence[tuple[ForecastContext, ForecastRequest]]
+    ) -> list[Forecast | None]:
+        if self._batch_sizes_log is not None:
+            self._batch_sizes_log.append(len(items))
+        return [self.predict(ctx, req) for ctx, req in items]
+
+
 class QuantileMarginBlueprint(TrainableForecaster):
 
     def __init__(

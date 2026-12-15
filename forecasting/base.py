@@ -24,8 +24,17 @@ class Forecaster(ABC):
     @abstractmethod
     def spec(self) -> ForecasterSpec: ...
 
+    @property
+    def preferred_batch_size(self) -> int:
+        return 1
+
     @abstractmethod
     def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None: ...
+
+    def predict_batch(
+        self, items: Sequence[tuple[ForecastContext, ForecastRequest]]
+    ) -> list[Forecast | None]:
+        return [self.predict(ctx, req) for ctx, req in items]
 
 
 class TrainableForecaster(ABC):
