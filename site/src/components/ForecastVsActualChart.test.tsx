@@ -27,6 +27,9 @@ describe("ForecastVsActualChart", () => {
     expect(html).not.toContain("legend-dot--err");
     expect(html).toContain('data-exceedance-strip="1"');
     expect(html).toContain('data-pinball-chart="1"');
+    expect(html).toContain('data-pinball-mode="step"');
+    expect(html.indexOf(">Hourly</button>")).toBeGreaterThan(-1);
+    expect(html.indexOf(">Hourly</button>")).toBeLessThan(html.indexOf(">Cumulative</button>"));
     expect(html).toContain("Exceedance Strip (untruncated):");
     expect(html).toContain("Axis in local time (America/New_York)");
     expect(html).toContain("EST");
@@ -50,6 +53,9 @@ describe("ForecastVsActualChart", () => {
     expect(html24).toContain("PST");
     expect(html24).not.toContain('data-exceedance-marker="1"');
     expect(html24).toContain('data-exceedance-strip="1"');
+    expect(html24).toContain('data-pinball-mode="step"');
+    expect(html24.indexOf(">Per-5m</button>")).toBeGreaterThan(-1);
+    expect(html24.indexOf(">Per-5m</button>")).toBeLessThan(html24.indexOf(">Cumulative</button>"));
 
     const html7d = renderToStaticMarkup(
       <ForecastVsActualChart

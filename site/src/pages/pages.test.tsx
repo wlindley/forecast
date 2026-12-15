@@ -510,6 +510,7 @@ describe("PageRegistry and pages", () => {
     expect(trainHtml).toContain("Forecast vs. Actual — margin_v2 (heatpump:fleet_total)");
     expect(trainHtml).not.toContain('data-exceedance-marker="1"');
     expect(trainHtml).toContain('data-exceedance-strip="1"');
+    expect(trainHtml).toContain('data-pinball-mode="step"');
     expect(trainHtml).toContain("Recent Runs History");
     expect(trainHtml).toContain("run-verify-20261210");
     expect(trainHtml).not.toContain("Monte Carlo Trial Distributions");

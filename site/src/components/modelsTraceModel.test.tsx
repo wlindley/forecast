@@ -64,6 +64,9 @@ describe("modelsTraceModel axis polish", () => {
     );
     expect(html).toContain('data-exceedance-strip="1"');
     expect(html).toContain('data-pinball-chart="1"');
+    expect(html).toContain('data-pinball-mode="step"');
+    expect(html.indexOf(">Per-5m</button>")).toBeGreaterThan(-1);
+    expect(html.indexOf(">Per-5m</button>")).toBeLessThan(html.indexOf(">Cumulative</button>"));
     expect(html).toContain('data-pinball-baseline="1"');
     expect(html).toContain("Shortfall Cost");
   });

@@ -137,14 +137,16 @@ export function PinballDiagnosticsStrip({
   tau,
   stepLabel,
   titlePrefix,
+  initialMode = "step",
 }: {
   readonly strip: ExceedanceStripModel;
   readonly buildPinball: (mode: PinballDisplayMode) => PinballChartModel;
   readonly tau: number;
   readonly stepLabel: string;
   readonly titlePrefix: string;
+  readonly initialMode?: PinballDisplayMode;
 }): ReactElement {
-  const [mode, setMode] = useState<PinballDisplayMode>("cumulative");
+  const [mode, setMode] = useState<PinballDisplayMode>(initialMode);
   const pinball = buildPinball(mode);
   const unitName = strip.isHourly ? "hrs" : "slots";
 
@@ -175,19 +177,19 @@ export function PinballDiagnosticsStrip({
             <div className="segmented" role="group" aria-label="Pinball loss display mode">
               <button
                 type="button"
-                className={`seg-btn ${mode === "cumulative" ? "seg-btn--active" : ""}`}
-                aria-pressed={mode === "cumulative"}
-                onClick={() => setMode("cumulative")}
-              >
-                Cumulative
-              </button>
-              <button
-                type="button"
                 className={`seg-btn ${mode === "step" ? "seg-btn--active" : ""}`}
                 aria-pressed={mode === "step"}
                 onClick={() => setMode("step")}
               >
                 {stepLabel}
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${mode === "cumulative" ? "seg-btn--active" : ""}`}
+                aria-pressed={mode === "cumulative"}
+                onClick={() => setMode("cumulative")}
+              >
+                Cumulative
               </button>
             </div>
           </div>
