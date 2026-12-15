@@ -261,6 +261,47 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
                 ],
             )
 
+    def test_status_page_fast_subcommand_reuses_in_ci_and_skips_push(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / "work"
+            work.mkdir()
+            log_file = root / "calls.log"
+            harness = (
+                f'cd "{work}" && '
+                'npm() { mkdir -p site/dist && printf "<html>ok</html>" > site/dist/index.html; }; '
+                f'fetch_status_data() {{ mkdir -p "$1"; echo "fetch:$1" >> "{log_file}"; }}; '
+                f'python3() {{ echo "python3:$*" >> "{log_file}"; }}; '
+                f'push_status_data() {{ echo "push:$1:$2" >> "{log_file}"; }}; '
+                'main fast'
+            )
+            res = _source_run(STATUS_PAGE_SH, harness, env={"RUNNER_TEMP": str(root), "TRIGGER_NAME": "schedule"})
+            self.assertEqual(res.returncode, 0, res.stderr)
+            calls = log_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(calls[0], f"fetch:{root}/status-data")
+            self.assertIn("--reuse-in-ci", calls[1])
+            self.assertIn("--no-write-history", calls[1])
+            self.assertEqual(calls[2], "python3:-m status_page validate --out-dir site/dist")
+            self.assertEqual(len(calls), 3)
+            self.assertTrue((work / "site" / "dist" / ".nojekyll").is_file())
+
+    def test_agents_vm_snapshots_active_model_subcommand_collects_only_active_model(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log_file = Path(tmp) / "calls.log"
+            harness = (
+                f'fetch_status_data() {{ mkdir -p "$1"; echo "fetch:$1" >> "{log_file}"; }}; '
+                f'push_status_data() {{ echo "push:$1:$2" >> "{log_file}"; }}; '
+                f'python3() {{ echo "python3:$*" >> "{log_file}"; }}; '
+                'main active_model'
+            )
+            res = _source_run(AGENTS_VM_SNAPSHOTS_SH, harness, env={"RUNNER_TEMP": str(tmp)})
+            self.assertEqual(res.returncode, 0, res.stderr)
+            calls = log_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(calls[0], f"fetch:{tmp}/status-data")
+            self.assertIn("--section active_model", calls[1])
+            self.assertEqual(calls[2], f"push:{tmp}/status-data:Update active_model status snapshot")
+            self.assertEqual(len(calls), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

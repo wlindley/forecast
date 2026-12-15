@@ -33,14 +33,37 @@ collect_sections() {
   fi
 }
 
+collect_active_model() {
+  local history_dir=$1
+
+  python3 -m status_page import-external \
+    --section active_model \
+    --url http://127.0.0.1:8080/api/snapshots/active_model \
+    --history-dir "${history_dir}"
+}
+
 main() {
+  local subcmd=${1:-all}
   local history_dir="${RUNNER_TEMP}/status-data"
   local collect_status=0
 
-  fetch_status_data "${history_dir}"
-  collect_sections "${history_dir}" || collect_status=$?
-  push_status_data "${history_dir}" "Update agents-vm status snapshots"
-  return "${collect_status}"
+  case "${subcmd}" in
+    all)
+      fetch_status_data "${history_dir}"
+      collect_sections "${history_dir}" || collect_status=$?
+      push_status_data "${history_dir}" "Update agents-vm status snapshots"
+      return "${collect_status}"
+      ;;
+    active_model)
+      fetch_status_data "${history_dir}"
+      collect_active_model "${history_dir}"
+      push_status_data "${history_dir}" "Update active_model status snapshot"
+      ;;
+    *)
+      echo "usage: agents-vm-snapshots.sh [all|active_model]" >&2
+      return 2
+      ;;
+  esac
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
