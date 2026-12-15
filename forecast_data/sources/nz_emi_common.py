@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 from zoneinfo import ZoneInfo
 
@@ -124,11 +124,66 @@ def _emit_poc_covariates(
         out.append(Covariate(ts, NZ_SOURCE_ID, poc, "is_disconnected", 1.0, quality))
 
 
+RtdRunKey = tuple[float, int, str]
+
+
+@dataclass(slots=True)
+class _IntervalState:
+    run_key: RtdRunKey | None
+    pocs: dict[str, _PocIntervalAccum]
+
+
+def parse_rtd_run_key(run_datetime: str | None, case_id: str | None = None) -> RtdRunKey | None:
+    run_text = run_datetime.strip() if run_datetime else ""
+    case_text = case_id.strip() if case_id else ""
+    if not run_text and not case_text:
+        return None
+    run_ts = float("-inf")
+    if run_text:
+        iso = f"{run_text[:-1]}+00:00" if run_text.endswith(("Z", "z")) else run_text
+        dt = datetime.fromisoformat(iso)
+        if dt.tzinfo is None or dt.utcoffset() is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        run_ts = dt.timestamp()
+    case_num = int(case_text) if case_text.isdigit() else -1
+    return (run_ts, case_num, case_text)
+
+
+def _append_missing_slots(
+    obs: list[Observation],
+    intervals: dict[int, _IntervalState],
+    pocs: set[str],
+    expected_timestamps: Iterable[int],
+    quality: Quality,
+) -> None:
+    if not pocs:
+        return
+    for ts in expected_timestamps:
+        existing = intervals.get(ts)
+        present = existing.pocs if existing is not None else ()
+        for poc in pocs:
+            if poc not in present:
+                obs.append(Observation(ts, NZ_SOURCE_ID, poc, None, True, quality))
+
+
 class NzRtdAccumulator:
 
     def __init__(self) -> None:
-        self._buckets: dict[tuple[int, str], _PocIntervalAccum] = {}
-        self._pocs: set[str] = set()
+        self._intervals: dict[int, _IntervalState] = {}
+
+    def _select_interval(self, ts: int, run_key: RtdRunKey | None) -> _IntervalState | None:
+        interval = self._intervals.get(ts)
+        if interval is None:
+            interval = _IntervalState(run_key, {})
+            self._intervals[ts] = interval
+            return interval
+        if run_key == interval.run_key:
+            return interval
+        if run_key is not None and (interval.run_key is None or run_key > interval.run_key):
+            interval.run_key = run_key
+            interval.pocs.clear()
+            return interval
+        return None
 
     def add(
         self,
@@ -140,11 +195,13 @@ class NzRtdAccumulator:
         price: float | None,
         is_dead: bool = False,
         is_disconnected: bool = False,
+        run_key: RtdRunKey | None = None,
     ) -> None:
         ts = validate_5m_timestamp(timestamp_utc)
-        poc_code = poc.strip()
-        self._pocs.add(poc_code)
-        acc = self._buckets.setdefault((ts, poc_code), _PocIntervalAccum())
+        interval = self._select_interval(ts, run_key)
+        if interval is None:
+            return
+        acc = interval.pocs.setdefault(poc.strip(), _PocIntervalAccum())
         if load_mw is not None:
             acc.load_kw = (acc.load_kw or 0.0) + mw_to_kw(load_mw)
         if gen_mw is not None:
@@ -163,14 +220,13 @@ class NzRtdAccumulator:
     ) -> NzDispatchBatch:
         obs: list[Observation] = []
         covs: list[Covariate] = []
-        for (ts, poc), acc in self._buckets.items():
-            obs.append(Observation(ts, NZ_SOURCE_ID, poc, acc.load_kw, acc.load_kw is None, quality))
-            _emit_poc_covariates(ts, poc, acc, quality, covs)
-        if self._pocs:
-            for ts in expected_timestamps:
-                for poc in self._pocs:
-                    if (ts, poc) not in self._buckets:
-                        obs.append(Observation(ts, NZ_SOURCE_ID, poc, None, True, quality))
+        pocs: set[str] = set()
+        for ts, interval in self._intervals.items():
+            for poc, acc in interval.pocs.items():
+                pocs.add(poc)
+                obs.append(Observation(ts, NZ_SOURCE_ID, poc, acc.load_kw, acc.load_kw is None, quality))
+                _emit_poc_covariates(ts, poc, acc, quality, covs)
+        _append_missing_slots(obs, self._intervals, pocs, expected_timestamps, quality)
         obs.sort(key=lambda o: (o.timestamp_utc, o.entity_id))
         covs.sort(key=lambda c: (c.timestamp_utc, c.entity_id, c.name))
         return NzDispatchBatch(tuple(obs), tuple(covs), trading_date=trading_date)

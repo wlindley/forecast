@@ -88,6 +88,19 @@ class NzEmiLiveParserTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_rtd_json('{"unexpected": 1}')
 
+    def test_parse_rtd_json_keeps_only_latest_run_per_interval(self):
+        payload = [
+            {"PointOfConnectionCode": "HLY2201", "FiveMinuteIntervalDatetime": "2026-12-10T01:00:00", "RunDateTime": "2026-12-09T11:59:00Z", "SPDLoadMegawatt": 10.0, "SPDGenerationMegawatt": 5.0, "DollarsPerMegawattHour": 10.0},
+            {"PointOfConnectionCode": "HLY2201", "FiveMinuteIntervalDatetime": "2026-12-10T01:00:00", "RunDateTime": "2026-12-09T12:02:25Z", "SPDLoadMegawatt": 20.0, "SPDGenerationMegawatt": 0.0, "DollarsPerMegawattHour": 25.0},
+            {"PointOfConnectionCode": "HLY2201", "FiveMinuteIntervalDatetime": "2026-12-10T01:00:00", "RunDateTime": "2026-12-09T12:02:25Z", "SPDLoadMegawatt": 2.5, "SPDGenerationMegawatt": 15.0, "DollarsPerMegawattHour": 25.0},
+            {"PointOfConnectionCode": "HLY2201", "FiveMinuteIntervalDatetime": "2026-12-10T01:00:00", "RunDateTime": "2026-12-09T12:01:28Z", "SPDLoadMegawatt": 99.0, "SPDGenerationMegawatt": 99.0, "DollarsPerMegawattHour": 99.0},
+        ]
+        batch = parse_rtd_json(json.dumps(payload))
+        self.assertEqual(len(batch.observations), 1)
+        self.assertEqual(batch.observations[0].load_kw, 22500.0)
+        cov = {c.name: c.value for c in batch.covariates}
+        self.assertEqual(cov, {"generation_kw": 15000.0, "price_nzd_per_mwh": 25.0})
+
 
 class NzEmiLiveClientTest(unittest.TestCase):
     def test_rejects_empty_api_key_invalid_window_and_bad_workers(self):
