@@ -1,5 +1,5 @@
 import { formatLocalDateTime } from "../data/timeFormat";
-import { computeNiceTicks, formatTraceXTick } from "./modelsTraceModel";
+import { computeNiceTicks, formatTraceXTick, type TraceViewMode } from "./modelsTraceModel";
 
 export const DIAG_W = 760;
 export const DIAG_PAD_L = 62;
@@ -108,6 +108,36 @@ export interface PinballChartModel extends PinballPlotGeometry {
   readonly summary: PinballSummary;
 }
 
+export interface SeriesExceedanceStripRow {
+  readonly seriesId: string;
+  readonly shortLabel: string;
+  readonly color: string;
+  readonly strip: ExceedanceStripModel;
+}
+
+export interface CombinedWqlSeriesInput {
+  readonly seriesId: string;
+  readonly shortLabel: string;
+  readonly color: string;
+  readonly detailPoints?: readonly PinballDetailInput[];
+  readonly hourlyBuckets?: readonly PinballHourlyInput[];
+  readonly exceedances?: readonly PinballExceedanceInput[];
+}
+
+export interface CombinedWqlSummary {
+  readonly meanWqlPct: number | null;
+  readonly meanShortfallWqlPct: number | null;
+  readonly meanExcessWqlPct: number | null;
+  readonly shortfallSharePct: number | null;
+  readonly baselineMeanWqlPct: number | null;
+  readonly seriesCount: number;
+  readonly isEstimated: boolean;
+}
+
+export interface CombinedWqlChartModel extends PinballPlotGeometry {
+  readonly summary: CombinedWqlSummary;
+}
+
 interface PinballStepPoint {
   readonly tsUtc: number;
   readonly spanSeconds: number;
@@ -132,6 +162,15 @@ const KW_PLOT_CONFIG: PlotConfig = {
   minScaleMax: 0.001,
   formatStepTooltip: (tsUtc, shortfall, excess, timeZone) =>
     `${formatLocalDateTime(tsUtc, timeZone)} · Pinball ${(shortfall + excess).toFixed(2)} kW (shortfall ${shortfall.toFixed(2)} · excess ${excess.toFixed(2)})`,
+};
+
+const WQL_PLOT_CONFIG: PlotConfig = {
+  unitLabel: "%",
+  cumulativeUnitLabel: "%",
+  cumulativeScale: (totalWeightHours) => (totalWeightHours > 0 ? 1 / totalWeightHours : 0),
+  minScaleMax: 0.0001,
+  formatStepTooltip: (tsUtc, shortfall, excess, timeZone) =>
+    `${formatLocalDateTime(tsUtc, timeZone)} · Combined wQL ${(shortfall + excess).toFixed(3)}% (shortfall ${shortfall.toFixed(3)}% · excess ${excess.toFixed(3)}%)`,
 };
 
 export function computeSlotPinball(
@@ -553,4 +592,156 @@ export function buildHourlyPinballModel(
   return buildPinballModelFromSteps(
     hourlySteps(filtered, exceedances, tau), startUtc, endUtc, mode, switches, true, timeZone,
   );
+}
+
+export function buildOverlayExceedanceStrips(
+  series: readonly CombinedWqlSeriesInput[],
+  viewMode: TraceViewMode,
+  startUtc: number,
+  endUtc: number,
+  timeZone?: string,
+): readonly SeriesExceedanceStripRow[] {
+  return series.map((s) => {
+    const rawStrip = viewMode === "detail"
+      ? buildDetailExceedanceStrip(s.detailPoints ?? [], startUtc, endUtc, timeZone)
+      : buildHourlyExceedanceStrip(
+        (s.hourlyBuckets ?? []).filter((b) => b.bucketStartUtc + 3600 >= startUtc && b.bucketStartUtc <= endUtc),
+        startUtc, endUtc, timeZone,
+      );
+    return {
+      seriesId: s.seriesId,
+      shortLabel: s.shortLabel,
+      color: s.color,
+      strip: {
+        ...rawStrip,
+        cells: rawStrip.cells.map((c) => ({
+          ...c,
+          key: `${s.seriesId}-${c.key}`,
+          tooltip: `${s.shortLabel} · ${c.tooltip}`,
+        })),
+      },
+    };
+  });
+}
+
+function meanDetailActualKw(points: readonly PinballDetailInput[]): number | null {
+  let sum = 0;
+  let count = 0;
+  for (const p of points) {
+    if (p.actualKw === null) continue;
+    sum += p.actualKw;
+    count += 1;
+  }
+  return count > 0 && sum / count > 0 ? sum / count : null;
+}
+
+function meanHourlyActualKw(buckets: readonly PinballHourlyInput[]): number | null {
+  let sum = 0;
+  let slots = 0;
+  for (const b of buckets) {
+    if (b.slotCount <= 0 || b.actualMeanKw === null) continue;
+    sum += b.actualMeanKw * b.slotCount;
+    slots += b.slotCount;
+  }
+  return slots > 0 && sum / slots > 0 ? sum / slots : null;
+}
+
+function normalizeSeriesWqlSteps(
+  series: CombinedWqlSeriesInput,
+  viewMode: TraceViewMode,
+  tau: number,
+  startUtc: number,
+  endUtc: number,
+): { readonly steps: readonly PinballStepPoint[]; readonly summary: PinballSummary } | null {
+  const isHourly = viewMode === "hourly";
+  const detailFiltered = (series.detailPoints ?? []).filter((p) => p.tsUtc >= startUtc && p.tsUtc <= endUtc);
+  const hourlyFiltered = (series.hourlyBuckets ?? []).filter(
+    (b) => b.bucketStartUtc + 3600 >= startUtc && b.bucketStartUtc <= endUtc,
+  );
+  const meanActual = isHourly ? meanHourlyActualKw(hourlyFiltered) : meanDetailActualKw(detailFiltered);
+  if (meanActual === null) return null;
+  const rawSteps = isHourly
+    ? hourlySteps(hourlyFiltered, series.exceedances ?? [], tau)
+    : detailSteps(detailFiltered, tau);
+  if (rawSteps.length === 0) return null;
+  const scale = 100 / meanActual;
+  const scaled = rawSteps.map((st) => ({
+    ...st,
+    shortfall: st.shortfall * scale,
+    excess: st.excess * scale,
+    baseline: st.baseline === null ? null : st.baseline * scale,
+  }));
+  return { steps: scaled, summary: summarizeSteps(scaled, isHourly) };
+}
+
+function equalWeightStepsByTimestamp(
+  seriesSteps: readonly (readonly PinballStepPoint[])[],
+): readonly PinballStepPoint[] {
+  const byTs = new Map<number, {
+    spanSeconds: number; weightSum: number; sfSum: number; exSum: number;
+    baseSum: number; baseCount: number; count: number;
+  }>();
+  for (const steps of seriesSteps) {
+    for (const s of steps) {
+      let acc = byTs.get(s.tsUtc);
+      if (!acc) {
+        acc = { spanSeconds: s.spanSeconds, weightSum: 0, sfSum: 0, exSum: 0, baseSum: 0, baseCount: 0, count: 0 };
+        byTs.set(s.tsUtc, acc);
+      }
+      acc.weightSum += s.weightHours;
+      acc.sfSum += s.shortfall;
+      acc.exSum += s.excess;
+      if (s.baseline !== null) { acc.baseSum += s.baseline; acc.baseCount += 1; }
+      acc.count += 1;
+    }
+  }
+  return [...byTs.entries()].sort(([a], [b]) => a - b).map(([tsUtc, acc]) => ({
+    tsUtc, spanSeconds: acc.spanSeconds, weightHours: acc.weightSum / acc.count,
+    shortfall: acc.sfSum / acc.count, excess: acc.exSum / acc.count,
+    baseline: acc.baseCount > 0 ? acc.baseSum / acc.baseCount : null,
+  }));
+}
+
+function averageNonNull(vals: readonly (number | null)[]): number | null {
+  const valid = vals.filter((v): v is number => v !== null);
+  return valid.length > 0 ? valid.reduce((a, b) => a + b, 0) / valid.length : null;
+}
+
+function summarizeCombinedWql(
+  summaries: readonly PinballSummary[],
+  isEstimated: boolean,
+): CombinedWqlSummary {
+  const meanShortfallWqlPct = averageNonNull(summaries.map((s) => s.meanShortfallPinballKw));
+  const meanExcessWqlPct = averageNonNull(summaries.map((s) => s.meanExcessPinballKw));
+  const meanWqlPct = meanShortfallWqlPct !== null && meanExcessWqlPct !== null
+    ? meanShortfallWqlPct + meanExcessWqlPct
+    : null;
+  const shortfallSharePct = meanWqlPct !== null && meanWqlPct > 0 && meanShortfallWqlPct !== null
+    ? (meanShortfallWqlPct / meanWqlPct) * 100
+    : meanWqlPct === 0 ? 0 : null;
+  return {
+    meanWqlPct, meanShortfallWqlPct, meanExcessWqlPct, shortfallSharePct,
+    baselineMeanWqlPct: averageNonNull(summaries.map((s) => s.baselineMeanPinballKw)),
+    seriesCount: summaries.length, isEstimated,
+  };
+}
+
+export function buildCombinedWqlModel(
+  series: readonly CombinedWqlSeriesInput[],
+  viewMode: TraceViewMode,
+  tau: number,
+  startUtc: number,
+  endUtc: number,
+  mode: PinballDisplayMode,
+  timeZone?: string,
+): CombinedWqlChartModel {
+  const normalized = series
+    .map((s) => normalizeSeriesWqlSteps(s, viewMode, tau, startUtc, endUtc))
+    .filter((v): v is NonNullable<typeof v> => v !== null);
+  const combinedSteps = equalWeightStepsByTimestamp(normalized.map((n) => n.steps));
+  const summary = summarizeCombinedWql(normalized.map((n) => n.summary), viewMode === "hourly");
+  return {
+    ...buildPlotGeometry(combinedSteps, startUtc, endUtc, mode, [], WQL_PLOT_CONFIG, timeZone),
+    summary,
+  };
 }
