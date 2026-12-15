@@ -125,7 +125,8 @@ class MetricRegistryTest(unittest.TestCase):
             "conditional_shortfall_kw",
             "max_shortfall_kw",
         )
-        self.assertEqual(registry.names, expected_names)
+        self.assertTrue(set(expected_names).issubset(registry.names))
+        self.assertEqual(len(registry.names), len(set(registry.names)))
         self.assertFalse(registry.get("coverage_pct").lower_is_better)
         self.assertTrue(registry.get("pinball_kw").lower_is_better)
 

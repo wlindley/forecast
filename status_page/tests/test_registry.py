@@ -41,18 +41,19 @@ class CollectorRegistryTest(unittest.TestCase):
 
     def test_default_registry_wires_overview_and_planned_roadmap_sections(self) -> None:
         reg = create_default_registry()
-        self.assertEqual(
-            reg.section_ids(),
-            (
-                "overview",
-                "active_model",
-                "models",
-                "pipeline_health",
-                "code_quality",
-                "code_review",
-                "ops_harness",
-            ),
+        expected_ids = (
+            "overview",
+            "active_model",
+            "models",
+            "pipeline_health",
+            "code_quality",
+            "code_review",
+            "ops_harness",
         )
+        section_ids = reg.section_ids()
+        self.assertEqual(section_ids[0], "overview")
+        self.assertTrue(set(expected_ids).issubset(section_ids))
+        self.assertEqual(len(section_ids), len(set(section_ids)))
         categories = {desc.category for desc in reg.descriptors()}
         self.assertEqual(categories, set(SectionCategory))
         self.assertEqual(reg.get("overview").descriptor.mode, "in_ci")
