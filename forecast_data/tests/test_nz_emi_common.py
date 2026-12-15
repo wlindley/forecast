@@ -12,6 +12,7 @@ from forecast_data.sources.nz_emi_common import (
     ReconciliationType,
     decode_utf8_text,
     parse_optional_float,
+    parse_rtd_run_key,
 )
 
 
@@ -86,3 +87,33 @@ class NzEmiCommonTest(unittest.TestCase):
         self.assertEqual(empty, NzDispatchBatch((), (), trading_date=None))
         with self.assertRaises(ValueError):
             NzRtdAccumulator().add(t0 + 1, "ARI1102", load_mw=1.0, gen_mw=None, price=None)
+
+    def test_parse_rtd_run_key_ordering_and_missing(self):
+        self.assertIsNone(parse_rtd_run_key(None, None))
+        self.assertIsNone(parse_rtd_run_key("  ", " "))
+        k1 = parse_rtd_run_key("2026-12-10T00:59:00+13:00", "9")
+        k2 = parse_rtd_run_key("2026-12-09T11:59:00Z", "10")
+        k3 = parse_rtd_run_key("2026-12-09T12:01:28", "1")
+        k_case_only = parse_rtd_run_key(None, "42")
+        assert k1 is not None and k2 is not None and k3 is not None and k_case_only is not None
+        self.assertLess(k_case_only, k1)
+        self.assertLess(k1, k2)
+        self.assertLess(k2, k3)
+
+    def test_accumulator_keeps_only_latest_run_key_per_interval(self):
+        t0 = to_epoch_utc(datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc))
+        r1 = parse_rtd_run_key("2026-12-10T00:59:00+13:00", "172")
+        r2 = parse_rtd_run_key("2026-12-10T01:01:28+13:00", "173")
+        r3 = parse_rtd_run_key("2026-12-10T01:02:25+13:00", "174")
+        acc = NzRtdAccumulator()
+        acc.add(t0, "HLY2201", load_mw=5.0, gen_mw=1.0, price=10.0, is_dead=True, run_key=r1)
+        acc.add(t0, "OLD0111", load_mw=9.0, gen_mw=0.0, price=10.0, run_key=r1)
+        acc.add(t0, "HLY2201", load_mw=20.0, gen_mw=0.0, price=25.0, run_key=r3)
+        acc.add(t0, "HLY2201", load_mw=2.5, gen_mw=15.0, price=25.0, run_key=r3)
+        acc.add(t0, "HLY2201", load_mw=99.0, gen_mw=99.0, price=99.0, is_disconnected=True, run_key=r2)
+        acc.add(t0, "HLY2201", load_mw=50.0, gen_mw=0.0, price=50.0, run_key=None)
+
+        batch = acc.build(Quality.RECONCILED, expected_timestamps=(t0,))
+        self.assertEqual([(o.entity_id, o.load_kw) for o in batch.observations], [("HLY2201", 22500.0)])
+        cov = {(c.entity_id, c.name): c.value for c in batch.covariates}
+        self.assertEqual(cov, {("HLY2201", "generation_kw"): 15000.0, ("HLY2201", "price_nzd_per_mwh"): 25.0})

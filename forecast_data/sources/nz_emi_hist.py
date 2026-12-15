@@ -12,7 +12,8 @@ from forecast_data.boundaries.http import HttpClient
 from forecast_data.models import Quality, to_epoch_utc, validate_5m_timestamp
 from forecast_data.sources.nz_emi_common import (
     NZ_TZ, Island, NzDispatchBatch, NzHierarchyRow, NzRtdAccumulator,
-    ReconciliationType, decode_utf8_text, nz_trading_day_grid_utc,
+    ReconciliationType, RtdRunKey, decode_utf8_text, nz_trading_day_grid_utc,
+    parse_rtd_run_key,
 )
 
 EARLIEST_DISPATCH_DATE = date(2020, 9, 10)
@@ -45,6 +46,8 @@ def dispatch_csv_url(trading_date: date, base_url: str = DEFAULT_DISPATCH_BASE_U
 class _DispatchCols:
     case_type: int
     interval_dt: int
+    run_dt: int
+    case_id: int
     poc: int
     load_mw: int
     gen_mw: int
@@ -59,6 +62,8 @@ def _resolve_dispatch_cols(header: list[str]) -> _DispatchCols:
     return _DispatchCols(
         case_type=idx.get("CaseTypeCode", -1),
         interval_dt=idx.get("IntervalDateTime", -1),
+        run_dt=idx.get("RunDateTime", -1),
+        case_id=idx.get("CaseID", -1),
         poc=idx.get("PointOfConnectionCode", -1),
         load_mw=idx.get("LoadMegawatts", -1),
         gen_mw=idx.get("GenerationMegawatts", -1),
@@ -67,6 +72,10 @@ def _resolve_dispatch_cols(header: list[str]) -> _DispatchCols:
         is_disconnected=idx.get("IsDisconnectedFlag", -1),
         trading_date=idx.get("TradingDate", -1),
     )
+
+
+def _csv_str(row: list[str], idx: int) -> str | None:
+    return row[idx] if 0 <= idx < len(row) else None
 
 
 def _csv_float(row: list[str], idx: int) -> float | None:
@@ -94,8 +103,24 @@ def _parse_cached_ts(raw_ts: str, cache: dict[str, int]) -> int:
     return ts
 
 
+def _parse_cached_run_key(
+    raw_run_dt: str | None,
+    raw_case_id: str | None,
+    cache: dict[tuple[str | None, str | None], RtdRunKey | None],
+) -> RtdRunKey | None:
+    key = (raw_run_dt, raw_case_id)
+    if key not in cache:
+        cache[key] = parse_rtd_run_key(raw_run_dt, raw_case_id)
+    return cache[key]
+
+
 def _accumulate_rtd_row(
-    acc: NzRtdAccumulator, row: list[str], cols: _DispatchCols, ts_cache: dict[str, int], need_date: bool
+    acc: NzRtdAccumulator,
+    row: list[str],
+    cols: _DispatchCols,
+    ts_cache: dict[str, int],
+    run_cache: dict[tuple[str | None, str | None], RtdRunKey | None],
+    need_date: bool,
 ) -> date | None:
     if cols.interval_dt < 0 or cols.interval_dt >= len(row):
         raise KeyError("IntervalDateTime")
@@ -109,6 +134,7 @@ def _accumulate_rtd_row(
         price=_csv_float(row, cols.price),
         is_dead=_csv_flag_y(row, cols.is_dead),
         is_disconnected=_csv_flag_y(row, cols.is_disconnected),
+        run_key=_parse_cached_run_key(_csv_str(row, cols.run_dt), _csv_str(row, cols.case_id), run_cache),
     )
     if not need_date or cols.trading_date < 0 or cols.trading_date >= len(row):
         return None
@@ -126,6 +152,7 @@ def parse_dispatch_csv(raw_csv: str | bytes, *, trading_date: date | None = None
         return NzDispatchBatch((), (), trading_date=trading_date)
     acc = NzRtdAccumulator()
     ts_cache: dict[str, int] = {}
+    run_cache: dict[tuple[str | None, str | None], RtdRunKey | None] = {}
     inferred_date = trading_date
     case_idx = cols.case_type
     for row in reader:
@@ -134,7 +161,7 @@ def parse_dispatch_csv(raw_csv: str | bytes, *, trading_date: date | None = None
         case_val = row[case_idx]
         if case_val != "RTD" and case_val.strip().upper() != "RTD":
             continue
-        row_date = _accumulate_rtd_row(acc, row, cols, ts_cache, inferred_date is None)
+        row_date = _accumulate_rtd_row(acc, row, cols, ts_cache, run_cache, inferred_date is None)
         if inferred_date is None and row_date is not None:
             inferred_date = row_date
     expected = nz_trading_day_grid_utc(inferred_date) if inferred_date is not None else ()

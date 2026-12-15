@@ -1,5 +1,4 @@
 import {
-  formatLocalDateTime,
   formatLocalShortDate,
   formatLocalTime,
 } from "../data/timeFormat";
@@ -40,7 +39,6 @@ export function seriesTintBgForIndex(index: number): string {
   return SERIES_TINT_BGS[index % SERIES_TINT_BGS.length];
 }
 
-export interface TraceMarker { readonly key: string; readonly x: number; readonly y: number; readonly tooltip: string; }
 export interface TraceAxisTick { readonly pos: number; readonly label: string; }
 export interface TraceChartModel {
   readonly hasData: boolean;
@@ -48,7 +46,6 @@ export interface TraceChartModel {
   readonly actualPath: string;
   readonly forecastPath: string;
   readonly baselinePath: string;
-  readonly exceedances: readonly TraceMarker[];
   readonly yTicks: readonly TraceAxisTick[];
   readonly xTicks: readonly TraceAxisTick[];
 }
@@ -58,12 +55,13 @@ export interface OverlaySeriesCurve {
   readonly color: string;
   readonly actualPath: string;
   readonly forecastPath: string;
-  readonly exceedances: readonly TraceMarker[];
   readonly peakAbsActualKw: number | null;
 }
 
 export interface OverlayTraceChartModel {
   readonly hasData: boolean;
+  readonly startUtc: number;
+  readonly endUtc: number;
   readonly curves: readonly OverlaySeriesCurve[];
   readonly peakRefY: number | null;
   readonly yTicks: readonly TraceAxisTick[];
@@ -173,61 +171,36 @@ function buildAxes(
   return { yTicks, xTicks };
 }
 
-function excTooltip(ts: number, actual: number, forecast: number, shortfall: number, timeZone?: string): string {
-  return `${formatLocalDateTime(ts, timeZone)} · Actual ${actual.toFixed(1)} kW > Forecast ${forecast.toFixed(1)} kW (shortfall ${shortfall.toFixed(1)} kW)`;
-}
-
-function overlayExcTooltip(
-  seriesId: string, ts: number, actual: number, forecast: number, peak: number, timeZone?: string,
-): string {
-  const aPct = ((actual / peak) * 100).toFixed(1);
-  const fPct = ((forecast / peak) * 100).toFixed(1);
-  return `${seriesId} · ${formatLocalDateTime(ts, timeZone)} · Actual ${actual.toFixed(1)} kW (${aPct}%) > Forecast ${forecast.toFixed(1)} kW (${fPct}%)`;
-}
-
 function buildDetailModel(trace: ModelsTrace, timeZone?: string): TraceChartModel {
   const pts = trace.detailTail;
   const vals = pts.flatMap((p) => [p.actualKw, p.forecastKw, p.baselineKw]).filter((v): v is number => v !== null);
   const startUtc = pts.length > 0 ? pts[0].tsUtc : 0;
   const endUtc = pts.length > 0 ? pts[pts.length - 1].tsUtc : 3600;
   const s = makeScale(startUtc, endUtc, vals);
-  const exceedances: TraceMarker[] = pts
-    .filter((p) => p.isExceedance && p.actualKw !== null && p.forecastKw !== null)
-    .map((p) => ({
-      key: `dexc-${p.tsUtc}`, x: s.xOf(p.tsUtc), y: s.yOf(p.actualKw!),
-      tooltip: excTooltip(p.tsUtc, p.actualKw!, p.forecastKw!, p.actualKw! - p.forecastKw!, timeZone),
-    }));
   return {
     hasData: vals.length > 0, bandPaths: [],
     actualPath: linePath(pts.map((p) => [p.tsUtc, p.actualKw] as const), s),
     forecastPath: linePath(pts.map((p) => [p.tsUtc, p.forecastKw] as const), s),
     baselinePath: linePath(pts.map((p) => [p.tsUtc, p.baselineKw] as const), s),
-    exceedances, ...buildAxes(s, formatKwTick, timeZone),
+    ...buildAxes(s, formatKwTick, timeZone),
   };
 }
 
 function buildHourlyModel(trace: ModelsTrace, timeZone?: string): TraceChartModel {
   const buckets = trace.hourly;
-  const vals = [
-    ...buckets.flatMap((b) => [b.actualMinKw, b.actualMaxKw, b.forecastAtMaxActualKw]),
-    ...trace.exceedances.flatMap((e) => [e.actualKw, e.forecastKw]),
-  ].filter((v): v is number => v !== null);
+  const vals = buckets
+    .flatMap((b) => [b.actualMinKw, b.actualMaxKw, b.forecastAtMaxActualKw])
+    .filter((v): v is number => v !== null);
   const startUtc = buckets.length > 0 ? buckets[0].bucketStartUtc : 0;
   const endUtc = buckets.length > 0 ? buckets[buckets.length - 1].bucketStartUtc + 3600 : 3600;
   const s = makeScale(startUtc, endUtc, vals);
   const mid = (bStart: number): number => Math.max(startUtc, Math.min(endUtc, bStart + 1800));
-  const exceedances: TraceMarker[] = trace.exceedances
-    .filter((e) => e.tsUtc >= startUtc && e.tsUtc <= endUtc)
-    .map((e) => ({
-      key: `hexc-${e.tsUtc}`, x: s.xOf(e.tsUtc), y: s.yOf(e.actualKw),
-      tooltip: excTooltip(e.tsUtc, e.actualKw, e.forecastKw, e.shortfallKw, timeZone),
-    }));
   return {
     hasData: vals.length > 0,
     bandPaths: bandPaths(buckets.map((b) => [mid(b.bucketStartUtc), b.actualMinKw, b.actualMaxKw] as const), s),
     actualPath: linePath(buckets.map((b) => [mid(b.bucketStartUtc), b.actualMaxKw] as const), s),
     forecastPath: linePath(buckets.map((b) => [mid(b.bucketStartUtc), b.forecastAtMaxActualKw] as const), s),
-    baselinePath: "", exceedances, ...buildAxes(s, formatKwTick, timeZone),
+    baselinePath: "", ...buildAxes(s, formatKwTick, timeZone),
   };
 }
 
@@ -243,7 +216,6 @@ interface NormalizedSeriesData {
   readonly peak: number | null;
   readonly actualPts: readonly (readonly [number, number | null])[];
   readonly forecastPts: readonly (readonly [number, number | null])[];
-  readonly rawExceedances: readonly { readonly ts: number; readonly actual: number; readonly forecast: number }[];
   readonly startUtc: number | null;
   readonly endUtc: number | null;
 }
@@ -276,9 +248,6 @@ function extractNormalizedSeries(
       trace, color, peak,
       actualPts: pts.map((p) => [p.tsUtc, normVal(p.actualKw, peak)] as const),
       forecastPts: pts.map((p) => [p.tsUtc, normVal(p.forecastKw, peak)] as const),
-      rawExceedances: pts
-        .filter((p) => p.isExceedance && p.actualKw !== null && p.forecastKw !== null)
-        .map((p) => ({ ts: p.tsUtc, actual: p.actualKw!, forecast: p.forecastKw! })),
       startUtc: pts.length > 0 ? pts[0].tsUtc : null,
       endUtc: pts.length > 0 ? pts[pts.length - 1].tsUtc : null,
     };
@@ -291,9 +260,6 @@ function extractNormalizedSeries(
     trace, color, peak,
     actualPts: buckets.map((b) => [mid(b.bucketStartUtc), normVal(b.actualMaxKw, peak)] as const),
     forecastPts: buckets.map((b) => [mid(b.bucketStartUtc), normVal(b.forecastAtMaxActualKw, peak)] as const),
-    rawExceedances: trace.exceedances
-      .filter((e) => startUtc !== null && endUtc !== null && e.tsUtc >= startUtc && e.tsUtc <= endUtc)
-      .map((e) => ({ ts: e.tsUtc, actual: e.actualKw, forecast: e.forecastKw })),
     startUtc, endUtc,
   };
 }
@@ -323,15 +289,11 @@ export function buildOverlayTraceChartModel(
     actualPath: linePath(e.actualPts, s),
     forecastPath: linePath(e.forecastPts, s),
     peakAbsActualKw: e.peak,
-    exceedances: e.peak === null ? [] : e.rawExceedances.map((x) => ({
-      key: `oexc-${e.trace.seriesId}-${x.ts}`,
-      x: s.xOf(x.ts),
-      y: s.yOf((x.actual / e.peak!) * 100),
-      tooltip: overlayExcTooltip(e.trace.seriesId, x.ts, x.actual, x.forecast, e.peak!, timeZone),
-    })),
   }));
   return {
     hasData: allVals.length > 0,
+    startUtc,
+    endUtc,
     curves,
     peakRefY,
     ...buildAxes(s, formatPctTick, timeZone),
