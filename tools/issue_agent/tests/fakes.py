@@ -88,8 +88,10 @@ class FakeGh(GhRunner):
         pages: Mapping[str, list[list[dict[str, Any]]]] | None = None,
         objects: Mapping[str, dict[str, Any]] | None = None,
         closed_issues: Iterable[dict[str, Any]] = (),
+        manual_step_issues: Iterable[dict[str, Any]] = (),
     ) -> None:
-        self.issues, self.prs, self.closed_issues = issues, prs, closed_issues
+        self.issues, self.prs = issues, prs
+        self.closed_issues, self.manual_step_issues = closed_issues, manual_step_issues
         self.calls: list[list[str]] = []
         self.pages = {path: [items] for path, items in (api or {}).items()} | dict(pages or {})
         self.objects = dict(objects or {})
@@ -103,9 +105,13 @@ class FakeGh(GhRunner):
             if "--slurp" not in args:
                 return json.dumps(self.objects.get(path, {}))
             return json.dumps(self.pages.get(path, [[]]))
-        if args[0] == "issue" and "--state" in args and args[args.index("--state") + 1] == "closed":
-            return json.dumps(list(self.closed_issues))
-        return json.dumps(list(self.issues if args[0] == "issue" else self.prs))
+        if args[0] == "issue":
+            if "--state" in args and args[args.index("--state") + 1] == "closed":
+                return json.dumps(list(self.closed_issues))
+            if "--label" in args:
+                return json.dumps(list(self.manual_step_issues))
+            return json.dumps(list(self.issues))
+        return json.dumps(list(self.prs))
 
 
 class ScriptedGh(GhRunner):

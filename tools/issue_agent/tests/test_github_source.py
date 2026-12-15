@@ -286,15 +286,72 @@ class PullRequestStatesTest(unittest.TestCase):
 
 
 class ManualStepSourceTest(unittest.TestCase):
-    def test_open_manual_step_issues_by_label_or_marker_are_ignored(self) -> None:
-        by_label = raw(10, "run cmd") | {"labels": [{"name": MANUAL_STEP_LABEL}]}
-        by_marker = raw(11, f"{MANUAL_STEP_MARKER}\nrun cmd") | {"labels": []}
+    def test_lists_open_manual_step_label_alongside_owner_and_deduplicates(self) -> None:
+        overlap = raw(10, "run cmd") | {"labels": [{"name": MANUAL_STEP_LABEL}]}
         normal = raw(12, "build feature") | {"labels": [{"name": "enhancement"}]}
-        fake = FakeGh(issues=[by_label, by_marker, normal])
+        fake = FakeGh(issues=[overlap, normal], manual_step_issues=[overlap])
+        threads = GitHubSource(REPO, OWNER, fake, agent_logins={BOT}).issues()
+        issue_calls = [c for c in fake.calls if c[0] == "issue"]
+        self.assertEqual(len(issue_calls), 2)
+        self.assertEqual(issue_calls[0][issue_calls[0].index("--author") + 1], OWNER)
+        self.assertEqual(issue_calls[1][issue_calls[1].index("--label") + 1], MANUAL_STEP_LABEL)
+        self.assertEqual(issue_calls[1][issue_calls[1].index("--state") + 1], "open")
+        self.assertEqual([(t.number, t.manual_step) for t in threads], [(10, True), (12, False)])
+        comment_calls = [c for c in fake.calls if "issues/10/comments" in " ".join(c)]
+        self.assertEqual(len(comment_calls), 1)
+
+    def test_open_bot_manual_step_is_silent_until_owner_comments_and_acks_comment_only(self) -> None:
+        silent_bot = raw(10, f"{MARKER}\n{MANUAL_STEP_MARKER}\nsteps", GH_BOT) | {
+            "labels": [{"name": MANUAL_STEP_LABEL}],
+        }
+        asked_bot = raw(11, f"{MARKER}\n{MANUAL_STEP_MARKER}\nsteps", GH_BOT) | {
+            "labels": [{"name": MANUAL_STEP_LABEL}],
+        }
+        api = {
+            f"repos/{REPO}/issues/10/comments": [],
+            f"repos/{REPO}/issues/11/comments": [rest("step 2 failed", 2, comment_id=501)],
+        }
+        fake = FakeGh(manual_step_issues=[silent_bot, asked_bot], api=api)
+        src = GitHubSource(REPO, OWNER, fake, agent_logins={BOT})
+        found = src.pending()
+        self.assertEqual([(t.number, t.manual_step) for t in found], [(11, True)])
+        src.acknowledge(found[0])
+        posts = [c for c in fake.calls if "--method" in c]
+        self.assertEqual(posts, [
+            ["api", "--method", "POST", f"repos/{REPO}/issues/comments/501/reactions", "-f", "content=eyes"],
+        ])
+
+    def test_open_untrusted_manual_step_issue_is_ignored_without_fetching_comments(self) -> None:
+        spoof = raw(13, f"{MANUAL_STEP_MARKER}\nspoof", {"login": "mallory"}) | {
+            "labels": [{"name": MANUAL_STEP_LABEL}],
+        }
+        unmarked_bot = raw(14, f"{MANUAL_STEP_MARKER}\nno marker", GH_BOT) | {
+            "labels": [{"name": MANUAL_STEP_LABEL}],
+        }
+        api = {
+            f"repos/{REPO}/issues/13/comments": [rest("help?", 2, comment_id=601)],
+            f"repos/{REPO}/issues/14/comments": [rest("help?", 2, comment_id=602)],
+        }
+        fake = FakeGh(manual_step_issues=[spoof, unmarked_bot], api=api)
         found = GitHubSource(REPO, OWNER, fake, agent_logins={BOT}).pending()
-        self.assertEqual([t.number for t in found], [12])
-        self.assertFalse(any("issues/10/comments" in " ".join(c) for c in fake.calls))
-        self.assertFalse(any("issues/11/comments" in " ".join(c) for c in fake.calls))
+        self.assertEqual(found, [])
+        self.assertFalse(any("issues/13/comments" in " ".join(c) for c in fake.calls))
+        self.assertFalse(any("issues/14/comments" in " ".join(c) for c in fake.calls))
+
+    def test_open_owner_manual_step_by_label_or_marker_wakes_only_on_owner_comment(self) -> None:
+        by_label_silent = raw(15, "run cmd") | {"labels": [{"name": MANUAL_STEP_LABEL}]}
+        by_marker_silent = raw(16, f"{MANUAL_STEP_MARKER}\nrun cmd") | {"labels": []}
+        by_label_asked = raw(17, "run cmd") | {"labels": [{"name": MANUAL_STEP_LABEL}]}
+        api = {f"repos/{REPO}/issues/17/comments": [rest("which flag?", 3, comment_id=701)]}
+        fake = FakeGh(issues=[by_label_silent, by_marker_silent, by_label_asked], api=api)
+        src = GitHubSource(REPO, OWNER, fake, agent_logins={BOT})
+        found = src.pending()
+        self.assertEqual([(t.number, t.manual_step) for t in found], [(17, True)])
+        src.acknowledge(found[0])
+        posts = [c for c in fake.calls if "--method" in c]
+        self.assertEqual(posts, [
+            ["api", "--method", "POST", f"repos/{REPO}/issues/comments/701/reactions", "-f", "content=eyes"],
+        ])
 
     def test_closed_manual_step_issues_filters_and_fetches_closed_by_only_for_unverified(self) -> None:
         base = {"labels": [{"name": MANUAL_STEP_LABEL}], "closedAt": "2026-01-01T00:10:00Z", "stateReason": "COMPLETED"}
@@ -312,6 +369,7 @@ class ManualStepSourceTest(unittest.TestCase):
         fake = FakeGh(closed_issues=[eligible, not_planned, already_verified, untrusted], api=api, objects=objects)
         found = GitHubSource(REPO, OWNER, fake, agent_logins={BOT}).closed_manual_step_issues()
         self.assertEqual([i.thread.number for i in found], [20])
+        self.assertTrue(found[0].thread.manual_step)
         self.assertEqual(found[0].closed_by, OWNER)
         self.assertFalse(any(c == ["api", f"repos/{REPO}/issues/21"] for c in fake.calls))
         self.assertFalse(any(c == ["api", f"repos/{REPO}/issues/22"] for c in fake.calls))

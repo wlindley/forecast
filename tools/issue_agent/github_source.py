@@ -32,6 +32,7 @@ _PR_STATE_FIELDS = (
     "number,title,url,author,body,createdAt,"
     "headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,autoMergeRequest"
 )
+_OPEN_ISSUE_FIELDS = "number,title,url,author,body,createdAt,labels"
 _CLOSED_MANUAL_STEP_FIELDS = "number,title,url,author,body,createdAt,closedAt,labels,stateReason"
 
 Runner = GhRunner
@@ -158,18 +159,27 @@ class GitHubSource:
     def _entries(self, path: str, kind: EntryKind) -> list[Entry]:
         return [_entry(item, kind) for item in self._api(path)]
 
-    def _thread(self, kind: Kind, raw: dict, extra: list[Entry]) -> Thread:
+    def _thread(self, kind: Kind, raw: dict, extra: list[Entry], *, manual_step: bool = False) -> Thread:
         entries = (_entry(raw, EntryKind.ISSUE_BODY), *extra)
-        return Thread(kind, raw["number"], raw["title"], raw["url"], entries)
+        return Thread(kind, raw["number"], raw["title"], raw["url"], entries, manual_step=manual_step)
+
+    def _open_issue_raws(self) -> list[dict]:
+        owner_raws = self._list("issue", _OPEN_ISSUE_FIELDS, "--author", self._owner)
+        manual_raws = self._list("issue", _OPEN_ISSUE_FIELDS, "--label", MANUAL_STEP_LABEL)
+        by_number: dict[int, dict] = {}
+        for raw in (*owner_raws, *manual_raws):
+            by_number.setdefault(raw["number"], raw)
+        return list(by_number.values())
 
     def issues(self) -> list[Thread]:
-        raws = self._list("issue", "number,title,url,author,body,createdAt,labels",
-                          "--author", self._owner)
-        return [
-            self._thread(Kind.ISSUE, r, self._entries(f"issues/{r['number']}/comments", EntryKind.ISSUE_COMMENT))
-            for r in raws
-            if not is_manual_step_issue(r.get("body") or "", _label_names(r))
-        ]
+        threads: list[Thread] = []
+        for raw in self._open_issue_raws():
+            if not self._trust.admits(_entry(raw, EntryKind.ISSUE_BODY)):
+                continue
+            manual_step = is_manual_step_issue(raw.get("body") or "", _label_names(raw))
+            comments = self._entries(f"issues/{raw['number']}/comments", EntryKind.ISSUE_COMMENT)
+            threads.append(self._thread(Kind.ISSUE, raw, comments, manual_step=manual_step))
+        return threads
 
     def _build_closed_manual_step(self, raw: dict) -> ClosedManualStepIssue | None:
         closed_raw = raw.get("closedAt")
@@ -185,7 +195,7 @@ class GitHubSource:
             return None
         closed_at = parse_iso_utc(closed_raw, "closedAt")
         comments = self._entries(f"issues/{raw['number']}/comments", EntryKind.ISSUE_COMMENT)
-        thread = self._thread(Kind.ISSUE, raw, comments)
+        thread = self._thread(Kind.ISSUE, raw, comments, manual_step=True)
         verified_at = latest_verification_closed_at(thread, self._trust)
         if verified_at is not None and verified_at >= closed_at:
             return None
