@@ -117,17 +117,20 @@ stop_timers_and_wait() {
 }
 
 purge_nz_emi_storage() {
+  local py_bin="${CURRENT_DIR}/venv/bin/python"
   run_as_data_user rm -rf \
     "${DATA_DIR}/parquet/observations/source=nz_emi" \
     "${DATA_DIR}/parquet/covariates/source=nz_emi"
-  local sql
-  sql="BEGIN;
-DELETE FROM live_observations WHERE source = 'nz_emi';
-DELETE FROM live_covariates WHERE source = 'nz_emi';
-DELETE FROM checkpoints WHERE source = 'nz_emi' AND scope IN ('backfill_day', 'reconcile_day', 'poll_cursor');
-DELETE FROM reconciliation_audit WHERE source = 'nz_emi';
-COMMIT;"
-  run_as_data_user sqlite3 "${DATA_DIR}/state.sqlite" "${sql}"
+  local purge_py
+  purge_py="
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1], timeout=30.0) as con:
+    con.execute(\"DELETE FROM live_observations WHERE source = 'nz_emi'\")
+    con.execute(\"DELETE FROM live_covariates WHERE source = 'nz_emi'\")
+    con.execute(\"DELETE FROM checkpoints WHERE source = 'nz_emi' AND scope IN ('backfill_day', 'reconcile_day', 'poll_cursor')\")
+    con.execute(\"DELETE FROM reconciliation_audit WHERE source = 'nz_emi'\")
+"
+  run_as_data_user "${py_bin}" -c "${purge_py}" "${DATA_DIR}/state.sqlite"
 }
 
 verify_no_nz_spikes() {
@@ -162,7 +165,6 @@ validate_environment() {
   [[ -r "${CONFIG_ENV}" ]] || { echo "missing ${CONFIG_ENV}" >&2; exit 1; }
   [[ -x "${CURRENT_DIR}/venv/bin/python" ]] || { echo "missing ${CURRENT_DIR}/venv/bin/python" >&2; exit 1; }
   [[ -f "${DATA_DIR}/state.sqlite" ]] || { echo "missing ${DATA_DIR}/state.sqlite" >&2; exit 1; }
-  command -v sqlite3 >/dev/null 2>&1 || { echo "sqlite3 is required" >&2; exit 1; }
 }
 
 main() {
