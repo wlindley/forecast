@@ -5,6 +5,7 @@ import {
   buildHourlyExceedanceStrip,
   buildHourlyPinballModel,
   computeSlotPinball,
+  formatPinballTick,
 } from "./pinballDiagnostics";
 
 describe("pinballDiagnostics", () => {
@@ -86,5 +87,16 @@ describe("pinballDiagnostics", () => {
     expect(model.summary.isEstimated).toBe(true);
     expect(model.summary.meanShortfallPinballKw!).toBeGreaterThan(model.summary.meanExcessPinballKw!);
     expect(model.summary.shortfallSharePct!).toBeGreaterThan(85);
+  });
+
+  it("formats pinball and sub-0.1 wQL axis ticks cleanly without collapsing small steps", () => {
+    expect(formatPinballTick(0)).toBe("0");
+    expect(formatPinballTick(0.0025)).toBe("0.0025");
+    expect(formatPinballTick(0.025)).toBe("0.025");
+    expect(formatPinballTick(0.05)).toBe("0.05");
+    expect(formatPinballTick(0.5)).toBe("0.50");
+    expect(formatPinballTick(12.5)).toBe("12.5");
+    expect(formatPinballTick(250)).toBe("250");
+    expect(formatPinballTick(2500)).toBe("2.5k");
   });
 });

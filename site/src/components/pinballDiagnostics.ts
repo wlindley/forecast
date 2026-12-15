@@ -1,4 +1,4 @@
-import { formatLocalDateTime, type AxisWindow } from "../data/timeFormat";
+import { formatLocalDateTime } from "../data/timeFormat";
 import { computeNiceTicks, formatTraceXTick } from "./modelsTraceModel";
 
 export const DIAG_W = 760;
@@ -90,7 +90,7 @@ export interface PinballSummary {
   readonly isEstimated: boolean;
 }
 
-export interface PinballChartModel {
+export interface PinballPlotGeometry {
   readonly hasData: boolean;
   readonly mode: PinballDisplayMode;
   readonly unitLabel: string;
@@ -102,6 +102,9 @@ export interface PinballChartModel {
   readonly switches: readonly PinballSwitchLine[];
   readonly yTicks: readonly PinballAxisTick[];
   readonly xTicks: readonly PinballAxisTick[];
+}
+
+export interface PinballChartModel extends PinballPlotGeometry {
   readonly summary: PinballSummary;
 }
 
@@ -109,10 +112,27 @@ interface PinballStepPoint {
   readonly tsUtc: number;
   readonly spanSeconds: number;
   readonly weightHours: number;
-  readonly shortfallKw: number;
-  readonly excessKw: number;
-  readonly baselineKw: number | null;
+  readonly shortfall: number;
+  readonly excess: number;
+  readonly baseline: number | null;
 }
+
+interface PlotConfig {
+  readonly unitLabel: string;
+  readonly cumulativeUnitLabel: string;
+  readonly cumulativeScale: (totalWeightHours: number) => number;
+  readonly minScaleMax: number;
+  readonly formatStepTooltip: (tsUtc: number, shortfall: number, excess: number, timeZone?: string) => string;
+}
+
+const KW_PLOT_CONFIG: PlotConfig = {
+  unitLabel: "kW",
+  cumulativeUnitLabel: "kWh",
+  cumulativeScale: () => 1,
+  minScaleMax: 0.001,
+  formatStepTooltip: (tsUtc, shortfall, excess, timeZone) =>
+    `${formatLocalDateTime(tsUtc, timeZone)} · Pinball ${(shortfall + excess).toFixed(2)} kW (shortfall ${shortfall.toFixed(2)} · excess ${excess.toFixed(2)})`,
+};
 
 export function computeSlotPinball(
   actualKw: number,
@@ -136,7 +156,9 @@ export function formatPinballTick(v: number): string {
   if (abs >= 1000) return `${Number((v / 1000).toFixed(2))}k`;
   if (abs >= 100 || Number.isInteger(v)) return v.toFixed(0);
   if (abs >= 10) return v.toFixed(1);
-  return v.toFixed(2);
+  if (abs >= 0.1) return v.toFixed(2);
+  if (abs >= 0.01) return `${Number(v.toFixed(3))}`;
+  return `${Number(v.toFixed(4))}`;
 }
 
 export function buildDetailExceedanceStrip(
@@ -232,9 +254,9 @@ function detailSteps(points: readonly PinballDetailInput[], tau: number): readon
       tsUtc: p.tsUtc,
       spanSeconds: 300,
       weightHours: 300 / 3600,
-      shortfallKw: shortfallCost,
-      excessKw: excessCost,
-      baselineKw,
+      shortfall: shortfallCost,
+      excess: excessCost,
+      baseline: baselineKw,
     });
   }
   return steps;
@@ -268,9 +290,9 @@ function hourlySteps(
       tsUtc: b.bucketStartUtc + 1800,
       spanSeconds: 3600,
       weightHours: (b.slotCount * 300) / 3600,
-      shortfallKw,
-      excessKw,
-      baselineKw: null,
+      shortfall: shortfallKw,
+      excess: excessKw,
+      baseline: null,
     });
   }
   return steps;
@@ -294,10 +316,10 @@ function summarizeSteps(steps: readonly PinballStepPoint[], isEstimated: boolean
   let baseW = 0;
   for (const s of steps) {
     wSum += s.weightHours;
-    sfSum += s.shortfallKw * s.weightHours;
-    exSum += s.excessKw * s.weightHours;
-    if (s.baselineKw !== null) {
-      baseSum += s.baselineKw * s.weightHours;
+    sfSum += s.shortfall * s.weightHours;
+    exSum += s.excess * s.weightHours;
+    if (s.baseline !== null) {
+      baseSum += s.baseline * s.weightHours;
       baseW += s.weightHours;
     }
   }
@@ -336,17 +358,15 @@ function buildPolyline(xs: readonly number[], ys: readonly number[]): string {
   return xs.map((x, i) => `${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${ys[i].toFixed(1)}`).join(" ");
 }
 
-function buildPinballModelFromSteps(
+function buildPlotGeometry(
   steps: readonly PinballStepPoint[],
   startUtc: number,
   endUtc: number,
   mode: PinballDisplayMode,
   switches: readonly PinballSwitchInput[],
-  isEstimated: boolean,
+  config: PlotConfig,
   timeZone?: string,
-  _window?: AxisWindow,
-): PinballChartModel {
-  const summary = summarizeSteps(steps, isEstimated);
+): PinballPlotGeometry {
   const xOf = makeXOf(startUtc, endUtc);
   const plotH = PINBALL_H - PINBALL_PAD_T - PINBALL_PAD_B;
   const span = Math.max(1, endUtc - startUtc);
@@ -362,7 +382,7 @@ function buildPinballModelFromSteps(
     return {
       hasData: false,
       mode,
-      unitLabel: mode === "cumulative" ? "kWh" : "kW",
+      unitLabel: mode === "cumulative" ? config.cumulativeUnitLabel : config.unitLabel,
       excessAreaPath: "",
       shortfallAreaPath: "",
       totalLinePath: "",
@@ -371,24 +391,24 @@ function buildPinballModelFromSteps(
       switches: switchLines,
       yTicks: [],
       xTicks,
-      summary,
     };
   }
-
   if (mode === "cumulative") {
-    return buildCumulativeModel(steps, xOf, plotH, switchLines, xTicks, summary);
+    return buildCumulativePlot(steps, xOf, plotH, switchLines, xTicks, config);
   }
-  return buildStepBarsModel(steps, startUtc, endUtc, xOf, plotH, switchLines, xTicks, summary, timeZone);
+  return buildStepBarsPlot(steps, startUtc, endUtc, xOf, plotH, switchLines, xTicks, config, timeZone);
 }
 
-function buildCumulativeModel(
+function buildCumulativePlot(
   steps: readonly PinballStepPoint[],
   xOf: (ts: number) => number,
   plotH: number,
   switches: readonly PinballSwitchLine[],
   xTicks: readonly PinballAxisTick[],
-  summary: PinballSummary,
-): PinballChartModel {
+  config: PlotConfig,
+): PinballPlotGeometry {
+  const totalW = steps.reduce((acc, s) => acc + s.weightHours, 0);
+  const scale = config.cumulativeScale(totalW);
   const xs: number[] = [];
   const cumEx: number[] = [];
   const cumTot: number[] = [];
@@ -398,19 +418,19 @@ function buildCumulativeModel(
   let sfAcc = 0;
   let baseAcc = 0;
   for (const s of steps) {
-    exAcc += s.excessKw * s.weightHours;
-    sfAcc += s.shortfallKw * s.weightHours;
+    exAcc += s.excess * s.weightHours * scale;
+    sfAcc += s.shortfall * s.weightHours * scale;
     const x = xOf(s.tsUtc);
     xs.push(x);
     cumEx.push(exAcc);
     cumTot.push(exAcc + sfAcc);
-    if (s.baselineKw !== null) {
-      baseAcc += s.baselineKw * s.weightHours;
+    if (s.baseline !== null) {
+      baseAcc += s.baseline * s.weightHours * scale;
       baseXs.push(x);
       cumBase.push(baseAcc);
     }
   }
-  const maxVal = Math.max(0.001, ...cumTot, ...cumBase);
+  const maxVal = Math.max(config.minScaleMax, ...cumTot, ...cumBase);
   const yTickVals = computeNiceTicks(0, maxVal, 4);
   const maxY = yTickVals[yTickVals.length - 1];
   const yOf = (v: number): number => PINBALL_PAD_T + plotH - Math.max(0, Math.min(1, v / maxY)) * plotH;
@@ -420,7 +440,7 @@ function buildCumulativeModel(
   return {
     hasData: true,
     mode: "cumulative",
-    unitLabel: "kWh",
+    unitLabel: config.cumulativeUnitLabel,
     excessAreaPath: buildAreaPolygon(xs, zeroYs, exYs),
     shortfallAreaPath: buildAreaPolygon(xs, exYs, totYs),
     totalLinePath: buildPolyline(xs, totYs),
@@ -429,11 +449,10 @@ function buildCumulativeModel(
     switches,
     yTicks: yTickVals.map((val) => ({ pos: yOf(val), label: formatPinballTick(val) })),
     xTicks,
-    summary,
   };
 }
 
-function buildStepBarsModel(
+function buildStepBarsPlot(
   steps: readonly PinballStepPoint[],
   startUtc: number,
   endUtc: number,
@@ -441,12 +460,12 @@ function buildStepBarsModel(
   plotH: number,
   switches: readonly PinballSwitchLine[],
   xTicks: readonly PinballAxisTick[],
-  summary: PinballSummary,
+  config: PlotConfig,
   timeZone?: string,
-): PinballChartModel {
-  const totals = steps.map((s) => s.excessKw + s.shortfallKw);
-  const baseVals = steps.map((s) => s.baselineKw).filter((v): v is number => v !== null);
-  const maxVal = Math.max(0.001, ...totals, ...baseVals);
+): PinballPlotGeometry {
+  const totals = steps.map((s) => s.excess + s.shortfall);
+  const baseVals = steps.map((s) => s.baseline).filter((v): v is number => v !== null);
+  const maxVal = Math.max(config.minScaleMax, ...totals, ...baseVals);
   const yTickVals = computeNiceTicks(0, maxVal, 4);
   const maxY = yTickVals[yTickVals.length - 1];
   const yOf = (v: number): number => PINBALL_PAD_T + plotH - Math.max(0, Math.min(1, v / maxY)) * plotH;
@@ -457,8 +476,8 @@ function buildStepBarsModel(
     const rawW = (s.spanSeconds / spanSec) * plotW;
     const width = Math.max(1.5, rawW * 0.85);
     const x = Math.max(DIAG_PAD_L, xOf(s.tsUtc) - width / 2);
-    const exTop = yOf(s.excessKw);
-    const totTop = yOf(s.excessKw + s.shortfallKw);
+    const exTop = yOf(s.excess);
+    const totTop = yOf(s.excess + s.shortfall);
     return {
       key: `pbar-${s.tsUtc}`,
       x,
@@ -467,20 +486,20 @@ function buildStepBarsModel(
       excessH: Math.max(0, baseY - exTop),
       shortfallY: totTop,
       shortfallH: Math.max(0, exTop - totTop),
-      tooltip: `${formatLocalDateTime(s.tsUtc, timeZone)} · Pinball ${(s.excessKw + s.shortfallKw).toFixed(2)} kW (shortfall ${s.shortfallKw.toFixed(2)} · excess ${s.excessKw.toFixed(2)})`,
+      tooltip: config.formatStepTooltip(s.tsUtc, s.shortfall, s.excess, timeZone),
     };
   });
   const baseXs: number[] = [];
   const baseYs: number[] = [];
   for (const s of steps) {
-    if (s.baselineKw === null) continue;
+    if (s.baseline === null) continue;
     baseXs.push(xOf(s.tsUtc));
-    baseYs.push(yOf(s.baselineKw));
+    baseYs.push(yOf(s.baseline));
   }
   return {
     hasData: true,
     mode: "step",
-    unitLabel: "kW",
+    unitLabel: config.unitLabel,
     excessAreaPath: "",
     shortfallAreaPath: "",
     totalLinePath: "",
@@ -489,7 +508,21 @@ function buildStepBarsModel(
     switches,
     yTicks: yTickVals.map((val) => ({ pos: yOf(val), label: formatPinballTick(val) })),
     xTicks,
-    summary,
+  };
+}
+
+function buildPinballModelFromSteps(
+  steps: readonly PinballStepPoint[],
+  startUtc: number,
+  endUtc: number,
+  mode: PinballDisplayMode,
+  switches: readonly PinballSwitchInput[],
+  isEstimated: boolean,
+  timeZone?: string,
+): PinballChartModel {
+  return {
+    ...buildPlotGeometry(steps, startUtc, endUtc, mode, switches, KW_PLOT_CONFIG, timeZone),
+    summary: summarizeSteps(steps, isEstimated),
   };
 }
 
