@@ -11,17 +11,28 @@ import {
   buildChartModel,
   type ChartModel,
 } from "./forecastChartModel";
+import {
+  buildDetailExceedanceStrip,
+  buildDetailPinballModel,
+  buildHourlyExceedanceStrip,
+  buildHourlyPinballModel,
+  type PinballDisplayMode,
+  type PinballSwitchInput,
+} from "./pinballDiagnostics";
+import { PinballDiagnosticsStrip } from "./PinballDiagnosticsStrip";
 
 export interface ForecastVsActualChartProps {
   readonly series: ActiveModelSeriesPayload;
   readonly timeline: readonly ActiveForecasterTimelineEntry[];
   readonly horizonSeconds: number;
   readonly asOfUtc: number;
+  readonly targetQuantile?: number;
   readonly initialWindow?: AxisWindow;
   readonly timeZone?: string;
 }
 
 const CHART_WINDOWS: readonly AxisWindow[] = ["24h", "7d", "30d"];
+const WINDOW_SECS: Readonly<Record<AxisWindow, number>> = { "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400 };
 
 function ChartLegend({ window, hasSwitches }: { readonly window: AxisWindow; readonly hasSwitches: boolean }): ReactElement {
   return (
@@ -96,12 +107,29 @@ function ForecastSvg({ model, title }: { readonly model: ChartModel; readonly ti
 }
 
 export function ForecastVsActualChart({
-  series, timeline, horizonSeconds, asOfUtc, initialWindow = "30d", timeZone,
+  series, timeline, horizonSeconds, asOfUtc, targetQuantile = 0.999, initialWindow = "30d", timeZone,
 }: ForecastVsActualChartProps): ReactElement {
   const [window, setWindow] = useState<AxisWindow>(initialWindow);
   const tz = normalizeTimeZone(timeZone);
+  const startUtc = asOfUtc - WINDOW_SECS[window];
   const model = buildChartModel(series, timeline, horizonSeconds, asOfUtc, window, tz);
   const showTruncation = window === "30d" && series.exceedancesTruncated;
+  const switchInputs: readonly PinballSwitchInput[] = timeline.slice(1).map((entry) => ({
+    key: `${entry.effectiveFromUtc}-${entry.forecasterId}`,
+    tsUtc: entry.effectiveFromUtc + horizonSeconds,
+    label: entry.forecasterId,
+  }));
+  const strip = window === "24h"
+    ? buildDetailExceedanceStrip(series.detail24h, startUtc, asOfUtc, tz)
+    : buildHourlyExceedanceStrip(
+      series.hourly30d.filter((b) => b.bucketStartUtc + 3600 >= startUtc && b.bucketStartUtc <= asOfUtc),
+      startUtc, asOfUtc, tz,
+    );
+  const buildPinball = (mode: PinballDisplayMode) => (
+    window === "24h"
+      ? buildDetailPinballModel(series.detail24h, targetQuantile, startUtc, asOfUtc, mode, switchInputs, tz)
+      : buildHourlyPinballModel(series.hourly30d, series.exceedances30d, targetQuantile, startUtc, asOfUtc, mode, switchInputs, tz)
+  );
 
   return (
     <section className="card">
@@ -135,9 +163,18 @@ export function ForecastVsActualChart({
       {!model.hasData ? (
         <p className="meta">No forecast or actual points in this window yet.</p>
       ) : (
-        <div className="svg-scroll-wrap">
-          <ForecastSvg model={model} title={`${series.label} ${window} forecast vs actual chart`} />
-        </div>
+        <>
+          <div className="svg-scroll-wrap">
+            <ForecastSvg model={model} title={`${series.label} ${window} forecast vs actual chart`} />
+          </div>
+          <PinballDiagnosticsStrip
+            strip={strip}
+            buildPinball={buildPinball}
+            tau={targetQuantile}
+            stepLabel={window === "24h" ? "Per-5m" : "Hourly"}
+            titlePrefix={`${series.label} ${window}`}
+          />
+        </>
       )}
     </section>
   );

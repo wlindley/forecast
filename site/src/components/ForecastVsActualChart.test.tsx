@@ -23,6 +23,9 @@ describe("ForecastVsActualChart", () => {
     expect(html).toContain("Active Forecaster");
     expect(html).toContain('data-switch-marker="quantile-v2@2"');
     expect(html).toContain('data-exceedance-marker="1"');
+    expect(html).toContain('data-exceedance-strip="1"');
+    expect(html).toContain('data-pinball-chart="1"');
+    expect(html).toContain("Exceedance Strip (untruncated):");
     expect(html).toContain("Axis in local time (America/New_York)");
     expect(html).toContain("EST");
     expect(html).not.toContain("Pacific Time");
