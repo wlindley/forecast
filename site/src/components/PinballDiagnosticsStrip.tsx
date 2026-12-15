@@ -9,10 +9,13 @@ import {
   STRIP_BAR_H,
   STRIP_BAR_Y,
   STRIP_H,
+  type CombinedWqlChartModel,
   type ExceedanceStripModel,
   type PinballChartModel,
   type PinballDisplayMode,
+  type PinballPlotGeometry,
   type PinballSwitchLine,
+  type SeriesExceedanceStripRow,
 } from "./pinballDiagnostics";
 
 function fmtKw(v: number | null): string {
@@ -20,6 +23,12 @@ function fmtKw(v: number | null): string {
   const abs = Math.abs(v);
   const digits = abs >= 100 ? 1 : abs >= 10 ? 2 : 3;
   return `${v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })} kW`;
+}
+
+function fmtPct(v: number | null): string {
+  if (v === null) return "n/a";
+  const digits = Math.abs(v) >= 10 ? 2 : 3;
+  return `${v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}%`;
 }
 
 function ExceedanceStripSvg({
@@ -55,7 +64,7 @@ function ExceedanceStripSvg({
   );
 }
 
-function PinballSvg({ model, title }: { readonly model: PinballChartModel; readonly title: string }): ReactElement {
+function PinballSvg({ model, title }: { readonly model: PinballPlotGeometry; readonly title: string }): ReactElement {
   return (
     <svg
       className="forecast-svg"
@@ -131,13 +140,137 @@ function PinballSummaryLine({ model, tau }: { readonly model: PinballChartModel;
   );
 }
 
+function PinballModeToggle({
+  mode, stepLabel, onChange,
+}: {
+  readonly mode: PinballDisplayMode;
+  readonly stepLabel: string;
+  readonly onChange: (next: PinballDisplayMode) => void;
+}): ReactElement {
+  return (
+    <div className="segmented" role="group" aria-label="Pinball loss display mode">
+      <button
+        type="button"
+        className={`seg-btn ${mode === "step" ? "seg-btn--active" : ""}`}
+        aria-pressed={mode === "step"}
+        onClick={() => onChange("step")}
+      >
+        {stepLabel}
+      </button>
+      <button
+        type="button"
+        className={`seg-btn ${mode === "cumulative" ? "seg-btn--active" : ""}`}
+        aria-pressed={mode === "cumulative"}
+        onClick={() => onChange("cumulative")}
+      >
+        Cumulative
+      </button>
+    </div>
+  );
+}
+
+function PinballCostLegend({ hasBaseline }: { readonly hasBaseline: boolean }): ReactElement {
+  return (
+    <div className="chart-legend meta" style={{ marginBottom: "0.35rem" }}>
+      <span className="legend-item">
+        <span className="legend-swatch legend-swatch--err" />
+        Shortfall Cost (τ · shortfall)
+      </span>
+      <span className="legend-item">
+        <span className="legend-swatch legend-swatch--accent" />
+        Excess Cost ((1−τ) · excess)
+      </span>
+      {hasBaseline && (
+        <span className="legend-item">
+          <span className="legend-line legend-line--baseline" />
+          Persistence Baseline
+        </span>
+      )}
+    </div>
+  );
+}
+
+function StackedExceedanceStripsSvg({
+  rows, title,
+}: {
+  readonly rows: readonly SeriesExceedanceStripRow[];
+  readonly title: string;
+}): ReactElement {
+  const trackW = DIAG_W - DIAG_PAD_L - DIAG_PAD_R;
+  const rowH = 12;
+  const rowStep = 18;
+  const svgH = Math.max(STRIP_H, 8 + rows.length * rowStep - (rowStep - rowH));
+  return (
+    <svg className="forecast-svg" viewBox={`0 0 ${DIAG_W} ${svgH}`} role="img" aria-label={title} data-exceedance-strip="1">
+      {rows.map((row, idx) => {
+        const y = 4 + idx * rowStep;
+        return (
+          <g key={row.seriesId} data-exceedance-strip-series={row.seriesId}>
+            <circle cx={DIAG_PAD_L - 38} cy={y + rowH / 2} r="3" fill={row.color} />
+            <text x={DIAG_PAD_L - 6} y={y + 9.5} textAnchor="end" fontSize="9.5" fill="var(--muted)">{row.shortLabel}</text>
+            <rect
+              x={DIAG_PAD_L} y={y} width={trackW} height={rowH}
+              rx="2" fill="var(--panel-alt)" stroke="var(--border-soft)" strokeWidth="0.8"
+            />
+            {row.strip.cells.map((c) => (
+              <rect
+                key={c.key} x={c.x} y={y + 0.5} width={c.width} height={rowH - 1}
+                fill="var(--err)" fillOpacity={c.opacity} data-strip-cell="1"
+              >
+                <title>{c.tooltip}</title>
+              </rect>
+            ))}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+function CombinedWqlSummaryLine({ model, tau }: { readonly model: CombinedWqlChartModel; readonly tau: number }): ReactElement {
+  const s = model.summary;
+  const sfPct = s.shortfallSharePct === null ? "n/a" : `${s.shortfallSharePct.toFixed(1)}%`;
+  const exPct = s.shortfallSharePct === null ? "n/a" : `${(100 - s.shortfallSharePct).toFixed(1)}%`;
+  return (
+    <p className="meta">
+      Combined wQL (τ={tau}): <strong className="mono">{fmtPct(s.meanWqlPct)}</strong> · Shortfall{" "}
+      <span className="mono">{fmtPct(s.meanShortfallWqlPct)}</span> ({sfPct}) · Excess{" "}
+      <span className="mono">{fmtPct(s.meanExcessWqlPct)}</span> ({exPct})
+      {s.baselineMeanWqlPct !== null && (
+        <> · Persistence <span className="mono">{fmtPct(s.baselineMeanWqlPct)}</span></>
+      )}
+      {s.isEstimated && " · estimated from hourly buckets"}
+    </p>
+  );
+}
+
+function PinballChartSection({
+  model, summaryLine, mode, stepLabel, onModeChange, chartTitle,
+}: {
+  readonly model: PinballPlotGeometry;
+  readonly summaryLine: ReactElement;
+  readonly mode: PinballDisplayMode;
+  readonly stepLabel: string;
+  readonly onModeChange: (next: PinballDisplayMode) => void;
+  readonly chartTitle: string;
+}): ReactElement | null {
+  if (!model.hasData) return null;
+  return (
+    <>
+      <div className="diag-subhead diag-subhead--split">
+        {summaryLine}
+        <PinballModeToggle mode={mode} stepLabel={stepLabel} onChange={onModeChange} />
+      </div>
+      <PinballCostLegend hasBaseline={Boolean(model.baselinePath)} />
+      <div className="svg-scroll-wrap">
+        <PinballSvg model={model} title={chartTitle} />
+      </div>
+    </>
+  );
+}
+
 export function PinballDiagnosticsStrip({
-  strip,
-  buildPinball,
-  tau,
-  stepLabel,
-  titlePrefix,
-  initialMode = "step",
+  strip, buildPinball, tau, stepLabel, titlePrefix, initialMode = "step",
 }: {
   readonly strip: ExceedanceStripModel;
   readonly buildPinball: (mode: PinballDisplayMode) => PinballChartModel;
@@ -170,50 +303,58 @@ export function PinballDiagnosticsStrip({
           title={`${titlePrefix} untruncated exceedance density strip`}
         />
       </div>
-      {pinball.hasData && (
-        <>
-          <div className="diag-subhead diag-subhead--split">
-            <PinballSummaryLine model={pinball} tau={tau} />
-            <div className="segmented" role="group" aria-label="Pinball loss display mode">
-              <button
-                type="button"
-                className={`seg-btn ${mode === "step" ? "seg-btn--active" : ""}`}
-                aria-pressed={mode === "step"}
-                onClick={() => setMode("step")}
-              >
-                {stepLabel}
-              </button>
-              <button
-                type="button"
-                className={`seg-btn ${mode === "cumulative" ? "seg-btn--active" : ""}`}
-                aria-pressed={mode === "cumulative"}
-                onClick={() => setMode("cumulative")}
-              >
-                Cumulative
-              </button>
-            </div>
-          </div>
-          <div className="chart-legend meta" style={{ marginBottom: "0.35rem" }}>
-            <span className="legend-item">
-              <span className="legend-swatch legend-swatch--err" />
-              Shortfall Cost (τ · shortfall)
+      <PinballChartSection
+        model={pinball}
+        summaryLine={<PinballSummaryLine model={pinball} tau={tau} />}
+        mode={mode}
+        stepLabel={stepLabel}
+        onModeChange={setMode}
+        chartTitle={`${titlePrefix} asymmetric pinball loss chart`}
+      />
+    </div>
+  );
+}
+
+export function OverlayPinballDiagnosticsStrip({
+  strips, buildCombinedWql, tau, stepLabel, titlePrefix, initialMode = "step",
+}: {
+  readonly strips: readonly SeriesExceedanceStripRow[];
+  readonly buildCombinedWql: (mode: PinballDisplayMode) => CombinedWqlChartModel;
+  readonly tau: number;
+  readonly stepLabel: string;
+  readonly titlePrefix: string;
+  readonly initialMode?: PinballDisplayMode;
+}): ReactElement | null {
+  const [mode, setMode] = useState<PinballDisplayMode>(initialMode);
+  if (strips.length === 0) return null;
+  const combined = buildCombinedWql(mode);
+
+  return (
+    <div className="diag-subpanel">
+      <div className="diag-subhead">
+        <span className="meta">
+          <strong>Exceedance Strips (untruncated):</strong>{" "}
+          {strips.map((row, idx) => (
+            <span key={row.seriesId}>
+              {idx > 0 && " · "}
+              <span className="mono">{row.shortLabel}</span>{" "}
+              <span className="mono">{row.strip.totalExceedances.toLocaleString("en-US")}</span>{" "}
+              {row.strip.totalExceedances === 1 ? "miss" : "misses"}
             </span>
-            <span className="legend-item">
-              <span className="legend-swatch legend-swatch--accent" />
-              Excess Cost ((1−τ) · excess)
-            </span>
-            {pinball.baselinePath && (
-              <span className="legend-item">
-                <span className="legend-line legend-line--baseline" />
-                Persistence Baseline
-              </span>
-            )}
-          </div>
-          <div className="svg-scroll-wrap">
-            <PinballSvg model={pinball} title={`${titlePrefix} asymmetric pinball loss chart`} />
-          </div>
-        </>
-      )}
+          ))}
+        </span>
+      </div>
+      <div className="svg-scroll-wrap">
+        <StackedExceedanceStripsSvg rows={strips} title={`${titlePrefix} untruncated exceedance strips`} />
+      </div>
+      <PinballChartSection
+        model={combined}
+        summaryLine={<CombinedWqlSummaryLine model={combined} tau={tau} />}
+        mode={mode}
+        stepLabel={stepLabel}
+        onModeChange={setMode}
+        chartTitle={`${titlePrefix} combined wQL shortfall and excess chart`}
+      />
     </div>
   );
 }
