@@ -80,7 +80,7 @@ class TotoConfigAndCodecTest(unittest.TestCase):
         self.assertIsInstance(model, Forecaster)
         self.assertEqual(model.spec.name, TOTO_MODEL_NAME)
         self.assertEqual(model.spec.version, TOTO_MODEL_VERSION)
-        self.assertEqual(model.spec.history.lookback_seconds, MAX_CONTEXT_STEPS * INTERVAL_SECONDS)
+        self.assertEqual(model.spec.history.lookback_seconds, 512 * INTERVAL_SECONDS)
         self.assertEqual(cfg.checkpoint_id, DEFAULT_CHECKPOINT_ID)
         self.assertEqual(TotoConfig.from_dict(cfg.to_dict()), cfg)
         small = TotoConfig.from_dict({
@@ -273,7 +273,9 @@ class TotoExtrapolationAndForecastTest(unittest.TestCase):
 
         long_ctx = _build_context(REF_HP, T0, [20.0 + (i % 10) for i in range(MAX_CONTEXT_STEPS + 100)])
         long_backend = FakeTotoBackend(fixed_quantiles=fixed)
-        TotoForecaster(backend=long_backend).predict(long_ctx, ForecastRequest(long_ctx.as_of_utc))
+        TotoForecaster(TotoConfig(context_steps=MAX_CONTEXT_STEPS), backend=long_backend).predict(
+            long_ctx, ForecastRequest(long_ctx.as_of_utc)
+        )
         self.assertEqual(long_backend.calls[0].values.size, MAX_CONTEXT_STEPS)
 
         raw_backend = FakeTotoBackend(fixed_quantiles=fixed)

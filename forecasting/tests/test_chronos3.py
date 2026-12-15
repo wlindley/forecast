@@ -87,7 +87,7 @@ class Chronos3ConfigAndQuantilesTest(unittest.TestCase):
         self.assertEqual(cfg.min_valid_points, DEFAULT_MIN_VALID_POINTS)
         self.assertTrue(cfg.normalize_by_active_entities)
         self.assertTrue(cfg.use_calendar_covariates)
-        self.assertEqual(cfg.max_context_steps, 8_064)
+        self.assertEqual(cfg.max_context_steps, 512)
 
         max_cfg = Chronos3Config(lookback_seconds=MAX_LOOKBACK_SECONDS)
         self.assertEqual(max_cfg.max_context_steps, MAX_CONTEXT_STEPS)

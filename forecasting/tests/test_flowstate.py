@@ -65,9 +65,9 @@ class FlowStateConfigAndBoundaryTest(unittest.TestCase):
     def test_config_defaults_validation_and_dict_roundtrip(self) -> None:
         cfg = FlowStateConfig()
         self.assertEqual(cfg.model_id, FLOWSTATE_DEFAULT_MODEL_ID)
-        self.assertEqual(cfg.context_steps, FLOWSTATE_MAX_CONTEXT_STEPS)
+        self.assertEqual(cfg.context_steps, 512)
         self.assertAlmostEqual(cfg.scale_factor, 24.0 / 288.0, places=12)
-        self.assertEqual(cfg.lookback_seconds, FLOWSTATE_MAX_CONTEXT_STEPS * INTERVAL_SECONDS)
+        self.assertEqual(cfg.lookback_seconds, 512 * INTERVAL_SECONDS)
         self.assertEqual(FlowStateConfig.from_dict(cfg.to_dict()), cfg)
 
         bad_cases: list[dict[str, object]] = [
@@ -141,7 +141,9 @@ class FlowStateConfigAndBoundaryTest(unittest.TestCase):
 class FlowStateGridAndAbstentionTest(unittest.TestCase):
     def test_dense_grid_caps_at_4096_and_interpolates_brief_interior_gaps(self) -> None:
         backend = FakeFlowStateBackend()
-        model = FlowStateForecaster(backend=backend, normalize_by_active_entities=False)
+        model = FlowStateForecaster(
+            backend=backend, context_steps=FLOWSTATE_MAX_CONTEXT_STEPS, normalize_by_active_entities=False
+        )
         pts = _dense_points(4200, base_kw=50.0)
         ctx = _make_context(pts)
         req = ForecastRequest(pts[-1].timestamp_utc, horizon_seconds=3600, target_quantile=0.50)

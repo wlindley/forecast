@@ -13,6 +13,7 @@ FLOWSTATE_MODEL_NAME = "flowstate_r1"
 FLOWSTATE_MODEL_VERSION = "1"
 FLOWSTATE_FORMAT_VERSION = "1"
 FLOWSTATE_MAX_CONTEXT_STEPS = 4096
+FLOWSTATE_DEFAULT_CONTEXT_STEPS = 512
 FLOWSTATE_DEFAULT_SCALE_FACTOR = 24.0 / (86400 // INTERVAL_SECONDS)
 FLOWSTATE_MIN_TAIL_DF = 3.5
 FLOWSTATE_MAX_TAIL_DF = 4.5
@@ -24,7 +25,7 @@ class FlowStateConfig:
 
     model_id: str = FLOWSTATE_DEFAULT_MODEL_ID
     revision: str | None = None
-    context_steps: int = FLOWSTATE_MAX_CONTEXT_STEPS
+    context_steps: int = FLOWSTATE_DEFAULT_CONTEXT_STEPS
     min_valid_steps: int = 24
     max_staleness_seconds: int = 3600
     max_missing_fraction: float = 0.25
