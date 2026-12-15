@@ -48,4 +48,22 @@ describe("modelsTraceModel axis polish", () => {
     expect(html).toContain("var(--series-0-bg, var(--panel-alt))");
     expect(html).toContain("pill pill--err");
   });
+
+  it("renders untruncated exceedance strip and pinball loss chart in single-series view", () => {
+    const trace = makeSampleModelsPayload().traces[0];
+    const html = renderToStaticMarkup(
+      <ModelsTracePanel
+        traces={[trace]}
+        selectedSeriesId={trace.seriesId}
+        onSelectSeries={() => {}}
+        viewMode="detail"
+        onViewModeChange={() => {}}
+        timeZone="UTC"
+      />,
+    );
+    expect(html).toContain('data-exceedance-strip="1"');
+    expect(html).toContain('data-pinball-chart="1"');
+    expect(html).toContain('data-pinball-baseline="1"');
+    expect(html).toContain("Shortfall Cost");
+  });
 });

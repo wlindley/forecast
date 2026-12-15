@@ -179,6 +179,40 @@ class SiteBuilderTest(unittest.TestCase):
             self.assertEqual(write_store.load_history("pipeline_health"), ())
             self.assertEqual(write_store.meta_updated_at, _T1)
 
+    def test_reuse_in_ci_reuses_cached_in_ci_and_refreshes_external(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "out"
+            store = InMemoryHistoryStore()
+            cached_broken = SectionSnapshot(
+                section_id="broken", category=SectionCategory.QUALITY, title="Broken Section",
+                generated_at=_T0, status=SectionStatus.OK, summary="cached quality",
+                payload={"cached": True}, history=(),
+            )
+            cached_pt = HistoryPoint("p0", _T0, {"ok": 1})
+            store.save_latest(cached_broken)
+            store.append_history("broken", cached_pt)
+            ext_snap = SectionSnapshot(
+                section_id="active_model", category=SectionCategory.FORECASTING, title="Active Forecaster",
+                generated_at=_T1, status=SectionStatus.OK, summary="fresh active model",
+                payload={"fresh": True}, history=(),
+            )
+            store.save_latest(ext_snap)
+            reg = CollectorRegistry((
+                _FailingCollector("broken"),
+                OverviewCollector(),
+                ExternalSnapshotCollector("active_model", SectionCategory.FORECASTING, "Active Forecaster", "Live."),
+            ))
+            builder = SiteBuilder(reg, store, FakeClock(_T1), FakeGitReader(GitMetadata(_SHA, _SHORT, _T0)))
+            cfg = BuildConfig(repo_dir=Path(tmp), out_dir=out_dir, write_history=False, reuse_in_ci=True)
+            res = builder.build(cfg)
+            by_id = {snap.section_id: snap for snap in res.snapshots}
+            self.assertEqual(res.collector_errors, {})
+            self.assertEqual(by_id["broken"].summary, "cached quality")
+            self.assertEqual(by_id["broken"].history, (cached_pt,))
+            self.assertEqual(by_id["overview"].status, SectionStatus.OK)
+            self.assertEqual(by_id["active_model"].summary, "fresh active model")
+            validate_bundle(out_dir)
+
 
 class ValidateBundleTest(unittest.TestCase):
     def _build_valid(self, out_dir: Path) -> None:

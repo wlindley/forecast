@@ -92,6 +92,7 @@ export function ActiveModelPage({ entry, snapshot, timeZone }: PageProps): React
         series={activeSeries}
         timeline={data.timeline}
         horizonSeconds={data.horizonSeconds}
+        targetQuantile={data.targetQuantile}
         asOfUtc={data.asOfUtc}
         timeZone={timeZone}
       />

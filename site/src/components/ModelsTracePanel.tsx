@@ -7,6 +7,14 @@ import {
   buildOverlayTraceChartModel, buildTraceChartModel, seriesColorForIndex, seriesTintBgForIndex,
   type OverlayTraceChartModel, type TraceChartModel, type TraceViewMode,
 } from "./modelsTraceModel";
+import {
+  buildDetailExceedanceStrip,
+  buildDetailPinballModel,
+  buildHourlyExceedanceStrip,
+  buildHourlyPinballModel,
+  type PinballDisplayMode,
+} from "./pinballDiagnostics";
+import { PinballDiagnosticsStrip } from "./PinballDiagnosticsStrip";
 
 function TraceSvg({ model, title }: { readonly model: TraceChartModel; readonly title: string }): ReactElement {
   return (
@@ -241,6 +249,20 @@ function SingleTraceBody({
   readonly timeZone: string;
 }): ReactElement {
   const model = buildTraceChartModel(trace, viewMode, timeZone);
+  const startUtc = viewMode === "detail"
+    ? (trace.detailTail.length > 0 ? trace.detailTail[0].tsUtc : 0)
+    : (trace.hourly.length > 0 ? trace.hourly[0].bucketStartUtc : 0);
+  const endUtc = viewMode === "detail"
+    ? (trace.detailTail.length > 0 ? trace.detailTail[trace.detailTail.length - 1].tsUtc : 3600)
+    : (trace.hourly.length > 0 ? trace.hourly[trace.hourly.length - 1].bucketStartUtc + 3600 : 3600);
+  const strip = viewMode === "detail"
+    ? buildDetailExceedanceStrip(trace.detailTail, startUtc, endUtc, timeZone)
+    : buildHourlyExceedanceStrip(trace.hourly, startUtc, endUtc, timeZone);
+  const buildPinball = (mode: PinballDisplayMode) => (
+    viewMode === "detail"
+      ? buildDetailPinballModel(trace.detailTail, trace.targetQuantile, startUtc, endUtc, mode, [], timeZone)
+      : buildHourlyPinballModel(trace.hourly, trace.exceedances, trace.targetQuantile, startUtc, endUtc, mode, [], timeZone)
+  );
   return (
     <>
       <div className="chart-legend meta">
@@ -258,7 +280,16 @@ function SingleTraceBody({
       {!model.hasData ? (
         <p className="meta">No trace points available in this view mode.</p>
       ) : (
-        <div className="svg-scroll-wrap"><TraceSvg model={model} title={title} /></div>
+        <>
+          <div className="svg-scroll-wrap"><TraceSvg model={model} title={title} /></div>
+          <PinballDiagnosticsStrip
+            strip={strip}
+            buildPinball={buildPinball}
+            tau={trace.targetQuantile}
+            stepLabel={viewMode === "detail" ? "Per-5m" : "Hourly"}
+            titlePrefix={`${trace.modelAlias} ${trace.seriesId}`}
+          />
+        </>
       )}
     </>
   );
