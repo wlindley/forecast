@@ -2,41 +2,28 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from urllib.parse import quote, urlencode
 
 import requests
 
+from forecast_common.validation import require_pos_int
 from forecast_data.boundaries.http import HttpClient
 from forecast_data.models import (
     INTERVAL_SECONDS, Quality, align_5m_ceil, align_5m_floor, to_epoch_utc, validate_5m_timestamp,
 )
 from forecast_data.sources.base import SourceAuthError
 from forecast_data.sources.nz_emi_common import (
-    NZ_TZ, NzDispatchBatch, NzRtdAccumulator, decode_utf8_text,
-    nz_trading_day_grid_utc, parse_optional_float,
+    NZ_TZ, NzDispatchBatch, NzRtdAccumulator, decode_utf8_text, parse_optional_float,
 )
 
 DEFAULT_LIVE_URL = "https://emi.azure-api.net/real-time-dispatch/"
-DEFAULT_MAX_INTERVALS_PER_REQUEST = 24
 API_KEY_HEADER = "Ocp-Apim-Subscription-Key"
-_NORMAL_DAY_SLOTS = 288
-_DST_INTERVAL_PAD = 12
-_MAX_DAY_SLOTS = 300
 
 
 class NzEmiAuthError(SourceAuthError):
     pass
-
-
-@dataclass(frozen=True, slots=True)
-class _RtdWindowSlice:
-    trading_date: date
-    slice_start_utc: int
-    slice_end_utc: int
-    query_lo_interval: int
-    query_hi_interval: int
 
 
 def _parse_iso(value: str) -> datetime:
@@ -99,47 +86,19 @@ def parse_rtd_json(raw_json: str | bytes) -> NzDispatchBatch:
     return acc.build(Quality.LIVE)
 
 
-def _plan_day_slices(day: date, start_utc: int, end_utc: int, max_intervals: int) -> list[_RtdWindowSlice]:
-    grid = nz_trading_day_grid_utc(day)
-    day_start, last_slot = grid[0], end_utc - INTERVAL_SECONDS
-    lo_ts, hi_ts = max(start_utc, day_start), min(last_slot, grid[-1])
-    if lo_ts > hi_ts:
-        return []
-    lo_idx = (lo_ts - day_start) // INTERVAL_SECONDS
-    hi_idx = (hi_ts - day_start) // INTERVAL_SECONDS
-    pad = 0 if len(grid) == _NORMAL_DAY_SLOTS else _DST_INTERVAL_PAD
-    slices: list[_RtdWindowSlice] = []
-    for chunk_lo in range(lo_idx, hi_idx + 1, max_intervals):
-        chunk_hi = min(hi_idx, chunk_lo + max_intervals - 1)
-        slices.append(_RtdWindowSlice(
-            trading_date=day,
-            slice_start_utc=day_start + chunk_lo * INTERVAL_SECONDS,
-            slice_end_utc=day_start + (chunk_hi + 1) * INTERVAL_SECONDS,
-            query_lo_interval=max(1, chunk_lo + 1 - pad),
-            query_hi_interval=min(_MAX_DAY_SLOTS, chunk_hi + 1 + pad),
-        ))
-    return slices
+def _plan_nz_interval_labels(start_utc: int, end_utc: int) -> tuple[str, ...]:
+    labels: list[str] = []
+    seen: set[str] = set()
+    for ts in range(start_utc, end_utc, INTERVAL_SECONDS):
+        label = datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(NZ_TZ).strftime("%Y-%m-%dT%H:%M")
+        if label not in seen:
+            seen.add(label)
+            labels.append(label)
+    return tuple(labels)
 
 
-def _plan_window_slices(start_utc: int, end_utc: int, max_intervals: int) -> tuple[_RtdWindowSlice, ...]:
-    first_day = datetime.fromtimestamp(start_utc, tz=timezone.utc).astimezone(NZ_TZ).date()
-    last_day = datetime.fromtimestamp(end_utc - INTERVAL_SECONDS, tz=timezone.utc).astimezone(NZ_TZ).date()
-    slices: list[_RtdWindowSlice] = []
-    day = first_day
-    while day <= last_day:
-        slices.extend(_plan_day_slices(day, start_utc, end_utc, max_intervals))
-        day += timedelta(days=1)
-    return tuple(slices)
-
-
-def _build_odata_filter(window_slice: _RtdWindowSlice, poc: str | None) -> str:
-    clauses = [f"FiveMinuteIntervalDatetime eq datetime'{window_slice.trading_date:%Y-%m-%d}T00:00'"]
-    lo_num, hi_num = window_slice.query_lo_interval, window_slice.query_hi_interval
-    if lo_num == hi_num:
-        clauses.append(f"FiveMinuteIntervalNumber eq {lo_num}")
-    else:
-        clauses.append(f"FiveMinuteIntervalNumber ge {lo_num}")
-        clauses.append(f"FiveMinuteIntervalNumber le {hi_num}")
+def _build_odata_filter(interval_label: str, poc: str | None) -> str:
+    clauses = [f"FiveMinuteIntervalDatetime eq datetime'{interval_label}'"]
     if poc:
         safe_poc = poc.strip().replace("'", "''")
         clauses.append(f"PointOfConnectionCode eq '{safe_poc}'")
@@ -154,20 +113,12 @@ class NzEmiLiveClient:
         api_key: str,
         *,
         base_url: str = DEFAULT_LIVE_URL,
-        max_intervals_per_request: int = DEFAULT_MAX_INTERVALS_PER_REQUEST,
         timeout_s: float = 30.0,
     ) -> None:
         if not isinstance(api_key, str) or not api_key.strip():
             raise NzEmiAuthError("NZ_EMI_API_KEY must be a non-empty string")
-        if (
-            isinstance(max_intervals_per_request, bool)
-            or not isinstance(max_intervals_per_request, int)
-            or max_intervals_per_request <= 0
-        ):
-            raise ValueError(f"max_intervals_per_request must be a positive int, got {max_intervals_per_request!r}")
         self._http, self._api_key = http, api_key.strip()
         self._base_url = base_url
-        self._max_intervals = max_intervals_per_request
         self._timeout_s = timeout_s
 
     def _get_rows(self, odata_filter: str) -> list[Mapping[str, object]]:
@@ -186,15 +137,28 @@ class NzEmiLiveClient:
             raise
         return _decode_rtd_rows(raw)
 
-    def fetch_window(self, start_utc: int, end_utc: int, *, poc: str | None = None) -> NzDispatchBatch:
+    def fetch_window(
+        self,
+        start_utc: int,
+        end_utc: int,
+        *,
+        poc: str | None = None,
+        workers: int = 1,
+    ) -> NzDispatchBatch:
+        eff_workers = require_pos_int(workers, "workers")
         start = align_5m_floor(start_utc)
         end = align_5m_ceil(end_utc)
         if start > end:
             raise ValueError(f"start_utc ({start}) must be <= end_utc ({end})")
         if start == end:
             return NzDispatchBatch((), ())
+        filters = tuple(_build_odata_filter(label, poc) for label in _plan_nz_interval_labels(start, end))
+        if eff_workers == 1 or len(filters) <= 1:
+            batches = [self._get_rows(flt) for flt in filters]
+        else:
+            with ThreadPoolExecutor(max_workers=min(eff_workers, len(filters))) as pool:
+                batches = list(pool.map(self._get_rows, filters))
         acc = NzRtdAccumulator()
-        for window_slice in _plan_window_slices(start, end, self._max_intervals):
-            rows = self._get_rows(_build_odata_filter(window_slice, poc))
-            _add_rtd_rows(acc, rows, start_utc=window_slice.slice_start_utc, end_utc=window_slice.slice_end_utc)
+        for rows in batches:
+            _add_rtd_rows(acc, rows, start_utc=start, end_utc=end)
         return acc.build(Quality.LIVE)
