@@ -24,8 +24,9 @@ def entry(author, body, minute):
     return Entry(author, body, at(minute))
 
 
-def make_thread(*entries, kind=Kind.ISSUE, number=7, title="Add widget"):
-    return Thread(kind, number, title, f"https://example.test/{number}", tuple(entries))
+def make_thread(*entries, kind=Kind.ISSUE, number=7, title="Add widget", manual_step=False):
+    return Thread(kind, number, title, f"https://example.test/{number}", tuple(entries),
+                  manual_step=manual_step)
 
 
 class WorkerPromptTest(unittest.TestCase):
@@ -61,10 +62,11 @@ class WorkerPromptTest(unittest.TestCase):
         self.assertLess(reply, second)
 
     def test_braces_in_body_and_title_are_not_expanded(self):
-        t = make_thread(entry(OWNER, "use {foo} and {url}", 0), title="Fix {transcript}")
+        t = make_thread(entry(OWNER, "use {foo}, {url}, and {manual_step_guidance}", 0),
+                        title="Fix {transcript}")
         text = worker_prompt(t, TRUST)
         self.assertIn("Fix {transcript}", text)
-        self.assertIn("use {foo} and {url}", text)
+        self.assertIn("use {foo}, {url}, and {manual_step_guidance}", text)
 
     def test_includes_code_location_for_inline_review_comments(self):
         inline = Entry(
@@ -111,6 +113,24 @@ class WorkerPromptTest(unittest.TestCase):
         self.assertIn("manual-step", text)
         self.assertIn(MANUAL_STEP_MARKER, text)
         self.assertIn("## Verification", text)
+
+    def test_manual_step_thread_includes_help_guidance_and_normal_threads_omit_it(self):
+        normal_issue = worker_prompt(make_thread(entry(OWNER, "add feature", 0)), TRUST)
+        normal_pr = worker_prompt(make_thread(entry(OWNER, "fix nit", 0), kind=Kind.PULL_REQUEST), TRUST)
+        self.assertNotIn("## Manual-step issue", normal_issue)
+        self.assertNotIn("## Manual-step issue", normal_pr)
+
+        manual_thread = make_thread(
+            entry(BOT, f"{MARKER}\n{MANUAL_STEP_MARKER}\n## Steps\nrun cmd", 0),
+            entry(OWNER, "step 1 failed with permission denied", 1),
+            manual_step=True,
+        )
+        text = worker_prompt(manual_thread, TRUST)
+        self.assertIn("## Manual-step issue", text)
+        self.assertIn("duplicate `manual-step` issue", text)
+        self.assertIn("not** close this issue", text)
+        self.assertIn("open a PR", text)
+        self.assertIn("step 1 failed with permission denied", text)
 
 
 class ShepherdPromptTest(unittest.TestCase):

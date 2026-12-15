@@ -103,6 +103,11 @@ class Thread:
     title: str
     url: str
     entries: tuple[Entry, ...]
+    manual_step: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.manual_step, bool):
+            raise ValueError("manual_step must be a bool")
 
     def trusted_entries(self, trust: Trust) -> tuple[Entry, ...]:
         trusted = (e for e in self.entries if trust.admits(e))
@@ -112,6 +117,8 @@ class Thread:
         requests: list[Entry] = []
         for entry in reversed(self.trusted_entries(trust)):
             if not trust.is_request(entry):
+                break
+            if self.manual_step and entry.kind is EntryKind.ISSUE_BODY:
                 break
             requests.append(entry)
         return tuple(reversed(requests))

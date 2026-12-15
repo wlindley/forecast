@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime, timezone
+from typing import Any
 
 from issue_agent.thread import (
     MARKER, CodeLocation, Entry, EntryKind, Kind, Thread, Trust, pending,
@@ -10,12 +11,13 @@ LEGACY = Trust(OWNER)
 WITH_BOT = Trust(OWNER, frozenset({BOT}))
 
 
-def entry(author, body, minute):
-    return Entry(author, body, datetime(2026, 1, 1, 0, minute, tzinfo=timezone.utc))
+def entry(author, body, minute, *, kind=None, source_id=None):
+    return Entry(author, body, datetime(2026, 1, 1, 0, minute, tzinfo=timezone.utc),
+                 kind=kind, source_id=source_id)
 
 
-def thread(*entries, number=1):
-    return Thread(Kind.ISSUE, number, "t", "u", tuple(entries))
+def thread(*entries, number=1, manual_step=False):
+    return Thread(Kind.ISSUE, number, "t", "u", tuple(entries), manual_step=manual_step)
 
 
 class NeedsResponseTest(unittest.TestCase):
@@ -179,6 +181,53 @@ class PendingTest(unittest.TestCase):
         later = thread(entry(OWNER, "x", 0), number=5)
         earlier = thread(entry(OWNER, "y", 0), number=3)
         self.assertEqual(pending([later, done, earlier], LEGACY), [earlier, later])
+
+
+class ManualStepThreadTest(unittest.TestCase):
+    def test_rejects_non_bool_manual_step_flag(self):
+        bad_values: tuple[Any, ...] = (1, 0, "yes", None)
+        for bad in bad_values:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    Thread(Kind.ISSUE, 1, "t", "u", (), manual_step=bad)
+
+    def test_bot_opened_manual_step_with_no_comments_does_not_need_response(self):
+        body = entry(BOT, f"{MARKER}\nsteps", 0, kind=EntryKind.ISSUE_BODY)
+        t = thread(body, manual_step=True)
+        self.assertFalse(t.needs_response(WITH_BOT))
+        self.assertEqual(t.unanswered_requests(WITH_BOT), ())
+        self.assertEqual(t.trusted_entries(WITH_BOT), (body,))
+
+    def test_owner_opened_manual_step_with_no_comments_does_not_need_response(self):
+        body = entry(OWNER, "manual checklist", 0, kind=EntryKind.ISSUE_BODY)
+        t = thread(body, manual_step=True)
+        self.assertFalse(t.needs_response(WITH_BOT))
+        self.assertEqual(t.unanswered_requests(WITH_BOT), ())
+        self.assertEqual(t.trusted_entries(WITH_BOT), (body,))
+
+    def test_owner_comment_on_manual_step_thread_wakes_only_on_comments_while_keeping_body_context(self):
+        for author, text in ((BOT, f"{MARKER}\nsteps"), (OWNER, "manual checklist")):
+            with self.subTest(author=author):
+                body = entry(author, text, 0, kind=EntryKind.ISSUE_BODY)
+                q1 = entry(OWNER, "step 2 fails", 1, kind=EntryKind.ISSUE_COMMENT, source_id=11)
+                q2 = entry(OWNER, "here is the log", 2, kind=EntryKind.ISSUE_COMMENT, source_id=12)
+                t = thread(body, q1, q2, manual_step=True)
+                self.assertTrue(t.needs_response(WITH_BOT))
+                self.assertEqual(t.unanswered_requests(WITH_BOT), (q1, q2))
+                self.assertEqual(t.trusted_entries(WITH_BOT), (body, q1, q2))
+
+    def test_agent_or_verifier_reply_silences_until_next_owner_comment(self):
+        body = entry(BOT, f"{MARKER}\nsteps", 0, kind=EntryKind.ISSUE_BODY)
+        q1 = entry(OWNER, "help?", 1, kind=EntryKind.ISSUE_COMMENT, source_id=21)
+        reply = entry(BOT, f"{MARKER}\ntry cmd", 2, kind=EntryKind.ISSUE_COMMENT, source_id=22)
+        verifier = entry(BOT, f"{MARKER}\n<!-- forecast-agent:manual-step-verify -->\nreopened", 3,
+                         kind=EntryKind.ISSUE_COMMENT, source_id=23)
+        q2 = entry(OWNER, "still stuck", 4, kind=EntryKind.ISSUE_COMMENT, source_id=24)
+        self.assertFalse(thread(body, q1, reply, manual_step=True).needs_response(WITH_BOT))
+        self.assertFalse(thread(body, q1, reply, verifier, manual_step=True).needs_response(WITH_BOT))
+        follow = thread(body, q1, reply, verifier, q2, manual_step=True)
+        self.assertTrue(follow.needs_response(WITH_BOT))
+        self.assertEqual(follow.unanswered_requests(WITH_BOT), (q2,))
 
 
 if __name__ == "__main__":
