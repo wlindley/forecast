@@ -37,6 +37,7 @@ class BuildConfig:
     app_version: str = "dev"
     strict: bool = False
     write_history: bool = True
+    reuse_in_ci: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "repo_dir", Path(self.repo_dir))
@@ -109,9 +110,20 @@ class SiteBuilder:
                 errors[collector.section_id] = error
         return tuple(snapshots), errors
 
+    def _try_reuse_cached(self, section_id: str) -> SectionSnapshot | None:
+        latest = self._history_store.load_latest(section_id)
+        if latest is None:
+            return None
+        history = self._history_store.load_history(section_id)
+        return replace(latest, history=history if history else latest.history)
+
     def _run_collector(
         self, collector: SectionCollector, context: CollectionContext, config: BuildConfig
     ) -> tuple[SectionSnapshot, str | None]:
+        if config.reuse_in_ci and collector.descriptor.mode == "in_ci":
+            cached = self._try_reuse_cached(collector.section_id)
+            if cached is not None:
+                return cached, None
         try:
             result = collector.collect(context)
         except Exception as exc:
