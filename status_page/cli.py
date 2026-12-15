@@ -60,6 +60,11 @@ def _add_build_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser
     p.add_argument("--app-version", default="dev", help="Published SPA bundle version identifier.")
     p.add_argument("--strict", action="store_true", help="Fail build if any collector raises.")
     p.add_argument("--no-write-history", action="store_true", help="Skip persisting history changes.")
+    p.add_argument(
+        "--reuse-in-ci",
+        action="store_true",
+        help="Reuse cached in-CI section snapshots from --history-dir when available.",
+    )
 
 
 def _add_validate_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -116,6 +121,7 @@ def _run_build(
         app_version=args.app_version,
         strict=args.strict,
         write_history=not args.no_write_history,
+        reuse_in_ci=args.reuse_in_ci,
     )
     result = builder.build(config)
     count = len(result.snapshots)
