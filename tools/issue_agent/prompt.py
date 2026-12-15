@@ -13,7 +13,7 @@ TEMPLATE_PATH = Path(__file__).with_name("worker_prompt.md")
 SHEPHERD_TEMPLATE_PATH = Path(__file__).with_name("shepherd_prompt.md")
 VERIFIER_TEMPLATE_PATH = Path(__file__).with_name("verifier_prompt.md")
 _SHEPHERD_SPLIT = "<!-- template:ci-fix -->"
-_PLACEHOLDER = re.compile(r"\{(kind|number|title|url|owner|transcript)\}")
+_PLACEHOLDER = re.compile(r"\{(kind|number|title|url|owner|transcript|manual_step_guidance)\}")
 _SHEPHERD_PLACEHOLDER = re.compile(
     r"\{(number|title|head_ref|base_ref|url|owner|transcript|conflicted_paths|failure_log|verdict_path)\}"
 )
@@ -33,6 +33,21 @@ def _transcript(thread: Thread, trust: Trust) -> str:
     return "\n\n".join(_format_entry(e) for e in entries) or "(no trusted entries)"
 
 
+def _manual_step_guidance(owner: str) -> str:
+    return (
+        "\n## Manual-step issue\n"
+        f"- This is an open `manual-step` issue where `{owner}` is asking for help, "
+        "clarification, or troubleshooting on the manual steps above.\n"
+        f"- Answer `{owner}`'s question, troubleshoot errors, or provide updated "
+        "copy-paste commands in **one** marked comment on this issue.\n"
+        "- Do **not** open a duplicate `manual-step` issue for this thread.\n"
+        f"- Do **not** close this issue (`{owner}` closes it when ready to trigger "
+        "automated verification).\n"
+        f"- Do **not** open a PR unless `{owner}` explicitly asks for a repository "
+        "code change.\n"
+    )
+
+
 def worker_prompt(thread: Thread, trust: Trust, template: str | None = None) -> str:
     body = TEMPLATE_PATH.read_text() if template is None else template
     values = {
@@ -42,6 +57,7 @@ def worker_prompt(thread: Thread, trust: Trust, template: str | None = None) -> 
         "url": thread.url,
         "owner": trust.owner,
         "transcript": _transcript(thread, trust),
+        "manual_step_guidance": _manual_step_guidance(trust.owner) if thread.manual_step else "",
     }
     return _PLACEHOLDER.sub(lambda m: values[m.group(1)], body)
 

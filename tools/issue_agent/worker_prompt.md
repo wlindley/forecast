@@ -13,7 +13,7 @@ Your only channel to the user is GitHub (`gh` CLI and `git`); no human is watchi
 
 ## Trusted transcript
 {transcript}
-
+{manual_step_guidance}
 ## Worker playbook
 1. Inspect the codebase, root `README.md` (product goals, VM constraints, and product-level decisions), and the trusted transcript above.
 2. Choose the right response:
