@@ -91,6 +91,30 @@ class NzEmiHistoricalParserTest(unittest.TestCase):
         self.assertAlmostEqual(nzdt_kw, 50000.0)
         self.assertAlmostEqual(nzst_kw, 45000.0)
 
+    def test_parse_dispatch_csv_keeps_only_latest_rtd_run_per_interval(self):
+        csv_text = "\n".join([
+            DISPATCH_HEADER,
+            "2026-12-10,1,2026-12-10T01:00:00.000+13:00,2026-12-10T00:59:00.000+13:00,RTD,172,HLY2201,N/A,N/A,North Island,5.0,5,0.0,1.0,10.0,Y,N",
+            "2026-12-10,1,2026-12-10T01:00:00.000+13:00,2026-12-10T00:59:00.000+13:00,RTD,172,OLD0111,N/A,N/A,North Island,9.0,9,0.0,1.0,10.0,N,N",
+            "2026-12-10,1,2026-12-10T01:00:00.000+13:00,2026-12-10T01:02:25.000+13:00,RTD,174,HLY2201,HLY91,Huntly,North Island,20.0,20,0.0,1.0,25.0,N,N",
+            "2026-12-10,1,2026-12-10T01:00:00.000+13:00,2026-12-10T01:02:25.000+13:00,RTD,174,HLY2201,N/A,N/A,North Island,2.5,2.5,15.0,1.0,25.0,N,N",
+            "2026-12-10,1,2026-12-10T01:00:00.000+13:00,2026-12-10T01:01:28.000+13:00,RTD,173,HLY2201,N/A,N/A,North Island,99.0,99,99.0,1.0,99.0,N,Y",
+            "2026-12-10,1,2026-12-10T01:05:00.000+13:00,2026-12-10T01:04:00.000+13:00,RTD,9,HLY2201,N/A,N/A,North Island,11.0,11,0.0,1.0,20.0,N,N",
+            "2026-12-10,1,2026-12-10T01:05:00.000+13:00,2026-12-10T01:04:00.000+13:00,RTD,10,HLY2201,N/A,N/A,North Island,12.0,12,0.0,1.0,22.0,N,N",
+        ])
+        batch = parse_dispatch_csv(csv_text)
+        t0 = to_epoch_utc(datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc))
+        t1 = t0 + 300
+        present = {(o.timestamp_utc, o.entity_id): o.load_kw for o in batch.observations if not o.is_missing}
+        self.assertEqual(present, {(t0, "HLY2201"): 22500.0, (t1, "HLY2201"): 12000.0})
+        self.assertNotIn("OLD0111", {o.entity_id for o in batch.observations})
+        cov_map = {(c.timestamp_utc, c.entity_id, c.name): c.value for c in batch.covariates}
+        self.assertEqual(cov_map[(t0, "HLY2201", "generation_kw")], 15000.0)
+        self.assertEqual(cov_map[(t0, "HLY2201", "price_nzd_per_mwh")], 25.0)
+        self.assertNotIn((t0, "HLY2201", "is_dead"), cov_map)
+        self.assertNotIn((t0, "HLY2201", "is_disconnected"), cov_map)
+        self.assertEqual(cov_map[(t1, "HLY2201", "price_nzd_per_mwh")], 22.0)
+
     def test_parse_dispatch_csv_handles_empty_or_non_rtd_only(self):
         csv_text = "\n".join([
             DISPATCH_HEADER,

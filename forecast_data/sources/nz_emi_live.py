@@ -16,6 +16,7 @@ from forecast_data.models import (
 from forecast_data.sources.base import SourceAuthError
 from forecast_data.sources.nz_emi_common import (
     NZ_TZ, NzDispatchBatch, NzRtdAccumulator, decode_utf8_text, parse_optional_float,
+    parse_rtd_run_key,
 )
 
 DEFAULT_LIVE_URL = "https://emi.azure-api.net/real-time-dispatch/"
@@ -65,18 +66,19 @@ def _add_rtd_rows(
 ) -> None:
     for row in rows:
         run_raw = row.get("RunDateTime")
-        ts = resolve_nz_interval_utc(
-            str(row["FiveMinuteIntervalDatetime"]),
-            None if run_raw is None else str(run_raw),
-        )
+        run_str = None if run_raw is None else str(run_raw)
+        ts = resolve_nz_interval_utc(str(row["FiveMinuteIntervalDatetime"]), run_str)
         if (start_utc is not None and ts < start_utc) or (end_utc is not None and ts >= end_utc):
             continue
+        case_raw = row.get("CaseID")
+        case_str = None if case_raw is None else str(case_raw)
         acc.add(
             ts,
             str(row["PointOfConnectionCode"]),
             load_mw=parse_optional_float(row.get("SPDLoadMegawatt")),
             gen_mw=parse_optional_float(row.get("SPDGenerationMegawatt")),
             price=parse_optional_float(row.get("DollarsPerMegawattHour")),
+            run_key=parse_rtd_run_key(run_str, case_str),
         )
 
 
