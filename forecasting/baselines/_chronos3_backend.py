@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from chronos import Chronos3Pipeline
@@ -38,6 +38,18 @@ class Chronos3Backend(ABC):
         quantile_levels: tuple[float, ...],
     ) -> NDArray[np.float64]: ...
 
+    def predict_quantiles_batch(
+        self,
+        items: Sequence[tuple[NDArray[np.float64], Mapping[str, NDArray[np.float64]], Mapping[str, NDArray[np.float64]]]],
+        *,
+        prediction_length: int,
+        quantile_levels: tuple[float, ...],
+    ) -> list[NDArray[np.float64]]:
+        return [
+            self.predict_quantiles(t, pc, fc, prediction_length=prediction_length, quantile_levels=quantile_levels)
+            for t, pc, fc in items
+        ]
+
 
 def normalize_quantile_output(raw: Any, prediction_length: int, n_quantiles: int) -> NDArray[np.float64]:
     quantiles = raw[0] if isinstance(raw, tuple) and len(raw) == 2 else raw
@@ -54,6 +66,38 @@ def normalize_quantile_output(raw: Any, prediction_length: int, n_quantiles: int
     if arr.shape != expected:
         raise ValueError(f"Chronos-3 output shape {arr.shape} != expected {expected}")
     return arr
+
+
+def normalize_quantile_batch(
+    raw: Any, batch_size: int, prediction_length: int, n_quantiles: int
+) -> list[NDArray[np.float64]]:
+    if batch_size == 1:
+        return [normalize_quantile_output(raw, prediction_length, n_quantiles)]
+    quantiles = raw[0] if isinstance(raw, tuple) and len(raw) == 2 else raw
+    if isinstance(quantiles, (list, tuple)):
+        if len(quantiles) != batch_size:
+            raise ValueError(f"Chronos-3 batch output length {len(quantiles)} != expected {batch_size}")
+        return [normalize_quantile_output(item, prediction_length, n_quantiles) for item in quantiles]
+    arr = np.asarray(
+        quantiles.detach().cpu().float().numpy() if hasattr(quantiles, "detach") else quantiles,
+        dtype=np.float64,
+    )
+    if arr.ndim not in (3, 4) or arr.shape[0] != batch_size:
+        raise ValueError(f"Chronos-3 batch output shape {arr.shape} incompatible with batch_size={batch_size}")
+    return [normalize_quantile_output(arr[i], prediction_length, n_quantiles) for i in range(batch_size)]
+
+
+def _build_entry(
+    target: NDArray[np.float64],
+    past_covariates: Mapping[str, NDArray[np.float64]],
+    future_covariates: Mapping[str, NDArray[np.float64]],
+) -> dict[str, object]:
+    entry: dict[str, object] = {"target": np.asarray(target, dtype=np.float32)}
+    if past_covariates:
+        entry["past_covariates"] = {k: np.asarray(v, dtype=np.float32) for k, v in past_covariates.items()}
+    if future_covariates:
+        entry["future_covariates"] = {k: np.asarray(v, dtype=np.float32) for k, v in future_covariates.items()}
+    return entry
 
 
 def _default_load_pipeline(model_id: str, device: str) -> Any:
@@ -101,16 +145,27 @@ class TorchChronos3Backend(Chronos3Backend):
         prediction_length: int,
         quantile_levels: tuple[float, ...],
     ) -> NDArray[np.float64]:
+        return self.predict_quantiles_batch(
+            ((target, past_covariates, future_covariates),),
+            prediction_length=prediction_length,
+            quantile_levels=quantile_levels,
+        )[0]
+
+    def predict_quantiles_batch(
+        self,
+        items: Sequence[tuple[NDArray[np.float64], Mapping[str, NDArray[np.float64]], Mapping[str, NDArray[np.float64]]]],
+        *,
+        prediction_length: int,
+        quantile_levels: tuple[float, ...],
+    ) -> list[NDArray[np.float64]]:
+        if not items:
+            return []
         pipeline = self._get_pipeline()
-        entry: dict[str, object] = {"target": np.asarray(target, dtype=np.float32)}
-        if past_covariates:
-            entry["past_covariates"] = {k: np.asarray(v, dtype=np.float32) for k, v in past_covariates.items()}
-        if future_covariates:
-            entry["future_covariates"] = {k: np.asarray(v, dtype=np.float32) for k, v in future_covariates.items()}
+        entries = [_build_entry(t, pc, fc) for t, pc, fc in items]
         with torch.inference_mode():
             raw = pipeline.predict_quantiles(
-                inputs=[entry],
+                inputs=entries,
                 prediction_length=prediction_length,
                 quantile_levels=list(quantile_levels),
             )
-        return normalize_quantile_output(raw, prediction_length, len(quantile_levels))
+        return normalize_quantile_batch(raw, len(items), prediction_length, len(quantile_levels))

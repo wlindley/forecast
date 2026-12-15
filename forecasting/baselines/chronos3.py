@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import json
 from zoneinfo import ZoneInfo
 
@@ -24,6 +24,7 @@ from forecasting.models import ArtifactManifest, Forecast, ForecastContext, Fore
 CHRONOS3_TINY_MODEL_NAME = "chronos3_tiny"
 CHRONOS3_MODEL_VERSION = "1"
 CHRONOS3_FORMAT_VERSION = "1"
+DEFAULT_CHRONOS3_BATCH_SIZE = 8
 
 __all__ = [
     "CHRONOS3_FORMAT_VERSION", "CHRONOS3_MODEL_VERSION", "CHRONOS3_NATIVE_QUANTILES", "CHRONOS3_TINY_MODEL_NAME",
@@ -71,24 +72,13 @@ class Chronos3Forecaster(Forecaster):
     def backend(self) -> Chronos3Backend:
         return self._backend
 
-    def _run_inference(
-        self,
-        context: ForecastContext,
-        request: ForecastRequest,
-        past_ts: NDArray[np.int64],
-        target: NDArray[np.float64],
-        scale: float,
-    ) -> tuple[float, str] | None:
-        h_steps = request.horizon_steps
-        past_cov, future_cov = self._calendar_covariates(past_ts, request.origin_utc, h_steps, context.timezone)
-        levels, weight, q_mode = resolve_quantile_plan(request.target_quantile)
-        q_preds = self._backend.predict_quantiles(
-            target, past_cov, future_cov, prediction_length=h_steps, quantile_levels=levels
-        )
-        predicted_kw = extract_scalar_prediction(q_preds, h_steps, len(levels), weight, scale)
-        return (predicted_kw, q_mode) if predicted_kw is not None else None
+    @property
+    def preferred_batch_size(self) -> int:
+        return DEFAULT_CHRONOS3_BATCH_SIZE
 
-    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+    def _prepare_item(
+        self, context: ForecastContext, request: ForecastRequest
+    ) -> tuple[NDArray[np.int64], NDArray[np.float64], int, int, float] | None:
         validate_predict_inputs(context, request)
         latest = context.target.latest_valid
         if latest is None or latest.load_kw is None:
@@ -102,13 +92,21 @@ class Chronos3Forecaster(Forecaster):
         if valid_count < self._config.min_valid_points:
             return None
         scale = float(latest.active_entities) if self._config.normalize_by_active_entities else 1.0
-        result = self._run_inference(context, request, past_ts, target, scale)
-        if result is None:
-            return None
-        predicted_kw, q_mode = result
+        return past_ts, target, valid_count, staleness, scale
+
+    def _build_forecast(
+        self,
+        context: ForecastContext,
+        request: ForecastRequest,
+        target_size: int,
+        valid_count: int,
+        staleness: int,
+        predicted_kw: float,
+        q_mode: str,
+    ) -> Forecast:
         metadata = (
             ("model_id", self._config.model_id),
-            ("context_steps", str(target.size)),
+            ("context_steps", str(target_size)),
             ("valid_points", str(valid_count)),
             ("staleness_seconds", str(staleness)),
             ("quantile_mode", q_mode),
@@ -117,6 +115,50 @@ class Chronos3Forecaster(Forecaster):
             context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
             predicted_kw, self._spec.name, self._spec.version, metadata=metadata,
         )
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        prepared = self._prepare_item(context, request)
+        if prepared is None:
+            return None
+        past_ts, target, valid_count, staleness, scale = prepared
+        h_steps = request.horizon_steps
+        past_cov, future_cov = self._calendar_covariates(past_ts, request.origin_utc, h_steps, context.timezone)
+        levels, weight, q_mode = resolve_quantile_plan(request.target_quantile)
+        q_preds = self._backend.predict_quantiles(
+            target, past_cov, future_cov, prediction_length=h_steps, quantile_levels=levels
+        )
+        predicted_kw = extract_scalar_prediction(q_preds, h_steps, len(levels), weight, scale)
+        if predicted_kw is None:
+            return None
+        return self._build_forecast(context, request, int(target.size), valid_count, staleness, predicted_kw, q_mode)
+
+    def predict_batch(
+        self, items: Sequence[tuple[ForecastContext, ForecastRequest]]
+    ) -> list[Forecast | None]:
+        if not items:
+            return []
+        results: list[Forecast | None] = [None] * len(items)
+        groups: dict[tuple[int, tuple[float, ...]], list[tuple[int, ForecastContext, ForecastRequest, NDArray[np.float64], dict[str, NDArray[np.float64]], dict[str, NDArray[np.float64]], int, int, float, float, str]]] = {}
+        for idx, (context, request) in enumerate(items):
+            prepared = self._prepare_item(context, request)
+            if prepared is None:
+                continue
+            past_ts, target, valid_count, staleness, scale = prepared
+            h_steps = request.horizon_steps
+            past_cov, future_cov = self._calendar_covariates(past_ts, request.origin_utc, h_steps, context.timezone)
+            levels, weight, q_mode = resolve_quantile_plan(request.target_quantile)
+            groups.setdefault((h_steps, levels), []).append(
+                (idx, context, request, target, past_cov, future_cov, valid_count, staleness, scale, weight, q_mode)
+            )
+        for (h_steps, levels), group in groups.items():
+            q_batch = self._backend.predict_quantiles_batch(
+                [(g[3], g[4], g[5]) for g in group], prediction_length=h_steps, quantile_levels=levels
+            )
+            for g, q_preds in zip(group, q_batch):
+                pred_kw = extract_scalar_prediction(q_preds, h_steps, len(levels), g[9], g[8])
+                if pred_kw is not None:
+                    results[g[0]] = self._build_forecast(g[1], g[2], int(g[3].size), g[6], g[7], pred_kw, g[10])
+        return results
 
     def _calendar_covariates(
         self, past_ts: NDArray[np.int64], origin_utc: int, h_steps: int, tz_name: str
