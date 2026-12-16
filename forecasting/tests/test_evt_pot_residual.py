@@ -143,10 +143,23 @@ class EvtMathPrimitivesTest(unittest.TestCase):
         z = np.array([-1.0, 0.0, 0.5, 1.0, 2.0, 3.0], dtype=np.float64)
         q95 = small_sample_tail_quantile(z, threshold=2.0, target_quantile=0.95, threshold_quantile=0.92)
         q999 = small_sample_tail_quantile(z, threshold=2.0, target_quantile=0.999, threshold_quantile=0.92)
-        self.assertGreater(q95, 3.0)
+        self.assertLessEqual(q95, 3.0)
+        self.assertLessEqual(q999, 3.0)
         self.assertGreater(q999, q95)
         flat = np.full(10, 1.5, dtype=np.float64)
         self.assertEqual(small_sample_tail_quantile(flat, 1.5, 0.999, 0.92), 1.5)
+
+    def test_gpd_quantile_uses_declustered_exceedance_rate(self) -> None:
+        fit = GpdFit(threshold=2.0, beta=1.0, xi=0.1, raw_xi=0.1, n_exceedances=15, clamped=False)
+        q_raw_rate = gpd_quantile(fit, 0.99, 0.92)
+        q_cluster_rate = gpd_quantile(fit, 0.99, 0.92, exceedance_rate=0.025)
+        self.assertLess(q_cluster_rate, q_raw_rate)
+        expected = 2.0 + (1.0 / 0.1) * ((0.01 / 0.025) ** (-0.1) - 1.0)
+        self.assertAlmostEqual(q_cluster_rate, expected, places=9)
+        with self.assertRaises(ValueError):
+            gpd_quantile(fit, 0.99, 0.92, exceedance_rate=0.01)
+        with self.assertRaises(ValueError):
+            gpd_quantile(fit, 0.99, 0.92, exceedance_rate=0.0)
 
 
 class EvtPotResidualBehaviorTest(unittest.TestCase):

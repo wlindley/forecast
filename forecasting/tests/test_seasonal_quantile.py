@@ -250,7 +250,7 @@ class SeasonalQuantileForecasterTest(unittest.TestCase):
         assert fc_u is not None
         self.assertEqual(fc_u.predicted_kw, 100.0)
         self.assertAlmostEqual(float(fc_u.metadata_dict["n_eff"]), 10.0, places=5)
-        self.assertAlmostEqual(float(fc_u.metadata_dict["q_adjusted"]), 0.55, places=5)
+        self.assertAlmostEqual(float(fc_u.metadata_dict["q_adjusted"]), 0.5, places=5)
 
         decay = SeasonalQuantileForecaster(
             lookback_seconds=14 * DAY_SECONDS, slot_window=0, half_life_days=2.0, min_samples=5,

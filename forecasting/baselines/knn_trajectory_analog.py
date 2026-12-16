@@ -61,7 +61,7 @@ class KnnTrajectoryAnalogConfig:
     min_valid_fraction: float = 0.75
     max_interp_gap_steps: int = 2
     tail_threshold_quantile: float = 0.95
-    tail_df: float = 4.5
+    tail_df: float = 15.0
 
     def __post_init__(self) -> None:
         self._validate_spans_and_counts()
@@ -334,19 +334,21 @@ def _predict_delta_quantile(
         return q_emp, False
     df = config.tail_df
     q_med = float(np.interp(0.5, cdf, sd))
-    w_mean = float(np.sum(weights * deltas))
-    s_std = math.sqrt(max(0.0, float(np.sum(weights * (deltas - w_mean) ** 2))) * (df - 2.0) / df)
+    t_q0 = float(special.stdtrit(df, q0))
     s_iqr = max(0.0, float(np.interp(0.75, cdf, sd)) - float(np.interp(0.25, cdf, sd))) / (
         2.0 * float(special.stdtrit(df, 0.75))
     )
-    t_q0 = float(special.stdtrit(df, q0))
     if q > q0:
         q_hi = float(np.interp(q0, cdf, sd))
-        scale = max(max(0.0, q_hi - q_med) / t_q0, s_std, s_iqr)
-        return max(q_emp, q_hi + scale * (float(special.stdtrit(df, q)) - t_q0)), True
+        scale = max(0.0, q_hi - q_med) / t_q0
+        if scale <= 1e-12:
+            scale = s_iqr
+        return q_hi + scale * (float(special.stdtrit(df, q)) - t_q0), True
     q_lo = float(np.interp(1.0 - q0, cdf, sd))
-    scale = max(max(0.0, q_med - q_lo) / t_q0, s_std, s_iqr)
-    return min(q_emp, q_lo - scale * (float(special.stdtrit(df, 1.0 - q)) - t_q0)), True
+    scale = max(0.0, q_med - q_lo) / t_q0
+    if scale <= 1e-12:
+        scale = s_iqr
+    return q_lo - scale * (float(special.stdtrit(df, 1.0 - q)) - t_q0), True
 
 
 class KnnTrajectoryAnalogForecaster(Forecaster):

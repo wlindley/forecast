@@ -19,6 +19,7 @@ from forecasting.base import (
     ForecasterCodec,
     validate_predict_inputs,
 )
+from forecasting.baselines._tail_math import DEFAULT_GPD_XI_MAX, shrink_gpd_shape
 from forecasting.models import (
     ArtifactManifest,
     Forecast,
@@ -43,7 +44,7 @@ _MAX_WEEKLY_HARMONICS = _SLOTS_PER_WEEK // 2
 _DST_ANCHOR_SECONDS = 2 * _SECONDS_PER_DAY
 _GPD_MIN_EXCEEDANCES = 10
 _GPD_XI_MIN = -0.15
-_GPD_XI_MAX = 0.35
+_GPD_XI_MAX = DEFAULT_GPD_XI_MAX
 _GPD_EPS = 1e-12
 _GET_LOAD = attrgetter("load_kw")
 
@@ -334,12 +335,12 @@ def _compute_seasonal(
 
 
 def _fit_gpd_quantile(
-    r_sorted: NDArray[np.float64], w_norm: NDArray[np.float64], cdf: NDArray[np.float64], target_q: float, q0: float
+    r_sorted: NDArray[np.float64], w_norm: NDArray[np.float64], mid_cdf: NDArray[np.float64], target_q: float, q0: float
 ) -> float | None:
-    u_idx = min(int(np.searchsorted(cdf, q0, side="left")), r_sorted.size - 1)
-    u, p_u = float(r_sorted[u_idx]), float(cdf[u_idx])
+    u = float(np.interp(q0, mid_cdf, r_sorted))
     exc_mask = r_sorted > u
-    if int(np.count_nonzero(exc_mask)) < _GPD_MIN_EXCEEDANCES or p_u >= 1.0 - 1e-9:
+    n_exc = int(np.count_nonzero(exc_mask))
+    if n_exc < _GPD_MIN_EXCEEDANCES:
         return None
     exceedances, v = r_sorted[exc_mask] - u, w_norm[exc_mask]
     v_sum = float(np.sum(v))
@@ -352,9 +353,9 @@ def _fit_gpd_quantile(
     denom = a0 - 2.0 * a1
     if a0 <= _GPD_EPS or denom <= _GPD_EPS:
         return None
-    xi = min(max(2.0 - a0 / denom, _GPD_XI_MIN), _GPD_XI_MAX)
+    xi = shrink_gpd_shape(2.0 - a0 / denom, n_exc, _GPD_XI_MIN, _GPD_XI_MAX)
     sigma = a0 * (1.0 - xi)
-    tail_ratio = max(1.0, (1.0 - p_u) / (1.0 - target_q))
+    tail_ratio = max(1.0, (1.0 - q0) / (1.0 - target_q))
     return u + sigma * math.log(tail_ratio) if abs(xi) < 1e-6 else u + (sigma / xi) * (tail_ratio**xi - 1.0)
 
 
@@ -370,19 +371,16 @@ def _weighted_tail_quantile(
     w_sorted = weights[order]
     w_sum = float(np.sum(w_sorted))
     w_norm = w_sorted / w_sum
-    cdf = np.cumsum(w_norm)
-    cdf[-1] = 1.0
+    mid_cdf = np.cumsum(w_norm) - 0.5 * w_norm
     n_eff_raw = (w_sum * w_sum) / float(np.sum(w_sorted * w_sorted))
     n_eff = max(1.0, n_eff_raw / max(1.0, overlap))
-    q_adj = target_q * (1.0 + 1.0 / n_eff)
-    emp_idx = min(int(np.searchsorted(cdf, min(1.0, q_adj), side="left")), r_sorted.size - 1)
-    q_emp = float(r_sorted[emp_idx])
-    if target_q <= q0 or q_adj < 1.0:
+    q_emp = float(np.interp(target_q, mid_cdf, r_sorted))
+    if target_q <= q0:
         return q_emp, n_eff, "empirical"
-    q_gpd = _fit_gpd_quantile(r_sorted, w_norm, cdf, target_q, q0)
+    q_gpd = _fit_gpd_quantile(r_sorted, w_norm, mid_cdf, target_q, q0)
     if q_gpd is None or not math.isfinite(q_gpd):
         return q_emp, n_eff, "empirical"
-    return max(q_emp, q_gpd), n_eff, "gpd"
+    return q_gpd, n_eff, "gpd"
 
 
 def _calibrate_residuals(

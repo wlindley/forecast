@@ -177,14 +177,21 @@ def _compute_weights(
 
 def _weighted_quantile(values: list[float], weights: list[float], q: float) -> float:
     ordered = sorted(zip(values, weights))
-    if q >= 1.0:
-        return ordered[-1][0]
-    threshold = q * math.fsum(weights)
-    cumulative = 0.0
-    for value, weight in ordered:
-        cumulative += weight
-        if cumulative >= threshold:
-            return value
+    total = math.fsum(w for _, w in ordered)
+    target = q * total
+    cum = 0.0
+    prev_val, prev_mid = ordered[0][0], 0.5 * ordered[0][1]
+    if target <= prev_mid:
+        return prev_val
+    for idx, (val, weight) in enumerate(ordered):
+        mid = cum + 0.5 * weight
+        cum += weight
+        if idx == 0:
+            continue
+        if mid >= target:
+            span = mid - prev_mid
+            return val if span <= 0.0 else prev_val + (val - prev_val) * ((target - prev_mid) / span)
+        prev_val, prev_mid = val, mid
     return ordered[-1][0]
 
 
@@ -310,7 +317,7 @@ class SeasonalQuantileForecaster(Forecaster):
             return None
         pool, used_fallback = selected
         weights, n_eff = _compute_weights(pool, request.origin_utc, self._half_life_days)
-        q_adj = min(1.0, request.target_quantile * (1.0 + 1.0 / n_eff))
+        q_adj = request.target_quantile
         predicted_kw, scale_entities = _predict_scaled_quantile(
             pool, weights, q_adj, context, self._normalize_by_active_entities
         )

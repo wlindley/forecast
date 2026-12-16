@@ -208,7 +208,7 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         fc_fb = m.predict(_ctx(HP_ENTITY, "America/Los_Angeles", pts_fb, origin_fb), ForecastRequest(origin_fb, 3600, 0.999))
         assert fc_fb is not None
         self.assertEqual(int(fc_fb.metadata_dict["sample_count"]), 2)
-        self.assertAlmostEqual(fc_fb.predicted_kw, 140.0, places=5)
+        self.assertAlmostEqual(fc_fb.predicted_kw, 139.97, places=5)
 
         origin_sf = _ts(2026, 3, 9, 8, 0, tz=LA)
         pts_sf = (
@@ -221,7 +221,7 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         m_exact = PersistenceResidualQuantileForecaster(tod_window_seconds=0, stratify_day_type=False, min_samples=2)
         fc_sf = m_exact.predict(_ctx(HP_ENTITY, "America/Los_Angeles", pts_sf, origin_sf), ForecastRequest(origin_sf, 3600, 0.999))
         assert fc_sf is not None
-        self.assertAlmostEqual(fc_sf.predicted_kw, 75.0, places=5)
+        self.assertAlmostEqual(fc_sf.predicted_kw, 74.995, places=5)
 
         origin_akl = _ts(2026, 9, 28, 0, 10, tz=AKL)
         pts_akl = (
@@ -234,7 +234,7 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         fc_akl = m.predict(_ctx(HP_ENTITY, "Pacific/Auckland", pts_akl, origin_akl), ForecastRequest(origin_akl, 3600, 0.999))
         assert fc_akl is not None
         self.assertEqual(int(fc_akl.metadata_dict["sample_count"]), 2)
-        self.assertAlmostEqual(fc_akl.predicted_kw, 220.0, places=5)
+        self.assertAlmostEqual(fc_akl.predicted_kw, 219.995, places=5)
 
     def test_active_entities_normalization_scales_fleet_and_skips_per_active_mean(self) -> None:
         origin = _ts(2025, 11, 10, 12, 0)
@@ -283,7 +283,7 @@ class PersistenceResidualQuantileTest(unittest.TestCase):
         )
         fc = model.predict(_ctx(HP_ENTITY, "UTC", pts, origin), ForecastRequest(origin, 3600, 0.999))
         assert fc is not None
-        self.assertAlmostEqual(fc.predicted_kw, 106.0, places=5)
+        self.assertAlmostEqual(fc.predicted_kw, 105.999, places=5)
 
         bad_kwargs: list[dict[str, object]] = [
             {"lookback_seconds": 0},

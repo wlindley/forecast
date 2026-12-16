@@ -20,6 +20,10 @@ from forecasting.base import (
     validate_param_keys,
     validate_predict_inputs,
 )
+from forecasting.baselines._tail_math import (
+    weighted_effective_sample_size,
+    weighted_linear_quantile,
+)
 from forecasting.models import (
     ArtifactManifest, Forecast, ForecastContext, ForecasterSpec, ForecastRequest, HistorySpec, SeriesHistory,
     require_aligned_span,
@@ -233,13 +237,7 @@ def _compute_tod_volatility(values: NDArray[np.float64], tod_slots: NDArray[np.i
 def _weighted_quantile(
     values: NDArray[np.float64], weights: NDArray[np.float64], target_quantile: float
 ) -> tuple[float, float]:
-    w_sum = float(np.sum(weights))
-    n_eff = (w_sum * w_sum) / float(np.sum(weights * weights))
-    q_adj = min(1.0, target_quantile * (1.0 + 1.0 / n_eff))
-    order = np.argsort(values, kind="mergesort")
-    cum_w = np.cumsum(weights[order]) / w_sum
-    idx = min(int(np.searchsorted(cum_w, q_adj, side="left")), values.size - 1)
-    return float(values[order[idx]]), n_eff
+    return weighted_linear_quantile(values, weights, target_quantile), weighted_effective_sample_size(weights)
 
 
 def _theil_sen_slopes(

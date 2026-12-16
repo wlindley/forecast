@@ -276,7 +276,7 @@ def _emit_forecast(
 ) -> Forecast:
     assert latest.load_kw is not None
     deltas, n_eff, pool_kind = selected
-    q_adj = min(1.0, request.target_quantile * (1.0 + 1.0 / n_eff))
+    q_adj = request.target_quantile
     q_delta = float(np.quantile(deltas, q_adj)) * (latest.active_entities if normalize else 1)
     meta = (
         ("pool_kind", pool_kind), ("sample_count", str(len(deltas))), ("n_eff", str(n_eff)),

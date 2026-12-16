@@ -18,6 +18,7 @@ from forecasting.base import (
     ForecasterCodec,
     validate_predict_inputs,
 )
+from forecasting.baselines._tail_math import DEFAULT_GPD_XI_MAX, shrink_gpd_shape
 from forecasting.models import (
     ArtifactManifest,
     Forecast,
@@ -46,7 +47,7 @@ _SS_TOL = 1e-10
 _MIN_GPD_EXCEEDANCES = 8
 _MIN_GPD_FIT_COUNT = 5
 _MIN_GPD_XI = -0.25
-_MAX_GPD_XI = 0.30
+_MAX_GPD_XI = DEFAULT_GPD_XI_MAX
 
 
 def _require_bool(value: object, name: str) -> bool:
@@ -459,7 +460,7 @@ def _horizon_constants(phi: float, level_snr: float, slope_snr: float, h_steps: 
 
 def _pwm_gpd_upper_quantile(z: NDArray[np.float64], target_quantile: float, tail_q: float) -> float:
     n = z.size
-    emp_val = float(np.quantile(z, min(1.0, target_quantile * (1.0 + 1.0 / n))))
+    emp_val = float(np.quantile(z, target_quantile))
     if target_quantile <= tail_q:
         return emp_val
     eff_tail_q = min(tail_q, max(0.5, 1.0 - _MIN_GPD_EXCEEDANCES / n))
@@ -478,13 +479,12 @@ def _pwm_gpd_upper_quantile(z: NDArray[np.float64], target_quantile: float, tail
     denom = a0 - 2.0 * a1
     if denom <= 1e-12:
         return emp_val
-    xi = max(_MIN_GPD_XI, min(_MAX_GPD_XI, 2.0 - a0 / denom))
+    xi = shrink_gpd_shape(2.0 - a0 / denom, int(m), _MIN_GPD_XI, _MAX_GPD_XI)
     beta = a0 * (1.0 - xi)
     if beta <= 1e-12:
         return emp_val
-    r = ((1.0 - target_quantile) * m / (m + 1.0)) / (1.0 - eff_tail_q)
-    gpd_val = u - beta * math.log(r) if abs(xi) < 1e-6 else u + (beta / xi) * (r ** (-xi) - 1.0)
-    return max(emp_val, gpd_val)
+    r = (1.0 - target_quantile) / (1.0 - eff_tail_q)
+    return u - beta * math.log(r) if abs(xi) < 1e-6 else u + (beta / xi) * (r ** (-xi) - 1.0)
 
 
 def _select_calibration_pairs(
