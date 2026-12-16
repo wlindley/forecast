@@ -65,6 +65,16 @@ class SelectedModelReason:
             "source_path": self.source_path,
         }
 
+    @classmethod
+    def from_dict(cls, data: Any) -> SelectedModelReason:
+        if not isinstance(data, dict):
+            raise ValueError(f"SelectedModelReason must be a mapping, got {type(data).__name__}")
+        spec = ModelCandidateSpec(data["alias"], data["name"], ModelKind(data["kind"]))
+        raw_reasons = data["reasons"]
+        if not isinstance(raw_reasons, list):
+            raise ValueError("reasons must be a list")
+        return cls(spec, data["model_version"], tuple(raw_reasons), data.get("source_path"))
+
 
 @dataclass(frozen=True)
 class IncrementalPlan:
@@ -108,6 +118,22 @@ class IncrementalPlan:
             "pinned_end_utc": self.pinned_end_utc,
             "changed_files": list(self.changed_files),
         }
+
+    @classmethod
+    def from_dict(cls, data: Any) -> IncrementalPlan:
+        if not isinstance(data, dict):
+            raise ValueError(f"IncrementalPlan must be a mapping, got {type(data).__name__}")
+        raw_sel, raw_skip, raw_ch = data["selected"], data["skipped_models"], data.get("changed_files", ())
+        if not isinstance(raw_sel, list) or not isinstance(raw_skip, list) or not isinstance(raw_ch, (list, tuple)):
+            raise ValueError("Invalid IncrementalPlan list fields")
+        return cls(
+            mode=RunMode(data["mode"]),
+            selected=tuple(SelectedModelReason.from_dict(item) for item in raw_sel),
+            skipped_models=tuple(raw_skip),
+            pinned_start_utc=data["pinned_start_utc"],
+            pinned_end_utc=data["pinned_end_utc"],
+            changed_files=tuple(raw_ch),
+        )
 
 
 def _normalize_rel_path(raw: str) -> str:
