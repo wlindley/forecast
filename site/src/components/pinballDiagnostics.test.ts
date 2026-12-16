@@ -245,4 +245,29 @@ describe("pinballDiagnostics", () => {
     expect(mixed.bars).toHaveLength(2);
     expect(mixed.summary.meanExcessWqlPct).toBeCloseTo((0.1 + 0.2) / 2, 5);
   });
+
+  it("scores mixed-quantile detail points and hourly buckets using each record targetQuantile", () => {
+    const startUtc = 1797100800;
+    const pts = [
+      { tsUtc: startUtc + 300, actualKw: 100, forecastKw: 200, isExceedance: false, targetQuantile: 0.999 },
+      { tsUtc: startUtc + 600, actualKw: 100, forecastKw: 200, isExceedance: false, targetQuantile: 0.99 },
+    ];
+    const detail = buildDetailPinballModel(pts, 0.99, startUtc, startUtc + 3600, "step", [], "UTC");
+    expect(detail.summary.meanExcessPinballKw).toBeCloseTo((0.1 + 1.0) / 2, 6);
+
+    const buckets = [
+      {
+        bucketStartUtc: startUtc,
+        actualMeanKw: 100, actualMaxKw: 100, forecastAtMaxActualKw: 200, forecastMeanKw: 200,
+        exceedanceCount: 0, slotCount: 12, targetQuantile: 0.999,
+      },
+      {
+        bucketStartUtc: startUtc + 3600,
+        actualMeanKw: 100, actualMaxKw: 100, forecastAtMaxActualKw: 200, forecastMeanKw: 200,
+        exceedanceCount: 0, slotCount: 12, targetQuantile: 0.99,
+      },
+    ];
+    const hourly = buildHourlyPinballModel(buckets, [], 0.99, startUtc, startUtc + 7200, "step", [], "UTC");
+    expect(hourly.summary.meanExcessPinballKw).toBeCloseTo((0.1 + 1.0) / 2, 6);
+  });
 });

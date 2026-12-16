@@ -471,12 +471,21 @@ export interface ActiveModelWindowSummary {
   readonly meanActualKw: number | null;
 }
 
+export interface ActiveModelObjectiveTransition {
+  readonly tsUtc: number;
+  readonly fromQuantile: number;
+  readonly toQuantile: number;
+  readonly fromRatioLabel: string;
+  readonly toRatioLabel: string;
+}
+
 export interface ActiveModelDetailPoint {
   readonly tsUtc: number;
   readonly actualKw: number | null;
   readonly forecastKw: number | null;
   readonly forecasterId: string | null;
   readonly isExceedance: boolean;
+  readonly targetQuantile?: number | null;
 }
 
 export interface ActiveModelHourlyBucket {
@@ -487,6 +496,7 @@ export interface ActiveModelHourlyBucket {
   readonly forecastAtMaxActualKw: number | null;
   readonly forecastMeanKw: number | null;
   readonly forecasterId: string | null;
+  readonly targetQuantile?: number | null;
   readonly exceedanceCount: number;
   readonly abstainedCount: number;
   readonly slotCount: number;
@@ -525,6 +535,7 @@ export interface ActiveModelPayload {
   readonly windowDays: number;
   readonly asOfUtc: number;
   readonly objective: ActiveModelObjective;
+  readonly objectiveTransitions?: readonly ActiveModelObjectiveTransition[];
   readonly activeForecaster: ActiveForecasterTimelineEntry | null;
   readonly timeline: readonly ActiveForecasterTimelineEntry[];
   readonly series: readonly ActiveModelSeriesPayload[];

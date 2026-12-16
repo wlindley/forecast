@@ -19,6 +19,7 @@ export interface PinballDetailInput {
   readonly forecastKw: number | null;
   readonly baselineKw?: number | null;
   readonly isExceedance: boolean;
+  readonly targetQuantile?: number | null;
 }
 
 export interface PinballHourlyInput {
@@ -29,6 +30,7 @@ export interface PinballHourlyInput {
   readonly forecastMeanKw: number | null;
   readonly exceedanceCount: number;
   readonly slotCount: number;
+  readonly targetQuantile?: number | null;
 }
 
 export interface PinballExceedanceInput {
@@ -40,6 +42,7 @@ export interface PinballSwitchInput {
   readonly key: string;
   readonly tsUtc: number;
   readonly label: string;
+  readonly kind?: "switch" | "objective";
 }
 
 export interface ExceedanceStripCell {
@@ -79,6 +82,7 @@ export interface PinballSwitchLine {
   readonly key: string;
   readonly x: number;
   readonly label: string;
+  readonly kind?: "switch" | "objective";
 }
 
 export interface PinballSummary {
@@ -285,9 +289,10 @@ function detailSteps(points: readonly PinballDetailInput[], tau: number): readon
   const steps: PinballStepPoint[] = [];
   for (const p of points) {
     if (p.actualKw === null || p.forecastKw === null) continue;
-    const { shortfallCost, excessCost } = computeSlotPinball(p.actualKw, p.forecastKw, tau);
+    const slotTau = p.targetQuantile ?? tau;
+    const { shortfallCost, excessCost } = computeSlotPinball(p.actualKw, p.forecastKw, slotTau);
     const baselineKw = p.baselineKw !== undefined && p.baselineKw !== null
-      ? computeSlotPinball(p.actualKw, p.baselineKw, tau).total
+      ? computeSlotPinball(p.actualKw, p.baselineKw, slotTau).total
       : null;
     steps.push({
       tsUtc: p.tsUtc,
@@ -312,18 +317,19 @@ function hourlySteps(
     if (b.slotCount <= 0) continue;
     if (b.actualMeanKw === null && b.actualMaxKw === null) continue;
     if (b.forecastMeanKw === null && b.forecastAtMaxActualKw === null) continue;
+    const bucketTau = b.targetQuantile ?? tau;
     const exc = excByHour.get(b.bucketStartUtc);
     let shortfallKw = 0;
     if (b.exceedanceCount > 0) {
       if (exc && exc.count > 0) {
-        shortfallKw = (tau * exc.sum * (b.exceedanceCount / exc.count)) / b.slotCount;
+        shortfallKw = (bucketTau * exc.sum * (b.exceedanceCount / exc.count)) / b.slotCount;
       } else if (b.actualMaxKw !== null && b.forecastAtMaxActualKw !== null) {
-        shortfallKw = tau * Math.max(0, b.actualMaxKw - b.forecastAtMaxActualKw) * (b.exceedanceCount / b.slotCount);
+        shortfallKw = bucketTau * Math.max(0, b.actualMaxKw - b.forecastAtMaxActualKw) * (b.exceedanceCount / b.slotCount);
       }
     }
     const covFrac = Math.max(0, (b.slotCount - b.exceedanceCount) / b.slotCount);
     const excessKw = b.actualMeanKw !== null && b.forecastMeanKw !== null
-      ? (1 - tau) * Math.max(0, b.forecastMeanKw - b.actualMeanKw) * covFrac
+      ? (1 - bucketTau) * Math.max(0, b.forecastMeanKw - b.actualMeanKw) * covFrac
       : 0;
     steps.push({
       tsUtc: b.bucketStartUtc + 1800,
@@ -415,7 +421,7 @@ function buildPlotGeometry(
   });
   const switchLines: PinballSwitchLine[] = switches
     .filter((sw) => sw.tsUtc >= startUtc && sw.tsUtc <= endUtc)
-    .map((sw) => ({ key: sw.key, x: xOf(sw.tsUtc), label: sw.label }));
+    .map((sw) => ({ key: sw.key, x: xOf(sw.tsUtc), label: sw.label, kind: sw.kind }));
 
   if (steps.length === 0) {
     return {

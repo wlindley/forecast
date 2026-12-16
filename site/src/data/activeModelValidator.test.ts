@@ -148,4 +148,54 @@ describe("parseActiveModelPayload", () => {
     (badTotal.series as Record<string, unknown>[])[0].totalExceedances30d = 0;
     expect(() => parseActiveModelPayload(badTotal)).toThrow(SchemaValidationError);
   });
+
+  it("parses optional objectiveTransitions and per-point targetQuantile with backwards-compatible defaults", () => {
+    const legacy = parseActiveModelPayload(makeSampleActiveModelPayload());
+    expect(legacy.objectiveTransitions).toEqual([]);
+    expect(legacy.series[0].detail24h[0].targetQuantile).toBeNull();
+    expect(legacy.series[0].hourly30d[0].targetQuantile).toBeNull();
+
+    const base = makeSampleActiveModelPayload({
+      targetQuantile: 0.99,
+      objective: {
+        name: "asymmetric_pinball_loss",
+        quantile: 0.99,
+        shortfallWeight: 0.99,
+        excessWeight: 0.01,
+        ratioLabel: "99:1",
+        unit: "kW",
+        lowerIsBetter: true,
+      },
+      objectiveTransitions: [
+        {
+          tsUtc: Date.UTC(2026, 10, 14, 15, 0, 0) / 1000,
+          fromQuantile: 0.999,
+          toQuantile: 0.99,
+          fromRatioLabel: "999:1",
+          toRatioLabel: "99:1",
+        },
+      ],
+    });
+    const s0 = (base.series as Record<string, unknown>[])[0];
+    ((s0.detail24h as Record<string, unknown>[])[0]).targetQuantile = 0.999;
+    ((s0.detail24h as Record<string, unknown>[])[1]).targetQuantile = 0.99;
+    ((s0.hourly30d as Record<string, unknown>[])[0]).targetQuantile = 0.999;
+    ((s0.hourly30d as Record<string, unknown>[])[1]).targetQuantile = 0.99;
+
+    const parsed = parseActiveModelPayload(base);
+    expect(parsed.objectiveTransitions).toHaveLength(1);
+    expect(parsed.objectiveTransitions?.[0].fromQuantile).toBe(0.999);
+    expect(parsed.objectiveTransitions?.[0].toQuantile).toBe(0.99);
+    expect(parsed.series[0].detail24h[0].targetQuantile).toBe(0.999);
+    expect(parsed.series[0].detail24h[1].targetQuantile).toBe(0.99);
+    expect(parsed.series[0].hourly30d[0].targetQuantile).toBe(0.999);
+    expect(parsed.series[0].hourly30d[1].targetQuantile).toBe(0.99);
+
+    const badTransition = makeSampleActiveModelPayload({
+      objectiveTransitions: [
+        { tsUtc: 1700000000, fromQuantile: 1.5, toQuantile: 0.99, fromRatioLabel: "x", toRatioLabel: "99:1" },
+      ],
+    });
+    expect(() => parseActiveModelPayload(badTransition)).toThrow(SchemaValidationError);
+  });
 });

@@ -6,6 +6,7 @@ import {
   type ActiveModelExceedance,
   type ActiveModelHourlyBucket,
   type ActiveModelObjective,
+  type ActiveModelObjectiveTransition,
   type ActiveModelPayload,
   type ActiveModelSeriesPayload,
   type ActiveModelWindowKey,
@@ -63,6 +64,12 @@ const reqUnitInterval = (o: Record<string, unknown>, k: string): number => {
   if (v <= 0 || v >= 1) throw new SchemaValidationError(`${k} must be strictly in (0, 1)`);
   return v;
 };
+const optUnitInterval = (o: Record<string, unknown>, k: string): number | null => {
+  const v = optFin(o, k);
+  if (v === null) return null;
+  if (v <= 0 || v >= 1) throw new SchemaValidationError(`${k} must be strictly in (0, 1)`);
+  return v;
+};
 
 function parseObjective(raw: unknown): ActiveModelObjective {
   const o = asObj(raw, "objective");
@@ -70,6 +77,17 @@ function parseObjective(raw: unknown): ActiveModelObjective {
     name: reqStr(o, "name"), quantile: reqUnitInterval(o, "quantile"),
     shortfallWeight: reqUnitInterval(o, "shortfallWeight"), excessWeight: reqUnitInterval(o, "excessWeight"),
     ratioLabel: reqStr(o, "ratioLabel"), unit: reqStr(o, "unit"), lowerIsBetter: reqBool(o, "lowerIsBetter"),
+  };
+}
+
+function parseObjectiveTransition(raw: unknown): ActiveModelObjectiveTransition {
+  const o = asObj(raw, "objectiveTransition");
+  return {
+    tsUtc: reqInt(o, "tsUtc", 0),
+    fromQuantile: reqUnitInterval(o, "fromQuantile"),
+    toQuantile: reqUnitInterval(o, "toQuantile"),
+    fromRatioLabel: reqStr(o, "fromRatioLabel"),
+    toRatioLabel: reqStr(o, "toRatioLabel"),
   };
 }
 
@@ -108,6 +126,7 @@ function parseDetailPoint(raw: unknown): ActiveModelDetailPoint {
   return {
     tsUtc: reqInt(o, "tsUtc", 0), actualKw: optFin(o, "actualKw"), forecastKw: optFin(o, "forecastKw"),
     forecasterId: optStr(o, "forecasterId"), isExceedance: reqBool(o, "isExceedance"),
+    targetQuantile: optUnitInterval(o, "targetQuantile"),
   };
 }
 
@@ -117,7 +136,8 @@ function parseHourlyBucket(raw: unknown): ActiveModelHourlyBucket {
     bucketStartUtc: reqInt(o, "bucketStartUtc", 0), actualMinKw: optFin(o, "actualMinKw"),
     actualMeanKw: optFin(o, "actualMeanKw"), actualMaxKw: optFin(o, "actualMaxKw"),
     forecastAtMaxActualKw: optFin(o, "forecastAtMaxActualKw"), forecastMeanKw: optFin(o, "forecastMeanKw"),
-    forecasterId: optStr(o, "forecasterId"), exceedanceCount: reqInt(o, "exceedanceCount", 0),
+    forecasterId: optStr(o, "forecasterId"), targetQuantile: optUnitInterval(o, "targetQuantile"),
+    exceedanceCount: reqInt(o, "exceedanceCount", 0),
     abstainedCount: reqInt(o, "abstainedCount", 0), slotCount: reqInt(o, "slotCount", 0),
   };
 }
@@ -151,11 +171,14 @@ export function parseActiveModelPayload(raw: unknown): ActiveModelPayload {
   const o = asObj(raw, "active_model payload");
   const activeForecaster =
     o.activeForecaster === null || o.activeForecaster === undefined ? null : parseEntry(o.activeForecaster);
+  const objectiveTransitions = o.objectiveTransitions === undefined || o.objectiveTransitions === null
+    ? []
+    : asArr(o.objectiveTransitions, "objectiveTransitions").map(parseObjectiveTransition);
   return {
     schemaVersion: reqInt(o, "schemaVersion", 1), timezone: reqStr(o, "timezone"),
     horizonSeconds: reqInt(o, "horizonSeconds", 1), targetQuantile: reqUnitInterval(o, "targetQuantile"),
     windowDays: reqInt(o, "windowDays", 1), asOfUtc: reqInt(o, "asOfUtc", 0),
-    objective: parseObjective(o.objective), activeForecaster,
+    objective: parseObjective(o.objective), objectiveTransitions, activeForecaster,
     timeline: asArr(o.timeline, "timeline").map(parseEntry),
     series: asArr(o.series, "series").map(parseSeries),
   };
