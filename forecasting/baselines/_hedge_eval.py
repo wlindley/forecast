@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 
 from forecast_data import INTERVAL_SECONDS
 from forecasting.base import Forecaster
+from forecasting.baselines._tail_math import weighted_linear_quantile
 from forecasting.baselines.diurnal_ratio import _build_causal_profiles, _row_median_and_count
 from forecasting.baselines.ramp_blended_seasonal import _local_slots_grid, _theil_sen_slopes
 from forecasting.models import (
@@ -300,36 +301,90 @@ def build_causal_profiles(hist: SharedHistory) -> CausalProfiles:
     return CausalProfiles(prof_stack, has_prof, day_ckpt, sigma_dev, sigma_diff, eps_by_day)
 
 
-def _scan_chunks_quantile(
-    order: NDArray[np.intp],
-    u_s: NDArray[np.float64],
-    v_s: NDArray[np.float64],
-    left: NDArray[np.int32],
-    right: NDArray[np.int32],
+def _resolve_chunk_hits(
+    hit_rows: NDArray[np.intp],
+    in_c: NDArray[np.bool_],
+    mid: NDArray[np.float64],
+    u_c: NDArray[np.float64],
+    hit: NDArray[np.bool_],
     thresh: NDArray[np.float64],
-    *,
-    reverse: bool,
+    prev_u: NDArray[np.float64],
+    prev_mid: NDArray[np.float64],
+    undone: NDArray[np.intp],
+    out: NDArray[np.float64],
+) -> None:
+    first_cols = np.argmax(hit[hit_rows], axis=1)
+    for row_local, col_j in zip(hit_rows.tolist(), first_cols.tolist()):
+        q_idx = int(undone[row_local])
+        u_hi = float(u_c[col_j])
+        m_hi = float(mid[row_local, col_j])
+        prior_cols = np.flatnonzero(in_c[row_local, :col_j])
+        if prior_cols.size > 0:
+            k = int(prior_cols[-1])
+            u_lo, m_lo = float(u_c[k]), float(mid[row_local, k])
+        elif math.isfinite(prev_u[q_idx]):
+            u_lo, m_lo = float(prev_u[q_idx]), float(prev_mid[q_idx])
+        else:
+            out[q_idx] = u_hi
+            continue
+        span = m_hi - m_lo
+        out[q_idx] = u_hi if span <= 0.0 else u_lo + (u_hi - u_lo) * ((float(thresh[q_idx]) - m_lo) / span)
+
+
+def _update_chunk_prev(
+    rem_local: NDArray[np.intp],
+    in_c: NDArray[np.bool_],
+    mid: NDArray[np.float64],
+    u_c: NDArray[np.float64],
+    undone: NDArray[np.intp],
+    prev_u: NDArray[np.float64],
+    prev_mid: NDArray[np.float64],
+) -> None:
+    if rem_local.size == 0:
+        return
+    in_rem = in_c[rem_local]
+    has_any = in_rem.any(axis=1)
+    if not bool(has_any.any()):
+        return
+    act = rem_local[has_any]
+    last_col = (in_c.shape[1] - 1) - np.argmax(in_rem[has_any][:, ::-1], axis=1)
+    q_ids = undone[act]
+    prev_u[q_ids] = u_c[last_col]
+    prev_mid[q_ids] = mid[act, last_col]
+
+
+def _chunk_slice(pos: int, chunk: int, n: int, reverse: bool) -> tuple[slice, int]:
+    lo, hi = (max(0, pos - chunk), pos) if reverse else (pos, min(n, pos + chunk))
+    sl = slice(hi - 1, lo - 1 if lo > 0 else None, -1) if reverse else slice(lo, hi)
+    return sl, (lo if reverse else hi)
+
+
+def _scan_chunks_quantile(
+    order: NDArray[np.intp], u_s: NDArray[np.float64], v_s: NDArray[np.float64],
+    left: NDArray[np.int32], right: NDArray[np.int32], thresh: NDArray[np.float64], *, reverse: bool,
 ) -> NDArray[np.float64]:
     n, m = u_s.size, left.size
     out = np.full(m, np.nan, dtype=np.float64)
-    acc = np.zeros(m, dtype=np.float64)
-    found = np.zeros(m, dtype=np.bool_)
+    acc, prev_mid = np.zeros(m, dtype=np.float64), np.zeros(m, dtype=np.float64)
+    prev_u, found = np.full(m, np.nan, dtype=np.float64), np.zeros(m, dtype=np.bool_)
     pos, chunk = (n if reverse else 0), 32
     while ((pos > 0) if reverse else (pos < n)) and not bool(found.all()):
-        lo, hi = (max(0, pos - chunk), pos) if reverse else (pos, min(n, pos + chunk))
-        sl = slice(hi - 1, lo - 1 if lo > 0 else None, -1) if reverse else slice(lo, hi)
+        sl, pos = _chunk_slice(pos, chunk, n, reverse)
         ord_c, v_c, u_c = order[sl], v_s[sl], u_s[sl]
         undone = np.flatnonzero(~found)
         in_c = (ord_c[None, :] >= left[undone, None]) & (ord_c[None, :] < right[undone, None])
-        cum = acc[undone, None] + np.cumsum(np.where(in_c, v_c[None, :], 0.0), axis=1)
-        hit = (cum > thresh[undone, None]) & in_c if reverse else (cum >= thresh[undone, None]) & in_c
+        w_in = np.where(in_c, v_c[None, :], 0.0)
+        cum = acc[undone, None] + np.cumsum(w_in, axis=1)
+        mid = cum - 0.5 * w_in
+        hit = in_c & (mid >= thresh[undone, None])
         any_hit = hit.any(axis=1)
         if bool(any_hit.any()):
-            out[undone[any_hit]] = u_c[np.argmax(hit[any_hit], axis=1)]
+            _resolve_chunk_hits(np.flatnonzero(any_hit), in_c, mid, u_c, hit, thresh, prev_u, prev_mid, undone, out)
             found[undone[any_hit]] = True
+        _update_chunk_prev(np.flatnonzero(~any_hit), in_c, mid, u_c, undone, prev_u, prev_mid)
         acc[undone] = cum[:, -1]
-        pos, chunk = (lo if reverse else hi), min(256, chunk * 2)
-    return out
+        chunk = min(256, chunk * 2)
+    return np.where(found, out, prev_u)
 
 
 def _sliding_weighted_quantile(
@@ -344,17 +399,13 @@ def _sliding_weighted_quantile(
     if u.size == 0 or not bool(active.any()):
         return out
     pref_v = np.empty(u.size + 1, dtype=np.float64)
-    pref_v2 = np.empty(u.size + 1, dtype=np.float64)
-    pref_v[0] = pref_v2[0] = 0.0
+    pref_v[0] = 0.0
     np.cumsum(v, out=pref_v[1:])
-    np.cumsum(v * v, out=pref_v2[1:])
     la, ra = left[active], right[active]
     sum_w = pref_v[ra] - pref_v[la]
-    n_eff = (sum_w * sum_w) / np.maximum(pref_v2[ra] - pref_v2[la], 1e-300)
-    q_adj = np.minimum(1.0, target_quantile * (1.0 + 1.0 / n_eff))
     order = np.argsort(u, kind="mergesort")
     reverse = target_quantile >= 0.5
-    thresh = (1.0 - q_adj) * sum_w if reverse else q_adj * sum_w
+    thresh = (1.0 - target_quantile) * sum_w if reverse else target_quantile * sum_w
     out[active] = _scan_chunks_quantile(order, u[order], v[order], la, ra, thresh, reverse=reverse)
     return out
 
@@ -685,70 +736,26 @@ def _build_delta_day_grid(
     return d_grid.reshape(_SLOTS_PER_DAY, hist.n_days), ts_grid.reshape(_SLOTS_PER_DAY, hist.n_days)
 
 
-def _apply_partial_day_bounds(
-    vals_u: NDArray[np.float64],
-    ts_u: NDArray[np.int64],
-    fin_u: NDArray[np.bool_],
-    inv_u: NDArray[np.intp],
-    lo_s: NDArray[np.int64],
-    hi_s: NDArray[np.int64],
-    partial: NDArray[np.bool_],
-    eff_max: NDArray[np.float64],
-    eff_cnt: NDArray[np.int32],
-    h_steps_non_overlap: int | None,
-) -> None:
-    if not bool(partial.any()):
-        return
-    pr, pd = np.nonzero(partial)
-    pu = inv_u[pr]
-    pm = (ts_u[pu, :, pd] >= lo_s[pr, 0][:, None]) & (ts_u[pu, :, pd] <= hi_s[pr, 0][:, None]) & fin_u[pu, :, pd]
-    eff_max[pr, pd] = np.max(np.where(pm, vals_u[pu, :, pd], -np.inf), axis=1)
-    eff_cnt[pr, pd] = (
-        _day_non_overlap_counts(pm[:, :, None], h_steps_non_overlap)[:, 0]
-        if h_steps_non_overlap is not None
-        else np.sum(pm, axis=1, dtype=np.int32)
-    )
+def _fast_linear_quantile(vals: NDArray[np.float64], q: float) -> float:
+    n = vals.size
+    if n == 1:
+        return float(vals[0])
+    pos = q * (n - 1)
+    lo = int(pos)
+    hi = lo + 1 if lo + 1 < n else lo
+    if lo == hi:
+        return float(np.partition(vals, lo)[lo])
+    part = np.partition(vals, (lo, hi))
+    return float(part[lo]) + (pos - lo) * (float(part[hi]) - float(part[lo]))
 
 
-def _daily_window_max_and_count(
-    vals_u: NDArray[np.float64],
-    ts_u: NDArray[np.int64],
-    inv_u: NDArray[np.intp],
-    lo_s: NDArray[np.int64],
-    hi_s: NDArray[np.int64],
-    *,
-    h_steps_non_overlap: int | None,
-) -> tuple[NDArray[np.float64], NDArray[np.int32]]:
-    fin_u = np.isfinite(vals_u)
-    day_max_u = np.max(np.where(fin_u, vals_u, -np.inf), axis=1)
-    day_cnt_u = (
-        _day_non_overlap_counts(fin_u, h_steps_non_overlap)
-        if h_steps_non_overlap is not None
-        else np.sum(fin_u, axis=1, dtype=np.int32)
-    )
-    min_q = np.min(np.where(fin_u, ts_u, np.iinfo(np.int64).max), axis=1)[inv_u]
-    max_q = np.max(np.where(fin_u, ts_u, -1), axis=1)[inv_u]
-    full_in = (min_q >= lo_s) & (max_q <= hi_s) & (max_q >= 0)
-    partial = (~full_in) & (max_q >= lo_s) & (min_q <= hi_s) & (max_q >= 0)
-    eff_max = np.where(full_in, day_max_u[inv_u], -np.inf)
-    eff_cnt = np.where(full_in, day_cnt_u[inv_u], 0)
-    _apply_partial_day_bounds(vals_u, ts_u, fin_u, inv_u, lo_s, hi_s, partial, eff_max, eff_cnt, h_steps_non_overlap)
-    return eff_max, eff_cnt
-
-
-def _select_stratified_max(
-    eff_max: NDArray[np.float64],
-    eff_cnt: NDArray[np.int32],
-    query_wknd: NDArray[np.bool_],
-    day_is_weekend: NDArray[np.bool_],
-    min_samples: int,
-) -> NDArray[np.float64]:
-    same_dt = day_is_weekend[None, :] == query_wknd[:, None]
-    typed_cnt = np.sum(np.where(same_dt, eff_cnt, 0), axis=1)
-    use_typed = typed_cnt >= min_samples
-    tot_cnt = np.where(use_typed, typed_cnt, np.sum(eff_cnt, axis=1))
-    chosen_max = np.max(np.where(use_typed[:, None] & ~same_dt, -np.inf, eff_max), axis=1)
-    return np.where((tot_cnt >= min_samples) & np.isfinite(chosen_max), chosen_max, np.nan)
+def _fast_non_overlap_count(mask_2d: NDArray[np.bool_], h_steps: int) -> int:
+    if h_steps >= 2 * _PRQ_HALF_SLOTS:
+        cnt = int(mask_2d.any(axis=0).sum())
+        if h_steps == 2 * _PRQ_HALF_SLOTS:
+            cnt += int((mask_2d[0] & mask_2d[-1]).sum())
+        return cnt
+    return int(_day_non_overlap_counts(mask_2d[None, :, :], h_steps).sum())
 
 
 def _prq_general_quantiles(
@@ -763,20 +770,22 @@ def _prq_general_quantiles(
     target_quantile: float,
 ) -> NDArray[np.float64]:
     out = np.full(q_asof.size, np.nan, dtype=np.float64)
+    fin_u = np.isfinite(d_u)
+    wknd_mask = day_is_weekend[None, :]
+    wkdy_mask = ~wknd_mask
     for i in range(q_asof.size):
         u = int(inv_u[i])
         lo_s, hi_s = int(q_asof[i]) + INTERVAL_SECONDS - _PRQ_LOOKBACK, int(q_asof[i]) - h_sec
-        all_m = (ts_u[u] >= lo_s) & (ts_u[u] <= hi_s) & np.isfinite(d_u[u])
-        typed_m = all_m & (day_is_weekend[None, :] == bool(orig_wknd[i]))
-        t_neff = int(_day_non_overlap_counts(typed_m[None, :, :], h_steps).sum())
-        if t_neff >= _PRQ_MIN_SAMPLES:
-            chosen_m, n_eff = typed_m, t_neff
+        ts_row = ts_u[u]
+        all_m = fin_u[u] & (ts_row >= lo_s) & (ts_row <= hi_s)
+        typed_m = all_m & (wknd_mask if orig_wknd[i] else wkdy_mask)
+        if _fast_non_overlap_count(typed_m, h_steps) >= _PRQ_MIN_SAMPLES:
+            chosen_m = typed_m
+        elif _fast_non_overlap_count(all_m, h_steps) >= _PRQ_MIN_SAMPLES:
+            chosen_m = all_m
         else:
-            a_neff = int(_day_non_overlap_counts(all_m[None, :, :], h_steps).sum())
-            if a_neff < _PRQ_MIN_SAMPLES:
-                continue
-            chosen_m, n_eff = all_m, a_neff
-        out[i] = float(np.quantile(d_u[u][chosen_m], min(1.0, target_quantile * (1.0 + 1.0 / n_eff))))
+            continue
+        out[i] = _fast_linear_quantile(d_u[u][chosen_m], target_quantile)
     return out
 
 
@@ -802,13 +811,6 @@ def _compute_prq_deltas(
         d_grid, ts_grid, np.append(hist.tod_slot[eval_idx], np.int16(cur_slot)), _PRQ_HALF_SLOTS
     )
     orig_wknd = np.append(hist.day_type[eval_idx] == 1, cur_dt == 1)
-    max_neff = min(hist.n_days, 36) * ((2 * _PRQ_HALF_SLOTS) // max(1, h_steps) + 1)
-    if request.target_quantile * (1.0 + 1.0 / max_neff) >= 1.0:
-        eff_max, eff_cnt = _daily_window_max_and_count(
-            d_u, ts_u, inv_u, (q_asof + INTERVAL_SECONDS - _PRQ_LOOKBACK)[:, None], (q_asof - h_sec)[:, None],
-            h_steps_non_overlap=h_steps,
-        )
-        return _select_stratified_max(eff_max, eff_cnt, orig_wknd, hist.day_is_weekend, _PRQ_MIN_SAMPLES)
     return _prq_general_quantiles(d_u, ts_u, inv_u, q_asof, orig_wknd, hist.day_is_weekend, h_steps, h_sec, request.target_quantile)
 
 
@@ -848,24 +850,24 @@ def _sq_general_quantiles(
     target_quantile: float,
 ) -> NDArray[np.float64]:
     out = np.full(q_orig.size, np.nan, dtype=np.float64)
+    fin_u = np.isfinite(z_u)
+    wknd_mask = day_is_weekend[None, :]
+    wkdy_mask = ~wknd_mask
+    decay_rate = -math.log(2.0) / _SQ_HALF_LIFE_SEC
     for i in range(q_orig.size):
         u = int(inv_u[i])
-        lo_s, hi_s = max(0, int(q_orig[i]) - _SQ_LOOKBACK), int(q_asof[i])
-        all_m = (ts_u[u] >= lo_s) & (ts_u[u] <= hi_s) & np.isfinite(z_u[u])
-        typed_m = all_m & (day_is_weekend[None, :] == bool(tgt_wknd[i]))
+        orig_i = int(q_orig[i])
+        lo_s, hi_s = max(0, orig_i - _SQ_LOOKBACK), int(q_asof[i])
+        ts_row = ts_u[u]
+        all_m = fin_u[u] & (ts_row >= lo_s) & (ts_row <= hi_s)
+        typed_m = all_m & (wknd_mask if tgt_wknd[i] else wkdy_mask)
         chosen_m = typed_m if int(typed_m.sum()) >= _SQ_MIN_SAMPLES else all_m
         if int(chosen_m.sum()) < _SQ_MIN_SAMPLES:
             continue
         vals = z_u[u][chosen_m]
-        ages = (int(q_orig[i]) - ts_u[u][chosen_m]).astype(np.float64)
-        w = np.power(2.0, -(ages - float(np.min(ages))) / _SQ_HALF_LIFE_SEC)
-        sum_w = float(np.sum(w))
-        q_adj = min(1.0, target_quantile * (1.0 + float(np.sum(w * w)) / (sum_w * sum_w)))
-        if q_adj >= 1.0:
-            out[i] = float(np.max(vals))
-        else:
-            order = np.argsort(vals, kind="mergesort")
-            out[i] = float(vals[order[min(int(np.searchsorted(np.cumsum(w[order]), q_adj * sum_w, side="left")), vals.size - 1)]])
+        ts_sel = ts_row[chosen_m]
+        w = np.exp((float(ts_sel.max()) - ts_sel) * decay_rate)
+        out[i] = weighted_linear_quantile(vals, w, target_quantile)
     return out
 
 
@@ -883,15 +885,7 @@ def eval_seasonal_quantile(
         np.append(hist.tod_slot[eval_idx + request.horizon_steps], np.int16(cur_slot)), _SQ_SLOT_WINDOW,
     )
     tgt_wknd = np.append(hist.day_type[eval_idx + request.horizon_steps] == 1, cur_dt == 1)
-    max_samples = min(hist.n_days, 43) * (2 * _SQ_SLOT_WINDOW + 1)
-    if request.target_quantile * (1.0 + 1.0 / max_samples) >= 1.0:
-        eff_max, eff_cnt = _daily_window_max_and_count(
-            z_u, ts_u, inv_u, np.maximum(0, q_orig - _SQ_LOOKBACK)[:, None], q_asof[:, None],
-            h_steps_non_overlap=None,
-        )
-        q_val = _select_stratified_max(eff_max, eff_cnt, tgt_wknd, hist.day_is_weekend, _SQ_MIN_SAMPLES)
-    else:
-        q_val = _sq_general_quantiles(z_u, ts_u, inv_u, q_orig, q_asof, tgt_wknd, hist.day_is_weekend, request.target_quantile)
+    q_val = _sq_general_quantiles(z_u, ts_u, inv_u, q_orig, q_asof, tgt_wknd, hist.day_is_weekend, request.target_quantile)
     preds = np.where((lv >= 0) & np.isfinite(q_val), q_val * hist.dense_entities[np.maximum(lv, 0)], np.nan)
     return preds[:-1], (float(preds[-1]) if np.isfinite(preds[-1]) else None)
 
