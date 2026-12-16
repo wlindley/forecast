@@ -73,6 +73,12 @@ class ForecastLogStoreContractTest(unittest.TestCase):
         self.assertTrue(got[1].abstained)
         self.assertEqual(store.read_by_target_range(_HP, r2.target_utc, r2.target_utc), (r2,))
 
+        r_other_q = _rec(_HP, _T0 + 2 * INTERVAL_SECONDS, 108.0, target_quantile=0.999)
+        self.assertEqual(store.record_many((r_other_q,)), 1)
+        all_q = store.read_by_target_range(_HP, r1.target_utc, r3.target_utc, target_quantile=None)
+        self.assertEqual(all_q, (r1, r2, r3, r_other_q))
+        self.assertEqual(store.read_by_target_range(_HP, r1.target_utc, r3.target_utc), (r1, r2, r3))
+
         self.assertEqual(store.latest_origin_utc(), _T0 + 3 * INTERVAL_SECONDS)
         self.assertEqual(store.latest_origin_utc(_HP), _T0 + 2 * INTERVAL_SECONDS)
         self.assertEqual(store.latest_origin_utc(_NZ), _T0 + 3 * INTERVAL_SECONDS)

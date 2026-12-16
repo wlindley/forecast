@@ -222,20 +222,22 @@ class WindowScoreSummary:
 
 
 def _extract_forecast(
-    entry: ForecastInput, target_utc: int, horizon_seconds: int
-) -> tuple[int, float | None, str | None]:
+    entry: ForecastInput, target_utc: int, horizon_seconds: int, default_quantile: float, use_record_quantile: bool
+) -> tuple[int, float | None, str | None, float]:
     if entry is None:
-        return target_utc - horizon_seconds, None, None
+        return target_utc - horizon_seconds, None, None, default_quantile
     if isinstance(entry, IssuedForecastRecord):
         if entry.target_utc != target_utc:
             raise ValueError(f"IssuedForecastRecord.target_utc ({entry.target_utc}) != {target_utc}")
-        return entry.origin_utc, entry.predicted_kw, entry.forecaster_id
+        q = entry.target_quantile if use_record_quantile else default_quantile
+        return entry.origin_utc, entry.predicted_kw, entry.forecaster_id, q
     if isinstance(entry, Forecast):
         if entry.target_utc != target_utc:
             raise ValueError(f"Forecast.target_utc ({entry.target_utc}) != {target_utc}")
-        return entry.origin_utc, entry.predicted_kw, f"{entry.model_name}@{entry.model_version}"
+        q = entry.target_quantile if use_record_quantile else default_quantile
+        return entry.origin_utc, entry.predicted_kw, f"{entry.model_name}@{entry.model_version}", q
     if isinstance(entry, (int, float)) and not isinstance(entry, bool):
-        return target_utc - horizon_seconds, require_finite_float(entry, "predicted_kw"), None
+        return target_utc - horizon_seconds, require_finite_float(entry, "predicted_kw"), None, default_quantile
     raise TypeError(f"Unsupported forecast entry type at {target_utc}: {type(entry).__name__}")
 
 
@@ -246,6 +248,7 @@ def evaluate_slots(
     *,
     horizon_seconds: int = CANONICAL_HORIZON_SECONDS,
     quantile: float = CANONICAL_TARGET_QUANTILE,
+    use_record_quantile: bool = False,
 ) -> tuple[EvaluatedSlot, ...]:
     horizon = require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False)
     q = require_quantile(quantile, "quantile")
@@ -258,8 +261,10 @@ def evaluate_slots(
         if ts < horizon:
             raise ValueError(f"target_utc ({ts}) must be >= horizon_seconds ({horizon})")
         prev_ts = ts
-        origin_utc, pred_kw, fc_id = _extract_forecast(forecasts_by_target_ts.get(ts), ts, horizon)
-        out.append(EvaluatedSlot(ts, origin_utc, actuals_by_ts.get(ts), pred_kw, fc_id, q))
+        origin_utc, pred_kw, fc_id, slot_q = _extract_forecast(
+            forecasts_by_target_ts.get(ts), ts, horizon, q, use_record_quantile
+        )
+        out.append(EvaluatedSlot(ts, origin_utc, actuals_by_ts.get(ts), pred_kw, fc_id, slot_q))
     return tuple(out)
 
 

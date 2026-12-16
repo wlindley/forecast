@@ -33,13 +33,14 @@ def _validate_records(records: Sequence[IssuedForecastRecord]) -> tuple[IssuedFo
 
 
 def _validate_range_query(
-    series_id: str, start_utc: int, end_utc: int, horizon_seconds: int, target_quantile: float
-) -> tuple[str, int, int, int, float]:
+    series_id: str, start_utc: int, end_utc: int, horizon_seconds: int, target_quantile: float | None
+) -> tuple[str, int, int, int, float | None]:
     sid = require_non_empty_str(series_id, "series_id", trimmed=True)
     start, end = validate_5m_timestamp(start_utc), validate_5m_timestamp(end_utc)
     if start > end:
         raise ValueError(f"start_utc ({start}) must be <= end_utc ({end})")
-    return sid, start, end, require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False), require_quantile(target_quantile)
+    q = None if target_quantile is None else require_quantile(target_quantile)
+    return sid, start, end, require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False), q
 
 
 def _record_key(rec: IssuedForecastRecord) -> _ForecastKey:
@@ -74,7 +75,7 @@ class InMemoryForecastLogStore(ForecastLogStore):
         horizon_seconds: int = CANONICAL_HORIZON_SECONDS, target_quantile: float = CANONICAL_TARGET_QUANTILE,
     ) -> frozenset[int]:
         sid, start, end, horizon, q = _validate_range_query(
-            series_id, start_origin_utc, end_origin_utc, horizon_seconds, target_quantile
+            series_id, start_origin_utc, end_origin_utc, horizon_seconds, require_quantile(target_quantile)
         )
         return frozenset(
             r.origin_utc for r in self._records.values()
@@ -84,17 +85,18 @@ class InMemoryForecastLogStore(ForecastLogStore):
 
     def read_by_target_range(
         self, series_id: str, start_target_utc: int, end_target_utc: int, *,
-        horizon_seconds: int = CANONICAL_HORIZON_SECONDS, target_quantile: float = CANONICAL_TARGET_QUANTILE,
+        horizon_seconds: int = CANONICAL_HORIZON_SECONDS, target_quantile: float | None = CANONICAL_TARGET_QUANTILE,
     ) -> tuple[IssuedForecastRecord, ...]:
         sid, start, end, horizon, q = _validate_range_query(
             series_id, start_target_utc, end_target_utc, horizon_seconds, target_quantile
         )
         matched = [
             r for r in self._records.values()
-            if r.series_id == sid and r.horizon_seconds == horizon and r.target_quantile == q
+            if r.series_id == sid and r.horizon_seconds == horizon
+            and (q is None or r.target_quantile == q)
             and start <= r.target_utc <= end
         ]
-        matched.sort(key=attrgetter("target_utc"))
+        matched.sort(key=attrgetter("target_utc", "issued_at_utc", "target_quantile"))
         return tuple(matched)
 
     def latest_origin_utc(self, series_id: str | None = None) -> int | None:
@@ -147,7 +149,7 @@ class SqliteForecastLogStore(ForecastLogStore):
         horizon_seconds: int = CANONICAL_HORIZON_SECONDS, target_quantile: float = CANONICAL_TARGET_QUANTILE,
     ) -> frozenset[int]:
         sid, start, end, horizon, q = _validate_range_query(
-            series_id, start_origin_utc, end_origin_utc, horizon_seconds, target_quantile
+            series_id, start_origin_utc, end_origin_utc, horizon_seconds, require_quantile(target_quantile)
         )
         rows = self._con.execute(
             "SELECT origin_utc FROM issued_forecasts "
@@ -159,17 +161,26 @@ class SqliteForecastLogStore(ForecastLogStore):
 
     def read_by_target_range(
         self, series_id: str, start_target_utc: int, end_target_utc: int, *,
-        horizon_seconds: int = CANONICAL_HORIZON_SECONDS, target_quantile: float = CANONICAL_TARGET_QUANTILE,
+        horizon_seconds: int = CANONICAL_HORIZON_SECONDS, target_quantile: float | None = CANONICAL_TARGET_QUANTILE,
     ) -> tuple[IssuedForecastRecord, ...]:
         sid, start, end, horizon, q = _validate_range_query(
             series_id, start_target_utc, end_target_utc, horizon_seconds, target_quantile
         )
-        rows = self._con.execute(
-            f"SELECT {_SELECT_COLS} FROM issued_forecasts "
-            "WHERE series_id = ? AND horizon_seconds = ? AND target_quantile = ? "
-            "AND target_utc >= ? AND target_utc <= ? ORDER BY target_utc ASC",
-            (sid, horizon, q, start, end),
-        ).fetchall()
+        if q is None:
+            rows = self._con.execute(
+                f"SELECT {_SELECT_COLS} FROM issued_forecasts "
+                "WHERE series_id = ? AND horizon_seconds = ? "
+                "AND target_utc >= ? AND target_utc <= ? "
+                "ORDER BY target_utc ASC, issued_at_utc ASC, target_quantile ASC",
+                (sid, horizon, start, end),
+            ).fetchall()
+        else:
+            rows = self._con.execute(
+                f"SELECT {_SELECT_COLS} FROM issued_forecasts "
+                "WHERE series_id = ? AND horizon_seconds = ? AND target_quantile = ? "
+                "AND target_utc >= ? AND target_utc <= ? ORDER BY target_utc ASC",
+                (sid, horizon, q, start, end),
+            ).fetchall()
         return tuple(_row_to_record(r) for r in rows)
 
     def latest_origin_utc(self, series_id: str | None = None) -> int | None:

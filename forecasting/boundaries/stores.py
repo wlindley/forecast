@@ -220,7 +220,7 @@ class ForecastLogStore(ABC):
         end_target_utc: int,
         *,
         horizon_seconds: int = CANONICAL_HORIZON_SECONDS,
-        target_quantile: float = CANONICAL_TARGET_QUANTILE,
+        target_quantile: float | None = CANONICAL_TARGET_QUANTILE,
     ) -> tuple[IssuedForecastRecord, ...]: ...
 
     @abstractmethod
