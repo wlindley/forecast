@@ -56,7 +56,8 @@ configure_swap() {
   fi
   ensure_fstab_entry "${SWAP_FSTAB_FILE}" "$(swap_fstab_entry "${SWAPFILE}")"
   install -d -m 755 "$(dirname "${SWAP_SYSCTL_FILE}")"
-  swap_sysctl_config | install -m 644 /dev/stdin "${SWAP_SYSCTL_FILE}"
+  swap_sysctl_config >"${SWAP_SYSCTL_FILE}"
+  chmod 644 "${SWAP_SYSCTL_FILE}"
   sysctl -w vm.swappiness=10 >/dev/null
 }
 

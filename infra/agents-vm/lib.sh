@@ -91,5 +91,6 @@ install_runner_restart_dropin() {
   fi
   local dropin_dir="${systemd_dir}/${unit_name}.d"
   install -d -m 755 "${dropin_dir}"
-  runner_restart_dropin | install -m 644 /dev/stdin "${dropin_dir}/10-restart.conf"
+  runner_restart_dropin >"${dropin_dir}/10-restart.conf"
+  chmod 644 "${dropin_dir}/10-restart.conf"
 }
