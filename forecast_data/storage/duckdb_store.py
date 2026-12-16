@@ -13,7 +13,7 @@ import time
 import uuid
 import weakref
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any
@@ -183,18 +183,45 @@ def _make_connection_temp_dir(data_dir: pathlib.Path, prefix: str) -> tempfile.T
     return tempfile.TemporaryDirectory(prefix=prefix, dir=_query_temp_dir(data_dir))
 
 
-def _close_scoped_connection(con: duckdb.DuckDBPyConnection, tmp_dir: tempfile.TemporaryDirectory[str]) -> None:
+def _close_scoped_connection(
+    con: duckdb.DuckDBPyConnection,
+    tmp_dir: tempfile.TemporaryDirectory[str],
+    sqlite_lease: _StagedSqliteLease | None = None,
+) -> None:
     try:
         con.close()
     finally:
+        try:
+            tmp_dir.cleanup()
+        finally:
+            if sqlite_lease is not None:
+                sqlite_lease.release()
+
+
+def _cleanup_failed_open(
+    con: duckdb.DuckDBPyConnection | None,
+    tmp_dir: tempfile.TemporaryDirectory[str] | None,
+    sqlite_lease: _StagedSqliteLease | None,
+) -> None:
+    if con is not None and tmp_dir is not None:
+        _close_scoped_connection(con, tmp_dir, sqlite_lease)
+        return
+    if tmp_dir is not None:
         tmp_dir.cleanup()
+    if sqlite_lease is not None:
+        sqlite_lease.release()
 
 
 class ScopedDuckDbConnection:
 
-    def __init__(self, con: duckdb.DuckDBPyConnection, tmp_dir: tempfile.TemporaryDirectory[str]) -> None:
+    def __init__(
+        self,
+        con: duckdb.DuckDBPyConnection,
+        tmp_dir: tempfile.TemporaryDirectory[str],
+        sqlite_lease: _StagedSqliteLease | None = None,
+    ) -> None:
         self._con = con
-        self._finalizer = weakref.finalize(self, _close_scoped_connection, con, tmp_dir)
+        self._finalizer = weakref.finalize(self, _close_scoped_connection, con, tmp_dir, sqlite_lease)
 
     def execute(self, query: str, parameters: object = None) -> duckdb.DuckDBPyConnection:
         return self._con.execute(query, parameters)
@@ -254,37 +281,64 @@ def _verify_sqlite_v2(db_path: pathlib.Path) -> None:
         )
 
 
+class _StagedSqliteLease:
+
+    def __init__(self, tmp_dir: tempfile.TemporaryDirectory[str], staged_path: pathlib.Path) -> None:
+        self._tmp_dir = tmp_dir
+        self.staged_path = staged_path
+        self._lock = threading.Lock()
+        self._refs = 1
+        self._cleaned = False
+
+    def acquire(self) -> _StagedSqliteLease:
+        with self._lock:
+            if self._cleaned:
+                raise RuntimeError("Cannot acquire a cleaned staged SQLite lease")
+            self._refs += 1
+        return self
+
+    def release(self) -> None:
+        should_clean = False
+        with self._lock:
+            if self._refs > 0:
+                self._refs -= 1
+            if self._refs == 0 and not self._cleaned:
+                self._cleaned = True
+                should_clean = True
+        if should_clean:
+            self._tmp_dir.cleanup()
+
+
 class _StagedSqliteCache:
 
     def __init__(self) -> None:
         self.fingerprint: _SqliteFingerprint | None = None
-        self.tmp_dir: tempfile.TemporaryDirectory[str] | None = None
-        self.staged_path: pathlib.Path | None = None
+        self.lease: _StagedSqliteLease | None = None
+
+    @property
+    def staged_path(self) -> pathlib.Path | None:
+        return None if self.lease is None else self.lease.staged_path
 
     def matches(self, fp: _SqliteFingerprint) -> bool:
-        return self.fingerprint == fp and self.staged_path is not None and self.staged_path.is_file()
+        return self.fingerprint == fp and self.lease is not None and self.lease.staged_path.is_file()
 
-    def replace(
-        self, fp: _SqliteFingerprint, tmp_dir: tempfile.TemporaryDirectory[str], staged_path: pathlib.Path
-    ) -> tempfile.TemporaryDirectory[str] | None:
-        old = self.tmp_dir
+    def replace(self, fp: _SqliteFingerprint, lease: _StagedSqliteLease) -> _StagedSqliteLease | None:
+        old = self.lease
         self.fingerprint = fp
-        self.tmp_dir = tmp_dir
-        self.staged_path = staged_path
+        self.lease = lease
         return old
 
-    def clear(self) -> tempfile.TemporaryDirectory[str] | None:
-        old = self.tmp_dir
+    def clear(self) -> _StagedSqliteLease | None:
+        old = self.lease
         self.fingerprint = None
-        self.tmp_dir = None
-        self.staged_path = None
+        self.lease = None
         return old
 
 
 def _cleanup_staged_sqlite(cache: _StagedSqliteCache) -> None:
     old = cache.clear()
     if old is not None:
-        old.cleanup()
+        old.release()
 
 
 def _is_writable_sqlite_store(data_dir: pathlib.Path, db_path: pathlib.Path) -> bool:
@@ -1089,20 +1143,31 @@ class DuckDbParquetStore:
         with self._ro_sqlite_lock:
             old = self._ro_sqlite.clear()
         if old is not None:
-            old.cleanup()
+            old.release()
 
-    def _resolve_readable_sqlite_path(self) -> pathlib.Path:
+    def _acquire_readable_sqlite(self) -> tuple[pathlib.Path, _StagedSqliteLease | None]:
         if not self.state_db_path.is_file() or _is_writable_sqlite_store(self.data_dir, self.state_db_path):
-            return self.state_db_path
+            return self.state_db_path, None
         with self._ro_sqlite_lock:
             fp = _sqlite_read_fingerprint(self.state_db_path)
-            if self._ro_sqlite.matches(fp) and self._ro_sqlite.staged_path is not None:
-                return self._ro_sqlite.staged_path
+            if self._ro_sqlite.matches(fp) and self._ro_sqlite.lease is not None:
+                lease = self._ro_sqlite.lease.acquire()
+                return lease.staged_path, lease
             staged_fp, tmp_dir, staged_path = _stage_readable_sqlite_with_retry(self.state_db_path)
-            old = self._ro_sqlite.replace(staged_fp, tmp_dir, staged_path)
+            lease = _StagedSqliteLease(tmp_dir, staged_path).acquire()
+            old = self._ro_sqlite.replace(staged_fp, lease)
         if old is not None:
-            old.cleanup()
-        return staged_path
+            old.release()
+        return staged_path, lease
+
+    @contextlib.contextmanager
+    def _readable_sqlite_path(self) -> Iterator[pathlib.Path]:
+        path, lease = self._acquire_readable_sqlite()
+        try:
+            yield path
+        finally:
+            if lease is not None:
+                lease.release()
 
     def partition_path(self, dataset: str, source: str, year: int, month: int) -> pathlib.Path:
         src = validate_source_id(source)
@@ -1259,6 +1324,17 @@ class DuckDbParquetStore:
         )
         con.execute(f"CREATE VIEW v_covariates AS {cov_sql}")
 
+    def _inspect_query_sqlite(
+        self, sqlite_path: pathlib.Path, *, has_sqlite: bool, source: str | None,
+        start_utc: int | None, end_utc: int | None, include_covariates: bool,
+    ) -> tuple[dict[tuple[str, int, int], tuple[int, int]], dict[tuple[str, int, int], tuple[int, int]]]:
+        if not has_sqlite:
+            return {}, {}
+        _verify_sqlite_v2(sqlite_path)
+        return _inspect_sqlite_live_ranges(
+            sqlite_path, source=source, start_utc=start_utc, end_utc=end_utc, include_covariates=include_covariates,
+        )
+
     def open_query_connection(
         self, *, source: str | None = None, start_utc: int | None = None,
         end_utc: int | None = None, include_covariates: bool = True, include_dimensions: bool = True,
@@ -1267,18 +1343,17 @@ class DuckDbParquetStore:
         if start_utc is not None and end_utc is not None and start_utc > end_utc:
             raise ValueError(f"start_utc ({start_utc}) must be <= end_utc ({end_utc})")
         has_sqlite = self.state_db_path.is_file()
-        sqlite_path = self._resolve_readable_sqlite_path() if has_sqlite else self.state_db_path
-        obs_live: dict[tuple[str, int, int], tuple[int, int]] = {}
-        cov_live: dict[tuple[str, int, int], tuple[int, int]] = {}
-        if has_sqlite:
-            _verify_sqlite_v2(sqlite_path)
-            obs_live, cov_live = _inspect_sqlite_live_ranges(
-                sqlite_path, source=src, start_utc=start_utc, end_utc=end_utc, include_covariates=include_covariates,
-            )
-        attach_sqlite = has_sqlite and (include_dimensions or bool(obs_live) or bool(cov_live))
-        tmp_dir = _make_connection_temp_dir(self.data_dir, "query_")
-        con = duckdb.connect(":memory:")
+        sqlite_path, sqlite_lease = self._acquire_readable_sqlite() if has_sqlite else (self.state_db_path, None)
+        con: duckdb.DuckDBPyConnection | None = None
+        tmp_dir: tempfile.TemporaryDirectory[str] | None = None
         try:
+            obs_live, cov_live = self._inspect_query_sqlite(
+                sqlite_path, has_sqlite=has_sqlite, source=src, start_utc=start_utc,
+                end_utc=end_utc, include_covariates=include_covariates,
+            )
+            attach_sqlite = has_sqlite and (include_dimensions or bool(obs_live) or bool(cov_live))
+            tmp_dir = _make_connection_temp_dir(self.data_dir, "query_")
+            con = duckdb.connect(":memory:")
             _configure_duckdb(con, memory_limit_mb=self._memory_limit_mb, threads=self._threads, temp_dir=pathlib.Path(tmp_dir.name))
             self._create_unified_views(
                 con, source=src, start_utc=start_utc, end_utc=end_utc, obs_live=obs_live, cov_live=cov_live,
@@ -1286,9 +1361,9 @@ class DuckDbParquetStore:
                 include_dimensions=include_dimensions, sqlite_path=sqlite_path,
             )
         except Exception:
-            _close_scoped_connection(con, tmp_dir)
+            _cleanup_failed_open(con, tmp_dir, sqlite_lease)
             raise
-        return ScopedDuckDbConnection(con, tmp_dir)
+        return ScopedDuckDbConnection(con, tmp_dir, sqlite_lease)
 
     def fingerprint_observation_store(self) -> tuple[tuple[str, int, int], ...]:
         wal_path = self.data_dir / "state.sqlite-wal"
@@ -1308,13 +1383,13 @@ class DuckDbParquetStore:
         src = validate_source_id(source)
         if not self.state_db_path.is_file():
             return ()
-        sqlite_path = self._resolve_readable_sqlite_path()
-        _verify_sqlite_v2(sqlite_path)
-        with contextlib.closing(sqlite3.connect(sqlite_path, timeout=30.0)) as con:
-            rows = con.execute(
-                "SELECT entity_id, name, metadata_json, first_seen_utc, last_seen_utc "
-                "FROM entities WHERE source = ? ORDER BY entity_id", (src,),
-            ).fetchall()
+        with self._readable_sqlite_path() as sqlite_path:
+            _verify_sqlite_v2(sqlite_path)
+            with contextlib.closing(sqlite3.connect(sqlite_path, timeout=30.0)) as con:
+                rows = con.execute(
+                    "SELECT entity_id, name, metadata_json, first_seen_utc, last_seen_utc "
+                    "FROM entities WHERE source = ? ORDER BY entity_id", (src,),
+                ).fetchall()
         return tuple(
             Entity(
                 src, str(r[0]), str(r[1]),
@@ -1329,15 +1404,15 @@ class DuckDbParquetStore:
         lvl = None if level is None else validate_identifier(level, "level")
         if not self.state_db_path.is_file():
             return ()
-        sqlite_path = self._resolve_readable_sqlite_path()
-        _verify_sqlite_v2(sqlite_path)
         sql = "SELECT entity_id, level, group_key, start_date, end_date, include_in_parent_rollup FROM entity_hierarchy WHERE source = ?"
         params: list[object] = [src]
         if lvl is not None:
             sql += " AND level = ?"
             params.append(lvl)
-        with contextlib.closing(sqlite3.connect(sqlite_path, timeout=30.0)) as con:
-            rows = con.execute(sql + " ORDER BY level, entity_id, start_date, group_key", params).fetchall()
+        with self._readable_sqlite_path() as sqlite_path:
+            _verify_sqlite_v2(sqlite_path)
+            with contextlib.closing(sqlite3.connect(sqlite_path, timeout=30.0)) as con:
+                rows = con.execute(sql + " ORDER BY level, entity_id, start_date, group_key", params).fetchall()
         return tuple(
             HierarchyEntry(src, str(r[0]), str(r[1]), str(r[2]), date.fromisoformat(str(r[3])),
                            None if r[4] is None else date.fromisoformat(str(r[4])), bool(r[5]))
@@ -1347,10 +1422,10 @@ class DuckDbParquetStore:
     def _read_sqlite_rows(self, sql: str, params: Sequence[object] = ()) -> list[tuple[Any, ...]]:
         if not self.state_db_path.is_file():
             return []
-        sqlite_path = self._resolve_readable_sqlite_path()
-        _verify_sqlite_v2(sqlite_path)
-        with contextlib.closing(sqlite3.connect(sqlite_path, timeout=30.0)) as con:
-            return con.execute(sql, tuple(params)).fetchall()
+        with self._readable_sqlite_path() as sqlite_path:
+            _verify_sqlite_v2(sqlite_path)
+            with contextlib.closing(sqlite3.connect(sqlite_path, timeout=30.0)) as con:
+                return con.execute(sql, tuple(params)).fetchall()
 
     def read_reconciliation_audits(
         self, source: str | None = None, *, limit: int | None = None
@@ -1426,24 +1501,24 @@ class DuckDbParquetStore:
 
     def inspect_source_freshness(self, sources: Sequence[str] | None = None) -> dict[str, SourceFreshnessStats]:
         wanted = None if sources is None else tuple(validate_source_id(s) for s in sources)
-        sqlite_path = self._resolve_readable_sqlite_path() if self.state_db_path.is_file() else self.state_db_path
-        ent_counts, live_ranges = _read_sqlite_freshness_inputs(sqlite_path, wanted)
-        by_src, all_pq = self._group_observation_partitions(wanted)
-        all_srcs = sorted(set(wanted) if wanted is not None else (set(by_src) | set(ent_counts) | {k[0] for k in live_ranges}))
-        if not all_srcs:
-            return {}
-        if all_pq:
-            with _make_connection_temp_dir(self.data_dir, "fresh_") as fresh_tmp, duckdb.connect(":memory:") as con:
-                _configure_duckdb(con, memory_limit_mb=self._memory_limit_mb, threads=self._threads, temp_dir=pathlib.Path(fresh_tmp))
-                bounds_map, counts_map, disjoint_live, ov_srcs = _run_duckdb_freshness_pass(
-                    con, all_srcs, all_pq, by_src, sqlite_path, live_ranges
-                )
-        else:
-            bounds_map, counts_map, ov_srcs = {s: (None, None) for s in all_srcs}, {s: 0 for s in all_srcs}, set()
-            disjoint_live = {s: [b for k, b in sorted(live_ranges.items()) if k[0] == s] for s in all_srcs}
-        for src, (lo, hi, cnt) in _query_sqlite_disjoint_non_missing(sqlite_path, disjoint_live, ov_srcs).items():
-            counts_map[src] += cnt
-            bounds_map[src] = _merge_bounds(bounds_map[src], lo, hi)
+        with self._readable_sqlite_path() as sqlite_path:
+            ent_counts, live_ranges = _read_sqlite_freshness_inputs(sqlite_path, wanted)
+            by_src, all_pq = self._group_observation_partitions(wanted)
+            all_srcs = sorted(set(wanted) if wanted is not None else (set(by_src) | set(ent_counts) | {k[0] for k in live_ranges}))
+            if not all_srcs:
+                return {}
+            if all_pq:
+                with _make_connection_temp_dir(self.data_dir, "fresh_") as fresh_tmp, duckdb.connect(":memory:") as con:
+                    _configure_duckdb(con, memory_limit_mb=self._memory_limit_mb, threads=self._threads, temp_dir=pathlib.Path(fresh_tmp))
+                    bounds_map, counts_map, disjoint_live, ov_srcs = _run_duckdb_freshness_pass(
+                        con, all_srcs, all_pq, by_src, sqlite_path, live_ranges
+                    )
+            else:
+                bounds_map, counts_map, ov_srcs = {s: (None, None) for s in all_srcs}, {s: 0 for s in all_srcs}, set()
+                disjoint_live = {s: [b for k, b in sorted(live_ranges.items()) if k[0] == s] for s in all_srcs}
+            for src, (lo, hi, cnt) in _query_sqlite_disjoint_non_missing(sqlite_path, disjoint_live, ov_srcs).items():
+                counts_map[src] += cnt
+                bounds_map[src] = _merge_bounds(bounds_map[src], lo, hi)
         return {
             src: SourceFreshnessStats(src, bounds_map[src][0], bounds_map[src][1], counts_map[src], ent_counts.get(src, 0))
             for src in all_srcs

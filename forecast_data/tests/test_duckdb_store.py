@@ -794,6 +794,41 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         finally:
             _restore_tree_perms(v1_dir)
 
+    def test_read_only_open_connection_survives_sqlite_refresh_and_cleans_up_on_close(self) -> None:
+        ro_dir = self.data_dir / "ro_in_flight"
+        ro_dir.mkdir()
+        self._seed_ro_wal_store(ro_dir, keep_uncheckpointed_wal=False)
+        try:
+            self._harden_ro(ro_dir, wal_mode=None)
+            ro_store = DuckDbParquetStore(ro_dir)
+            with ro_store.open_query_connection(source="nz_emi") as con:
+                p1 = ro_store.staged_sqlite_path
+                assert p1 is not None
+                _restore_tree_perms(ro_dir)
+                with StateDb(ro_dir / "state.sqlite") as db:
+                    db.upsert_entities([Entity("nz_emi", "ISL0661", "Islington")])
+                st_db = (ro_dir / "state.sqlite").stat()
+                os.utime(ro_dir / "state.sqlite", ns=(st_db.st_atime_ns, st_db.st_mtime_ns + 1_000_000))
+                self._harden_ro(ro_dir, wal_mode=None)
+
+                spans = ro_store.prepare_hierarchy_map(
+                    con, "nz_emi", "total", tz="Pacific/Auckland",
+                    start_utc=TS_NOV, end_utc=TS_DEC2 + 300, keys=("NZ",),
+                )
+                self.assertEqual(len(spans), 1)
+                p2 = ro_store.staged_sqlite_path
+                assert p2 is not None
+                self.assertNotEqual(p2, p1)
+                self.assertTrue(p1.parent.exists())
+                self.assertEqual(_one(con, "SELECT COUNT(*) FROM v_observations")[0], 2)
+
+            self.assertFalse(p1.parent.exists())
+            self.assertTrue(p2.parent.exists())
+            ro_store.close()
+            self.assertFalse(p2.parent.exists())
+        finally:
+            _restore_tree_perms(ro_dir)
+
 
 if __name__ == "__main__":
     unittest.main()
