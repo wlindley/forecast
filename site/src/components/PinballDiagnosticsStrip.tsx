@@ -67,7 +67,9 @@ function ExceedanceStripSvg({
       {switches.map((sw) => (
         <line
           key={`sw-s-${sw.key}`} x1={sw.x} y1={STRIP_BAR_Y - 2} x2={sw.x} y2={STRIP_BAR_Y + STRIP_BAR_H + 2}
-          stroke="var(--warn)" strokeWidth="1.2" strokeDasharray="3 2"
+          stroke={sw.kind === "objective" ? "var(--accent)" : "var(--warn)"}
+          strokeWidth="1.2"
+          strokeDasharray={sw.kind === "objective" ? "2 2" : "3 2"}
         />
       ))}
     </svg>
@@ -116,7 +118,9 @@ function PinballSvg({ model, title }: { readonly model: PinballPlotGeometry; rea
       {model.switches.map((sw) => (
         <line
           key={`sw-p-${sw.key}`} x1={sw.x} y1={PINBALL_PAD_T} x2={sw.x} y2={PINBALL_H - PINBALL_PAD_B}
-          stroke="var(--warn)" strokeWidth="1.2" strokeDasharray="4 3"
+          stroke={sw.kind === "objective" ? "var(--accent)" : "var(--warn)"}
+          strokeWidth="1.2"
+          strokeDasharray={sw.kind === "objective" ? "2 2" : "4 3"}
         />
       ))}
       {model.xTicks.map((t, i) => (

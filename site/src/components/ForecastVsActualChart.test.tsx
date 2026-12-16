@@ -104,4 +104,31 @@ describe("ForecastVsActualChart", () => {
     expect(htmlEmpty).toContain("No forecast or actual points");
     expect(htmlEmpty).not.toContain('data-aligned-scroll="1"');
   });
+
+  it("renders objective transition markers and legend when objectiveTransitions is non-empty", () => {
+    const html = renderToStaticMarkup(
+      <ForecastVsActualChart
+        series={series}
+        timeline={payload.timeline}
+        objectiveTransitions={[
+          {
+            tsUtc: payload.asOfUtc - 1800,
+            fromQuantile: 0.999,
+            toQuantile: 0.99,
+            fromRatioLabel: "999:1",
+            toRatioLabel: "99:1",
+          },
+        ]}
+        horizonSeconds={payload.horizonSeconds}
+        targetQuantile={0.99}
+        asOfUtc={payload.asOfUtc}
+        initialWindow="24h"
+        timeZone="America/New_York"
+      />,
+    );
+    expect(html).toContain('data-objective-marker="τ 0.999→0.99"');
+    expect(html).toContain("Objective Change");
+    expect(html).toContain("legend-line--objective");
+    expect(html).toContain('stroke-dasharray="2 2"');
+  });
 });

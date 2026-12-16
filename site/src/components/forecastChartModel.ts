@@ -1,5 +1,9 @@
 import { formatLocalAxisLabel, formatLocalDateTime, type AxisWindow } from "../data/timeFormat";
-import type { ActiveForecasterTimelineEntry, ActiveModelSeriesPayload } from "../data/types";
+import type {
+  ActiveForecasterTimelineEntry,
+  ActiveModelObjectiveTransition,
+  ActiveModelSeriesPayload,
+} from "../data/types";
 import { computeNiceTicks } from "./modelsTraceModel";
 
 export const CHART_W = 760;
@@ -17,6 +21,7 @@ export interface ChartModel {
   readonly actualPath: string;
   readonly forecastPath: string;
   readonly switches: readonly SwitchMarker[];
+  readonly objectiveChanges: readonly SwitchMarker[];
   readonly yTicks: readonly AxisTick[];
   readonly xTicks: readonly AxisTick[];
 }
@@ -114,9 +119,23 @@ function buildSwitches(
     }));
 }
 
+function buildObjectiveMarkers(
+  transitions: readonly ActiveModelObjectiveTransition[], s: Scale, timeZone?: string,
+): readonly SwitchMarker[] {
+  return transitions
+    .filter((tr) => tr.tsUtc >= s.startUtc && tr.tsUtc <= s.endUtc)
+    .map((tr) => ({
+      key: `obj-${tr.tsUtc}-${tr.toQuantile}`,
+      x: s.xOf(tr.tsUtc),
+      label: `τ ${tr.fromQuantile}→${tr.toQuantile}`,
+      tooltip: `Objective changed from τ=${tr.fromQuantile} (${tr.fromRatioLabel}) to τ=${tr.toQuantile} (${tr.toRatioLabel}) at ${formatLocalDateTime(tr.tsUtc, timeZone)}`,
+    }));
+}
+
 function build24hModel(
   series: ActiveModelSeriesPayload, timeline: readonly ActiveForecasterTimelineEntry[],
   horizonSeconds: number, startUtc: number, asOfUtc: number, timeZone?: string,
+  objectiveTransitions: readonly ActiveModelObjectiveTransition[] = [],
 ): ChartModel {
   const pts = series.detail24h.filter((p) => p.tsUtc >= startUtc && p.tsUtc <= asOfUtc);
   const vals = pts.flatMap((p) => [p.actualKw, p.forecastKw]).filter((v): v is number => v !== null);
@@ -125,13 +144,16 @@ function build24hModel(
     hasData: vals.length > 0, bandPaths: [],
     actualPath: buildLinePath(pts.map((p) => [p.tsUtc, p.actualKw] as const), s),
     forecastPath: buildLinePath(pts.map((p) => [p.tsUtc, p.forecastKw] as const), s),
-    switches: buildSwitches(timeline, horizonSeconds, s, timeZone), ...buildAxes(s, "24h", timeZone),
+    switches: buildSwitches(timeline, horizonSeconds, s, timeZone),
+    objectiveChanges: buildObjectiveMarkers(objectiveTransitions, s, timeZone),
+    ...buildAxes(s, "24h", timeZone),
   };
 }
 
 function buildEnvelopeModel(
   series: ActiveModelSeriesPayload, timeline: readonly ActiveForecasterTimelineEntry[],
   horizonSeconds: number, startUtc: number, asOfUtc: number, window: AxisWindow, timeZone?: string,
+  objectiveTransitions: readonly ActiveModelObjectiveTransition[] = [],
 ): ChartModel {
   const buckets = series.hourly30d.filter((b) => b.bucketStartUtc + 3600 >= startUtc && b.bucketStartUtc <= asOfUtc);
   const vals = buckets
@@ -144,16 +166,19 @@ function buildEnvelopeModel(
     bandPaths: buildBandPaths(buckets.map((b) => [mid(b.bucketStartUtc), b.actualMinKw, b.actualMaxKw] as const), s),
     actualPath: buildLinePath(buckets.map((b) => [mid(b.bucketStartUtc), b.actualMaxKw] as const), s),
     forecastPath: buildLinePath(buckets.map((b) => [mid(b.bucketStartUtc), b.forecastAtMaxActualKw] as const), s),
-    switches: buildSwitches(timeline, horizonSeconds, s, timeZone), ...buildAxes(s, window, timeZone),
+    switches: buildSwitches(timeline, horizonSeconds, s, timeZone),
+    objectiveChanges: buildObjectiveMarkers(objectiveTransitions, s, timeZone),
+    ...buildAxes(s, window, timeZone),
   };
 }
 
 export function buildChartModel(
   series: ActiveModelSeriesPayload, timeline: readonly ActiveForecasterTimelineEntry[],
   horizonSeconds: number, asOfUtc: number, window: AxisWindow, timeZone?: string,
+  objectiveTransitions: readonly ActiveModelObjectiveTransition[] = [],
 ): ChartModel {
   const startUtc = asOfUtc - WINDOW_SECS[window];
   return window === "24h"
-    ? build24hModel(series, timeline, horizonSeconds, startUtc, asOfUtc, timeZone)
-    : buildEnvelopeModel(series, timeline, horizonSeconds, startUtc, asOfUtc, window, timeZone);
+    ? build24hModel(series, timeline, horizonSeconds, startUtc, asOfUtc, timeZone, objectiveTransitions)
+    : buildEnvelopeModel(series, timeline, horizonSeconds, startUtc, asOfUtc, window, timeZone, objectiveTransitions);
 }

@@ -1,6 +1,10 @@
 import { useState, type ReactElement } from "react";
 import { normalizeTimeZone, type AxisWindow } from "../data/timeFormat";
-import type { ActiveForecasterTimelineEntry, ActiveModelSeriesPayload } from "../data/types";
+import type {
+  ActiveForecasterTimelineEntry,
+  ActiveModelObjectiveTransition,
+  ActiveModelSeriesPayload,
+} from "../data/types";
 import {
   CHART_H,
   CHART_W,
@@ -24,6 +28,7 @@ import { AlignedChartsScroll, PinballDiagnosticsStrip } from "./PinballDiagnosti
 export interface ForecastVsActualChartProps {
   readonly series: ActiveModelSeriesPayload;
   readonly timeline: readonly ActiveForecasterTimelineEntry[];
+  readonly objectiveTransitions?: readonly ActiveModelObjectiveTransition[];
   readonly horizonSeconds: number;
   readonly asOfUtc: number;
   readonly targetQuantile?: number;
@@ -34,7 +39,13 @@ export interface ForecastVsActualChartProps {
 const CHART_WINDOWS: readonly AxisWindow[] = ["24h", "7d", "30d"];
 const WINDOW_SECS: Readonly<Record<AxisWindow, number>> = { "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400 };
 
-function ChartLegend({ window, hasSwitches }: { readonly window: AxisWindow; readonly hasSwitches: boolean }): ReactElement {
+function ChartLegend({
+  window, hasSwitches, hasObjectiveChanges,
+}: {
+  readonly window: AxisWindow;
+  readonly hasSwitches: boolean;
+  readonly hasObjectiveChanges: boolean;
+}): ReactElement {
   return (
     <div className="chart-legend meta">
       <span className="legend-item">
@@ -55,6 +66,12 @@ function ChartLegend({ window, hasSwitches }: { readonly window: AxisWindow; rea
         <span className="legend-item">
           <span className="legend-line legend-line--switch" />
           Forecaster Switch
+        </span>
+      )}
+      {hasObjectiveChanges && (
+        <span className="legend-item">
+          <span className="legend-line legend-line--objective" />
+          Objective Change
         </span>
       )}
     </div>
@@ -81,6 +98,13 @@ function ForecastSvg({ model, title }: { readonly model: ChartModel; readonly ti
           <title>{mk.tooltip}</title>
         </g>
       ))}
+      {model.objectiveChanges.map((mk) => (
+        <g key={mk.key} data-objective-marker={mk.label}>
+          <line x1={mk.x} y1={PAD_T} x2={mk.x} y2={CHART_H - PAD_B} stroke="var(--accent)" strokeWidth="1.3" strokeDasharray="2 2" />
+          <text x={mk.x + 3} y={PAD_T + 20} fontSize="9" fill="var(--accent)">{mk.label}</text>
+          <title>{mk.tooltip}</title>
+        </g>
+      ))}
       {model.actualPath && <path d={model.actualPath} fill="none" stroke="var(--text)" strokeWidth="1.8" />}
       {model.forecastPath && <path d={model.forecastPath} fill="none" stroke="var(--accent)" strokeWidth="1.8" strokeDasharray="5 3" />}
       {model.xTicks.map((t, i) => (
@@ -98,17 +122,26 @@ function ForecastSvg({ model, title }: { readonly model: ChartModel; readonly ti
 }
 
 export function ForecastVsActualChart({
-  series, timeline, horizonSeconds, asOfUtc, targetQuantile = 0.99, initialWindow = "30d", timeZone,
+  series, timeline, objectiveTransitions = [], horizonSeconds, asOfUtc, targetQuantile = 0.99, initialWindow = "30d", timeZone,
 }: ForecastVsActualChartProps): ReactElement {
   const [window, setWindow] = useState<AxisWindow>(initialWindow);
   const tz = normalizeTimeZone(timeZone);
   const startUtc = asOfUtc - WINDOW_SECS[window];
-  const model = buildChartModel(series, timeline, horizonSeconds, asOfUtc, window, tz);
-  const switchInputs: readonly PinballSwitchInput[] = timeline.slice(1).map((entry) => ({
-    key: `${entry.effectiveFromUtc}-${entry.forecasterId}`,
-    tsUtc: entry.effectiveFromUtc + horizonSeconds,
-    label: entry.forecasterId,
-  }));
+  const model = buildChartModel(series, timeline, horizonSeconds, asOfUtc, window, tz, objectiveTransitions);
+  const switchInputs: readonly PinballSwitchInput[] = [
+    ...timeline.slice(1).map((entry) => ({
+      key: `${entry.effectiveFromUtc}-${entry.forecasterId}`,
+      tsUtc: entry.effectiveFromUtc + horizonSeconds,
+      label: entry.forecasterId,
+      kind: "switch" as const,
+    })),
+    ...objectiveTransitions.map((tr) => ({
+      key: `obj-${tr.tsUtc}-${tr.toQuantile}`,
+      tsUtc: tr.tsUtc,
+      label: `τ ${tr.fromQuantile}→${tr.toQuantile}`,
+      kind: "objective" as const,
+    })),
+  ];
   const strip = window === "24h"
     ? buildDetailExceedanceStrip(series.detail24h, startUtc, asOfUtc, tz)
     : buildHourlyExceedanceStrip(
@@ -143,7 +176,11 @@ export function ForecastVsActualChart({
           ))}
         </div>
       </div>
-      <ChartLegend window={window} hasSwitches={model.switches.length > 0} />
+      <ChartLegend
+        window={window}
+        hasSwitches={model.switches.length > 0}
+        hasObjectiveChanges={model.objectiveChanges.length > 0}
+      />
       {!model.hasData ? (
         <p className="meta">No forecast or actual points in this window yet.</p>
       ) : (

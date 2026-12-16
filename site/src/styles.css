@@ -252,6 +252,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .legend-line--actual { border-top-color: var(--text); }
 .legend-line--forecast { border-top: 2px dashed var(--accent); }
 .legend-line--switch { border-top: 2px dashed var(--warn); }
+.legend-line--objective { border-top: 2px dotted var(--accent); }
 .legend-line--baseline { border-top: 2px dotted var(--muted); }
 .legend-swatch { display: inline-block; width: 14px; height: 10px; background: var(--accent-bg); border: 1px solid var(--border); }
 .legend-swatch--err { background: var(--err-bg); border-color: var(--err); }
