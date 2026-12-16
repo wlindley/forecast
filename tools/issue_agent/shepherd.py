@@ -28,7 +28,10 @@ from issue_agent.prompt import shepherd_ci_fix_prompt, shepherd_conflict_prompt
 from issue_agent.shepherd_policy import (
     CheckStatus,
     PullRequestState,
+    format_countersign_body,
     format_escalation_comment,
+    has_bot_github_approval,
+    is_owner_authored,
     is_workflow_path,
 )
 from issue_agent.thread import Trust
@@ -158,13 +161,23 @@ class Shepherd:
         )
         return ShepherdResult(True, ShepherdAction.ESCALATED, head_oid=head)
 
+    def _ensure_countersigned(self, pr: PullRequestState) -> bool:
+        if not is_owner_authored(pr, self._trust.owner) or has_bot_github_approval(pr, self._trust):
+            return False
+        body = format_countersign_body(pr.thread.number, self._trust.owner)
+        self._gh.approve_pr(pr.thread.number, body)
+        return True
+
     def _handle_up_to_date(self, pr: PullRequestState, cwd: str, head: str) -> ShepherdResult:
         if pr.check_status is CheckStatus.PASSED:
+            self._ensure_countersigned(pr)
             self._gh.merge_pr(pr.thread.number, head)
             return ShepherdResult(True, ShepherdAction.MERGED, head_oid=head)
         if pr.check_status is CheckStatus.PENDING:
+            countersigned = self._ensure_countersigned(pr)
             if pr.auto_merge_enabled:
-                return ShepherdResult(True, ShepherdAction.NOOP, head_oid=head)
+                action = ShepherdAction.ARMED_AUTO_MERGE if countersigned else ShepherdAction.NOOP
+                return ShepherdResult(True, action, head_oid=head)
             self._gh.enable_auto_merge(pr.thread.number, head)
             return ShepherdResult(True, ShepherdAction.ARMED_AUTO_MERGE, head_oid=head)
         return self._handle_ci_failure(pr, cwd, head)
@@ -173,6 +186,7 @@ class Shepherd:
         if self._git.start_merge(cwd, f"origin/{pr.base_ref}") is MergeOutcomeKind.CLEAN:
             new_sha = self._git.commit_merge(cwd)
             self._git.push_branch(cwd, pr.head_ref)
+            self._ensure_countersigned(pr)
             self._gh.enable_auto_merge(pr.thread.number, new_sha)
             return ShepherdResult(True, ShepherdAction.UPDATED_CLEAN, head_oid=new_sha)
         return self._handle_conflict(pr, cwd, main_oid)
@@ -231,6 +245,7 @@ class Shepherd:
         verdict = parse_agent_verdict(verdict_path)
         if det.is_trivial and not state.untracked_files and verdict.verdict is Verdict.TRIVIAL:
             self._git.push_branch(cwd, pr.head_ref)
+            self._ensure_countersigned(pr)
             self._gh.enable_auto_merge(pr.thread.number, state.head_oid)
             return _from_run(True, ShepherdAction.RESOLVED_TRIVIAL, run_res, state.head_oid)
         if err := self._disarm_or_error(pr.thread.number):

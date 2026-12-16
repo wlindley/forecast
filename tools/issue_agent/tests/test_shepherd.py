@@ -20,7 +20,7 @@ from issue_agent.tests.fakes import (
     FakeShepherdGitHub,
     VerdictFakeRunner,
 )
-from issue_agent.thread import MARKER, Entry, Kind, Thread, Trust
+from issue_agent.thread import MARKER, Entry, EntryKind, Kind, Thread, Trust
 
 OWNER = "wlindley"
 BOT = "forecast-agent[bot]"
@@ -74,8 +74,9 @@ class ShepherdFastPathTest(unittest.TestCase):
     def test_up_to_date_passed_merges_directly_without_llm(self) -> None:
         git, gh, runner = FakeShepherdGit(), FakeShepherdGitHub(), VerdictFakeRunner()
         res = Shepherd(git, gh, runner, TRUST).run(make_pr(check_status=CheckStatus.PASSED), "/w", THEIRS)
-        self.assertEqual((res.ok, res.action), (True, ShepherdAction.MERGED))
+        self.assertEqual(res.action, ShepherdAction.MERGED)
         self.assertEqual(gh.merged, [(42, OURS)])
+        self.assertEqual(gh.approved, [])
         self.assertEqual(runner.calls, [])
 
     def test_up_to_date_pending_arms_or_noops(self) -> None:
@@ -262,6 +263,106 @@ class ShepherdConflictAndCiTest(unittest.TestCase):
         self.assertEqual((res_red.ok, res_red.action), (True, ShepherdAction.ESCALATED))
         self.assertEqual(gh_red.auto_enabled, [])
         self.assertIn("hard red-line path touched: AGENTS.md", gh_red.comments[0][1])
+
+
+def make_owner_pr(
+    *,
+    check_status: CheckStatus = CheckStatus.PASSED,
+    auto_merge_enabled: bool = False,
+    bot_approved: bool = False,
+    failed_check_run_id: int | None = None,
+) -> PullRequestState:
+    t0 = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
+    t1 = datetime(2026, 1, 1, 0, 5, tzinfo=timezone.utc)
+    t2 = datetime(2026, 1, 1, 0, 6, tzinfo=timezone.utc)
+    entries = (
+        Entry(OWNER, "Manual PR body", t0, kind=EntryKind.ISSUE_BODY),
+        Entry(OWNER, "approved", t1, kind=EntryKind.ISSUE_COMMENT, source_id=1),
+    )
+    reviews = (ReviewDecision(BOT, ReviewState.APPROVED, t2, 9),) if bot_approved else ()
+    thread = Thread(Kind.PULL_REQUEST, 42, "Manual fix", "https://example.test/pr/42", entries)
+    return PullRequestState(
+        thread=thread, head_ref="manual-fix", head_oid=OURS, base_ref="main",
+        is_draft=False, is_cross_repo=False, auto_merge_enabled=auto_merge_enabled,
+        reviews=reviews, check_status=check_status, failed_check_run_id=failed_check_run_id,
+    )
+
+
+class ShepherdOwnerCountersignTest(unittest.TestCase):
+    def test_owner_pr_countersigns_up_to_date_paths_and_skips_duplicate(self) -> None:
+        git, runner = FakeShepherdGit(), VerdictFakeRunner()
+        gh_pass = FakeShepherdGitHub()
+        res_pass = Shepherd(git, gh_pass, runner, TRUST).run(make_owner_pr(), "/w", THEIRS)
+        self.assertEqual((res_pass.ok, res_pass.action), (True, ShepherdAction.MERGED))
+        self.assertEqual(gh_pass.events, ["approve:42", "merge:42"])
+        self.assertIn(MARKER, gh_pass.approved[0][1])
+
+        gh_pend = FakeShepherdGitHub()
+        res_pend = Shepherd(git, gh_pend, runner, TRUST).run(make_owner_pr(check_status=CheckStatus.PENDING), "/w", THEIRS)
+        self.assertEqual(res_pend.action, ShepherdAction.ARMED_AUTO_MERGE)
+        self.assertEqual(gh_pend.events, ["approve:42", "enable:42"])
+
+        gh_auto = FakeShepherdGitHub()
+        res_auto = Shepherd(git, gh_auto, runner, TRUST).run(
+            make_owner_pr(check_status=CheckStatus.PENDING, auto_merge_enabled=True), "/w", THEIRS,
+        )
+        self.assertEqual(res_auto.action, ShepherdAction.ARMED_AUTO_MERGE)
+        self.assertEqual(gh_auto.events, ["approve:42"])
+
+        gh_noop = FakeShepherdGitHub()
+        res_noop = Shepherd(git, gh_noop, runner, TRUST).run(
+            make_owner_pr(check_status=CheckStatus.PENDING, auto_merge_enabled=True, bot_approved=True), "/w", THEIRS,
+        )
+        self.assertEqual(res_noop.action, ShepherdAction.NOOP)
+        self.assertEqual(gh_noop.events, [])
+
+        gh_dup = FakeShepherdGitHub()
+        res_dup = Shepherd(git, gh_dup, runner, TRUST).run(make_owner_pr(bot_approved=True), "/w", THEIRS)
+        self.assertEqual(res_dup.action, ShepherdAction.MERGED)
+        self.assertEqual(gh_dup.events, ["merge:42"])
+
+    def test_owner_pr_countersigns_behind_clean_and_trivial_conflict(self) -> None:
+        git_clean = FakeShepherdGit(up_to_date=False, merge_outcome=MergeOutcomeKind.CLEAN)
+        gh_clean = FakeShepherdGitHub()
+        res_clean = Shepherd(git_clean, gh_clean, VerdictFakeRunner(), TRUST).run(make_owner_pr(), "/w", THEIRS)
+        self.assertEqual(res_clean.action, ShepherdAction.UPDATED_CLEAN)
+        self.assertEqual(gh_clean.events, ["approve:42", "enable:42"])
+
+        git_triv = FakeShepherdGit(
+            up_to_date=False, merge_outcome=MergeOutcomeKind.CONFLICT,
+            snapshot=make_conflict_snapshot(),
+            resolved_state=make_resolved_state(b"top\nfrom m import a, b, c, d\n"),
+        )
+        gh_triv = FakeShepherdGitHub()
+        triv_runner = VerdictFakeRunner(verdict_payload=json.dumps({"verdict": "trivial", "summary": "ok"}))
+        res_triv = Shepherd(git_triv, gh_triv, triv_runner, TRUST).run(make_owner_pr(), "/w", THEIRS)
+        self.assertEqual(res_triv.action, ShepherdAction.RESOLVED_TRIVIAL)
+        self.assertEqual(gh_triv.events, ["disable:42", "approve:42", "enable:42"])
+
+    def test_owner_pr_never_countersigns_on_escalations(self) -> None:
+        triv_runner = VerdictFakeRunner(verdict_payload=json.dumps({"verdict": "trivial", "summary": "ok"}))
+        gh_wf = FakeShepherdGitHub()
+        res_wf = Shepherd(FakeShepherdGit(changed=(".github/workflows/ci.yml",)), gh_wf, triv_runner, TRUST).run(make_owner_pr(), "/w", THEIRS)
+        self.assertEqual(res_wf.action, ShepherdAction.ESCALATED)
+        self.assertEqual(gh_wf.approved, [])
+
+        git_sig = FakeShepherdGit(
+            up_to_date=False, merge_outcome=MergeOutcomeKind.CONFLICT,
+            snapshot=make_conflict_snapshot(),
+            resolved_state=make_resolved_state(b"top\nfrom m import a, b, c, d\n"),
+        )
+        sig_runner = VerdictFakeRunner(verdict_payload=json.dumps({"verdict": "significant", "summary": "big"}))
+        gh_sig = FakeShepherdGitHub()
+        res_sig = Shepherd(git_sig, gh_sig, sig_runner, TRUST).run(make_owner_pr(), "/w", THEIRS)
+        self.assertEqual(res_sig.action, ShepherdAction.ESCALATED)
+        self.assertEqual(gh_sig.approved, [])
+
+        gh_ci = FakeShepherdGitHub()
+        res_ci = Shepherd(FakeShepherdGit(up_to_date=True, changed=("a.py",)), gh_ci, sig_runner, TRUST).run(
+            make_owner_pr(check_status=CheckStatus.FAILED, failed_check_run_id=777), "/w", THEIRS,
+        )
+        self.assertEqual(res_ci.action, ShepherdAction.ESCALATED)
+        self.assertEqual(gh_ci.approved, [])
 
 
 if __name__ == "__main__":

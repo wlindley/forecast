@@ -7,11 +7,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from issue_agent.agy_runner import RunResult
-from issue_agent.dispatch import OfflineEnv, _parse_args, dispatch
+from issue_agent.dispatch import (
+    OfflineEnv,
+    _parse_args,
+    _shepherd_fingerprint,
+    dispatch,
+)
 from issue_agent.manual_step_policy import MANUAL_STEP_LABEL, MANUAL_STEP_MARKER, ClosedManualStepIssue
 from issue_agent.manual_step_verifier import ManualStepVerifier
 from issue_agent.shepherd import Shepherd
-from issue_agent.shepherd_policy import CheckStatus, PullRequestState, ReviewDecision, ReviewState
+from issue_agent.shepherd_policy import (
+    CheckStatus,
+    PullRequestState,
+    ReviewDecision,
+    ReviewState,
+    format_escalation_comment,
+)
 from issue_agent.tests.fakes import (
     FakeClock,
     FakeManualStepGitHub,
@@ -22,9 +33,10 @@ from issue_agent.tests.fakes import (
     FakeSource,
     FakeWorkspace,
     SequenceFakeRunner as FakeRunner,
+    SlowFakeRunner,
     VerdictFakeRunner,
 )
-from issue_agent.thread import MARKER, Entry, Kind, Thread, Trust
+from issue_agent.thread import MARKER, Entry, EntryKind, Kind, Thread, Trust
 
 OWNER = "wlindley"
 TRUST = Trust(OWNER, {"forecast-agent[bot]"})
@@ -357,18 +369,10 @@ class ShepherdDispatchTest(unittest.TestCase):
         git, gh = FakeShepherdGit(), FakeShepherdGitHub()
         shepherd = Shepherd(git, gh, VerdictFakeRunner(), TRUST)
         pr_source = FakeShepherdPRSource([deferred_pr, eligible_pr])
-        release = threading.Event()
-
-        class SlowWorker:
-            def run(self, prompt: str, cwd: str, model: str | None = None) -> RunResult:
-                del prompt, cwd, model
-                release.wait(timeout=0.05)
-                return RunResult(True)
-
         ws = FakeWorkspace()
         with tempfile.TemporaryDirectory() as td:
             rc = dispatch(
-                FakeSource([deferred_pr.thread]), SlowWorker(), TRUST, "/src", Path(td),
+                FakeSource([deferred_pr.thread]), SlowFakeRunner(), TRUST, "/src", Path(td),
                 max_workers=2, workspace=ws, poll_interval_s=0.01, pickup_window_s=10.0,
                 out=io.StringIO(), shepherd=shepherd, pr_source=pr_source,
             )
@@ -387,6 +391,66 @@ class ShepherdDispatchTest(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
             self.assertIn("0 pending", out.getvalue())
+
+    def _owner_pr(
+        self,
+        number: int,
+        *extra: Entry,
+        check_status: CheckStatus = CheckStatus.PASSED,
+        reviews: tuple[ReviewDecision, ...] = (),
+    ) -> PullRequestState:
+        t0 = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
+        entries = (Entry(OWNER, f"Manual PR #{number}", t0, kind=EntryKind.ISSUE_BODY), *extra)
+        thread = Thread(Kind.PULL_REQUEST, number, f"Manual {number}", f"https://example.test/pr/{number}", entries)
+        return PullRequestState(
+            thread=thread, head_ref=f"manual-{number}", head_oid="a" * 40, base_ref="main",
+            is_draft=False, is_cross_repo=False, auto_merge_enabled=False,
+            reviews=reviews, check_status=check_status,
+        )
+
+    def test_shepherd_fingerprint_tracks_bot_approval(self) -> None:
+        t5 = datetime(2026, 1, 1, 0, 5, tzinfo=timezone.utc)
+        t8 = datetime(2026, 1, 1, 0, 8, tzinfo=timezone.utc)
+        approved_c = Entry(OWNER, "approved", t5, kind=EntryKind.ISSUE_COMMENT, source_id=1)
+        without_bot = self._owner_pr(11, approved_c, check_status=CheckStatus.PENDING)
+        with_bot = self._owner_pr(
+            11, approved_c, check_status=CheckStatus.PENDING,
+            reviews=(ReviewDecision("forecast-agent[bot]", ReviewState.APPROVED, t8, 9),),
+        )
+        self.assertNotEqual(
+            _shepherd_fingerprint(without_bot, "m" * 40, TRUST),
+            _shepherd_fingerprint(with_bot, "m" * 40, TRUST),
+        )
+
+    def test_owner_pr_pickup_dedup_and_reapproval_after_escalation(self) -> None:
+        t5 = datetime(2026, 1, 1, 0, 5, tzinfo=timezone.utc)
+        t8 = datetime(2026, 1, 1, 0, 8, tzinfo=timezone.utc)
+        t10 = datetime(2026, 1, 1, 0, 10, tzinfo=timezone.utc)
+        approved_c = Entry(OWNER, "approved", t5, kind=EntryKind.ISSUE_COMMENT, source_id=1)
+        esc = Entry(
+            "forecast-agent[bot]",
+            format_escalation_comment(12, "a" * 40, "ci", ["failed"], "fixed", ["a.py"]),
+            t8, kind=EntryKind.ISSUE_COMMENT, source_id=2,
+        )
+        reapproved_c = Entry(OWNER, "approved", t10, kind=EntryKind.ISSUE_COMMENT, source_id=3)
+        pr_ready = self._owner_pr(11, approved_c)
+        pr_paused = self._owner_pr(12, approved_c, esc)
+        pr_resumed = self._owner_pr(12, approved_c, esc, reapproved_c)
+        git, gh = FakeShepherdGit(), FakeShepherdGitHub()
+        shepherd = Shepherd(git, gh, VerdictFakeRunner(), TRUST)
+        pr_source = FakeShepherdPRSource(polls=[[pr_ready, pr_paused], [pr_ready, pr_resumed]])
+        ws = FakeWorkspace()
+        with tempfile.TemporaryDirectory() as td:
+            rc = dispatch(
+                FakeSource([make_thread(10)]), SlowFakeRunner(), TRUST, "/src", Path(td),
+                max_workers=2, workspace=ws, poll_interval_s=0.01, pickup_window_s=10.0,
+                out=io.StringIO(), shepherd=shepherd, pr_source=pr_source,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(ws.opened.count("/work/shepherd-11"), 1)
+            self.assertEqual(ws.opened.count("/work/shepherd-12"), 1)
+            self.assertEqual([n for n, _ in gh.approved], [11, 12])
+            self.assertEqual(gh.merged, [(11, "a" * 40), (12, "a" * 40)])
 
 
 def _make_closed_manual_step(number: int, closed_minute: int = 10) -> ClosedManualStepIssue:
@@ -410,17 +474,9 @@ class ManualStepDispatchTest(unittest.TestCase):
         ms_source = FakeManualStepSource(polls=[[issue], [issue]])
         ws = FakeWorkspace()
         out = io.StringIO()
-        release = threading.Event()
-
-        class SlowWorker:
-            def run(self, prompt: str, cwd: str, model: str | None = None) -> RunResult:
-                del prompt, cwd, model
-                release.wait(timeout=0.05)
-                return RunResult(True)
-
         with tempfile.TemporaryDirectory() as td:
             rc = dispatch(
-                FakeSource([make_thread(10)]), SlowWorker(), TRUST, "/src", Path(td),
+                FakeSource([make_thread(10)]), SlowFakeRunner(), TRUST, "/src", Path(td),
                 max_workers=2, workspace=ws, poll_interval_s=0.01, pickup_window_s=10.0, out=out,
                 manual_step_verifier=verifier, manual_step_source=ms_source,
             )
