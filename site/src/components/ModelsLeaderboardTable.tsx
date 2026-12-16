@@ -1,4 +1,5 @@
 import type { ReactElement } from "react";
+import { coverageTintClass } from "./coverageTone";
 import type {
   AggregatedModelRow,
   LeaderboardSortKey,
@@ -28,26 +29,24 @@ function fmtSkill(v: number | null): string {
   return v > 0 ? `+${v.toFixed(3)}` : v.toFixed(3);
 }
 
-function coveragePill(cov: number | null): string {
-  if (cov === null) return "pill";
-  if (cov >= 99.9) return "pill pill--ok";
-  if (cov >= 99.0) return "pill pill--warn";
-  return "pill pill--err";
-}
-
 function seriesTooltip(s: SeriesStatusSummary): string {
   const wql = s.normalizedPinballPct === null ? "n/a" : `${s.normalizedPinballPct.toFixed(3)}%`;
   const cov = s.coveragePct === null ? "n/a" : `${s.coveragePct.toFixed(2)}%`;
   return `${s.seriesId} · wQL ${wql} · Coverage ${cov} · ${s.exceedanceCount} exceedances`;
 }
 
-function SeriesStatusPills({ items }: { readonly items: readonly SeriesStatusSummary[] }): ReactElement {
+function SeriesStatusPills({
+  items, targetQuantile,
+}: {
+  readonly items: readonly SeriesStatusSummary[];
+  readonly targetQuantile: number;
+}): ReactElement {
   return (
     <div className="pill-row pill-row--tight pill-row--nowrap">
       {items.map((s) => (
         <span
           key={s.seriesId}
-          className={`${coveragePill(s.coveragePct)} mono`}
+          className={`${coverageTintClass(s.coveragePct, targetQuantile)} mono`}
           data-series-pill={s.seriesId}
           title={seriesTooltip(s)}
         >
@@ -59,10 +58,11 @@ function SeriesStatusPills({ items }: { readonly items: readonly SeriesStatusSum
 }
 
 function LeaderboardRow({
-  row, hasTrace, selected, onSelectModel,
+  row, hasTrace, selected, targetQuantile, onSelectModel,
 }: {
   readonly row: AggregatedModelRow; readonly hasTrace: boolean;
-  readonly selected: boolean; readonly onSelectModel: (modelAlias: string) => void;
+  readonly selected: boolean; readonly targetQuantile: number;
+  readonly onSelectModel: (modelAlias: string) => void;
 }): ReactElement {
   const showSubtitle = row.modelName !== row.modelAlias;
   const rowClass = [selected ? "row--selected" : "", hasTrace ? "row--clickable" : ""].filter(Boolean).join(" ") || undefined;
@@ -108,8 +108,8 @@ function LeaderboardRow({
       </td>
       <td className="mono num num--strong">{fmt(row.normalizedPinballPct, 3, "%")}</td>
       <td className="mono num">{fmtSkill(row.pinballSkillScore)}</td>
-      <td><span className={`${coveragePill(row.coveragePct)} mono`}>{fmt(row.coveragePct, 2, "%")}</span></td>
-      <td><SeriesStatusPills items={row.seriesBreakdown} /></td>
+      <td><span className={`${coverageTintClass(row.coveragePct, targetQuantile)} mono`}>{fmt(row.coveragePct, 2, "%")}</span></td>
+      <td><SeriesStatusPills items={row.seriesBreakdown} targetQuantile={targetQuantile} /></td>
       <td className="mono num">{row.exceedanceCount.toLocaleString("en-US")}</td>
       <td className="mono num">{fmt(row.abstentionRatePct, 2, "%")}</td>
       <td className="mono num" title={`fit ${row.fitSeconds.toFixed(2)}s · predict ${row.predictSeconds.toFixed(2)}s`}>
@@ -120,13 +120,15 @@ function LeaderboardRow({
 }
 
 export function ModelsLeaderboardCard({
-  rows, sortKey, sortDir, onSort, selectedModelAlias, availableModelAliases, onSelectModel, failedModels = [],
+  rows, sortKey, sortDir, onSort, selectedModelAlias, availableModelAliases, onSelectModel,
+  failedModels = [], targetQuantile = 0.99,
 }: {
   readonly rows: readonly AggregatedModelRow[]; readonly sortKey: LeaderboardSortKey;
   readonly sortDir: SortDirection; readonly onSort: (key: LeaderboardSortKey) => void;
   readonly selectedModelAlias: string | null; readonly availableModelAliases: ReadonlySet<string>;
   readonly onSelectModel: (modelAlias: string) => void;
   readonly failedModels?: readonly string[];
+  readonly targetQuantile?: number;
 }): ReactElement {
   const staleRows = rows.filter((r) => r.isStale);
   return (
@@ -172,6 +174,7 @@ export function ModelsLeaderboardCard({
                   row={row}
                   hasTrace={availableModelAliases.has(row.modelAlias)}
                   selected={row.modelAlias === selectedModelAlias}
+                  targetQuantile={targetQuantile}
                   onSelectModel={onSelectModel}
                 />
               ))}

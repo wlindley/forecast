@@ -87,6 +87,7 @@ export function ModelsPage({ entry, snapshot, timeZone }: PageProps): ReactEleme
   const resolvedViewMode: TraceViewMode =
     traceViewMode ?? (modelTraces.some((t) => t.detailTail.length > 0) ? "detail" : "hourly");
   const filteredDistributions = filterDistributions(data.monteCarloDistributions, filter);
+  const activeTargetQuantile = filter.targetQuantile ?? data.latestRun.targetQuantiles[0] ?? 0.99;
 
   return (
     <div className="stack">
@@ -107,6 +108,7 @@ export function ModelsPage({ entry, snapshot, timeZone }: PageProps): ReactEleme
         availableModelAliases={availableModelAliases}
         onSelectModel={setSelectedModelAlias}
         failedModels={data.latestRun.failedModels}
+        targetQuantile={activeTargetQuantile}
       />
       <ModelsTracePanel
         traces={modelTraces}
