@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from "react";
+import { useState, type ReactElement, type ReactNode } from "react";
 import {
   DIAG_PAD_L,
   DIAG_PAD_R,
@@ -17,6 +17,16 @@ import {
   type PinballSwitchLine,
   type SeriesExceedanceStripRow,
 } from "./pinballDiagnostics";
+
+export function AlignedChartsScroll({ children }: { readonly children: ReactNode }): ReactElement {
+  return (
+    <div className="aligned-charts-shell">
+      <div className="svg-scroll-wrap svg-scroll-wrap--aligned" data-aligned-scroll="1">
+        <div className="aligned-charts-track">{children}</div>
+      </div>
+    </div>
+  );
+}
 
 function fmtKw(v: number | null): string {
   if (v === null) return "n/a";
@@ -171,7 +181,7 @@ function PinballModeToggle({
 
 function PinballCostLegend({ hasBaseline }: { readonly hasBaseline: boolean }): ReactElement {
   return (
-    <div className="chart-legend meta" style={{ marginBottom: "0.35rem" }}>
+    <div className="chart-legend meta aligned-charts-sticky" style={{ marginBottom: "0.35rem" }}>
       <span className="legend-item">
         <span className="legend-swatch legend-swatch--err" />
         Shortfall Cost (τ · shortfall)
@@ -257,14 +267,12 @@ function PinballChartSection({
   if (!model.hasData) return null;
   return (
     <>
-      <div className="diag-subhead diag-subhead--split">
+      <div className="diag-subhead diag-subhead--split aligned-charts-sticky">
         {summaryLine}
         <PinballModeToggle mode={mode} stepLabel={stepLabel} onChange={onModeChange} />
       </div>
       <PinballCostLegend hasBaseline={Boolean(model.baselinePath)} />
-      <div className="svg-scroll-wrap">
-        <PinballSvg model={model} title={chartTitle} />
-      </div>
+      <PinballSvg model={model} title={chartTitle} />
     </>
   );
 }
@@ -285,7 +293,7 @@ export function PinballDiagnosticsStrip({
 
   return (
     <div className="diag-subpanel">
-      <div className="diag-subhead">
+      <div className="diag-subhead aligned-charts-sticky">
         <span className="meta">
           <strong>Exceedance Strip (untruncated):</strong>{" "}
           <span className="mono">{strip.totalExceedances.toLocaleString("en-US")}</span>{" "}
@@ -296,13 +304,11 @@ export function PinballDiagnosticsStrip({
           {unitName}
         </span>
       </div>
-      <div className="svg-scroll-wrap">
-        <ExceedanceStripSvg
-          strip={strip}
-          switches={pinball.switches}
-          title={`${titlePrefix} untruncated exceedance density strip`}
-        />
-      </div>
+      <ExceedanceStripSvg
+        strip={strip}
+        switches={pinball.switches}
+        title={`${titlePrefix} untruncated exceedance density strip`}
+      />
       <PinballChartSection
         model={pinball}
         summaryLine={<PinballSummaryLine model={pinball} tau={tau} />}
@@ -331,7 +337,7 @@ export function OverlayPinballDiagnosticsStrip({
 
   return (
     <div className="diag-subpanel">
-      <div className="diag-subhead">
+      <div className="diag-subhead aligned-charts-sticky">
         <span className="meta">
           <strong>Exceedance Strips (untruncated):</strong>{" "}
           {strips.map((row, idx) => (
@@ -344,9 +350,7 @@ export function OverlayPinballDiagnosticsStrip({
           ))}
         </span>
       </div>
-      <div className="svg-scroll-wrap">
-        <StackedExceedanceStripsSvg rows={strips} title={`${titlePrefix} untruncated exceedance strips`} />
-      </div>
+      <StackedExceedanceStripsSvg rows={strips} title={`${titlePrefix} untruncated exceedance strips`} />
       <PinballChartSection
         model={combined}
         summaryLine={<CombinedWqlSummaryLine model={combined} tau={tau} />}

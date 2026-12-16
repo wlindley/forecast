@@ -54,7 +54,10 @@ describe("modelsTraceModel axis polish", () => {
     expect(html).toContain('data-pinball-chart="1"');
     expect(html).toContain('data-pinball-mode="step"');
     expect(html).toContain("Combined wQL (τ=0.999):");
-    expect(html.split('class="svg-scroll-wrap"').length - 1).toBe(3);
+    expect(html.match(/class="[^"]*\bsvg-scroll-wrap\b/g)).toHaveLength(1);
+    expect(html.match(/data-aligned-scroll="1"/g)).toHaveLength(1);
+    expect(html.match(/<svg\b/g)).toHaveLength(3);
+    expect(html.match(/class="[^"]*\baligned-charts-sticky\b/g)).toHaveLength(3);
   });
 
   it("renders untruncated exceedance strip and pinball loss chart in single-series view", () => {
@@ -76,5 +79,9 @@ describe("modelsTraceModel axis polish", () => {
     expect(html.indexOf(">Per-5m</button>")).toBeLessThan(html.indexOf(">Cumulative</button>"));
     expect(html).toContain('data-pinball-baseline="1"');
     expect(html).toContain("Shortfall Cost");
+    expect(html.match(/class="[^"]*\bsvg-scroll-wrap\b/g)).toHaveLength(1);
+    expect(html.match(/data-aligned-scroll="1"/g)).toHaveLength(1);
+    expect(html.match(/<svg\b/g)).toHaveLength(3);
+    expect(html.match(/class="[^"]*\baligned-charts-sticky\b/g)).toHaveLength(3);
   });
 });
