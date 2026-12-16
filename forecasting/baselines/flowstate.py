@@ -23,7 +23,9 @@ from forecasting.baselines._flowstate_config import (
     resolve_flowstate_config,
 )
 from forecasting.baselines._flowstate_math import PreparedFlowStateGrid, extract_target_quantile, prepare_flowstate_grid
-from forecasting.models import ArtifactManifest, Forecast, ForecastContext, ForecasterSpec, ForecastRequest, HistorySpec
+from forecasting.models import (
+    ArtifactManifest, ComputeTier, Forecast, ForecastContext, ForecasterSpec, ForecastRequest, HistorySpec,
+)
 
 
 def _build_metadata(
@@ -59,6 +61,7 @@ class FlowStateForecaster(Forecaster):
             name=FLOWSTATE_MODEL_NAME, version=FLOWSTATE_MODEL_VERSION,
             history=HistorySpec(lookback_seconds=self._config.lookback_seconds),
             description="Zero-shot Granite FlowState-r1 (18.5M) CPU TSFM with 5m scale_factor and Student-t tail.",
+            compute_tier=ComputeTier.HEAVY,
         )
 
     @property

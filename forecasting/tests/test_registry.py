@@ -180,6 +180,26 @@ class ForecasterRegistryTest(unittest.TestCase):
             fc2 = store.load("e2e-1").forecaster.predict(ctx, req)
         self.assertEqual(fc2, fc1)
 
+    def test_compute_tier_assignments_and_ensemble_propagation(self) -> None:
+        reg = default_registry()
+        expected_heavy = {"chronos2_small", "flowstate_r1", "timestral_28m", "toto_2_22m"}
+        actual_heavy = {s.name for s in reg.specs if s.compute_tier is forecasting.ComputeTier.HEAVY}
+        self.assertEqual(actual_heavy, expected_heavy)
+        for spec in reg.specs:
+            if spec.name not in expected_heavy:
+                self.assertIs(spec.compute_tier, forecasting.ComputeTier.FAST, spec.name)
+
+        from forecasting.baselines.pinball_hedge_ensemble import PinballHedgeEnsembleForecaster
+        fast_ens = PinballHedgeEnsembleForecaster(
+            members=("persistence",), member_forecasters=(reg.create("persistence"),)
+        )
+        self.assertIs(fast_ens.spec.compute_tier, forecasting.ComputeTier.FAST)
+        heavy_ens = PinballHedgeEnsembleForecaster(
+            members=("persistence", "toto_2_22m"),
+            member_forecasters=(reg.create("persistence"), reg.create("toto_2_22m")),
+        )
+        self.assertIs(heavy_ens.spec.compute_tier, forecasting.ComputeTier.HEAVY)
+
 
 if __name__ == "__main__":
     unittest.main()

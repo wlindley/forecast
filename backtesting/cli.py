@@ -168,8 +168,8 @@ def _write_registry_text(
 
 
 def _run_list(args: argparse.Namespace, deps: _CliDeps) -> int:
-    direct = [{"name": s.name, "version": s.version} for s in deps.forecaster_registry.specs]
-    trainable = [{"name": s.name, "version": s.version} for s in deps.forecaster_registry.trainable_specs]
+    direct = [{"name": s.name, "version": s.version, "compute_tier": s.compute_tier.value} for s in deps.forecaster_registry.specs]
+    trainable = [{"name": s.name, "version": s.version, "compute_tier": s.compute_tier.value} for s in deps.forecaster_registry.trainable_specs]
     generators = list(deps.generator_registry.names)
     metrics = [{"name": n, "lower_is_better": deps.metric_registry.get(n).lower_is_better} for n in deps.metric_registry.names]
     if args.as_json:
