@@ -73,7 +73,7 @@ export function ModelsPage({ entry, snapshot, timeZone }: PageProps): ReactEleme
   };
 
   const modelRows = sortLeaderboard(
-    aggregateLeaderboardByModel(filterBySlice(data.leaderboard, filter)),
+    aggregateLeaderboardByModel(filterBySlice(data.leaderboard, filter), data.latestRun),
     sortKey,
     sortDir,
   );
@@ -106,6 +106,7 @@ export function ModelsPage({ entry, snapshot, timeZone }: PageProps): ReactEleme
         selectedModelAlias={activeModelAlias}
         availableModelAliases={availableModelAliases}
         onSelectModel={setSelectedModelAlias}
+        failedModels={data.latestRun.failedModels}
       />
       <ModelsTracePanel
         traces={modelTraces}

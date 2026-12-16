@@ -1,4 +1,4 @@
-# Automatic incremental merge backtesting, weekly canonical refresh, and on-demand runs on forecast-backtest.
+# Parallelized matrix backtesting: prepare slice on forecast-backtest, evaluate shards on ubuntu-latest, merge & publish on forecast-backtest.
 # Security invariants: workflow_dispatch (owner-only) + push/schedule on main only (never pull_request*), single-flight concurrency.
 name: backtest
 
@@ -67,23 +67,23 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  backtest:
+  prepare:
     if: >-
       (github.event_name == 'workflow_dispatch' && github.actor == 'wlindley')
       || (github.event_name == 'push' && github.ref == 'refs/heads/main')
       || (github.event_name == 'schedule' && github.ref == 'refs/heads/main')
     runs-on: [self-hosted, forecast-backtest]
-    timeout-minutes: 360
-    permissions:
-      contents: write
-      pull-requests: write
+    timeout-minutes: 30
+    outputs:
+      has_shards: ${{ steps.prep.outputs.has_shards }}
+      matrix: ${{ steps.prep.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
-      - name: Run backtest and stage model snapshot
-        id: run
+      - name: Plan shards and export leak-free slice bundle
+        id: prep
         env:
           BT_EVENT_NAME: ${{ github.event_name }}
           BT_PUSH_BEFORE: ${{ github.event.before }}
@@ -96,19 +96,93 @@ jobs:
           BT_HORIZON_SECONDS: ${{ inputs.horizon_seconds }}
           BT_MC_TRIALS: ${{ inputs.mc_trials }}
           BT_RESUME_RUN_ID: ${{ inputs.resume_run_id }}
-        run: bash infra/workflows/backtest.sh run
-      - name: Upload full prediction artifacts
-        if: steps.run.outputs.has_results == 'true'
+        run: bash infra/workflows/backtest.sh prepare
+      - name: Upload exported slice bundle
+        if: steps.prep.outputs.has_shards == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: backtest-slice-${{ github.run_id }}
+          path: ${{ steps.prep.outputs.bundle_dir }}
+          retention-days: 7
+
+  evaluate:
+    needs: prepare
+    if: needs.prepare.outputs.has_shards == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-${{ matrix.shard_id }}-${{ hashFiles('requirements.txt') }}
+          restore-keys: |
+            hf-${{ matrix.shard_id }}-
+      - uses: actions/download-artifact@v4
+        with:
+          name: backtest-slice-${{ github.run_id }}
+          path: ${{ runner.temp }}/slice-bundle
+      - name: Evaluate backtest shard
+        id: eval
+        env:
+          BT_BUNDLE_DIR: ${{ runner.temp }}/slice-bundle
+          BT_SHARD_ID: ${{ matrix.shard_id }}
+        run: bash infra/workflows/backtest.sh evaluate
+      - name: Upload shard results
+        uses: actions/upload-artifact@v4
+        with:
+          name: backtest-shard-${{ github.run_id }}-${{ matrix.shard_id }}
+          path: ${{ steps.eval.outputs.out_dir }}
+          retention-days: 7
+
+  publish:
+    needs: [prepare, evaluate]
+    if: >-
+      always()
+      && needs.prepare.result == 'success'
+      && needs.prepare.outputs.has_shards == 'true'
+      && (needs.evaluate.result == 'success' || needs.evaluate.result == 'failure')
+    runs-on: [self-hosted, forecast-backtest]
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: backtest-slice-${{ github.run_id }}
+          path: ${{ runner.temp }}/slice-bundle
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: backtest-shard-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/shards
+      - name: Merge shard results and publish snapshot
+        id: merge
+        env:
+          BT_EVENT_NAME: ${{ github.event_name }}
+          BT_RESUME_RUN_ID: ${{ inputs.resume_run_id }}
+          BT_BUNDLE_DIR: ${{ runner.temp }}/slice-bundle
+          BT_SHARDS_DIR: ${{ runner.temp }}/shards
+          GH_TOKEN: ${{ github.token }}
+        run: bash infra/workflows/backtest.sh merge-publish
+      - name: Upload consolidated backtest artifacts
+        if: steps.merge.outputs.has_results == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: backtest-${{ github.run_id }}
-          path: ${{ steps.run.outputs.out_dir }}
+          path: ${{ steps.merge.outputs.out_dir }}
           retention-days: 30
-      - name: Publish snapshot and comment on merged PR
-        if: steps.run.outputs.has_results == 'true'
-        env:
-          BT_EVENT_NAME: ${{ github.event_name }}
-          GH_TOKEN: ${{ github.token }}
-          SNAP_DIR: ${{ steps.run.outputs.snap_dir }}
-          SUMMARY_MD: ${{ steps.run.outputs.summary_md }}
-        run: bash infra/workflows/backtest.sh publish

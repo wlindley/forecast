@@ -1,5 +1,6 @@
 import type {
   ModelsKind,
+  ModelsLatestRun,
   ModelsLeaderboardEntry,
   ModelsMonteCarloDistribution,
   ModelsSavedArtifact,
@@ -44,6 +45,8 @@ export interface AggregatedModelRow {
   readonly runtimeSeconds: number;
   readonly seriesBreakdown: readonly SeriesStatusSummary[];
   readonly savedArtifacts: readonly ModelsSavedArtifact[];
+  readonly isStale: boolean;
+  readonly staleReason: string | null;
 }
 
 export const DEFAULT_SORT_DIR: Readonly<Record<LeaderboardSortKey, SortDirection>> = {
@@ -132,10 +135,36 @@ function collectUniqueArtifacts(entries: readonly ModelsLeaderboardEntry[]): rea
   return out;
 }
 
-function buildModelRow(entries: readonly ModelsLeaderboardEntry[]): AggregatedModelRow {
+function computeStaleness(
+  entries: readonly ModelsLeaderboardEntry[],
+  latestRun: ModelsLatestRun | undefined,
+): { readonly isStale: boolean; readonly staleReason: string | null } {
+  if (!latestRun) return { isStale: false, staleReason: null };
+  const alias = entries[0].modelAlias;
+  const failed = (latestRun.failedModels ?? []).includes(alias);
+  const mismatched = entries.find((e) => {
+    const startDiff =
+      latestRun.subsetStartUtc != null && e.subsetStartUtc != null && e.subsetStartUtc !== latestRun.subsetStartUtc;
+    const endDiff =
+      latestRun.subsetEndUtc != null && e.subsetEndUtc != null && e.subsetEndUtc !== latestRun.subsetEndUtc;
+    return startDiff || endDiff;
+  });
+  if (!failed && !mismatched) return { isStale: false, staleReason: null };
+  const srcRun = mismatched?.runId ?? entries[0].runId;
+  const reason = failed
+    ? `Failed in latest run (${latestRun.runId}); showing carried-forward results${srcRun ? ` from ${srcRun}` : ""}.`
+    : `Evaluated on an earlier window${srcRun ? ` (${srcRun})` : ""} than latest run ${latestRun.runId}.`;
+  return { isStale: true, staleReason: reason };
+}
+
+function buildModelRow(
+  entries: readonly ModelsLeaderboardEntry[],
+  latestRun: ModelsLatestRun | undefined,
+): AggregatedModelRow {
   const first = entries[0];
   const fitSeconds = entries.reduce((acc, e) => acc + e.fitSeconds, 0);
   const predictSeconds = entries.reduce((acc, e) => acc + e.predictSeconds, 0);
+  const { isStale, staleReason } = computeStaleness(entries, latestRun);
   return {
     modelAlias: first.modelAlias,
     modelName: first.modelName,
@@ -151,11 +180,14 @@ function buildModelRow(entries: readonly ModelsLeaderboardEntry[]): AggregatedMo
     runtimeSeconds: fitSeconds + predictSeconds,
     seriesBreakdown: groupBySeries(entries),
     savedArtifacts: collectUniqueArtifacts(entries),
+    isStale,
+    staleReason,
   };
 }
 
 export function aggregateLeaderboardByModel(
   entries: readonly ModelsLeaderboardEntry[],
+  latestRun?: ModelsLatestRun,
 ): readonly AggregatedModelRow[] {
   const byModel = new Map<string, ModelsLeaderboardEntry[]>();
   for (const entry of entries) {
@@ -163,7 +195,7 @@ export function aggregateLeaderboardByModel(
     list.push(entry);
     byModel.set(entry.modelAlias, list);
   }
-  return [...byModel.values()].map(buildModelRow);
+  return [...byModel.values()].map((items) => buildModelRow(items, latestRun));
 }
 
 export function sortLeaderboard(
