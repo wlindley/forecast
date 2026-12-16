@@ -618,6 +618,10 @@ export interface ModelsLeaderboardEntry {
   readonly predictSeconds: number;
   readonly peakRssMb: number | null;
   readonly foldCount: number;
+  readonly runId?: string | null;
+  readonly evaluatedUtc?: number | null;
+  readonly subsetStartUtc?: number | null;
+  readonly subsetEndUtc?: number | null;
   readonly savedArtifact: ModelsSavedArtifact | null;
   readonly monteCarlo: ModelsMonteCarloSummary | null;
 }
@@ -670,10 +674,13 @@ export interface ModelsLatestRun {
   readonly completedUtc: number;
   readonly startedPacific: string;
   readonly completedPacific: string;
+  readonly subsetStartUtc?: number | null;
+  readonly subsetEndUtc?: number | null;
   readonly seriesIds: readonly string[];
   readonly horizonsSeconds: readonly number[];
   readonly targetQuantiles: readonly number[];
   readonly includePersistenceBaseline: boolean;
+  readonly failedModels?: readonly string[];
 }
 
 export interface ModelsRecentRun {

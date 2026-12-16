@@ -32,6 +32,7 @@ from forecasting.baselines._chronos2_runtime import (
 )
 from forecasting.models import (
     ArtifactManifest,
+    ComputeTier,
     Forecast,
     ForecastContext,
     ForecasterSpec,
@@ -180,6 +181,7 @@ class Chronos2Forecaster(Forecaster):
             version=CHRONOS2_MODEL_VERSION,
             history=HistorySpec(lookback_seconds=self._config.lookback_seconds),
             description="Zero-shot Amazon Chronos-2 small TSFM with local calendar covariates and Student-t tail extrapolation.",
+            compute_tier=ComputeTier.HEAVY,
         )
 
     @property

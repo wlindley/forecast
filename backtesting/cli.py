@@ -25,6 +25,12 @@ from forecasting import (
     default_registry,
 )
 
+from backtesting._sharded_cli import (
+    add_sharded_subcommands,
+    run_merge_shards,
+    run_prepare_shards,
+    run_single_shard,
+)
 from backtesting.candidates import CandidatePublishSummary, publish_candidates
 from backtesting.checkpoint import BacktestLockError, CheckpointMismatchError, SqliteCheckpointStore
 from backtesting.engine import BacktestRunResult, SeriesModelResult
@@ -134,6 +140,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_art = sub.add_parser("list-artifacts", help="List saved model manifests in LocalForecasterStore.")
     p_art.add_argument("--artifacts-dir", type=Path, default=None, help="Artifact store root.")
     p_art.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+    add_sharded_subcommands(sub, _add_run_spec_args)
     return parser
 
 
@@ -168,8 +175,8 @@ def _write_registry_text(
 
 
 def _run_list(args: argparse.Namespace, deps: _CliDeps) -> int:
-    direct = [{"name": s.name, "version": s.version} for s in deps.forecaster_registry.specs]
-    trainable = [{"name": s.name, "version": s.version} for s in deps.forecaster_registry.trainable_specs]
+    direct = [{"name": s.name, "version": s.version, "compute_tier": s.compute_tier.value} for s in deps.forecaster_registry.specs]
+    trainable = [{"name": s.name, "version": s.version, "compute_tier": s.compute_tier.value} for s in deps.forecaster_registry.trainable_specs]
     generators = list(deps.generator_registry.names)
     metrics = [{"name": n, "lower_is_better": deps.metric_registry.get(n).lower_is_better} for n in deps.metric_registry.names]
     if args.as_json:
@@ -556,9 +563,28 @@ def _run_backtest(args: argparse.Namespace, deps: _CliDeps) -> int:
     return 0
 
 
+def _sharded_helpers() -> dict[str, Any]:
+    return {
+        "env_str": _env_str,
+        "resolve_data_dir": _resolve_data_dir,
+        "resolve_artifacts_dir": _resolve_artifacts_dir,
+        "resolve_run_id": _resolve_run_id,
+        "load_previous_snapshot": _load_previous_snapshot,
+        "load_file_spec": _load_file_spec,
+        "plan_if_incremental": _plan_if_incremental,
+        "build_adhoc_spec": _build_adhoc_spec,
+    }
+
+
 def _dispatch(args: argparse.Namespace, deps: _CliDeps) -> int:
     if args.command == "run":
         return _run_backtest(args, deps)
+    if args.command == "prepare-shards":
+        return run_prepare_shards(args, deps, _sharded_helpers())
+    if args.command == "run-shard":
+        return run_single_shard(args, deps)
+    if args.command == "merge-shards":
+        return run_merge_shards(args, deps, _sharded_helpers())
     if args.command == "validate-spec":
         return _run_validate_spec(args, out=deps.out)
     if args.command == "list":

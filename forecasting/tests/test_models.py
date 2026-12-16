@@ -7,6 +7,7 @@ from forecast_data.models import INTERVAL_SECONDS
 from forecasting.models import (
     ArtifactManifest,
     ArtifactProvenance,
+    ComputeTier,
     CovariatePoint,
     Forecast,
     ForecastContext,
@@ -211,6 +212,13 @@ class RequestForecastAndSpecTest(unittest.TestCase):
             ForecasterSpec("BAD", "1", HistorySpec())
         with self.assertRaises(ValueError):
             ForecasterSpec("ok", "1", "not_a_spec")  # type: ignore[arg-type]
+        self.assertIs(ForecasterSpec("ok", "1", HistorySpec()).compute_tier, ComputeTier.FAST)
+        self.assertIs(
+            ForecasterSpec("ok", "1", HistorySpec(), compute_tier=ComputeTier.HEAVY).compute_tier,
+            ComputeTier.HEAVY,
+        )
+        with self.assertRaises(ValueError):
+            ForecasterSpec("ok", "1", HistorySpec(), compute_tier="heavy")  # type: ignore[arg-type]
 
 
 class ArtifactModelsTest(unittest.TestCase):

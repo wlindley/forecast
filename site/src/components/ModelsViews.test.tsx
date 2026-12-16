@@ -314,4 +314,38 @@ describe("ModelsViews components", () => {
     const pacificHtml = renderToStaticMarkup(<RecentRunsCard runs={payload.recentRuns} timeZone="America/Los_Angeles" />);
     expect(pacificHtml).toContain("2026-12-11 12:00 PST");
   });
+
+  it("renders stale badge and partial-run warning for carried-forward models", () => {
+    const partialRun = {
+      ...payload.latestRun,
+      runId: "run-partial-20261216",
+      subsetStartUtc: 1796500000,
+      subsetEndUtc: 1797200000,
+      failedModels: ["persistence"],
+    };
+    const entries = payload.leaderboard.map((e) =>
+      e.modelAlias === "persistence"
+        ? { ...e, runId: "run-old-20261214", subsetStartUtc: 1796000000, subsetEndUtc: 1796900000 }
+        : { ...e, runId: partialRun.runId, subsetStartUtc: partialRun.subsetStartUtc, subsetEndUtc: partialRun.subsetEndUtc },
+    );
+    const rows = aggregateLeaderboardByModel(entries, partialRun);
+    expect(rows.find((r) => r.modelAlias === "persistence")?.isStale).toBe(true);
+    expect(rows.find((r) => r.modelAlias === "margin_v2")?.isStale).toBe(false);
+    const html = renderToStaticMarkup(
+      <ModelsLeaderboardCard
+        rows={rows}
+        sortKey="normalizedPinballPct"
+        sortDir="asc"
+        onSort={() => {}}
+        selectedModelAlias={null}
+        availableModelAliases={new Set()}
+        onSelectModel={() => {}}
+        failedModels={partialRun.failedModels}
+      />,
+    );
+    expect(html).toContain('data-stale-badge="persistence"');
+    expect(html).not.toContain('data-stale-badge="margin_v2"');
+    expect(html).toContain('data-stale-warning="1"');
+    expect(html).toContain("Failed in latest run: persistence");
+  });
 });

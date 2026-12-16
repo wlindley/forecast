@@ -17,7 +17,8 @@ from forecasting.baselines._toto_math import (
     extrapolate_toto_quantile, latest_valid_clamped, materialize_context_grid,
 )
 from forecasting.models import (
-    ArtifactManifest, Forecast, ForecastContext, ForecasterSpec, ForecastRequest, HistoryPoint, HistorySpec,
+    ArtifactManifest, ComputeTier, Forecast, ForecastContext, ForecasterSpec, ForecastRequest,
+    HistoryPoint, HistorySpec,
 )
 
 TOTO_MODEL_NAME = "toto_2_22m"
@@ -78,6 +79,7 @@ class TotoForecaster(Forecaster):
                 "Zero-shot Datadog Toto 2.0 quantile forecaster with conservative Student-t "
                 "heavy-tail extrapolation above q=0.90."
             ),
+            compute_tier=ComputeTier.HEAVY,
         )
 
     @property

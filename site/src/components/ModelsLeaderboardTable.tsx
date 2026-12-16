@@ -86,6 +86,11 @@ function LeaderboardRow({
             <span className="mono">{row.modelAlias}</span>
           )}
           <span className={`pill ${row.modelKind === "trainable" ? "pill--accent" : ""}`}>{row.modelKind}</span>
+          {row.isStale && (
+            <span className="pill pill--warn" data-stale-badge={row.modelAlias} title={row.staleReason ?? "Stale backtest result"}>
+              stale
+            </span>
+          )}
         </div>
         {showSubtitle && <div className="meta">{row.modelName} v{row.modelVersion}</div>}
         {row.savedArtifacts.length > 0 && (
@@ -115,13 +120,15 @@ function LeaderboardRow({
 }
 
 export function ModelsLeaderboardCard({
-  rows, sortKey, sortDir, onSort, selectedModelAlias, availableModelAliases, onSelectModel,
+  rows, sortKey, sortDir, onSort, selectedModelAlias, availableModelAliases, onSelectModel, failedModels = [],
 }: {
   readonly rows: readonly AggregatedModelRow[]; readonly sortKey: LeaderboardSortKey;
   readonly sortDir: SortDirection; readonly onSort: (key: LeaderboardSortKey) => void;
   readonly selectedModelAlias: string | null; readonly availableModelAliases: ReadonlySet<string>;
   readonly onSelectModel: (modelAlias: string) => void;
+  readonly failedModels?: readonly string[];
 }): ReactElement {
+  const staleRows = rows.filter((r) => r.isStale);
   return (
     <section className="card">
       <div className="card-head">
@@ -130,6 +137,17 @@ export function ModelsLeaderboardCard({
           {rows.length} evaluated model{rows.length === 1 ? "" : "s"} · equal-weighted across series · click column headers to sort
         </span>
       </div>
+      {(failedModels.length > 0 || staleRows.length > 0) && (
+        <p className="meta" data-stale-warning="1" style={{ marginBottom: "0.75rem" }}>
+          <span className="pill pill--warn" style={{ marginRight: "0.5rem" }}>partial run</span>
+          {failedModels.length > 0
+            ? `Failed in latest run: ${failedModels.join(", ")}. `
+            : ""}
+          {staleRows.length > 0
+            ? `Stale carried-forward results shown for: ${staleRows.map((r) => r.modelAlias).join(", ")}.`
+            : "Some models are missing from the latest run."}
+        </p>
+      )}
       {rows.length === 0 ? (
         <p className="meta">No leaderboard models match the active filters.</p>
       ) : (

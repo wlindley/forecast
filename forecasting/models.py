@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import Enum
 
 from forecast_common.validation import (
     require_finite_float,
@@ -407,6 +408,12 @@ class Forecast:
         return dict(self.metadata)
 
 
+class ComputeTier(str, Enum):
+
+    FAST = "fast"
+    HEAVY = "heavy"
+
+
 @dataclass(frozen=True)
 class ForecasterSpec:
 
@@ -414,6 +421,7 @@ class ForecasterSpec:
     version: str
     history: HistorySpec
     description: str = ""
+    compute_tier: ComputeTier = ComputeTier.FAST
 
     def __post_init__(self) -> None:
         validate_identifier(self.name, "name")
@@ -422,6 +430,8 @@ class ForecasterSpec:
             raise ValueError(f"history must be HistorySpec, got {self.history!r}")
         if not isinstance(self.description, str):
             raise ValueError(f"description must be str, got {self.description!r}")
+        if not isinstance(self.compute_tier, ComputeTier):
+            raise ValueError(f"compute_tier must be ComputeTier, got {self.compute_tier!r}")
 
 
 def _validate_series_tuple(series: object, name: str = "series") -> tuple[SeriesRef, ...]:

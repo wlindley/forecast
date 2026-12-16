@@ -58,10 +58,12 @@ def extract_flowstate_quantiles(
     config_quantiles: object = None,
 ) -> tuple[tuple[float, ...], NDArray[np.float64]] | None:
     require_pos_int(horizon_steps, "horizon_steps")
-    payload = getattr(raw_output, "prediction_outputs", raw_output)
+    payload = getattr(raw_output, "quantile_outputs", None)
+    if payload is None:
+        payload = getattr(raw_output, "prediction_outputs", raw_output)
     arr = _to_numpy_array(payload)
     if arr.ndim != 4 or arr.shape[0] < 1 or arr.shape[3] < 1:
-        raise ValueError(f"Unexpected FlowState prediction_outputs shape: {arr.shape!r}")
+        raise ValueError(f"Unexpected FlowState quantile output shape: {arr.shape!r}")
     if arr.shape[2] < horizon_steps:
         return None
     q_values = np.ascontiguousarray(arr[0, :, horizon_steps - 1, 0], dtype=np.float64)

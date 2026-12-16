@@ -159,6 +159,12 @@ tbody tr:last-child td { border-bottom: 0; }
 .dag-wrap { overflow-x: auto; margin-bottom: 0.75rem; -webkit-overflow-scrolling: touch; }
 .dag-svg { width: 100%; max-width: 760px; height: auto; display: block; }
 .svg-scroll-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.aligned-charts-shell { container-type: inline-size; width: 100%; min-width: 0; }
+.svg-scroll-wrap--aligned { overflow-y: hidden; }
+.aligned-charts-track { width: 100%; }
+.aligned-charts-sticky {
+  position: sticky; left: 0; width: 100%; width: 100cqi; max-width: 100%; align-self: flex-start;
+}
 .badge-gap { margin-right: 0.3rem; }
 .bar-list {
   display: grid; grid-template-columns: minmax(110px, 170px) minmax(80px, 1fr) 58px max-content;
@@ -317,7 +323,7 @@ tbody tr:last-child td { border-bottom: 0; }
 @media (max-width: 640px) {
   .topbar, .footer { padding: 0.65rem 0.85rem; }
   .card { padding: 0.8rem 0.85rem; }
-  .svg-scroll-wrap > svg, .dag-wrap > .dag-svg { min-width: 560px; }
+  .svg-scroll-wrap > svg, .aligned-charts-track, .dag-wrap > .dag-svg { min-width: 560px; }
   .segmented { flex-wrap: wrap; overflow: hidden; }
   .seg-btn { flex: 1 1 auto; border-bottom: 1px solid var(--border-soft); }
   .table-wrap th:first-child, .table-wrap td:first-child {

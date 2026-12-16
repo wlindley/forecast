@@ -93,7 +93,9 @@ class CliInspectCommandsTest(unittest.TestCase):
         self.assertEqual(jcode, 0, jerr)
         payload = json.loads(jout)
         self.assertEqual([m["name"] for m in payload["direct_forecasters"]], ["persistence"])
+        self.assertEqual(payload["direct_forecasters"][0]["compute_tier"], "fast")
         self.assertEqual([m["name"] for m in payload["trainable_forecasters"]], ["quantile_margin"])
+        self.assertEqual(payload["trainable_forecasters"][0]["compute_tier"], "fast")
         self.assertIn("mstl_block_bootstrap", payload["generators"])
         self.assertIn("pinball_kw", [m["name"] for m in payload["metrics"]])
 
