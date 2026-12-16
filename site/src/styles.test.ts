@@ -94,4 +94,12 @@ describe("Status page light-mode theme", () => {
     expect(cssWithoutRoot).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(cssWithoutRoot).not.toMatch(/\brgba?\(/i);
   });
+
+  it("defines a shared mobile aligned-scroll container with sticky in-place subheaders", () => {
+    expect(STYLES_CSS).toMatch(/\.aligned-charts-shell\s*\{[^}]*container-type\s*:\s*inline-size\s*;/);
+    expect(STYLES_CSS).toMatch(/\.svg-scroll-wrap--aligned\s*\{[^}]*overflow-y\s*:\s*hidden\s*;/);
+    expect(STYLES_CSS).toMatch(/\.aligned-charts-sticky\s*\{[^}]*position\s*:\s*sticky\s*;[^}]*left\s*:\s*0\s*;[^}]*width\s*:\s*100cqi\s*;/);
+    const mobileBlock = STYLES_CSS.slice(STYLES_CSS.indexOf("@media (max-width: 640px)"));
+    expect(mobileBlock).toMatch(/\.aligned-charts-track[^{]*\{[^}]*min-width\s*:\s*560px\s*;/);
+  });
 });

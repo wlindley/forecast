@@ -10,6 +10,8 @@ import type {
 } from "../data/types";
 import { StatusBadge } from "./StatusBadge";
 
+const WINDOW_ORDER: readonly ActiveModelWindowKey[] = ["30d", "24h", "1h"];
+
 const WINDOW_TITLES: Readonly<Record<ActiveModelWindowKey, string>> = {
   "1h": "Trailing 1 Hour",
   "24h": "Trailing 24 Hours",
@@ -110,9 +112,9 @@ export function TrailingWindowsCard({ series }: { readonly series: ActiveModelSe
         <span className="meta">Exact 5-minute scoring · 30d ref mean load: {fmtNum(series.referenceMeanActualKw, 1, " kW")}</span>
       </div>
       <div className="window-grid">
-        <WindowKpiCard summary={series.windows["1h"]} />
-        <WindowKpiCard summary={series.windows["24h"]} />
-        <WindowKpiCard summary={series.windows["30d"]} />
+        {WINDOW_ORDER.map((key) => (
+          <WindowKpiCard key={key} summary={series.windows[key]} />
+        ))}
       </div>
     </section>
   );

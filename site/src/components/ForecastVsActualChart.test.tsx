@@ -30,6 +30,13 @@ describe("ForecastVsActualChart", () => {
     expect(html).toContain('data-pinball-mode="step"');
     expect(html.indexOf(">Hourly</button>")).toBeGreaterThan(-1);
     expect(html.indexOf(">Hourly</button>")).toBeLessThan(html.indexOf(">Cumulative</button>"));
+    expect(html.match(/class="[^"]*\bsvg-scroll-wrap\b/g)).toHaveLength(1);
+    expect(html.match(/data-aligned-scroll="1"/g)).toHaveLength(1);
+    expect(html).toContain('class="aligned-charts-shell"');
+    expect(html).toContain('class="aligned-charts-track"');
+    expect(html.match(/<svg\b/g)).toHaveLength(3);
+    expect(html.match(/class="[^"]*\baligned-charts-sticky\b/g)).toHaveLength(3);
+    expect(html.indexOf('data-aligned-scroll="1"')).toBeLessThan(html.indexOf("<svg"));
     expect(html).toContain("Exceedance Strip (untruncated):");
     expect(html).toContain("Axis in local time (America/New_York)");
     expect(html).toContain("EST");
@@ -95,5 +102,6 @@ describe("ForecastVsActualChart", () => {
       />,
     );
     expect(htmlEmpty).toContain("No forecast or actual points");
+    expect(htmlEmpty).not.toContain('data-aligned-scroll="1"');
   });
 });
