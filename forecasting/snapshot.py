@@ -8,7 +8,12 @@ from forecast_common.clock import Clock, format_iso_utc, require_utc
 from forecast_common.validation import require_pos_int
 from forecast_data import INTERVAL_SECONDS, align_5m_floor, to_epoch_utc
 from forecasting.base import ContextLoader
-from forecasting.boundaries import ActiveForecasterEntry, ForecasterScheduleStore, ForecastLogStore
+from forecasting.boundaries import (
+    ActiveForecasterEntry,
+    ForecasterScheduleStore,
+    ForecastLogStore,
+    IssuedForecastRecord,
+)
 from forecasting.canonical import (
     CANONICAL_BENCHMARK_TARGETS,
     CANONICAL_HORIZON_SECONDS,
@@ -41,14 +46,18 @@ def _serialize_entry(entry: ActiveForecasterEntry) -> dict[str, Any]:
     }
 
 
-def _serialize_objective(target_quantile: float) -> dict[str, Any]:
+def _ratio_label(target_quantile: float) -> str:
     excess_weight = round(1.0 - target_quantile, 12)
     ratio = target_quantile / excess_weight
-    ratio_label = f"{round(ratio)}:1" if abs(ratio - round(ratio)) < 1e-6 else f"{ratio:.2f}:1"
+    return f"{round(ratio)}:1" if abs(ratio - round(ratio)) < 1e-6 else f"{ratio:.2f}:1"
+
+
+def _serialize_objective(target_quantile: float) -> dict[str, Any]:
+    excess_weight = round(1.0 - target_quantile, 12)
     return {
         "name": "asymmetric_pinball_loss", "quantile": target_quantile,
         "shortfallWeight": target_quantile, "excessWeight": excess_weight,
-        "ratioLabel": ratio_label, "unit": "kW", "lowerIsBetter": True,
+        "ratioLabel": _ratio_label(target_quantile), "unit": "kW", "lowerIsBetter": True,
     }
 
 
@@ -73,6 +82,7 @@ def _build_detail_24h(slots: Sequence[EvaluatedSlot], as_of_utc: int) -> list[di
         {
             "tsUtc": s.target_utc, "actualKw": s.actual_kw, "forecastKw": s.predicted_kw,
             "forecasterId": s.forecaster_id, "isExceedance": s.is_exceedance,
+            "targetQuantile": s.quantile if s.forecaster_id is not None else None,
         }
         for s in slots
         if s.target_utc > cutoff and (s.actual_kw is not None or s.predicted_kw is not None)
@@ -88,6 +98,7 @@ def _summarize_hourly_bucket(bucket_start: int, bucket_slots: Sequence[Evaluated
         if actual_slots else None
     )
     fc_id = next((s.forecaster_id for s in reversed(bucket_slots) if s.forecaster_id is not None), None)
+    bucket_q = next((s.quantile for s in reversed(bucket_slots) if s.forecaster_id is not None), None)
     return {
         "bucketStartUtc": bucket_start,
         "actualMinKw": min(actual_vals) if actual_vals else None,
@@ -96,6 +107,7 @@ def _summarize_hourly_bucket(bucket_start: int, bucket_slots: Sequence[Evaluated
         "forecastAtMaxActualKw": None if peak_slot is None else peak_slot.predicted_kw,
         "forecastMeanKw": (sum(pred_vals) / len(pred_vals)) if pred_vals else None,
         "forecasterId": fc_id,
+        "targetQuantile": bucket_q,
         "exceedanceCount": sum(1 for s in bucket_slots if s.is_exceedance),
         "abstainedCount": sum(1 for s in bucket_slots if s.abstained),
         "slotCount": len(bucket_slots),
@@ -131,23 +143,53 @@ def _build_exceedances_30d(slots: Sequence[EvaluatedSlot]) -> tuple[list[dict[st
     return items, total, truncated
 
 
-def _build_series_payload(
-    target: CanonicalSeriesTarget, forecast_log: ForecastLogStore, context_loader: ContextLoader,
-    as_of_utc: int, window_days: int, horizon_seconds: int, target_quantile: float,
+def _select_records_by_target(
+    records: Sequence[IssuedForecastRecord], preferred_quantile: float
+) -> dict[int, IssuedForecastRecord]:
+    selected: dict[int, IssuedForecastRecord] = {}
+    for rec in records:
+        existing = selected.get(rec.target_utc)
+        if existing is None:
+            selected[rec.target_utc] = rec
+        elif rec.target_quantile == preferred_quantile and existing.target_quantile != preferred_quantile:
+            selected[rec.target_utc] = rec
+        elif existing.target_quantile != preferred_quantile and rec.issued_at_utc >= existing.issued_at_utc:
+            selected[rec.target_utc] = rec
+    return selected
+
+
+def _detect_objective_transitions(slots: Sequence[EvaluatedSlot]) -> list[dict[str, Any]]:
+    transitions: list[dict[str, Any]] = []
+    prev_q: float | None = None
+    for slot in slots:
+        if slot.forecaster_id is None:
+            continue
+        if prev_q is not None and slot.quantile != prev_q:
+            transitions.append({
+                "tsUtc": slot.target_utc,
+                "fromQuantile": prev_q,
+                "toQuantile": slot.quantile,
+                "fromRatioLabel": _ratio_label(prev_q),
+                "toRatioLabel": _ratio_label(slot.quantile),
+            })
+        prev_q = slot.quantile
+    return transitions
+
+
+def _merge_objective_transitions(per_series: Sequence[Sequence[dict[str, Any]]]) -> list[dict[str, Any]]:
+    by_pair: dict[tuple[float, float], dict[str, Any]] = {}
+    for items in per_series:
+        for tr in items:
+            key = (float(tr["fromQuantile"]), float(tr["toQuantile"]))
+            prior = by_pair.get(key)
+            if prior is None or int(tr["tsUtc"]) < int(prior["tsUtc"]):
+                by_pair[key] = tr
+    return sorted(by_pair.values(), key=lambda t: int(t["tsUtc"]))
+
+
+def _serialize_series_payload(
+    target: CanonicalSeriesTarget, latest_actual_utc: int | None, slots: tuple[Any, ...], as_of_utc: int,
 ) -> dict[str, Any]:
-    window_seconds = window_days * 86400
-    start_target = as_of_utc - window_seconds + INTERVAL_SECONDS
-    ctx = context_loader.load_context(target.series, as_of_utc, HistorySpec(lookback_seconds=window_seconds))
-    actuals_by_ts = {pt.timestamp_utc: pt.load_kw for pt in ctx.target.points}
-    latest_actual_utc = max((ts for ts, val in actuals_by_ts.items() if val is not None), default=None)
-    records = forecast_log.read_by_target_range(
-        target.series_id, start_target, as_of_utc, horizon_seconds=horizon_seconds, target_quantile=target_quantile,
-    )
-    timestamps = tuple(range(start_target, as_of_utc + 1, INTERVAL_SECONDS))
-    slots = evaluate_slots(
-        timestamps, actuals_by_ts, {r.target_utc: r for r in records},
-        horizon_seconds=horizon_seconds, quantile=target_quantile,
-    )
     windows = compute_trailing_windows(slots, end_utc=as_of_utc)
     exceedances, total_exc, truncated = _build_exceedances_30d(slots)
     return {
@@ -162,6 +204,27 @@ def _build_series_payload(
     }
 
 
+def _build_series_payload(
+    target: CanonicalSeriesTarget, forecast_log: ForecastLogStore, context_loader: ContextLoader,
+    as_of_utc: int, window_days: int, horizon_seconds: int, target_quantile: float,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    window_seconds = window_days * 86400
+    start_target = as_of_utc - window_seconds + INTERVAL_SECONDS
+    ctx = context_loader.load_context(target.series, as_of_utc, HistorySpec(lookback_seconds=window_seconds))
+    actuals_by_ts = {pt.timestamp_utc: pt.load_kw for pt in ctx.target.points}
+    latest_actual_utc = max((ts for ts, val in actuals_by_ts.items() if val is not None), default=None)
+    records = forecast_log.read_by_target_range(
+        target.series_id, start_target, as_of_utc, horizon_seconds=horizon_seconds, target_quantile=None,
+    )
+    selected = _select_records_by_target(records, target_quantile)
+    timestamps = tuple(range(start_target, as_of_utc + 1, INTERVAL_SECONDS))
+    slots = evaluate_slots(
+        timestamps, actuals_by_ts, selected,
+        horizon_seconds=horizon_seconds, quantile=target_quantile, use_record_quantile=True,
+    )
+    return _serialize_series_payload(target, latest_actual_utc, slots, as_of_utc), _detect_objective_transitions(slots)
+
+
 def _build_summary_text(active: ActiveForecasterEntry | None, series_payloads: Sequence[dict[str, Any]]) -> str:
     if active is None:
         return "Awaiting initial active forecaster schedule."
@@ -173,7 +236,7 @@ def _build_summary_text(active: ActiveForecasterEntry | None, series_payloads: S
 
 
 def _build_history_point(
-    now_dt: datetime, as_of_utc: int, active: ActiveForecasterEntry, series_payloads: Sequence[dict[str, Any]],
+    now_dt: datetime, as_of_utc: int, active: ActiveForecasterEntry, quantile: float, series_payloads: Sequence[dict[str, Any]],
 ) -> dict[str, Any]:
     pt_date = datetime.fromtimestamp(as_of_utc, tz=timezone.utc).astimezone(PACIFIC_ZONE).date().isoformat()
     series_metrics = {
@@ -189,19 +252,25 @@ def _build_history_point(
     return {
         "pointId": f"{pt_date}-{ACTIVE_MODEL_SECTION_ID}",
         "timestamp": format_iso_utc(now_dt),
-        "metrics": {"activeForecasterId": active.forecaster_id, "asOfUtc": as_of_utc, "series": series_metrics},
+        "metrics": {
+            "activeForecasterId": active.forecaster_id,
+            "targetQuantile": quantile,
+            "asOfUtc": as_of_utc,
+            "series": series_metrics,
+        },
     }
 
 
 def _assemble_snapshot(
     now_dt: datetime, as_of_utc: int, horizon: int, quantile: float, days: int,
     entries: Sequence[ActiveForecasterEntry], active: ActiveForecasterEntry | None,
-    series_payloads: Sequence[dict[str, Any]],
+    series_payloads: Sequence[dict[str, Any]], objective_transitions: Sequence[dict[str, Any]],
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "schemaVersion": ACTIVE_MODEL_SCHEMA_VERSION, "timezone": CANONICAL_TIMEZONE,
         "horizonSeconds": horizon, "targetQuantile": quantile, "windowDays": days, "asOfUtc": as_of_utc,
         "objective": _serialize_objective(quantile),
+        "objectiveTransitions": list(objective_transitions),
         "activeForecaster": None if active is None else _serialize_entry(active),
         "timeline": [_serialize_entry(e) for e in entries], "series": list(series_payloads),
     }
@@ -211,7 +280,7 @@ def _assemble_snapshot(
         "generatedAt": format_iso_utc(now_dt), "status": "pending" if active is None else "ok",
         "freshnessMaxAgeSeconds": ACTIVE_MODEL_FRESHNESS_SECONDS,
         "summary": _build_summary_text(active, series_payloads), "payload": payload,
-        "history": [] if active is None else [_build_history_point(now_dt, as_of_utc, active, series_payloads)],
+        "history": [] if active is None else [_build_history_point(now_dt, as_of_utc, active, quantile, series_payloads)],
     }
 
 
@@ -234,11 +303,13 @@ def build_active_model_snapshot(
     days = require_pos_int(window_days, "window_days")
     now_dt = require_utc(clock.now_utc(), "clock.now_utc()")
     as_of_utc = align_5m_floor(to_epoch_utc(now_dt))
-    series_payloads = [
+    built = [
         _build_series_payload(t, forecast_log, context_loader, as_of_utc, days, horizon, quantile)
         for t in target_tuple
     ]
+    series_payloads = [item[0] for item in built]
+    transitions = _merge_objective_transitions([item[1] for item in built])
     return _assemble_snapshot(
         now_dt, as_of_utc, horizon, quantile, days,
-        schedule_store.list_entries(), schedule_store.active_at(as_of_utc), series_payloads,
+        schedule_store.list_entries(), schedule_store.active_at(as_of_utc), series_payloads, transitions,
     )

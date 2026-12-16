@@ -136,6 +136,35 @@ class ActiveModelSnapshotTest(unittest.TestCase):
         self.assertAlmostEqual(nz["windows"]["1h"]["meanPinballKw"], 0.05, places=6)
         self.assertEqual(nz["latestActualUtc"], _AS_OF)
 
+    def test_quantile_cutover_preserves_history_and_emits_objective_transitions(self) -> None:
+        clock = FakeClock(datetime.fromtimestamp(_AS_OF + 30, tz=timezone.utc))
+        sched = InMemoryForecasterScheduleStore()
+        e1 = ActiveForecasterEntry(_SAT1, "persistence@1", "persistence", "1", recorded_at_utc=_SAT1, reason="Init")
+        sched.append(e1)
+        start_target = _AS_OF - 11 * INTERVAL_SECONDS
+        hp_pts, nz_pts, records = [], [], []
+        for idx in range(12):
+            target_utc = start_target + idx * INTERVAL_SECONDS
+            origin_utc = target_utc - CANONICAL_HORIZON_SECONDS
+            q = 0.999 if idx < 6 else 0.99
+            hp_pts.append(HistoryPoint(target_utc, 100.0, 10))
+            nz_pts.append(HistoryPoint(target_utc, 1000.0, 10))
+            records.append(IssuedForecastRecord(_HP.canonical_id, origin_utc, CANONICAL_HORIZON_SECONDS, q, e1.forecaster_id, e1.model_name, e1.model_version, 110.0, origin_utc))
+            records.append(IssuedForecastRecord(_NZ.canonical_id, origin_utc, CANONICAL_HORIZON_SECONDS, q, e1.forecaster_id, e1.model_name, e1.model_version, 1010.0, origin_utc))
+        flog = InMemoryForecastLogStore()
+        flog.record_many(records)
+        loader = InMemoryContextLoader([InMemorySeriesData(_HP, "UTC", tuple(hp_pts)), InMemorySeriesData(_NZ, "Pacific/Auckland", tuple(nz_pts))])
+        snap = build_active_model_snapshot(sched, flog, loader, clock)
+        payload = snap["payload"]
+        cutover_ts = start_target + 6 * INTERVAL_SECONDS
+        self.assertEqual(payload["objectiveTransitions"], [{"tsUtc": cutover_ts, "fromQuantile": 0.999, "toQuantile": 0.99, "fromRatioLabel": "999:1", "toRatioLabel": "99:1"}])
+        self.assertEqual(snap["history"][0]["metrics"]["targetQuantile"], 0.99)
+        hp = next(s for s in payload["series"] if s["seriesId"] == _HP.canonical_id)
+        w1h = hp["windows"]["1h"]
+        self.assertEqual((w1h["evaluatedSlots"], w1h["abstainedSlots"], w1h["coveredSlots"]), (12, 0, 12))
+        self.assertAlmostEqual(w1h["meanPinballKw"], (6 * 0.01 + 6 * 0.1) / 12.0, places=9)
+        self.assertEqual([p["targetQuantile"] for p in hp["detail24h"]], [0.999] * 6 + [0.99] * 6)
+
     def test_validation_rejects_invalid_window_days_and_empty_targets(self) -> None:
         clock = FakeClock(datetime.fromtimestamp(_AS_OF, tz=timezone.utc))
         sched, flog, loader = InMemoryForecasterScheduleStore(), InMemoryForecastLogStore(), _empty_loader()
