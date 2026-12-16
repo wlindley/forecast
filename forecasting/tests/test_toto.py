@@ -412,6 +412,43 @@ class TorchTotoBackendAndRegistryTest(unittest.TestCase):
                 horizon_steps=3, checkpoint_id=DEFAULT_CHECKPOINT_ID, device="cpu", decode_block_size=None,
             )
 
+    def test_torch_backend_left_pads_context_to_patch_size_multiple(self) -> None:
+        seen: list[tuple[dict[str, Any], dict[str, object]]] = []
+
+        class _Cfg:
+            patch_size = 32
+
+        class _PatchedModel:
+            config = _Cfg()
+
+            def forecast(self, inputs: dict[str, Any], **kwargs: object) -> torch.Tensor:
+                seen.append((inputs, kwargs))
+                return torch.ones((9, 1, 1, 12), dtype=torch.float64)
+
+        backend = TorchTotoBackend(load_model=lambda _cid, _dev: _PatchedModel())
+        vals_511 = np.arange(1, 512, dtype=np.float32)
+        mask_511 = np.ones(511, dtype=np.bool_)
+        out = backend.predict_quantiles(
+            vals_511, mask_511, horizon_steps=12, checkpoint_id=DEFAULT_CHECKPOINT_ID, device="cpu", decode_block_size=None
+        )
+        self.assertEqual(out.shape, (9, 12))
+        inp, kw = seen[0]
+        self.assertEqual(tuple(inp["target"].shape), (1, 1, 512))
+        self.assertEqual(float(inp["target"][0, 0, 0]), 0.0)
+        self.assertEqual(float(inp["target"][0, 0, 1]), 1.0)
+        self.assertEqual(float(inp["target"][0, 0, -1]), 511.0)
+        self.assertFalse(bool(inp["target_mask"][0, 0, 0]))
+        self.assertTrue(bool(inp["target_mask"][0, 0, 1:].all()))
+        self.assertTrue(kw["has_missing_values"])
+
+        vals_512 = np.ones(512, dtype=np.float32)
+        mask_512 = np.ones(512, dtype=np.bool_)
+        backend.predict_quantiles(
+            vals_512, mask_512, horizon_steps=12, checkpoint_id=DEFAULT_CHECKPOINT_ID, device="cpu", decode_block_size=None
+        )
+        self.assertEqual(tuple(seen[1][0]["target"].shape), (1, 1, 512))
+        self.assertFalse(seen[1][1]["has_missing_values"])
+
 
 if __name__ == "__main__":
     unittest.main()
