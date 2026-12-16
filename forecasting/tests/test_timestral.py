@@ -228,6 +228,11 @@ class TimestralQuantileAbstentionAndCodecTest(unittest.TestCase):
         expected_v97 = 0.5 * (t_vals[-2] + t_vals[-1])
         self.assertAlmostEqual(v97, expected_v97, places=6)
 
+        v99, ext99, _, _, _ = extract_target_quantile(t_fc, 0.99, tail_method="student_t", student_t_df=df)
+        self.assertFalse(ext99)
+        self.assertAlmostEqual(v99, t_vals[-1], places=6)
+        self.assertEqual(TimestralConfig().student_t_df, 15.0)
+
         v999_t, ext_t, _, _, q99_t = extract_target_quantile(t_fc, 0.999, tail_method="student_t", student_t_df=df)
         self.assertTrue(ext_t)
         self.assertAlmostEqual(v999_t, 100.0 + 10.0 * float(student_t.ppf(0.999, df)), places=5)

@@ -68,6 +68,7 @@ class FlowStateConfigAndBoundaryTest(unittest.TestCase):
         self.assertEqual(cfg.context_steps, 512)
         self.assertAlmostEqual(cfg.scale_factor, 24.0 / 288.0, places=12)
         self.assertEqual(cfg.lookback_seconds, 512 * INTERVAL_SECONDS)
+        self.assertEqual(cfg.tail_df, 15.0)
         self.assertEqual(FlowStateConfig.from_dict(cfg.to_dict()), cfg)
 
         bad_cases: list[dict[str, object]] = [
@@ -75,7 +76,7 @@ class FlowStateConfigAndBoundaryTest(unittest.TestCase):
             {"context_steps": 11}, {"context_steps": 4097}, {"min_valid_steps": 1}, {"min_valid_steps": 5000},
             {"max_staleness_seconds": 150}, {"max_staleness_seconds": -300}, {"max_gap_steps": -1},
             {"max_missing_fraction": -0.01}, {"max_missing_fraction": 1.0}, {"scale_factor": 0.0},
-            {"tail_df": 3.4}, {"tail_df": 4.6}, {"tail_df": float("nan")},
+            {"tail_df": 3.4}, {"tail_df": 30.1}, {"tail_df": float("nan")},
         ]
         for kwargs in bad_cases:
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):

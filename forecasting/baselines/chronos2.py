@@ -61,7 +61,7 @@ class Chronos2Config:
     min_valid_points: int = 24
     normalize_by_active_entities: bool = True
     use_calendar_covariates: bool = True
-    tail_df: float = 4.5
+    tail_df: float = 15.0
     device: str = "cpu"
 
     def __post_init__(self) -> None:
