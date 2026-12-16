@@ -53,7 +53,7 @@ class CliInspectCommandsTest(unittest.TestCase):
         self.assertEqual(spec.name, "canonical_smoke")
         self.assertEqual([s.canonical_id for s in spec.series], ["heatpump/fleet_total", "nz_emi/total/NZ"])
         self.assertEqual(spec.horizons_seconds, (3600,))
-        self.assertEqual(spec.target_quantiles, (0.999,))
+        self.assertEqual(spec.target_quantiles, (0.99,))
         expected_sha = compute_spec_sha256(spec)
 
         code, stdout, stderr = _invoke(["validate-spec", str(SMOKE_PRESET)])
@@ -247,7 +247,7 @@ class CliRunEndToEndTest(unittest.TestCase):
                     "--series", "heatpump:fleet_total,nz_emi:total:NZ",
                     "--start-date", "2025-12-01", "--end-date", "2025-12-04",
                     "--initial-train-days", "1", "--stride-seconds", "3600",
-                    "--horizon-seconds", "3600", "--target-quantile", "0.999",
+                    "--horizon-seconds", "3600", "--target-quantile", "0.99",
                     "--save-artifact-prefix", "nightly", "--out-dir", str(root / "train_out"), "--json",
                 ],
                 env=env, forecaster_registry=reg, object_store=obj_store,

@@ -18,7 +18,7 @@ from forecast_common.validation import (
     validate_path_id,
 )
 from forecast_data import INTERVAL_SECONDS, validate_5m_timestamp, validate_identifier
-from forecasting import SeriesRef, require_aligned_span, validate_artifact_id
+from forecasting import CANONICAL_TARGET_QUANTILE, SeriesRef, require_aligned_span, validate_artifact_id
 
 PACIFIC_TZ_NAME = "America/Los_Angeles"
 WindowType = Literal["expanding", "sliding"]
@@ -541,7 +541,7 @@ class ExperimentSpec:
     subset: HistorySubset
     walk_forward: WalkForwardPolicy
     horizons_seconds: tuple[int, ...] = (3600,)
-    target_quantiles: tuple[float, ...] = (0.999,)
+    target_quantiles: tuple[float, ...] = (CANONICAL_TARGET_QUANTILE,)
     monte_carlo: MonteCarloSpec | None = None
     include_persistence_baseline: bool = True
     save_artifact_prefix: str | None = None
@@ -596,7 +596,7 @@ class ExperimentSpec:
             subset=HistorySubset.from_dict(m["subset"]),
             walk_forward=WalkForwardPolicy.from_dict(m["walk_forward"]),
             horizons_seconds=_parse_seq(m.get("horizons_seconds", (3600,)), "horizons_seconds"),
-            target_quantiles=_parse_seq(m.get("target_quantiles", (0.999,)), "target_quantiles"),
+            target_quantiles=_parse_seq(m.get("target_quantiles", (CANONICAL_TARGET_QUANTILE,)), "target_quantiles"),
             monte_carlo=MonteCarloSpec.from_dict(raw_mc) if raw_mc is not None else None,
             include_persistence_baseline=m.get("include_persistence_baseline", True),
             save_artifact_prefix=m.get("save_artifact_prefix"),

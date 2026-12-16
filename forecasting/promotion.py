@@ -52,7 +52,7 @@ class PromotionPolicy:
     horizon_seconds: int = CANONICAL_HORIZON_SECONDS
     target_quantile: float = CANONICAL_TARGET_QUANTILE
     max_abstention_rate_pct: float = 5.0
-    min_evaluated_slots: int = 288
+    min_evaluated_slots: int = 2016
     min_relative_improvement: float = 0.01
     max_candidate_age_seconds: int | None = 30 * 86400
 

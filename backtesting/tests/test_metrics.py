@@ -27,7 +27,7 @@ def _make_slots(
     actuals: Sequence[float | None],
     preds: Sequence[float | None],
     *,
-    quantile: float = 0.999,
+    quantile: float = 0.99,
 ) -> tuple[EvaluatedSlot, ...]:
     ts = tuple(_BASE_UTC + i * INTERVAL_SECONDS for i in range(len(actuals)))
     return evaluate_slots(

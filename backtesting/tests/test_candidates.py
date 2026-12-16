@@ -46,7 +46,7 @@ NOW = datetime(2025, 12, 10, 12, 0, tzinfo=timezone.utc)
 
 def _summary(
     *,
-    evaluated: int = 300,
+    evaluated: int = 2016,
     abstained: int = 3,
     mean_pinball: float = 1.25,
     ref_mean: float = 100.0,
@@ -58,7 +58,7 @@ def _summary(
         abstained_slots=abstained,
         covered_slots=evaluated - 1,
         missing_actual_slots=0,
-        target_quantile=0.999,
+        target_quantile=0.99,
         mean_pinball_kw=mean_pinball,
         reference_mean_actual_kw=ref_mean,
         mean_excess_kw=2.0,
@@ -79,7 +79,7 @@ def _make_slice(
     *,
     model_version: str = "1",
     horizon: int = 3600,
-    quantile: float = 0.999,
+    quantile: float = 0.99,
     mean_pinball: float = 1.25,
     ref_mean: float = 100.0,
     saved_artifact: SavedArtifactRecord | None = None,
@@ -105,7 +105,7 @@ def _make_run(
     series: tuple[SeriesRef, ...] = (SERIES_HP, SERIES_NZ),
     calendar_filter: CalendarFilter | None = None,
     horizons: tuple[int, ...] = (3600,),
-    quantiles: tuple[float, ...] = (0.999,),
+    quantiles: tuple[float, ...] = (0.99,),
     run_id: str = "run-canonical-1",
     completed_utc: int = T0 + 10 * 86400,
 ) -> BacktestRunResult:
@@ -155,11 +155,11 @@ class ExtractCanonicalCandidatesTest(unittest.TestCase):
         wrong_hq = _make_run(
             (cand,),
             (
-                _make_slice("persist", "persistence", ModelKind.DIRECT, SERIES_HP, horizon=7200, quantile=0.99),
-                _make_slice("persist", "persistence", ModelKind.DIRECT, SERIES_NZ, horizon=7200, quantile=0.99),
+                _make_slice("persist", "persistence", ModelKind.DIRECT, SERIES_HP, horizon=7200, quantile=0.95),
+                _make_slice("persist", "persistence", ModelKind.DIRECT, SERIES_NZ, horizon=7200, quantile=0.95),
             ),
             horizons=(7200,),
-            quantiles=(0.99,),
+            quantiles=(0.95,),
         )
         self.assertEqual(extract_canonical_candidates(wrong_hq), ())
 
@@ -218,11 +218,11 @@ class ExtractCanonicalCandidatesTest(unittest.TestCase):
         tr_unsaved = ModelCandidateSpec("tr_unsaved", "quantile_margin", ModelKind.TRAINABLE)
 
         shared_rec = SavedArtifactRecord(
-            "tr_shared", "heatpump/fleet_total,nz_emi/total/NZ", 3600, 0.999,
+            "tr_shared", "heatpump/fleet_total,nz_emi/total/NZ", 3600, 0.99,
             "joint-art-1", T0 + 7 * 86400 - 300, gcs_uri=f"{BUCKET}/joint-art-1",
         )
-        split_hp = SavedArtifactRecord("tr_split", "heatpump/fleet_total", 3600, 0.999, "art-hp-only", T0 + 3600)
-        split_nz = SavedArtifactRecord("tr_split", "nz_emi/total/NZ", 3600, 0.999, "art-nz-only", T0 + 3600)
+        split_hp = SavedArtifactRecord("tr_split", "heatpump/fleet_total", 3600, 0.99, "art-hp-only", T0 + 3600)
+        split_nz = SavedArtifactRecord("tr_split", "nz_emi/total/NZ", 3600, 0.99, "art-nz-only", T0 + 3600)
 
         run = _make_run(
             (art_cand, tr_shared, tr_split, tr_unsaved),
@@ -278,7 +278,7 @@ class PublishCandidatesTest(unittest.TestCase):
             artifact_id=None,
             artifact_gcs_uri=None,
             horizon_seconds=3600,
-            target_quantile=0.999,
+            target_quantile=0.99,
             run_id="prior-run",
             run_mode="verify",
             spec_sha256="a" * 64,
@@ -286,13 +286,13 @@ class PublishCandidatesTest(unittest.TestCase):
             subset_end_utc=T0 + 7 * 86400,
             evaluated_at_utc=T0 + 8 * 86400,
             series_scores=(
-                CandidateSeriesScore("heatpump/fleet_total", 300, 300, 1.5, 0.0),
-                CandidateSeriesScore("nz_emi/total/NZ", 300, 300, 1.2, 0.0),
+                CandidateSeriesScore("heatpump/fleet_total", 2016, 2016, 1.5, 0.0),
+                CandidateSeriesScore("nz_emi/total/NZ", 2016, 2016, 1.2, 0.0),
             ),
         )
         with tempfile.TemporaryDirectory() as tmp:
             art_store = LocalForecasterStore(pathlib.Path(tmp) / "artifacts", default_registry())
-            prov = ArtifactProvenance("art-local-1", (SERIES_HP, SERIES_NZ), T0, 3600, 0.999, T0)
+            prov = ArtifactProvenance("art-local-1", (SERIES_HP, SERIES_NZ), T0, 3600, 0.99, T0)
             art_store.save(PersistenceForecaster(), prov)
 
             obj_store = RecordingObjectStore()

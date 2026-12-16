@@ -40,7 +40,7 @@ class TrainableForecaster(ABC):
 
     @abstractmethod
     def fit(
-        self, training_contexts: Sequence[ForecastContext], *, horizon_seconds: int, target_quantile: float = 0.999
+        self, training_contexts: Sequence[ForecastContext], *, horizon_seconds: int, target_quantile: float = 0.99
     ) -> Forecaster: ...
 
 
@@ -147,7 +147,7 @@ def validate_predict_inputs(context: ForecastContext, request: ForecastRequest) 
 
 
 def validate_fit_inputs(
-    training_contexts: Sequence[ForecastContext], *, horizon_seconds: int, target_quantile: float = 0.999
+    training_contexts: Sequence[ForecastContext], *, horizon_seconds: int, target_quantile: float = 0.99
 ) -> tuple[ForecastContext, ...]:
     if isinstance(training_contexts, (str, bytes)) or not isinstance(training_contexts, Sequence):
         raise TypeError(

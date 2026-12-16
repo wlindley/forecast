@@ -168,7 +168,7 @@ class RequestForecastAndSpecTest(unittest.TestCase):
         self.assertEqual(req.horizon_seconds, 3600)
         self.assertEqual(req.horizon_steps, 12)
         self.assertEqual(req.target_utc, T0 + 3600)
-        self.assertEqual(req.target_quantile, 0.999)
+        self.assertEqual(req.target_quantile, 0.99)
         day_req = ForecastRequest(origin_utc=T0, horizon_seconds=86400, target_quantile=0.5)
         self.assertEqual(day_req.target_utc, T0 + 86400)
 

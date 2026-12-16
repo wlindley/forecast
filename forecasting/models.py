@@ -360,7 +360,7 @@ class ForecastRequest:
 
     origin_utc: int
     horizon_seconds: int = 3600
-    target_quantile: float = 0.999
+    target_quantile: float = 0.99
 
     def __post_init__(self) -> None:
         validate_5m_timestamp(self.origin_utc)

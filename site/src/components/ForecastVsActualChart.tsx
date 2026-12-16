@@ -98,7 +98,7 @@ function ForecastSvg({ model, title }: { readonly model: ChartModel; readonly ti
 }
 
 export function ForecastVsActualChart({
-  series, timeline, horizonSeconds, asOfUtc, targetQuantile = 0.999, initialWindow = "30d", timeZone,
+  series, timeline, horizonSeconds, asOfUtc, targetQuantile = 0.99, initialWindow = "30d", timeZone,
 }: ForecastVsActualChartProps): ReactElement {
   const [window, setWindow] = useState<AxisWindow>(initialWindow);
   const tz = normalizeTimeZone(timeZone);

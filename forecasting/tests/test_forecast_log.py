@@ -20,7 +20,7 @@ def _rec(
     *,
     forecaster_id: str = "persistence@1",
     horizon_seconds: int = 3600,
-    target_quantile: float = 0.999,
+    target_quantile: float = 0.99,
     is_backfill: bool = False,
 ) -> IssuedForecastRecord:
     return IssuedForecastRecord(

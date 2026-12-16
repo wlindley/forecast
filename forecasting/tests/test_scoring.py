@@ -20,21 +20,21 @@ _END_UTC = 1_796_889_600
 
 
 class PinballLossTest(unittest.TestCase):
-    def test_exact_999_to_1_asymmetry_exact_hit_and_negative_loads(self) -> None:
+    def test_exact_99_to_1_asymmetry_exact_hit_and_negative_loads(self) -> None:
         shortfall = pinball_loss(90.0, 100.0)
         excess = pinball_loss(110.0, 100.0)
-        self.assertAlmostEqual(shortfall, 9.99, places=12)
-        self.assertAlmostEqual(excess, 0.01, places=12)
-        self.assertAlmostEqual(shortfall / excess, 999.0, places=9)
+        self.assertAlmostEqual(shortfall, 9.9, places=12)
+        self.assertAlmostEqual(excess, 0.1, places=12)
+        self.assertAlmostEqual(shortfall / excess, 99.0, places=9)
         self.assertEqual(pinball_loss(100.0, 100.0), 0.0)
-        self.assertAlmostEqual(pinball_loss(-20.0, -10.0), 9.99, places=12)
-        self.assertAlmostEqual(pinball_loss(-5.0, -10.0), 0.005, places=12)
+        self.assertAlmostEqual(pinball_loss(-20.0, -10.0), 9.9, places=12)
+        self.assertAlmostEqual(pinball_loss(-5.0, -10.0), 0.05, places=12)
         self.assertAlmostEqual(pinball_loss(80.0, 100.0, quantile=0.9), 18.0, places=12)
         self.assertAlmostEqual(pinball_loss(120.0, 100.0, quantile=0.9), 2.0, places=12)
 
     def test_pinball_loss_rejects_non_finite_bool_and_bad_quantile(self) -> None:
         for pred, act, q in (
-            (math.nan, 10.0, 0.999), (10.0, math.inf, 0.999), (True, 10.0, 0.999),
+            (math.nan, 10.0, 0.99), (10.0, math.inf, 0.99), (True, 10.0, 0.99),
             (10.0, 10.0, 0.0), (10.0, 10.0, 1.0), (10.0, 10.0, math.nan),
         ):
             with self.assertRaises(ValueError):
@@ -45,9 +45,9 @@ class EvaluateSlotsTest(unittest.TestCase):
     def test_evaluates_issued_records_forecasts_floats_abstentions_and_missing_actuals(self) -> None:
         horizon = 3600
         ts = tuple(_END_UTC - (4 - i) * INTERVAL_SECONDS for i in range(5))
-        rec_cov = IssuedForecastRecord("heatpump/fleet_total", ts[0] - horizon, horizon, 0.999, "persistence@1", "persistence", "1", 110.0, ts[0] - horizon)
-        fc_exc = Forecast(SeriesRef("heatpump", "fleet_total"), ts[1] - horizon, horizon, 0.999, 90.0, "persistence", "1")
-        rec_abs = IssuedForecastRecord("heatpump/fleet_total", ts[2] - horizon, horizon, 0.999, "persistence@1", "persistence", "1", None, ts[2] - horizon)
+        rec_cov = IssuedForecastRecord("heatpump/fleet_total", ts[0] - horizon, horizon, 0.99, "persistence@1", "persistence", "1", 110.0, ts[0] - horizon)
+        fc_exc = Forecast(SeriesRef("heatpump", "fleet_total"), ts[1] - horizon, horizon, 0.99, 90.0, "persistence", "1")
+        rec_abs = IssuedForecastRecord("heatpump/fleet_total", ts[2] - horizon, horizon, 0.99, "persistence@1", "persistence", "1", None, ts[2] - horizon)
         slots = evaluate_slots(
             ts,
             actuals_by_ts={ts[0]: 100.0, ts[1]: 100.0, ts[2]: 100.0, ts[3]: 100.0, ts[4]: None},
@@ -57,13 +57,13 @@ class EvaluateSlotsTest(unittest.TestCase):
         self.assertTrue(slots[0].covered and not slots[0].is_exceedance)
         self.assertAlmostEqual(slots[0].excess_kw or 0.0, 10.0)
         self.assertEqual(slots[0].shortfall_kw, 0.0)
-        self.assertAlmostEqual(slots[0].pinball_kw or 0.0, 0.01)
+        self.assertAlmostEqual(slots[0].pinball_kw or 0.0, 0.1)
 
         self.assertFalse(slots[1].covered)
         self.assertTrue(slots[1].is_exceedance)
         self.assertEqual(slots[1].forecaster_id, "persistence@1")
         self.assertAlmostEqual(slots[1].shortfall_kw or 0.0, 10.0)
-        self.assertAlmostEqual(slots[1].pinball_kw or 0.0, 9.99)
+        self.assertAlmostEqual(slots[1].pinball_kw or 0.0, 9.9)
 
         self.assertTrue(slots[2].abstained and not slots[2].evaluated)
         self.assertFalse(slots[2].covered)
@@ -83,8 +83,8 @@ class EvaluateSlotsTest(unittest.TestCase):
             evaluate_slots((_END_UTC, _END_UTC), {}, {})
         with self.assertRaises(ValueError):
             evaluate_slots((300,), {}, {}, horizon_seconds=3600)
-        bad_rec = IssuedForecastRecord("heatpump/fleet_total", _END_UTC - 7200, 3600, 0.999, "persistence@1", "persistence", "1", 10.0, 0)
-        bad_fc = Forecast(SeriesRef("heatpump", "fleet_total"), _END_UTC - 7200, 3600, 0.999, 10.0, "persistence", "1")
+        bad_rec = IssuedForecastRecord("heatpump/fleet_total", _END_UTC - 7200, 3600, 0.99, "persistence@1", "persistence", "1", 10.0, 0)
+        bad_fc = Forecast(SeriesRef("heatpump", "fleet_total"), _END_UTC - 7200, 3600, 0.99, 10.0, "persistence", "1")
         with self.assertRaises(ValueError):
             evaluate_slots((_END_UTC,), {_END_UTC: 10.0}, {_END_UTC: bad_rec})
         with self.assertRaises(ValueError):
@@ -118,12 +118,12 @@ class WindowScoreSummaryTest(unittest.TestCase):
         self.assertEqual((w1h.covered_slots, w1h.exceedance_count), (6, 4))
         self.assertAlmostEqual(w1h.coverage_pct or 0.0, (6 / 11) * 100.0)
         self.assertAlmostEqual(w1h.abstention_rate_pct or 0.0, (1 / 11) * 100.0)
-        self.assertAlmostEqual(w1h.mean_pinball_kw or 0.0, 4.002, places=9)
+        self.assertAlmostEqual(w1h.mean_pinball_kw or 0.0, 4.02, places=9)
         self.assertAlmostEqual(w1h.mean_excess_kw or 0.0, 6.0, places=9)
         self.assertAlmostEqual(w1h.max_shortfall_kw or 0.0, 10.0, places=9)
         expected_ref = 1300.0 / 12.0
         self.assertAlmostEqual(w1h.reference_mean_actual_kw or 0.0, expected_ref, places=9)
-        self.assertAlmostEqual(w1h.normalized_pinball_pct or 0.0, (4.002 / expected_ref) * 100.0, places=9)
+        self.assertAlmostEqual(w1h.normalized_pinball_pct or 0.0, (4.02 / expected_ref) * 100.0, places=9)
         self.assertAlmostEqual(w1h.mean_excess_pct or 0.0, (6.0 / expected_ref) * 100.0, places=9)
         self.assertEqual(w1h.to_dict()["exceedance_count"], 4)
 

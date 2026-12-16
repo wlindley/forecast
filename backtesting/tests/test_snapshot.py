@@ -615,6 +615,35 @@ class ModelsSnapshotMergeAndMarkdownTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             format_run_markdown("bad")  # type: ignore[arg-type]
 
+    def test_best_summary_ranks_cross_series_by_normalized_pinball_pct(self) -> None:
+        clock = FakeClock(_NOW)
+        spec = ExperimentSpec(
+            name="cross_scale", mode=RunMode.VERIFY,
+            models=(ModelCandidateSpec("m_hp", "persistence", ModelKind.DIRECT), ModelCandidateSpec("m_nz", "seasonal_quantile", ModelKind.DIRECT)),
+            series=(SERIES_HP, SERIES_NZ), subset=_base_subset(96), walk_forward=_base_wf(),
+        )
+        hp_summary = BacktestEvaluationSummary(
+            total_slots=20, evaluated_slots=20, abstained_slots=0, covered_slots=19, missing_actual_slots=0,
+            target_quantile=0.99, mean_pinball_kw=1.5, reference_mean_actual_kw=100.0,
+            mean_excess_kw=2.0, mean_shortfall_kw=0.5, max_shortfall_kw=1.5, mae_kw=2.5, rmse_kw=3.0, mean_bias_kw=1.0,
+        )
+        nz_summary = BacktestEvaluationSummary(
+            total_slots=20, evaluated_slots=20, abstained_slots=0, covered_slots=20, missing_actual_slots=0,
+            target_quantile=0.99, mean_pinball_kw=40.0, reference_mean_actual_kw=4000.0,
+            mean_excess_kw=50.0, mean_shortfall_kw=0.0, max_shortfall_kw=0.0, mae_kw=50.0, rmse_kw=60.0, mean_bias_kw=50.0,
+        )
+        res_hp = SeriesModelResult("m_hp", "persistence", "1", ModelKind.DIRECT, SERIES_HP, 3600, 0.99, hp_summary)
+        res_nz = SeriesModelResult("m_nz", "seasonal_quantile", "1", ModelKind.DIRECT, SERIES_NZ, 3600, 0.99, nz_summary)
+        run1 = BacktestRunResult("run-scale-1", spec, compute_spec_sha256(spec), T0, T0 + 10, (res_hp, res_nz))
+        snap1 = build_models_snapshot(run1, clock)
+        self.assertEqual(snap1["payload"]["recentRuns"][0]["bestModelAlias"], "m_nz")
+        self.assertEqual(snap1["payload"]["recentRuns"][0]["bestSeriesId"], SERIES_NZ.canonical_id)
+        self.assertIn("best: m_nz", snap1["summary"])
+
+        run2 = BacktestRunResult("run-scale-2", spec, compute_spec_sha256(spec), T0 + 20, T0 + 30, (res_hp,))
+        snap2 = build_models_snapshot(run2, clock, previous_snapshot=snap1, merge_leaderboard=True)
+        self.assertIn("best: m_nz", snap2["summary"])
+
 
 if __name__ == "__main__":
     unittest.main()

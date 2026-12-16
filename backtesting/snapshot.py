@@ -84,6 +84,8 @@ def _best_result(sorted_results: Sequence[SeriesModelResult]) -> SeriesModelResu
     return min(
         sorted_results,
         key=lambda r: (
+            r.overall.normalized_pinball_pct is None,
+            0.0 if r.overall.normalized_pinball_pct is None else r.overall.normalized_pinball_pct,
             r.overall.mean_pinball_kw is None,
             0.0 if r.overall.mean_pinball_kw is None else r.overall.mean_pinball_kw,
             r.series.canonical_id, r.horizon_seconds, r.target_quantile, r.model_alias,
@@ -244,6 +246,8 @@ def _best_leaderboard_row(rows: Sequence[Mapping[str, Any]]) -> Mapping[str, Any
     return min(
         rows,
         key=lambda r: (
+            r.get("normalizedPinballPct") is None,
+            0.0 if r.get("normalizedPinballPct") is None else float(r["normalizedPinballPct"]),
             r.get("meanPinballKw") is None,
             0.0 if r.get("meanPinballKw") is None else float(r["meanPinballKw"]),
             str(r["seriesId"]), int(r["horizonSeconds"]), float(r["targetQuantile"]), str(r["modelAlias"]),

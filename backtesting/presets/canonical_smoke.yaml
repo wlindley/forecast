@@ -1,6 +1,6 @@
 # Canonical starter smoke backtest preset for `python3 -m backtesting`.
 # Evaluates the persistence baseline on the two canonical benchmark series
-# (`heatpump/fleet_total` and `nz_emi/total/NZ`) at horizon=3600s, q=0.999.
+# (`heatpump/fleet_total` and `nz_emi/total/NZ`) at horizon=3600s, q=0.99.
 name: canonical_smoke
 mode: verify
 models:
@@ -24,5 +24,5 @@ walk_forward:
 horizons_seconds:
   - 3600
 target_quantiles:
-  - 0.999
+  - 0.99
 include_persistence_baseline: true

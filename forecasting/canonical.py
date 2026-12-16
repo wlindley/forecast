@@ -11,7 +11,7 @@ from forecasting.models import SeriesRef
 
 CANONICAL_TIMEZONE: Final[str] = "America/Los_Angeles"
 CANONICAL_HORIZON_SECONDS: Final[int] = 3600
-CANONICAL_TARGET_QUANTILE: Final[float] = 0.999
+CANONICAL_TARGET_QUANTILE: Final[float] = 0.99
 PACIFIC_ZONE: Final[ZoneInfo] = ZoneInfo(CANONICAL_TIMEZONE)
 _PACIFIC_WEEKEND_WEEKDAYS: Final[frozenset[int]] = frozenset({5, 6})
 

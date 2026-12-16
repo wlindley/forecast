@@ -42,13 +42,13 @@ def _make_record(
     artifact_id: str | None = None,
     series_ids: tuple[str, ...] = CANONICAL_SERIES,
     horizon_seconds: int = 3600,
-    target_quantile: float = 0.999,
+    target_quantile: float = 0.99,
     subset_start_utc: int = W1_START,
     subset_end_utc: int = W1_END,
     evaluated_at_utc: int = W1_END + 60,
     params: tuple[tuple[str, int], ...] = (),
 ) -> CandidateRecord:
-    scores = tuple(CandidateSeriesScore(sid, 288, 288, 0.5, 0.0) for sid in series_ids)
+    scores = tuple(CandidateSeriesScore(sid, 2016, 2016, 0.5, 0.0) for sid in series_ids)
     return CandidateRecord(
         forecaster_id=f"{model_name}@{model_version}",
         model_name=model_name,

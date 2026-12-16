@@ -50,7 +50,7 @@ class ActiveModelSnapshotTest(unittest.TestCase):
         self.assertIsNone(snap["payload"]["activeForecaster"])
         self.assertEqual(snap["payload"]["timeline"], [])
         self.assertEqual(len(snap["payload"]["series"]), 2)
-        self.assertEqual(snap["payload"]["objective"]["ratioLabel"], "999:1")
+        self.assertEqual(snap["payload"]["objective"]["ratioLabel"], "99:1")
 
     def test_multi_forecaster_30d_snapshot_metrics_envelopes_truncation_and_contract(self) -> None:
         clock = FakeClock(datetime.fromtimestamp(_AS_OF + 120, tz=timezone.utc))
@@ -78,13 +78,13 @@ class ActiveModelSnapshotTest(unittest.TestCase):
             else:
                 hp_pred = None
             records.append(IssuedForecastRecord(
-                _HP.canonical_id, origin_utc, CANONICAL_HORIZON_SECONDS, 0.999,
+                _HP.canonical_id, origin_utc, CANONICAL_HORIZON_SECONDS, 0.99,
                 active.forecaster_id, active.model_name, active.model_version, hp_pred, origin_utc,
             ))
             nz_actual = 5000.0
             nz_pts.append(HistoryPoint(target_utc, nz_actual, 172))
             records.append(IssuedForecastRecord(
-                _NZ.canonical_id, origin_utc, CANONICAL_HORIZON_SECONDS, 0.999,
+                _NZ.canonical_id, origin_utc, CANONICAL_HORIZON_SECONDS, 0.99,
                 active.forecaster_id, active.model_name, active.model_version, nz_actual + 5.0, origin_utc,
             ))
 
@@ -133,7 +133,7 @@ class ActiveModelSnapshotTest(unittest.TestCase):
         self.assertFalse(nz["exceedancesTruncated"])
         self.assertEqual(nz["exceedances30d"], [])
         self.assertAlmostEqual(nz["windows"]["30d"]["coveragePct"], 100.0, places=6)
-        self.assertAlmostEqual(nz["windows"]["1h"]["meanPinballKw"], 0.005, places=6)
+        self.assertAlmostEqual(nz["windows"]["1h"]["meanPinballKw"], 0.05, places=6)
         self.assertEqual(nz["latestActualUtc"], _AS_OF)
 
     def test_validation_rejects_invalid_window_days_and_empty_targets(self) -> None:

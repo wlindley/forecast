@@ -33,7 +33,7 @@ class CanonicalConstantsTest(unittest.TestCase):
         self.assertEqual(CANONICAL_TIMEZONE, "America/Los_Angeles")
         self.assertEqual(PACIFIC_ZONE, ZoneInfo("America/Los_Angeles"))
         self.assertEqual(CANONICAL_HORIZON_SECONDS, 3600)
-        self.assertEqual(CANONICAL_TARGET_QUANTILE, 0.999)
+        self.assertEqual(CANONICAL_TARGET_QUANTILE, 0.99)
         self.assertEqual(len(CANONICAL_BENCHMARK_TARGETS), 2)
         hp, nz = CANONICAL_BENCHMARK_TARGETS
         self.assertEqual(hp.series, SeriesRef("heatpump", "fleet_total"))

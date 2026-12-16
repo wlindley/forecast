@@ -47,19 +47,19 @@ def _cand(
     artifact_id: str | None = None,
     artifact_gcs_uri: str | None = None,
     horizon_seconds: int = 3600,
-    target_quantile: float = 0.999,
+    target_quantile: float = 0.99,
     evaluated_at_utc: int = _NOW - 600,
     hp_pinball: float | None = 0.30,
     nz_pinball: float | None = 0.20,
     hp_abs: float | None = 0.0,
     nz_abs: float | None = 0.0,
-    hp_slots: int = 500,
-    nz_slots: int = 500,
+    hp_slots: int = 2016,
+    nz_slots: int = 2016,
     include_nz: bool = True,
 ) -> CandidateRecord:
-    scores = [CandidateSeriesScore("heatpump/fleet_total", hp_slots, max(hp_slots, 500), hp_pinball, hp_abs, mean_pinball_kw=0.5)]
+    scores = [CandidateSeriesScore("heatpump/fleet_total", hp_slots, max(hp_slots, 2016), hp_pinball, hp_abs, mean_pinball_kw=0.5)]
     if include_nz:
-        scores.append(CandidateSeriesScore("nz_emi/total/NZ", nz_slots, max(nz_slots, 500), nz_pinball, nz_abs, mean_pinball_kw=20.0))
+        scores.append(CandidateSeriesScore("nz_emi/total/NZ", nz_slots, max(nz_slots, 2016), nz_pinball, nz_abs, mean_pinball_kw=20.0))
     return CandidateRecord(
         forecaster_id=forecaster_id or f"{model_name}@{model_version}",
         model_name=model_name,

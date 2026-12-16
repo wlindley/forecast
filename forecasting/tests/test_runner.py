@@ -140,7 +140,7 @@ class ActiveForecasterServiceTest(unittest.TestCase):
         future = ActiveForecasterEntry(_SAT2, "offset@1", "offset_model", "1", params=(("offset_kw", 25.0),), reason="Promote")
         self.assertEqual(svc.switch(future), future)
         self.assertEqual(sched.latest(), future)
-        self.assertEqual((len(svc.targets), svc.horizon_seconds, svc.target_quantile), (2, CANONICAL_HORIZON_SECONDS, 0.999))
+        self.assertEqual((len(svc.targets), svc.horizon_seconds, svc.target_quantile), (2, CANONICAL_HORIZON_SECONDS, 0.99))
         with self.assertRaises(ScheduleRuleError):
             svc.switch(ActiveForecasterEntry(_SAT2, "offset@1b", "offset_model", "1"))
         with self.assertRaises(ValueError):

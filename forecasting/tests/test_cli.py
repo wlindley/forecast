@@ -180,11 +180,11 @@ class ForecastingCliTest(unittest.TestCase):
                     CandidateRecord(
                         forecaster_id="seasonal_quantile@1", model_name="seasonal_quantile", model_version="1",
                         params=(), artifact_id=None, artifact_gcs_uri=None, horizon_seconds=3600,
-                        target_quantile=0.999, run_id="wk-1", run_mode="verify", spec_sha256="d" * 64,
-                        subset_start_utc=_SAT1 - 86_400, subset_end_utc=_SAT1, evaluated_at_utc=_SUN_1700 - 300,
+                        target_quantile=0.99, run_id="wk-1", run_mode="verify", spec_sha256="d" * 64,
+                        subset_start_utc=_SAT1 - 7 * 86_400, subset_end_utc=_SAT1, evaluated_at_utc=_SUN_1700 - 300,
                         series_scores=(
-                            CandidateSeriesScore("heatpump/fleet_total", 400, 400, 0.15, 0.5),
-                            CandidateSeriesScore("nz_emi/total/NZ", 400, 400, 0.10, 0.5),
+                            CandidateSeriesScore("heatpump/fleet_total", 2016, 2016, 0.15, 0.5),
+                            CandidateSeriesScore("nz_emi/total/NZ", 2016, 2016, 0.10, 0.5),
                         ),
                     ),
                 ),

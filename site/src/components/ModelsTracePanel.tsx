@@ -228,7 +228,7 @@ function OverlayTraceBody({
     hourlyBuckets: t.hourly,
     exceedances: t.exceedances,
   }));
-  const tau = traces[0]?.targetQuantile ?? 0.999;
+  const tau = traces[0]?.targetQuantile ?? 0.99;
   const strips = buildOverlayExceedanceStrips(seriesInputs, viewMode, model.startUtc, model.endUtc, timeZone);
   const buildCombinedWql = (mode: PinballDisplayMode) => (
     buildCombinedWqlModel(seriesInputs, viewMode, tau, model.startUtc, model.endUtc, mode, timeZone)
