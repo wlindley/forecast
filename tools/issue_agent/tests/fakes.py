@@ -352,11 +352,16 @@ class FakeShepherdGitHub(ShepherdGitHub):
     ) -> None:
         self._fail_disable_on = fail_disable_on
         self._job_log = job_log
+        self.approved: list[tuple[int, str]] = []
         self.merged: list[tuple[int, str]] = []
         self.auto_enabled: list[tuple[int, str]] = []
         self.auto_disabled: list[int] = []
         self.comments: list[tuple[int, str]] = []
         self.events: list[str] = []
+
+    def approve_pr(self, number: int, body: str) -> None:
+        self.approved.append((number, body))
+        self.events.append(f"approve:{number}")
 
     def merge_pr(self, number: int, head_oid: str) -> None:
         self.merged.append((number, head_oid))

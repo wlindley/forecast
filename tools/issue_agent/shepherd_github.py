@@ -61,6 +61,12 @@ class GitHubShepherdClient:
                 return
             raise
 
+    def approve_pr(self, number: int, body: str) -> None:
+        require_pos_int(number, "pr number")
+        require_non_empty_str(body, "review body")
+        with temp_body_file(body, prefix="shepherd-approve-") as tmp_path:
+            self._run(["pr", "review", str(number), "-R", self._repo, "--approve", "--body-file", tmp_path])
+
     def comment_pr(self, number: int, body: str) -> None:
         require_pos_int(number, "pr number")
         require_non_empty_str(body, "comment body")

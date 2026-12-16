@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import unittest
+from pathlib import Path
 
 from issue_agent.shepherd_github import GitHubShepherdClient
 from issue_agent.tests.fakes import ScriptedGh
@@ -43,6 +44,13 @@ class GitHubShepherdClientTest(unittest.TestCase):
         gh_fail = ScriptedGh([_gh_err("HTTP 500 internal error")])
         with self.assertRaises(subprocess.CalledProcessError):
             GitHubShepherdClient(REPO, gh_fail).disable_auto_merge(42)
+
+    def test_approve_pr_writes_body_file_and_cleans_up(self) -> None:
+        gh = ScriptedGh([""])
+        GitHubShepherdClient(REPO, gh).approve_pr(42, "countersign\nbody")
+        self.assertEqual(gh.comment_bodies, ["countersign\nbody"])
+        self.assertEqual(gh.calls[0][:7], ["pr", "review", "42", "-R", REPO, "--approve", "--body-file"])
+        self.assertFalse(Path(gh.calls[0][7]).exists())
 
     def test_comment_pr_writes_body_file_and_cleans_up(self) -> None:
         gh = ScriptedGh([""])
