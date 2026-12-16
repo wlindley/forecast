@@ -19,6 +19,11 @@ from forecasting.base import (
     ForecasterCodec,
     validate_predict_inputs,
 )
+from forecasting.baselines._tail_math import (
+    DEFAULT_GPD_XI_MAX,
+    shrink_gpd_shape,
+    weighted_effective_sample_size,
+)
 from forecasting.models import (
     ArtifactManifest,
     Forecast,
@@ -81,7 +86,7 @@ class FixedDshwConfig:
     normalize_by_active_entities: bool = True
     tail_method: TailMethod = "pwm_gpd"
     tail_threshold_quantile: float = 0.90
-    max_gpd_shape: float = 0.35
+    max_gpd_shape: float = DEFAULT_GPD_XI_MAX
 
     def __post_init__(self) -> None:
         self._validate_spans()
@@ -385,12 +390,11 @@ def _compute_tod_sigma(errs: NDArray[np.float64], err_tods: NDArray[np.intp], st
 
 
 def _pwm_gpd_upper_quantile(
-    u_sorted: NDArray[np.float64], w_sorted: NDArray[np.float64], cdf: NDArray[np.float64],
+    u_sorted: NDArray[np.float64], w_sorted: NDArray[np.float64], mid_cdf: NDArray[np.float64],
     target_quantile: float, cfg: FixedDshwConfig,
 ) -> float | None:
     q0 = cfg.tail_threshold_quantile
-    idx0 = min(int(np.searchsorted(cdf, q0, side="left")), u_sorted.size - 1)
-    u0 = float(u_sorted[idx0])
+    u0 = float(np.interp(q0, mid_cdf, u_sorted))
     mask = u_sorted > u0
     z = u_sorted[mask] - u0
     if z.size < _MIN_TAIL_EXCEEDANCES:
@@ -405,7 +409,7 @@ def _pwm_gpd_upper_quantile(
     denom = a0 - 2.0 * a1
     if a0 <= 1e-12 or denom <= 1e-12:
         return None
-    xi = min(cfg.max_gpd_shape, max(_MIN_GPD_SHAPE, 2.0 - a0 / denom))
+    xi = shrink_gpd_shape(2.0 - a0 / denom, int(z.size), _MIN_GPD_SHAPE, cfg.max_gpd_shape)
     sigma = a0 * (1.0 - xi)
     p_tail = (1.0 - target_quantile) / (1.0 - q0)
     if abs(xi) < 1e-6:
@@ -422,19 +426,18 @@ def _calibrate_residual_quantile(
     decay = -math.log(2.0) * INTERVAL_SECONDS / (cfg.weight_half_life_days * _SECONDS_PER_DAY)
     weights = np.exp(err_ages * decay)
     w_sum = float(np.sum(weights))
-    n_eff = (w_sum * w_sum) / float(np.sum(weights * weights))
-    q_adj = min(1.0, target_quantile * (1.0 + 1.0 / n_eff))
+    n_eff = weighted_effective_sample_size(weights)
     order = np.argsort(u, kind="mergesort")
     u_s, w_s = u[order], weights[order]
-    cdf = np.cumsum(w_s) / w_sum
-    cdf[-1] = 1.0
-    q_conf = float(u_s[min(int(np.searchsorted(cdf, q_adj, side="left")), u_s.size - 1)])
+    w_norm = w_s / w_sum
+    mid_cdf = np.cumsum(w_norm) - 0.5 * w_norm
+    q_conf = float(np.interp(target_quantile, mid_cdf, u_s))
     if cfg.tail_method == "conformal" or target_quantile <= cfg.tail_threshold_quantile:
         return sigma_tod, q_conf, n_eff, "conformal"
-    q_gpd = _pwm_gpd_upper_quantile(u_s, w_s, cdf, target_quantile, cfg)
+    q_gpd = _pwm_gpd_upper_quantile(u_s, w_s, mid_cdf, target_quantile, cfg)
     if q_gpd is None or not math.isfinite(q_gpd):
         return sigma_tod, q_conf, n_eff, "conformal_fallback"
-    return sigma_tod, max(q_conf, q_gpd), n_eff, "pwm_gpd"
+    return sigma_tod, q_gpd, n_eff, "pwm_gpd"
 
 
 def _resolve_config(config: FixedDshwConfig | None, overrides: Mapping[str, object]) -> FixedDshwConfig:

@@ -220,9 +220,11 @@ class EvtPotResidualWrapper(Forecaster):
             return float(np.quantile(z, target_quantile)), "empirical", 0, None
         u = float(np.quantile(z, self._threshold_quantile))
         y_ex = decluster_exceedances(target_ts, z, u, self._stride_seconds)
-        if y_ex.size >= self._min_exceedances:
+        cluster_rate = float(y_ex.size) / float(z.size)
+        if y_ex.size >= self._min_exceedances and (1.0 - target_quantile) < cluster_rate:
             fit = fit_gpd_pwm(y_ex, u, self._xi_bounds)
-            return gpd_quantile(fit, target_quantile, self._threshold_quantile), "gpd_pwm", int(y_ex.size), fit
+            q_gpd = gpd_quantile(fit, target_quantile, self._threshold_quantile, exceedance_rate=cluster_rate)
+            return q_gpd, "gpd_pwm", int(y_ex.size), fit
         q_fb = small_sample_tail_quantile(z, u, target_quantile, self._threshold_quantile)
         return q_fb, "empirical_max_fallback", int(y_ex.size), None
 
