@@ -87,16 +87,27 @@ export function ActiveModelPage({ entry, snapshot, timeZone }: PageProps): React
           />
         )}
       />
-      <TrailingWindowsCard series={activeSeries} />
+      <TrailingWindowsCard
+        series={activeSeries}
+        targetQuantile={data.targetQuantile}
+        objectiveTransitions={data.objectiveTransitions}
+        timeZone={timeZone}
+      />
       <ForecastVsActualChart
         series={activeSeries}
         timeline={data.timeline}
+        objectiveTransitions={data.objectiveTransitions}
         horizonSeconds={data.horizonSeconds}
         targetQuantile={data.targetQuantile}
         asOfUtc={data.asOfUtc}
         timeZone={timeZone}
       />
-      <TimelineAndExceedancesCards timeline={data.timeline} series={activeSeries} timeZone={timeZone} />
+      <TimelineAndExceedancesCards
+        timeline={data.timeline}
+        series={activeSeries}
+        objectiveTransitions={data.objectiveTransitions}
+        timeZone={timeZone}
+      />
     </div>
   );
 }

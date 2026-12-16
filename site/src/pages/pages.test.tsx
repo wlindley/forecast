@@ -466,6 +466,48 @@ describe("PageRegistry and pages", () => {
     expect(liveHtml).toContain("Worst 30d Exceedances");
     expect(liveHtml).toContain("12.4 kW");
     expect(liveHtml).toContain('data-switch-marker="quantile-v2@2"');
+
+    const cutoverBase = makeSampleActiveModelPayload({
+      targetQuantile: 0.99,
+      objective: {
+        name: "asymmetric_pinball_loss",
+        quantile: 0.99,
+        shortfallWeight: 0.99,
+        excessWeight: 0.01,
+        ratioLabel: "99:1",
+        unit: "kW",
+        lowerIsBetter: true,
+      },
+      objectiveTransitions: [
+        {
+          tsUtc: Date.UTC(2026, 10, 14, 15, 0, 0) / 1000,
+          fromQuantile: 0.999,
+          toQuantile: 0.99,
+          fromRatioLabel: "999:1",
+          toRatioLabel: "99:1",
+        },
+      ],
+    });
+    ((((cutoverBase.series as Record<string, unknown>[])[0].windows as Record<string, Record<string, unknown>>)["30d"]).coveragePct) = 99.15;
+    const cutoverSnap = makeSectionSnapshot({
+      sectionId: "active_model", category: "forecasting", title: "Active Forecaster",
+      status: "ok", payload: cutoverBase, history: [],
+    });
+    const cutoverHtml = renderToStaticMarkup(
+      <ActiveModelPage
+        manifest={MANIFEST}
+        entry={{ ...amEntry, status: "ok" }}
+        snapshot={cutoverSnap}
+        onNavigate={() => {}}
+        timeZone="America/New_York"
+      />,
+    );
+    expect(cutoverHtml).toContain('data-objective-note="1"');
+    expect(cutoverHtml).toContain("Earlier forecasts stay scored at their issued quantile.");
+    expect(cutoverHtml).toContain('data-objective-timeline-row="1"');
+    expect(cutoverHtml).toContain("τ=0.999 → τ=0.99");
+    expect(cutoverHtml).toContain('data-objective-marker="τ 0.999→0.99"');
+    expect(cutoverHtml).toContain("window-hero-pct--ok");
   });
 
   it("renders ModelsPage pending state, train_and_verify leaderboard/trace, and Monte Carlo distributions", () => {
