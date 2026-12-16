@@ -88,11 +88,11 @@ def _request_fingerprint(thread: Thread, trust: Trust) -> Fingerprint:
     return tuple((e.created_at, e.body) for e in thread.unanswered_requests(trust))
 
 
-def _shepherd_fingerprint(pr: PullRequestState, main_oid: str, owner: str) -> ShepherdFingerprint:
-    approval = latest_owner_approval(pr, owner)
+def _shepherd_fingerprint(pr: PullRequestState, main_oid: str, trust: Trust) -> ShepherdFingerprint:
+    approval = latest_owner_approval(pr, trust)
     return (
         pr.head_oid, main_oid, pr.check_status, pr.auto_merge_enabled,
-        approval.submitted_at if approval is not None else None,
+        approval.approved_at if approval is not None else None,
     )
 
 
@@ -269,7 +269,7 @@ class _Dispatcher:
         for pr in eligible:
             if pr.thread.number in claimed:
                 continue
-            fp = _shepherd_fingerprint(pr, main_oid, self._trust.owner)
+            fp = _shepherd_fingerprint(pr, main_oid, self._trust)
             if self._dispatched_shepherd.get(pr.thread.number) == fp:
                 continue
             self._dispatched_shepherd[pr.thread.number] = fp

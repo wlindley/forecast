@@ -245,7 +245,7 @@ class GitHubSource:
         )
         if state.is_draft or state.is_cross_repo or state.base_ref != "main":
             return state
-        if latest_owner_approval(state, self._trust.owner) is None:
+        if latest_owner_approval(state, self._trust) is None:
             return state
         payload = self._api_obj(
             f"commits/{state.head_oid}/check-runs?check_name={REQUIRED_CHECK_NAME}&per_page=100"
