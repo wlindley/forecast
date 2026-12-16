@@ -66,6 +66,11 @@ export function LatestRunSummaryCard({
             <span className={mode.cls} data-run-mode={run.mode}>{mode.label}</span>
             <span className="pill mono" title={`Spec: ${run.specName} · SHA: ${run.specSha256.slice(0, 10)}`}>Run: {run.runId}</span>
             <span className="pill">{run.seriesIds.length} series</span>
+            {(run.failedModels?.length ?? 0) > 0 && (
+              <span className="pill pill--warn" data-partial-run="1">
+                partial ({run.failedModels?.length} failed)
+              </span>
+            )}
           </div>
           <p className="meta">
             Completed <span title={formatUtcIso(run.completedUtc)}>{formatLocalDateTime(run.completedUtc, tz)}</span> · Timezone: {tz} · Spec: {run.specName} · Persistence baseline: {run.includePersistenceBaseline ? "on" : "off"}

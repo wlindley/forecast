@@ -136,7 +136,7 @@ def _serialize_mc_distribution(res: SeriesModelResult) -> dict[str, Any]:
     }
 
 
-def _serialize_leaderboard_entry(res: SeriesModelResult) -> dict[str, Any]:
+def _serialize_leaderboard_entry(res: SeriesModelResult, run_result: BacktestRunResult) -> dict[str, Any]:
     s = res.overall
     return {
         "modelAlias": res.model_alias, "modelName": res.model_name,
@@ -153,6 +153,8 @@ def _serialize_leaderboard_entry(res: SeriesModelResult) -> dict[str, Any]:
         "totalSlots": s.total_slots, "fitSeconds": s.compute.fit_seconds,
         "predictSeconds": s.compute.predict_seconds, "peakRssMb": s.compute.peak_rss_mb,
         "foldCount": len(res.folds),
+        "runId": run_result.run_id, "evaluatedUtc": run_result.completed_utc,
+        "subsetStartUtc": run_result.spec.subset.start_utc, "subsetEndUtc": run_result.spec.subset.end_utc,
         "savedArtifact": None if res.saved_artifact is None else _serialize_saved_artifact(res.saved_artifact),
         "monteCarlo": None if res.monte_carlo is None else _serialize_mc_summary(res.monte_carlo),
     }
@@ -164,7 +166,9 @@ def _series_ids_for_run(run_result: BacktestRunResult) -> list[str]:
     return [s.canonical_id for s in run_result.spec.series]
 
 
-def _serialize_latest_run(run_result: BacktestRunResult, series_ids: Sequence[str]) -> dict[str, Any]:
+def _serialize_latest_run(
+    run_result: BacktestRunResult, series_ids: Sequence[str], *, failed_models: Sequence[str] = (),
+) -> dict[str, Any]:
     spec = run_result.spec
     return {
         "runId": run_result.run_id, "specName": spec.name, "specSha256": run_result.spec_sha256,
@@ -175,6 +179,7 @@ def _serialize_latest_run(run_result: BacktestRunResult, series_ids: Sequence[st
         "seriesIds": list(series_ids), "horizonsSeconds": list(spec.horizons_seconds),
         "targetQuantiles": list(spec.target_quantiles),
         "includePersistenceBaseline": spec.include_persistence_baseline,
+        "failedModels": list(failed_models),
     }
 
 
@@ -525,6 +530,48 @@ def _merge_by_slice_key(
     return sorted(merged.values(), key=sort_key)
 
 
+def _backfill_provenance(
+    item: dict[str, Any], prev_latest: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    if not isinstance(prev_latest, Mapping):
+        return item
+    out = dict(item)
+    out.setdefault("runId", prev_latest.get("runId"))
+    out.setdefault("evaluatedUtc", prev_latest.get("completedUtc"))
+    out.setdefault("subsetStartUtc", prev_latest.get("subsetStartUtc"))
+    out.setdefault("subsetEndUtc", prev_latest.get("subsetEndUtc"))
+    return out
+
+
+def _carry_forward_missing_models(
+    previous_snapshot: Mapping[str, Any] | None,
+    missing_models: frozenset[str],
+    series_ids: list[str],
+    leaderboard: list[dict[str, Any]],
+    traces: list[dict[str, Any]],
+) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
+    if previous_snapshot is None or not missing_models:
+        return series_ids, leaderboard, traces
+    prev_payload = previous_snapshot.get("payload")
+    if not isinstance(prev_payload, Mapping):
+        return series_ids, leaderboard, traces
+    prev_latest = prev_payload.get("latestRun")
+    prev_lb = [
+        _backfill_provenance(dict(r), prev_latest)
+        for r in (prev_payload.get("leaderboard") or ())
+        if isinstance(r, Mapping) and str(r.get("modelAlias", "")) in missing_models
+    ]
+    prev_tr = [
+        dict(t)
+        for t in (prev_payload.get("traces") or ())
+        if isinstance(t, Mapping) and str(t.get("modelAlias", "")) in missing_models
+    ]
+    merged_lb = _merge_by_slice_key(leaderboard, prev_lb, sort_key=_leaderboard_dict_sort_key)
+    merged_tr = _merge_by_slice_key(traces, prev_tr, sort_key=_trace_dict_sort_key)
+    merged_series = list(dict.fromkeys([*series_ids, *(str(r["seriesId"]) for r in merged_lb)]))
+    return merged_series, merged_lb, merged_tr
+
+
 def _apply_leaderboard_merge(
     run_result: BacktestRunResult,
     previous_snapshot: Mapping[str, Any] | None,
@@ -535,40 +582,84 @@ def _apply_leaderboard_merge(
     if previous_snapshot is None or not _subset_matches_previous(run_result, previous_snapshot):
         return series_ids, leaderboard, traces
     prev_payload = previous_snapshot["payload"]
-    merged_lb = _merge_by_slice_key(leaderboard, prev_payload.get("leaderboard"), sort_key=_leaderboard_dict_sort_key)
+    prev_latest = prev_payload.get("latestRun")
+    prev_lb = [
+        _backfill_provenance(dict(r), prev_latest)
+        for r in (prev_payload.get("leaderboard") or ())
+        if isinstance(r, Mapping)
+    ]
+    merged_lb = _merge_by_slice_key(leaderboard, prev_lb, sort_key=_leaderboard_dict_sort_key)
     merged_tr = _merge_by_slice_key(traces, prev_payload.get("traces"), sort_key=_trace_dict_sort_key)
     merged_series = list(dict.fromkeys([*series_ids, *(str(r["seriesId"]) for r in merged_lb)]))
     return merged_series, merged_lb, merged_tr
+
+
+def _merge_snapshot_tables(
+    run_result: BacktestRunResult,
+    previous_snapshot: Mapping[str, Any] | None,
+    series_ids: list[str],
+    leaderboard: list[dict[str, Any]],
+    traces: list[dict[str, Any]],
+    *,
+    merge_leaderboard: bool,
+    failed_models: tuple[str, ...],
+) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
+    if merge_leaderboard:
+        series_ids, leaderboard, traces = _apply_leaderboard_merge(
+            run_result, previous_snapshot, series_ids, leaderboard, traces,
+        )
+    if failed_models:
+        series_ids, leaderboard, traces = _carry_forward_missing_models(
+            previous_snapshot, frozenset(failed_models), series_ids, leaderboard, traces,
+        )
+    return series_ids, leaderboard, traces
+
+
+def _build_snapshot_payload(
+    run_result: BacktestRunResult,
+    series_ids: list[str],
+    sorted_results: list[SeriesModelResult],
+    leaderboard: list[dict[str, Any]],
+    traces: list[dict[str, Any]],
+    previous_snapshot: Mapping[str, Any] | None,
+    failed_models: tuple[str, ...],
+) -> dict[str, Any]:
+    recent_entry = _serialize_recent_run_entry(run_result, series_ids, sorted_results, _best_result(sorted_results))
+    return {
+        "schemaVersion": MODELS_SCHEMA_VERSION, "timezone": CANONICAL_TIMEZONE,
+        "latestRun": _serialize_latest_run(run_result, series_ids, failed_models=failed_models),
+        "leaderboard": leaderboard, "traces": traces,
+        "monteCarloDistributions": [_serialize_mc_distribution(r) for r in sorted_results if r.monte_carlo is not None],
+        "recentRuns": _merge_recent_runs(recent_entry, previous_snapshot),
+    }
 
 
 def build_models_snapshot(
     run_result: BacktestRunResult, clock: Clock, *,
     predictions_csv_path: Path | str | None = None,
     previous_snapshot: Mapping[str, Any] | None = None, merge_leaderboard: bool = False,
+    failed_models: Sequence[str] = (),
 ) -> dict[str, Any]:
     now_dt = _validate_snapshot_inputs(run_result, clock, previous_snapshot, merge_leaderboard)
     sorted_results = sorted(run_result.results, key=_leaderboard_sort_key)
-    series_ids = _series_ids_for_run(run_result)
-    recent_entry = _serialize_recent_run_entry(run_result, series_ids, sorted_results, _best_result(sorted_results))
-    leaderboard = [_serialize_leaderboard_entry(r) for r in sorted_results]
-    traces = _extract_traces_from_csv(_resolve_predictions_path(predictions_csv_path, run_result))
-    if merge_leaderboard:
-        series_ids, leaderboard, traces = _apply_leaderboard_merge(
-            run_result, previous_snapshot, series_ids, leaderboard, traces,
-        )
-    payload: dict[str, Any] = {
-        "schemaVersion": MODELS_SCHEMA_VERSION, "timezone": CANONICAL_TIMEZONE,
-        "latestRun": _serialize_latest_run(run_result, series_ids),
-        "leaderboard": leaderboard, "traces": traces,
-        "monteCarloDistributions": [_serialize_mc_distribution(r) for r in sorted_results if r.monte_carlo is not None],
-        "recentRuns": _merge_recent_runs(recent_entry, previous_snapshot),
-    }
+    failed_tuple = tuple(dict.fromkeys(str(m) for m in failed_models if str(m).strip()))
+    series_ids, leaderboard, traces = _merge_snapshot_tables(
+        run_result, previous_snapshot, _series_ids_for_run(run_result),
+        [_serialize_leaderboard_entry(r, run_result) for r in sorted_results],
+        _extract_traces_from_csv(_resolve_predictions_path(predictions_csv_path, run_result)),
+        merge_leaderboard=merge_leaderboard, failed_models=failed_tuple,
+    )
+    summary = _build_summary_text(run_result, leaderboard)
+    if failed_tuple:
+        summary = f"{summary} · partial ({len(failed_tuple)} failed)"
+    payload = _build_snapshot_payload(
+        run_result, series_ids, sorted_results, leaderboard, traces, previous_snapshot, failed_tuple,
+    )
     return {
         "schemaVersion": MODELS_SCHEMA_VERSION, "sectionId": MODELS_SECTION_ID,
         "category": MODELS_CATEGORY, "title": MODELS_TITLE,
         "generatedAt": format_iso_utc(now_dt), "status": "ok" if leaderboard else "pending",
-        "freshnessMaxAgeSeconds": MODELS_FRESHNESS_SECONDS,
-        "summary": _build_summary_text(run_result, leaderboard),
+        "freshnessMaxAgeSeconds": MODELS_FRESHNESS_SECONDS, "summary": summary,
         "payload": payload, "history": [_build_history_point(run_result, now_dt, leaderboard)],
     }
 
@@ -587,10 +678,20 @@ def _format_markdown_row(res: SeriesModelResult) -> str:
     )
 
 
+def _partial_run_line(failed_shards: Sequence[str], missing_models: Sequence[str]) -> str | None:
+    if not failed_shards and not missing_models:
+        return None
+    shards_s = ", ".join(f"`{s}`" for s in failed_shards) or "(none)"
+    models_s = ", ".join(f"`{m}`" for m in missing_models) or "(none)"
+    return f"⚠️ **Partial run:** failed shards {shards_s}; carried-forward/stale models: {models_s}"
+
+
 def format_run_markdown(
     run_result: BacktestRunResult, *,
     selected_reasons: Mapping[str, Sequence[str]] | None = None,
     skipped_models: Sequence[str] = (),
+    failed_shards: Sequence[str] = (),
+    missing_models: Sequence[str] = (),
 ) -> str:
     if not isinstance(run_result, BacktestRunResult):
         raise TypeError(f"run_result must be BacktestRunResult, got {type(run_result).__name__}")
@@ -600,9 +701,11 @@ def format_run_markdown(
         f"### Backtest Summary — `{run_result.run_id}` (`{run_result.spec.mode.value}`)", "",
         f"Window: `{start_iso}` → `{end_iso}` · Spec: `{run_result.spec.name}`",
     ]
+    partial_line = _partial_run_line(failed_shards, missing_models)
+    if partial_line is not None:
+        lines.append(partial_line)
     if selected_reasons:
-        details = ", ".join(f"`{k}` ({'+'.join(v)})" for k, v in selected_reasons.items())
-        lines.append(f"Selected (incremental): {details}")
+        lines.append("Selected (incremental): " + ", ".join(f"`{k}` ({'+'.join(v)})" for k, v in selected_reasons.items()))
     if skipped_models:
         lines.append("Skipped (up-to-date): " + ", ".join(f"`{m}`" for m in skipped_models))
     lines.extend([

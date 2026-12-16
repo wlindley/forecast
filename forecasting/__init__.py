@@ -57,6 +57,7 @@ from forecasting.in_memory_loader import InMemoryContextLoader, InMemorySeriesDa
 from forecasting.models import (
     ArtifactManifest,
     ArtifactProvenance,
+    ComputeTier,
     CovariatePoint,
     Forecast,
     ForecastContext,
@@ -132,6 +133,7 @@ __all__ = [
     "CandidateSeriesScore",
     "CanonicalSeriesTarget",
     "CodecLookup",
+    "ComputeTier",
     "ContextLoader",
     "CovariatePoint",
     "DirectForecasterRegistration",

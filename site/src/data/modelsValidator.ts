@@ -86,6 +86,10 @@ function parseLeaderboardEntry(raw: unknown): ModelsLeaderboardEntry {
     totalSlots: reqInt(o, "totalSlots", 0), fitSeconds: reqFin(o, "fitSeconds", 0),
     predictSeconds: reqFin(o, "predictSeconds", 0), peakRssMb: optFin(o, "peakRssMb", 0),
     foldCount: reqInt(o, "foldCount", 0),
+    runId: o.runId === undefined ? null : optStr(o, "runId"),
+    evaluatedUtc: o.evaluatedUtc === undefined || o.evaluatedUtc === null ? null : reqInt(o, "evaluatedUtc", 0),
+    subsetStartUtc: o.subsetStartUtc === undefined || o.subsetStartUtc === null ? null : reqInt(o, "subsetStartUtc", 0),
+    subsetEndUtc: o.subsetEndUtc === undefined || o.subsetEndUtc === null ? null : reqInt(o, "subsetEndUtc", 0),
     savedArtifact: o.savedArtifact === null || o.savedArtifact === undefined ? null : parseSavedArtifact(o.savedArtifact),
     monteCarlo: o.monteCarlo === null || o.monteCarlo === undefined ? null : parseMcSummary(o.monteCarlo),
   };
@@ -136,6 +140,16 @@ function parseTrace(raw: unknown): ModelsTrace {
   };
 }
 
+function parseOptionalStrArr(raw: unknown, label: string): readonly string[] {
+  if (raw === undefined || raw === null) return [];
+  return asArr(raw, label).map((item, idx) => {
+    if (typeof item !== "string" || item.trim() === "") {
+      throw new SchemaValidationError(`${label}[${idx}] must be a non-empty string`);
+    }
+    return item;
+  });
+}
+
 function parseLatestRun(raw: unknown): ModelsLatestRun {
   const o = asObj(raw, "latestRun");
   const specSha256 = reqStr(o, "specSha256");
@@ -146,10 +160,13 @@ function parseLatestRun(raw: unknown): ModelsLatestRun {
     runId: reqStr(o, "runId"), specName: reqStr(o, "specName"), specSha256,
     mode: reqEnum(o, "mode", MODELS_RUN_MODES), startedUtc, completedUtc,
     startedPacific: reqIso(o, "startedPacific"), completedPacific: reqIso(o, "completedPacific"),
+    subsetStartUtc: o.subsetStartUtc === undefined || o.subsetStartUtc === null ? null : reqInt(o, "subsetStartUtc", 0),
+    subsetEndUtc: o.subsetEndUtc === undefined || o.subsetEndUtc === null ? null : reqInt(o, "subsetEndUtc", 0),
     seriesIds: asNonEmptyStrArr(o.seriesIds, "latestRun.seriesIds"),
     horizonsSeconds: asPosIntArr(o.horizonsSeconds, "latestRun.horizonsSeconds"),
     targetQuantiles: asUnitOpenArr(o.targetQuantiles, "latestRun.targetQuantiles"),
     includePersistenceBaseline: reqBool(o, "includePersistenceBaseline"),
+    failedModels: parseOptionalStrArr(o.failedModels, "latestRun.failedModels"),
   };
 }
 

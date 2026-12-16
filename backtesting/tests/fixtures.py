@@ -9,6 +9,7 @@ import pathlib
 from forecast_data import INTERVAL_SECONDS, ObjectStore
 from forecasting import (
     ArtifactManifest,
+    ComputeTier,
     EvaluatedSlot,
     Forecast,
     ForecastContext,
@@ -42,7 +43,8 @@ SERIES_NZ = SeriesRef("nz_emi", "total", key="NZ")
 class QuantileMarginForecaster(Forecaster):
 
     def __init__(
-        self, margin_kw: float, *, abstain_mod: int = 0, series_margins: Mapping[str, float] | None = None
+        self, margin_kw: float, *, abstain_mod: int = 0, series_margins: Mapping[str, float] | None = None,
+        name: str = "quantile_margin", compute_tier: ComputeTier = ComputeTier.FAST,
     ) -> None:
         self.margin_kw = float(margin_kw)
         self.abstain_mod = int(abstain_mod)
@@ -50,7 +52,7 @@ class QuantileMarginForecaster(Forecaster):
             sorted((str(k), float(v)) for k, v in (series_margins or {}).items())
         )
         self._series_margin_map = dict(self.series_margins)
-        self._spec = ForecasterSpec("quantile_margin", "1", HistorySpec(3600))
+        self._spec = ForecasterSpec(name, "1", HistorySpec(3600), compute_tier=compute_tier)
 
     @property
     def spec(self) -> ForecasterSpec:

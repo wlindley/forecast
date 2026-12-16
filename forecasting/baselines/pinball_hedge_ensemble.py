@@ -36,6 +36,7 @@ from forecasting.baselines.ramp_blended_seasonal import RampBlendedSeasonalForec
 from forecasting.baselines.seasonal_quantile import SeasonalQuantileForecaster
 from forecasting.models import (
     ArtifactManifest,
+    ComputeTier,
     Forecast,
     ForecastContext,
     ForecasterSpec,
@@ -358,11 +359,17 @@ class PinballHedgeEnsembleForecaster(Forecaster):
         self._config = _resolve_config(config, overrides)
         self._members, self._fast_names = _resolve_members(self._config, member_forecasters, registry)
         self._needs_profiles = bool(self._fast_names & {"diurnal_ratio", "ramp_blended_seasonal"})
+        member_tier = (
+            ComputeTier.HEAVY
+            if any(m.spec.compute_tier is ComputeTier.HEAVY for m in self._members)
+            else ComputeTier.FAST
+        )
         self._spec = ForecasterSpec(
             name=PINBALL_HEDGE_ENSEMBLE_MODEL_NAME,
             version=PINBALL_HEDGE_ENSEMBLE_MODEL_VERSION,
             history=_merge_history_specs(self._members, self._config.eval_window_seconds),
             description="Online pinball-loss-weighted Hedge ensemble over diverse direct forecasters.",
+            compute_tier=member_tier,
         )
 
     @property

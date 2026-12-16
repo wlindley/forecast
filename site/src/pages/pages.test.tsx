@@ -454,9 +454,11 @@ describe("PageRegistry and pages", () => {
     expect(liveHtml).toContain("Pinball τ=0.999 · 999:1 shortfall:excess");
     expect(liveHtml).toContain("Heatpump Fleet Total");
     expect(liveHtml).toContain("NZ National Grid Total");
-    expect(liveHtml).toContain("Trailing 1 Hour");
-    expect(liveHtml).toContain("Trailing 24 Hours");
     expect(liveHtml).toContain("Trailing 30 Days");
+    expect(liveHtml).toContain("Trailing 24 Hours");
+    expect(liveHtml).toContain("Trailing 1 Hour");
+    expect(liveHtml.indexOf("Trailing 30 Days")).toBeLessThan(liveHtml.indexOf("Trailing 24 Hours"));
+    expect(liveHtml.indexOf("Trailing 24 Hours")).toBeLessThan(liveHtml.indexOf("Trailing 1 Hour"));
     expect(liveHtml).toContain("99.92%");
     expect(liveHtml).toContain("0.420 kW");
     expect(liveHtml).toContain("Active Forecaster Timeline");
