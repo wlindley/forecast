@@ -284,6 +284,35 @@ class PullRequestStatesTest(unittest.TestCase):
         self.assertEqual(states[1].check_status, CheckStatus.PENDING)
         self.assertFalse(any(sha_unapproved in " ".join(c) for c in fake.calls))
 
+    def test_owner_opened_pr_admitted_to_shepherd_only_and_checks_only_when_approved(self) -> None:
+        sha_unapproved, sha_approved, sha_untrusted = "3" * 40, "4" * 40, "5" * 40
+        owner_unapproved = self._pr_raw(7, sha_unapproved, author={"login": OWNER}, body="Manual PR")
+        owner_approved = self._pr_raw(8, sha_approved, author={"login": OWNER}, body="Manual PR 2")
+        untrusted = self._pr_raw(9, sha_untrusted, author={"login": "mallory"}, body="Untrusted PR")
+        api = {
+            f"repos/{REPO}/issues/7/comments": [],
+            f"repos/{REPO}/issues/8/comments": [rest("approved", 5, comment_id=801)],
+            f"repos/{REPO}/issues/9/comments": [rest("approved", 5, comment_id=901)],
+        }
+        objects = {
+            f"repos/{REPO}/commits/{sha_approved}/check-runs": {
+                "check_runs": [
+                    {"id": 303, "name": "unit-tests", "app": {"id": 15368}, "status": "completed", "conclusion": "success"},
+                ],
+            },
+        }
+        fake = FakeGh(prs=[owner_unapproved, owner_approved, untrusted], api=api, objects=objects)
+        src = GitHubSource(REPO, OWNER, fake, agent_logins={BOT})
+        self.assertEqual(src.pull_requests(), [])
+        self.assertEqual(src.pending(), [])
+        states = src.pull_request_states()
+        self.assertEqual([s.thread.number for s in states], [7, 8])
+        self.assertEqual(states[0].check_status, CheckStatus.PENDING)
+        self.assertEqual(states[1].check_status, CheckStatus.PASSED)
+        self.assertFalse(any(sha_unapproved in " ".join(c) for c in fake.calls))
+        self.assertFalse(any("issues/9/comments" in " ".join(c) for c in fake.calls))
+        self.assertFalse(any(sha_untrusted in " ".join(c) for c in fake.calls))
+
 
 class ManualStepSourceTest(unittest.TestCase):
     def test_lists_open_manual_step_label_alongside_owner_and_deduplicates(self) -> None:

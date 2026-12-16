@@ -223,6 +223,12 @@ class GitHubSource:
     def _opened_by_agent(self, raw: dict) -> bool:
         return MARKER in (raw.get("body") or "") and self._trust.admits(_entry(raw))
 
+    def _opened_by_owner(self, raw: dict) -> bool:
+        return _login(raw.get("author") or {}) == self._owner
+
+    def _is_shepherd_pr(self, raw: dict) -> bool:
+        return self._opened_by_agent(raw) or self._opened_by_owner(raw)
+
     def pull_requests(self) -> list[Thread]:
         fields = "number,title,url,author,body,createdAt"
         raws = filter(self._opened_by_agent, self._list("pr", fields))
@@ -259,7 +265,7 @@ class GitHubSource:
         )
 
     def pull_request_states(self) -> list[PullRequestState]:
-        raws = filter(self._opened_by_agent, self._list("pr", _PR_STATE_FIELDS))
+        raws = filter(self._is_shepherd_pr, self._list("pr", _PR_STATE_FIELDS))
         return [self._build_pr_state(r) for r in raws]
 
     def main_head_oid(self) -> str:

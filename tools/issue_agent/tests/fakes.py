@@ -243,6 +243,18 @@ class FakeSource(ThreadSource):
         self.acked.append(thread.number)
 
 
+class SlowFakeRunner(AgentRunner):
+
+    def __init__(self, delay_s: float = 0.05) -> None:
+        self._delay_s = delay_s
+        self._event = threading.Event()
+
+    def run(self, prompt: str, cwd: str, model: str | None = None) -> RunResult:
+        del prompt, cwd, model
+        self._event.wait(timeout=self._delay_s)
+        return RunResult(True)
+
+
 class VerdictFakeRunner(AgentRunner):
 
     def __init__(
@@ -389,13 +401,25 @@ class FakeShepherdGitHub(ShepherdGitHub):
 
 class FakeShepherdPRSource(ShepherdPRSource):
 
-    def __init__(self, states: Iterable[PullRequestState], main_oid: str = "m" * 40) -> None:
+    def __init__(
+        self,
+        states: Iterable[PullRequestState] = (),
+        main_oid: str = "m" * 40,
+        *,
+        polls: Iterable[list[PullRequestState]] | None = None,
+    ) -> None:
         self._states = list(states)
+        self._polls = list(polls) if polls is not None else None
+        self._idx = 0
         self._main_oid = main_oid
         self.calls = 0
 
     def pull_request_states(self) -> list[PullRequestState]:
         self.calls += 1
+        if self._polls is not None:
+            item = self._polls[min(self._idx, len(self._polls) - 1)]
+            self._idx += 1
+            return list(item)
         return list(self._states)
 
     def main_head_oid(self) -> str:
