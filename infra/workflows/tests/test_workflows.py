@@ -234,6 +234,41 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             self.assertIn("has_shards=false", out_text)
             self.assertIn('matrix={"include":[]}', out_text)
 
+    def test_backtest_prepare_succeeds_for_workflow_dispatch_without_dates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bt_dir = root / "bt"
+            (bt_dir / "venv" / "bin").mkdir(parents=True)
+            fake_py = bt_dir / "venv" / "bin" / "python"
+            fake_py.write_text(
+                '#!/usr/bin/env bash\n'
+                'while [[ $# -gt 0 ]]; do\n'
+                '  if [[ $1 == "--bundle-dir" ]]; then mkdir -p "$2" && printf \'{"include":[{"shard_id":"fast"}]}\' > "$2/matrix.json"; fi\n'
+                '  shift\n'
+                'done\n',
+                encoding="utf-8",
+            )
+            fake_py.chmod(0o755)
+            gh_out = root / "gh_output.txt"
+            res = _source_run(
+                BACKTEST_SH,
+                "prepare_venv() { :; }; cmd_prepare",
+                env={
+                    "FORECAST_BACKTEST_DIR": str(bt_dir),
+                    "FORECAST_DATA_DIR": str(root / "data"),
+                    "RUNNER_TEMP": str(root / "tmp"),
+                    "GITHUB_RUN_ID": "456",
+                    "GITHUB_OUTPUT": str(gh_out),
+                    "GITHUB_STEP_SUMMARY": str(root / "gh_summary.md"),
+                    "BT_EVENT_NAME": "workflow_dispatch",
+                    "BT_MODELS": "all",
+                    "BT_START_DATE": "",
+                    "BT_END_DATE": "",
+                },
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("has_shards=true", gh_out.read_text(encoding="utf-8"))
+
     def _run_agents_vm_snapshots(
         self, tmp: Path, *, fail_sections: tuple[str, ...] = ()
     ) -> tuple[subprocess.CompletedProcess[str], list[str]]:

@@ -32,8 +32,8 @@ append_non_push_spec_args() {
     --horizon-seconds "${BT_HORIZON_SECONDS:-3600}"
     --mc-trials "${BT_MC_TRIALS:-0}"
   )
-  [[ -n ${BT_START_DATE:-} ]] && _dst+=(--start-date "${BT_START_DATE}")
-  [[ -n ${BT_END_DATE:-} ]] && _dst+=(--end-date "${BT_END_DATE}")
+  if [[ -n ${BT_START_DATE:-} ]]; then _dst+=(--start-date "${BT_START_DATE}"); fi
+  if [[ -n ${BT_END_DATE:-} ]]; then _dst+=(--end-date "${BT_END_DATE}"); fi
 }
 
 run_push_passes() {
