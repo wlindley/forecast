@@ -66,6 +66,11 @@ grant_data_readonly() {
     return 0
   fi
   setfacl -m "g:${DATA_RO_GROUP}:rx" "${DATA_DIR}"
+  setfacl -d -m "g:${DATA_RO_GROUP}:rX" "${DATA_DIR}"
+  if [[ -d ${DATA_DIR}/.gcloud ]]; then
+    setfacl -b "${DATA_DIR}/.gcloud"
+    chmod 700 "${DATA_DIR}/.gcloud"
+  fi
   if [[ ! -d ${DATA_DIR}/parquet ]] && id -u "${DATA_USER}" >/dev/null 2>&1; then
     install -d -o "${DATA_USER}" -g "${DATA_USER}" -m 750 "${DATA_DIR}/parquet"
   fi
