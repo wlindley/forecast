@@ -45,6 +45,12 @@ class _RawOutputBox:
     prediction_outputs: object
 
 
+@dataclass(frozen=True)
+class _QuantileOutputBox:
+    prediction_outputs: object
+    quantile_outputs: object
+
+
 def _make_context(
     points: tuple[HistoryPoint, ...],
     *,
@@ -117,11 +123,13 @@ class FlowStateConfigAndBoundaryTest(unittest.TestCase):
     def test_backend_output_extraction_and_input_validation(self) -> None:
         arr = np.zeros((1, 9, 16, 1), dtype=np.float64)
         arr[0, :, 11, 0] = np.linspace(10.0, 18.0, 9)
-        extracted = extract_flowstate_quantiles(_RawOutputBox(arr), horizon_steps=12)
-        assert extracted is not None
-        self.assertEqual(extracted[0], FLOWSTATE_QUANTILES)
-        np.testing.assert_allclose(extracted[1], np.linspace(10.0, 18.0, 9))
-        self.assertIsNone(extract_flowstate_quantiles(_RawOutputBox(arr), horizon_steps=20))
+        mean_3d = np.zeros((1, 16, 1), dtype=np.float64)
+        for box in (_RawOutputBox(arr), _QuantileOutputBox(mean_3d, arr), _QuantileOutputBox(arr, None)):
+            extracted = extract_flowstate_quantiles(box, horizon_steps=12)
+            assert extracted is not None
+            self.assertEqual(extracted[0], FLOWSTATE_QUANTILES)
+            np.testing.assert_allclose(extracted[1], np.linspace(10.0, 18.0, 9))
+        self.assertIsNone(extract_flowstate_quantiles(_QuantileOutputBox(mean_3d, arr), horizon_steps=20))
         arr_nan = arr.copy()
         arr_nan[0, 3, 11, 0] = np.nan
         self.assertIsNone(extract_flowstate_quantiles(_RawOutputBox(arr_nan), horizon_steps=12))

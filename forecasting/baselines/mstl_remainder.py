@@ -19,6 +19,10 @@ from forecasting.base import (
     ForecasterCodec,
     validate_predict_inputs,
 )
+from forecasting.baselines._tail_math import (
+    weighted_effective_sample_size,
+    weighted_linear_quantile,
+)
 from forecasting.models import (
     ArtifactManifest,
     Forecast,
@@ -485,15 +489,7 @@ def _weighted_conformal_quantile(
     u: NDArray[np.float64], age_seconds: NDArray[np.float64], target_quantile: float, half_life_seconds: int
 ) -> tuple[float, float]:
     weights = np.exp(-math.log(2.0) * (age_seconds / float(half_life_seconds)))
-    sum_w = float(np.sum(weights))
-    n_eff = (sum_w * sum_w) / float(np.sum(weights * weights))
-    q_adj = min(1.0, target_quantile * (1.0 + 1.0 / n_eff))
-    order = np.argsort(u, kind="mergesort")
-    u_sorted = u[order]
-    cdf = np.cumsum(weights[order]) / sum_w
-    cdf[-1] = 1.0
-    idx = min(int(np.searchsorted(cdf, q_adj, side="left")), u_sorted.size - 1)
-    return float(u_sorted[idx]), n_eff
+    return weighted_linear_quantile(u, weights, target_quantile), weighted_effective_sample_size(weights)
 
 
 def _calibrate_remainder_errors(

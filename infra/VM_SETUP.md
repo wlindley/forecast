@@ -78,8 +78,8 @@ sudo bash "$REPO_DIR/infra/setup-vm.sh" "$BUCKET"
 One shared bucket (`gs://${PROJECT_NUMBER}-forecast-data`) holds both `forecast-data` backups (`snapshots/...`) and `forecast-backtest` / `forecasting` artifacts (`backtest-artifacts/...`); derive it dynamically rather than hardcoding the project number or bucket URI in the repo.
 
 `infra/setup-vm.sh` runs in order:
-1. `infra/agents-vm/bootstrap.sh` — base packages, unattended security upgrades, Ops Agent.
-2. `infra/agents-vm/add-agent.sh forecast-agent` — isolated non-sudo `forecast-agent` user, `agy` CLI, tmpfiles, lingering.
+1. `infra/agents-vm/bootstrap.sh` — base packages, unattended security upgrades, idempotent 2 GiB `/swapfile` (`vm.swappiness=10` in `/etc/sysctl.d/99-agents-vm-swap.conf`), Ops Agent.
+2. `infra/agents-vm/add-agent.sh forecast-agent` — isolated non-sudo `forecast-agent` user, `agy` CLI, tmpfiles, lingering, and systemd `10-restart.conf` drop-in (`Restart=always`, `RestartSec=10`) on the installed `./svc.sh` runner unit.
 3. `infra/forecast-data/setup.sh` — isolated `forecast-data` user, `/opt/forecast-data`, `/var/lib/forecast-data`, `/etc/forecast-data/env`, systemd timers/services.
 4. `infra/deploy/setup.sh` — isolated `forecast-deploy` user, root-owned `/usr/local/libexec/forecast-deploy-apply`, sudoers policy, runner binary.
 5. `infra/forecast-backtest/setup.sh` — isolated `forecast-backtest` user, read-only `forecast-data-ro` ACLs, `forecast-backtest.slice` (`CPUQuota=150%`, `CPUWeight=10`, `IOWeight=10`, `MemoryHigh=1800M`, `MemoryMax=2200M`, `MemorySwapMax=512M`), runner service (`Nice=19`, `IOSchedulingClass=idle`, native BLAS/OpenMP thread pools capped at `2`), runner binary.
@@ -112,7 +112,7 @@ These interactive/secret steps cannot be automated in the repo script:
    ```
 
 4. **Register the 3 self-hosted GitHub Actions runners** (fetch registration tokens from GitHub Repo Settings → Actions → Runners):
-   - **`forecast-agent`** (label `forecast-agent`): configure in `~forecast-agent/actions-runner/` as `forecast-agent`, then install its systemd service (`sudo bash -c 'cd ~forecast-agent/actions-runner && ./svc.sh install forecast-agent && ./svc.sh start'`).
+   - **`forecast-agent`** (label `forecast-agent`): configure in `~forecast-agent/actions-runner/` as `forecast-agent`, install its systemd service (`sudo bash -c 'cd ~forecast-agent/actions-runner && ./svc.sh install forecast-agent && ./svc.sh start'`), then re-run `sudo bash "$REPO_DIR/infra/setup-vm.sh" "$BUCKET"` so `add-agent.sh` attaches the `10-restart.conf` auto-restart drop-in.
    - **`forecast-deploy`** (label `forecast-deploy`): configure in `~forecast-deploy/actions-runner/` as `forecast-deploy`, then install its systemd service (`sudo bash -c 'cd ~forecast-deploy/actions-runner && ./svc.sh install forecast-deploy && ./svc.sh start'`).
    - **`forecast-backtest`** (label `forecast-backtest`): as `forecast-backtest`, run `set -a && source /etc/forecast-backtest/config.env && set +a` before `./config.sh` in `~forecast-backtest/actions-runner/` (or re-run `infra/setup-vm.sh` after registration) so `~/actions-runner/.path` includes classic-snap `gcloud` ahead of `/snap/bin` under `NoNewPrivileges=true`. Do **not** run `./svc.sh install`; instead start the cgroup-bounded unit installed by `setup-vm.sh`:
      ```bash

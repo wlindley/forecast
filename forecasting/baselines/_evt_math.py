@@ -123,10 +123,26 @@ def fit_gpd_pwm(
     return GpdFit(threshold=threshold, beta=beta, xi=xi, raw_xi=raw_xi, n_exceedances=n, clamped=(xi != raw_xi))
 
 
-def gpd_quantile(fit: GpdFit, target_quantile: float, threshold_quantile: float) -> float:
-    if not (threshold_quantile < target_quantile < 1.0):
-        raise ValueError(f"Expected {threshold_quantile} < target_quantile < 1.0, got {target_quantile}")
-    ratio = (1.0 - target_quantile) / (1.0 - threshold_quantile)
+def gpd_quantile(
+    fit: GpdFit,
+    target_quantile: float,
+    threshold_quantile: float,
+    *,
+    exceedance_rate: float | None = None,
+) -> float:
+    if exceedance_rate is None:
+        if not (threshold_quantile < target_quantile < 1.0):
+            raise ValueError(f"Expected {threshold_quantile} < target_quantile < 1.0, got {target_quantile}")
+        rate = 1.0 - threshold_quantile
+    else:
+        if not (0.0 < exceedance_rate < 1.0):
+            raise ValueError(f"exceedance_rate must be in (0.0, 1.0), got {exceedance_rate}")
+        if not (0.0 < target_quantile < 1.0) or (1.0 - target_quantile) >= exceedance_rate:
+            raise ValueError(
+                f"Expected 1 - target_quantile < exceedance_rate ({exceedance_rate}), got target_quantile={target_quantile}"
+            )
+        rate = exceedance_rate
+    ratio = (1.0 - target_quantile) / rate
     if abs(fit.xi) < _XI_ZERO_EPS:
         return fit.threshold - fit.beta * math.log(ratio)
     return fit.threshold + (fit.beta / fit.xi) * (math.pow(ratio, -fit.xi) - 1.0)
@@ -135,10 +151,5 @@ def gpd_quantile(fit: GpdFit, target_quantile: float, threshold_quantile: float)
 def small_sample_tail_quantile(
     z: NDArray[np.float64], threshold: float, target_quantile: float, threshold_quantile: float
 ) -> float:
-    z_max = float(np.max(z))
-    spread = z_max - threshold
-    if spread <= 0.0:
-        return z_max
-    ratio = (1.0 - target_quantile) / (1.0 - threshold_quantile)
-    margin_factor = min(1.0, 0.2 * max(0.0, -math.log(ratio)))
-    return z_max + margin_factor * spread
+    del threshold, threshold_quantile
+    return float(np.quantile(z, target_quantile))
