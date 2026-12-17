@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from forecast_common.clock import Clock
+from forecast_common.validation import require_pos_int
 from status_page.boundaries.history import HistoryStore
 from status_page.boundaries.http import HttpFetcher, UrllibHttpFetcher, validate_loopback_url
 from status_page.codecs import validate_section_id
@@ -64,6 +65,17 @@ def _parse_external_snapshot(raw_text: str, expected_section_id: str) -> Section
     return snapshot
 
 
+def _enforce_max_age(snapshot: SectionSnapshot, now_utc: datetime, max_age_seconds: int | None) -> None:
+    if max_age_seconds is None:
+        return
+    limit = require_pos_int(max_age_seconds, "max_age_seconds")
+    age_seconds = (now_utc - snapshot.generated_at).total_seconds()
+    if age_seconds > limit:
+        raise ExternalImportError(
+            f"Snapshot {snapshot.section_id!r} is stale ({int(age_seconds)}s old > max {limit}s)"
+        )
+
+
 def import_external_snapshot(
     *,
     section_id: str,
@@ -73,13 +85,18 @@ def import_external_snapshot(
     file_path: Path | None = None,
     fetcher: HttpFetcher | None = None,
     timeout_seconds: float = 10.0,
+    max_age_seconds: int | None = None,
 ) -> ExternalImportResult:
     safe_id = validate_section_id(section_id)
+    if max_age_seconds is not None:
+        require_pos_int(max_age_seconds, "max_age_seconds")
     raw = _load_snapshot_text(url=url, file_path=file_path, fetcher=fetcher, timeout_seconds=timeout_seconds)
     snapshot = _parse_external_snapshot(raw, safe_id)
+    now_utc = clock.now_utc()
+    _enforce_max_age(snapshot, now_utc, max_age_seconds)
     store.save_latest(replace(snapshot, history=()))
     added = sum(1 for pt in snapshot.history if store.append_history(safe_id, pt))
-    store.write_meta(clock.now_utc())
+    store.write_meta(now_utc)
     return ExternalImportResult(
         section_id=snapshot.section_id,
         status=snapshot.status,

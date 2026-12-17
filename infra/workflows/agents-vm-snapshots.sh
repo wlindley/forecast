@@ -5,14 +5,27 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib.sh
 source "${SCRIPT_DIR}/lib.sh"
 
+check_db_readiness() {
+  local body
+  if ! body=$(curl -fsS --max-time 10 http://127.0.0.1:8080/api/health?mode=ready 2>&1); then
+    echo "DB readiness check failed: ${body}" >&2
+    return 1
+  fi
+}
+
 collect_sections() {
   local history_dir=$1
+  local max_age=${ACTIVE_MODEL_MAX_AGE_SECONDS:-3600}
   local failed=()
 
+  if ! check_db_readiness; then
+    failed+=("db_readiness")
+  fi
   if ! python3 -m status_page import-external \
     --section active_model \
     --url http://127.0.0.1:8080/api/snapshots/active_model \
-    --history-dir "${history_dir}"; then
+    --history-dir "${history_dir}" \
+    --max-age-seconds "${max_age}"; then
     failed+=("active_model")
   fi
   if ! python3 -m status_page import-external \
@@ -35,11 +48,13 @@ collect_sections() {
 
 collect_active_model() {
   local history_dir=$1
+  local max_age=${ACTIVE_MODEL_MAX_AGE_SECONDS:-3600}
 
   python3 -m status_page import-external \
     --section active_model \
     --url http://127.0.0.1:8080/api/snapshots/active_model \
-    --history-dir "${history_dir}"
+    --history-dir "${history_dir}" \
+    --max-age-seconds "${max_age}"
 }
 
 main() {

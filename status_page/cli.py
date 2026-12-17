@@ -91,6 +91,12 @@ def _add_import_external_subparser(sub: argparse._SubParsersAction[argparse.Argu
     src.add_argument("--file", dest="file_path", type=Path, default=None, help="Local SectionSnapshot JSON path.")
     p.add_argument("--history-dir", type=Path, required=True, help="History store directory.")
     p.add_argument("--timeout", type=float, default=10.0, help="HTTP request timeout in seconds.")
+    p.add_argument(
+        "--max-age-seconds",
+        type=int,
+        default=None,
+        help="Optional maximum allowed snapshot age in seconds.",
+    )
 
 
 def _add_collect_ops_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -176,6 +182,7 @@ def _run_import_external(
         file_path=args.file_path,
         fetcher=http_fetcher,
         timeout_seconds=args.timeout,
+        max_age_seconds=args.max_age_seconds,
     )
     out.write(
         f"Imported {res.section_id} (status={res.status.value}, "

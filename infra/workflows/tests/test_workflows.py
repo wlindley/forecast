@@ -271,13 +271,15 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             self.assertIn("has_shards=true", gh_out.read_text(encoding="utf-8"))
 
     def _run_agents_vm_snapshots(
-        self, tmp: Path, *, fail_sections: tuple[str, ...] = ()
+        self, tmp: Path, *, fail_sections: tuple[str, ...] = (), readiness_ok: bool = True
     ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         log_file = tmp / "calls.log"
         fails = " ".join(fail_sections)
+        ready_rc = "0" if readiness_ok else "1"
         harness = (
             f'fetch_status_data() {{ mkdir -p "$1"; echo "fetch:$1" >> "{log_file}"; }}; '
             f'push_status_data() {{ echo "push:$1:$2" >> "{log_file}"; }}; '
+            f'check_db_readiness() {{ echo "ready:{ready_rc}" >> "{log_file}"; return {ready_rc}; }}; '
             'python3() { '
             '  local sec="ops_harness"; '
             '  [[ "$*" == *"--section active_model"* ]] && sec="active_model"; '
@@ -308,6 +310,7 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
                 calls,
                 [
                     f"fetch:{tmp}/status-data",
+                    "ready:0",
                     "collect:active_model",
                     "collect:pipeline_health",
                     "collect:ops_harness",
@@ -317,15 +320,16 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
 
     def test_agents_vm_snapshots_pushes_and_fails_on_partial_collection_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            res, calls = self._run_agents_vm_snapshots(Path(tmp), fail_sections=("pipeline_health",))
+            res, calls = self._run_agents_vm_snapshots(Path(tmp), fail_sections=("pipeline_health",), readiness_ok=False)
             self.assertEqual(res.returncode, 1)
             self.assertIn("Imported active_model (status=ok)", res.stdout)
             self.assertIn("Imported ops_harness (status=ok)", res.stdout)
-            self.assertIn("Failed to collect section(s): pipeline_health", res.stderr)
+            self.assertIn("Failed to collect section(s): db_readiness pipeline_health", res.stderr)
             self.assertEqual(
                 calls,
                 [
                     f"fetch:{tmp}/status-data",
+                    "ready:1",
                     "collect:active_model",
                     "collect:pipeline_health",
                     "collect:ops_harness",
@@ -371,6 +375,7 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             calls = log_file.read_text(encoding="utf-8").splitlines()
             self.assertEqual(calls[0], f"fetch:{tmp}/status-data")
             self.assertIn("--section active_model", calls[1])
+            self.assertIn("--max-age-seconds 3600", calls[1])
             self.assertEqual(calls[2], f"push:{tmp}/status-data:Update active_model status snapshot")
             self.assertEqual(len(calls), 3)
 
