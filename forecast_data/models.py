@@ -13,6 +13,7 @@ from forecast_common.validation import (
     require_pos_int,
     require_timezone,
 )
+from forecast_data.hygiene import SourceHygienePolicy
 
 INTERVAL_SECONDS = 300
 SCHEMA_VERSION = 2
@@ -264,6 +265,7 @@ class SourceSpec:
     supports_reconcile: bool = False
     default_workers: int = 1
     attribution: str = ""
+    hygiene: SourceHygienePolicy = SourceHygienePolicy()
 
     def __post_init__(self) -> None:
         validate_source_id(self.source_id)
@@ -279,6 +281,8 @@ class SourceSpec:
             raise ValueError("Duplicate covariate names in SourceSpec")
         if len({h.name for h in self.hierarchy_levels}) != len(self.hierarchy_levels):
             raise ValueError("Duplicate hierarchy level names in SourceSpec")
+        if not isinstance(self.hygiene, SourceHygienePolicy):
+            raise TypeError(f"hygiene must be SourceHygienePolicy, got {type(self.hygiene).__name__}")
 
     @property
     def plot_covariates(self) -> tuple[CovariateSpec, ...]:
@@ -310,6 +314,21 @@ class SourceBatch:
     observations: tuple[Observation, ...]
     covariates: tuple[Covariate, ...] = ()
     entities: tuple[Entity, ...] = ()
+
+
+def clean_observation(obs: Observation, policy: SourceHygienePolicy) -> Observation:
+    if obs.is_missing or obs.load_kw is None or not policy.observation_cleaners:
+        return obs
+    if policy.is_valid_load(obs.load_kw, entity_id=obs.entity_id, timestamp_utc=obs.timestamp_utc):
+        return obs
+    return Observation(obs.timestamp_utc, obs.source, obs.entity_id, None, True, obs.quality)
+
+
+def clean_batch(batch: SourceBatch, policy: SourceHygienePolicy) -> SourceBatch:
+    if not policy.observation_cleaners or not batch.observations:
+        return batch
+    cleaned = tuple(clean_observation(o, policy) for o in batch.observations)
+    return SourceBatch(cleaned, batch.covariates, batch.entities)
 
 
 @dataclass(frozen=True)
