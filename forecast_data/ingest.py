@@ -1,17 +1,21 @@
 from __future__ import annotations
 
 import logging
+import pathlib
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 
 import requests
 
 from forecast_common.clock import Clock
+from forecast_common.files import advisory_file_lock
 from forecast_common.validation import require_non_neg_int, require_pos_int
-from forecast_data.models import Entity, Observation, SourceBatch, align_5m_floor, clean_batch, to_epoch_utc
+from forecast_data.models import (
+    PIPELINE_LOCK_FILENAME, Entity, Observation, SourceBatch, align_5m_floor, clean_batch, to_epoch_utc,
+)
 from forecast_data.sources.base import BackfillUnit, DataSource, PollContext, ReconcileUnit
 from forecast_data.state import ReconciliationAudit, StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore, ParquetBackfillWriter
@@ -78,13 +82,15 @@ def _safe_fetch_unit(source: DataSource, unit: BackfillUnit) -> tuple[BackfillUn
 class _DirectBackfillCommitter:
 
     def __init__(
-        self, state: StateDb, writer: ParquetBackfillWriter, source_id: str, scope: str, max_staged_rows: int
+        self, state: StateDb, writer: ParquetBackfillWriter, source_id: str, scope: str, max_staged_rows: int,
+        lock_path: pathlib.Path,
     ) -> None:
         self._state = state
         self._writer = writer
         self._source_id = source_id
         self._scope = scope
         self._max_staged_rows = max_staged_rows
+        self._lock_path = lock_path
         self._pending_units: list[tuple[str, int, set[tuple[str, int, int]]]] = []
         self._pending_entities: list[Entity] = []
 
@@ -108,24 +114,27 @@ class _DirectBackfillCommitter:
         target = frozenset(months)
         if not target:
             return
-        self._writer.flush_months(target)
-        self._commit_ready(target)
+        with advisory_file_lock(self._lock_path):
+            self._writer.flush_months(target)
+            self._commit_ready(target)
 
     def flush_all(self) -> None:
         self.flush_months(self._writer.staged_months)
         if self._pending_entities:
-            self._state.upsert_entities(self._pending_entities)
-            self._pending_entities.clear()
+            with advisory_file_lock(self._lock_path):
+                self._state.upsert_entities(self._pending_entities)
+                self._pending_entities.clear()
 
     def record(self, cursor_key: str, batch: SourceBatch, now_utc: int) -> int:
         touched = self._writer.stage_batch(batch.observations, batch.covariates)
         if batch.entities:
             self._pending_entities.extend(batch.entities)
         if not touched:
-            if self._pending_entities and not self._pending_units:
-                self._state.upsert_entities(self._pending_entities)
-                self._pending_entities.clear()
-            self._state.set_checkpoint(self._source_id, self._scope, cursor_key, "done", now_utc)
+            with advisory_file_lock(self._lock_path):
+                if self._pending_entities and not self._pending_units:
+                    self._state.upsert_entities(self._pending_entities)
+                    self._pending_entities.clear()
+                self._state.set_checkpoint(self._source_id, self._scope, cursor_key, "done", now_utc)
             return len(batch.observations)
         self._pending_units.append((cursor_key, now_utc, set(touched)))
         min_ym = min(touched)
@@ -163,6 +172,9 @@ class IngestService:
             raise ValueError(f"Unsupported source: {source_id!r}")
         return self._sources[source_id]
 
+    def _lock_path(self) -> pathlib.Path:
+        return self._store.data_dir / PIPELINE_LOCK_FILENAME
+
     def _now_epoch(self) -> int:
         return to_epoch_utc(self._clock.now_utc())
 
@@ -183,9 +195,10 @@ class IngestService:
     def refresh_catalog(self, source_id: str) -> int:
         src = self.get_source(source_id)
         catalog = src.fetch_catalog()
-        count = self._state.upsert_entities(catalog.entities)
-        if src.spec.hierarchy_levels or catalog.hierarchy:
-            self._state.replace_entity_hierarchy(source_id, catalog.hierarchy)
+        with advisory_file_lock(self._lock_path()):
+            count = self._state.upsert_entities(catalog.entities)
+            if src.spec.hierarchy_levels or catalog.hierarchy:
+                self._state.replace_entity_hierarchy(source_id, catalog.hierarchy)
         return count
 
     def _iter_unit_results(
@@ -217,12 +230,13 @@ class IngestService:
         self, sid: str, scope: str, unit: BackfillUnit, err: Exception | None,
         run_id: int, rows: int, fail_fast: bool, committer: _DirectBackfillCommitter | None,
     ) -> None:
-        self._state.set_checkpoint(sid, scope, unit.cursor_key, "failed", self._now_epoch(), str(err))
-        if fail_fast and err is not None:
-            if committer is not None:
-                committer.flush_all()
-            self._state.finish_ingest_run(run_id, self._now_epoch(), "failed", rows, str(err))
-            raise err
+        if fail_fast and err is not None and committer is not None:
+            committer.flush_all()
+        with advisory_file_lock(self._lock_path()):
+            self._state.set_checkpoint(sid, scope, unit.cursor_key, "failed", self._now_epoch(), str(err))
+            if fail_fast and err is not None:
+                self._state.finish_ingest_run(run_id, self._now_epoch(), "failed", rows, str(err))
+                raise err
 
     def _run_backfill_loop(
         self, src: DataSource, scope: str, pending: Sequence[BackfillUnit],
@@ -242,8 +256,9 @@ class IngestService:
         return ok, failed, rows
 
     def _record_sqlite_batch(self, sid: str, scope: str, cursor_key: str, batch: SourceBatch, now_utc: int) -> int:
-        written = self._persist_batch(batch)
-        self._state.set_checkpoint(sid, scope, cursor_key, "done", now_utc)
+        with advisory_file_lock(self._lock_path()):
+            written = self._persist_batch(batch)
+            self._state.set_checkpoint(sid, scope, cursor_key, "done", now_utc)
         return written
 
     def _run_backfill_units(
@@ -257,7 +272,7 @@ class IngestService:
                 on_batch=lambda key, batch, now: self._record_sqlite_batch(sid, scope, key, batch, now),
             )
         with self._store.open_backfill_writer() as writer:
-            committer = _DirectBackfillCommitter(self._state, writer, sid, scope, compact_every_rows)
+            committer = _DirectBackfillCommitter(self._state, writer, sid, scope, compact_every_rows, self._lock_path())
             result = self._run_backfill_loop(
                 src, scope, pending, workers, run_id, fail_fast, committer=committer, on_batch=committer.record,
             )
@@ -273,24 +288,27 @@ class IngestService:
         src = self.get_source(source_id)
         eff_workers = src.spec.default_workers if workers is None else workers
         _validate_backfill_args(eff_workers, compact_every_rows)
-        run_id = self._state.start_ingest_run("backfill", source_id, self._now_epoch())
+        with advisory_file_lock(self._lock_path()):
+            run_id = self._state.start_ingest_run("backfill", source_id, self._now_epoch())
         if refresh_catalog:
             self.refresh_catalog(source_id)
         plan = src.plan_backfill(
             start_date, end_date, entity_ids=entity_ids, workers=eff_workers,
             known_entities=self._state.list_entities(source_id),
         )
-        self._state.upsert_entities(plan.entities)
+        with advisory_file_lock(self._lock_path()):
+            self._state.upsert_entities(plan.entities)
         done = self._state.list_completed_keys(source_id, plan.checkpoint_scope)
         pending = [u for u in plan.units if u.cursor_key not in done]
         ok, run_failed, rows = self._run_backfill_units(
             src, plan.checkpoint_scope, pending, eff_workers, run_id, fail_fast,
             compact=compact, compact_every_rows=compact_every_rows,
         )
-        if compact:
-            self._store.compact_from_sqlite(only_reconciled=True, prune_sqlite=True)
-        skipped = len(plan.units) - len(pending)
-        return self._finish_summary(run_id, source_id, "backfill", ok, skipped, plan.failed_count + run_failed, rows)
+        with advisory_file_lock(self._lock_path()):
+            if compact:
+                self._store.compact_from_sqlite(only_reconciled=True, prune_sqlite=True)
+            skipped = len(plan.units) - len(pending)
+            return self._finish_summary(run_id, source_id, "backfill", ok, skipped, plan.failed_count + run_failed, rows)
 
     def _build_poll_context(
         self, source_id: str, now: int, overlap_minutes: int, lookback_minutes: int,
@@ -317,16 +335,20 @@ class IngestService:
         ctx = self._build_poll_context(
             source_id, now, overlap_minutes, lookback_minutes, active_within_days, eff_workers, entity_ids,
         )
-        run_id = self._state.start_ingest_run("poll", source_id, now)
+        with advisory_file_lock(self._lock_path()):
+            run_id = self._state.start_ingest_run("poll", source_id, now)
         try:
             res = src.fetch_live(ctx)
         except Exception as exc:
-            self._state.finish_ingest_run(run_id, self._now_epoch(), "failed", 0, str(exc))
+            with advisory_file_lock(self._lock_path()):
+                self._state.finish_ingest_run(run_id, self._now_epoch(), "failed", 0, str(exc))
             raise
-        rows = self._persist_batch(clean_batch(res.batch, src.spec.hygiene))
-        if res.new_cursor is not None:
-            self._state.set_checkpoint(source_id, "poll_cursor", "latest", "done", now, res.new_cursor)
-        return self._finish_summary(run_id, source_id, "poll", res.succeeded_items, 0, res.failed_items, rows)
+        cleaned = clean_batch(res.batch, src.spec.hygiene)
+        with advisory_file_lock(self._lock_path()):
+            rows = self._persist_batch(cleaned)
+            if res.new_cursor is not None:
+                self._state.set_checkpoint(source_id, "poll_cursor", "latest", "done", now, res.new_cursor)
+            return self._finish_summary(run_id, source_id, "poll", res.succeeded_items, 0, res.failed_items, rows)
 
     def _fetch_existing_live(
         self, source_id: str, start_utc: int, end_utc: int
@@ -354,11 +376,12 @@ class IngestService:
         live_rows = self._fetch_existing_live(sid, unit.start_utc, unit.end_utc)
         now = self._now_epoch()
         audit = _compute_parity_audit(sid, unit.trading_date, now, live_rows, cleaned.observations)
-        self._persist_batch(cleaned)
-        self._state.record_reconciliation_audit(audit)
-        self._state.set_checkpoint(sid, "reconcile_day", unit.cursor_key, "done", now)
-        if unit.backfill_cursor_key is not None:
-            self._state.set_checkpoint(sid, unit.backfill_scope, unit.backfill_cursor_key, "done", now)
+        with advisory_file_lock(self._lock_path()):
+            self._persist_batch(cleaned)
+            self._state.record_reconciliation_audit(audit)
+            self._state.set_checkpoint(sid, "reconcile_day", unit.cursor_key, "done", now)
+            if unit.backfill_cursor_key is not None:
+                self._state.set_checkpoint(sid, unit.backfill_scope, unit.backfill_cursor_key, "done", now)
         return "reconciled"
 
     def _try_refresh_catalog(self, source_id: str) -> bool:
@@ -368,6 +391,20 @@ class IngestService:
         except (requests.RequestException, ValueError, KeyError) as exc:
             _LOGGER.warning("Catalog refresh failed for %s during reconcile: %s", source_id, exc)
             return False
+
+    def _reconcile_source(
+        self, src: DataSource, now_dt: datetime, days_back: int, refresh_catalogs: bool
+    ) -> tuple[int, int, int, int]:
+        reconciled = skipped = failed = failed_catalogs = 0
+        if refresh_catalogs and not self._try_refresh_catalog(src.spec.source_id):
+            failed_catalogs = 1
+        if src.spec.supports_reconcile and days_back > 0:
+            for unit in src.plan_reconcile(now_dt, days_back):
+                outcome = self._reconcile_unit(src, unit)
+                reconciled += int(outcome == "reconciled")
+                skipped += int(outcome == "skipped")
+                failed += int(outcome == "failed")
+        return reconciled, skipped, failed, failed_catalogs
 
     def reconcile(
         self,
@@ -385,17 +422,11 @@ class IngestService:
         reconciled = skipped = failed = failed_catalogs = 0
         now_dt = self._clock.now_utc()
         for sid in targets:
-            src = self._sources[sid]
-            if refresh_catalogs and not self._try_refresh_catalog(sid):
-                failed_catalogs += 1
-            if src.spec.supports_reconcile and days_back > 0:
-                for unit in src.plan_reconcile(now_dt, days_back):
-                    outcome = self._reconcile_unit(src, unit)
-                    reconciled += int(outcome == "reconciled")
-                    skipped += int(outcome == "skipped")
-                    failed += int(outcome == "failed")
+            r, s, f, fc = self._reconcile_source(self._sources[sid], now_dt, days_back, refresh_catalogs)
+            reconciled, skipped, failed, failed_catalogs = reconciled + r, skipped + s, failed + f, failed_catalogs + fc
         cutoff = align_5m_floor(self._now_epoch()) - buffer_hours * 3600
-        comp = self._store.compact_from_sqlite(cutoff_utc=cutoff, prune_sqlite=True)
+        with advisory_file_lock(self._lock_path()):
+            comp = self._store.compact_from_sqlite(cutoff_utc=cutoff, prune_sqlite=True)
         return ReconcileSummary(
             reconciled, skipped, failed, comp.observations_compacted, comp.covariates_compacted, failed_catalogs,
         )

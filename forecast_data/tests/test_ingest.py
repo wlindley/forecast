@@ -291,6 +291,31 @@ class IngestServiceTest(unittest.TestCase):
         rows = self.state.fetch_live_observations("grid_clean", 0, 2_000_000_000)
         self.assertEqual([(r.load_kw, r.is_missing) for r in rows], [(50.0, False), (None, True)])
 
+    def test_poll_does_not_hold_pipeline_lock_during_fetch_and_releases_after_commit(self) -> None:
+        import fcntl
+        import os
+        from forecast_data.models import PIPELINE_LOCK_FILENAME
+        from forecast_data.sources.base import PollBatch, PollContext
+
+        lock_path = self.store.data_dir / PIPELINE_LOCK_FILENAME
+        acquired_during_fetch: list[bool] = []
+
+        class _ProbeSource(FakeDataSource):
+            def fetch_live(self, ctx: PollContext) -> PollBatch:
+                fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o640)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquired_during_fetch.append(True)
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
+                return super().fetch_live(ctx)
+
+        svc = IngestService(self.state, self.store, self.clock, {"grid_sim": _ProbeSource()})
+        svc.poll("grid_sim")
+        self.assertEqual(acquired_during_fetch, [True])
+        self.assertTrue(lock_path.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
