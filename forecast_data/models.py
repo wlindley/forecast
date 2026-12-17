@@ -17,6 +17,7 @@ from forecast_data.hygiene import SourceHygienePolicy
 
 INTERVAL_SECONDS = 300
 SCHEMA_VERSION = 2
+PIPELINE_LOCK_FILENAME = ".pipeline.lock"
 _SLUG_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _VALID_SLUGS: set[str] = set()
 RESERVED_LEVELS = frozenset({"entity", "fleet_total", "per_active_mean", "fixed_cohort"})

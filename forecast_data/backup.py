@@ -16,10 +16,12 @@ from dataclasses import dataclass
 import duckdb
 
 from forecast_common.clock import Clock
-from forecast_common.files import sha256_file as _common_sha256_file
+from forecast_common.files import advisory_file_lock, sha256_file as _common_sha256_file
 from forecast_common.validation import require_non_neg_int, validate_path_id, validate_sha256_hex
 from forecast_data.boundaries.object_store import ObjectStore
-from forecast_data.models import SCHEMA_VERSION, SchemaVersionError, align_5m_floor, to_epoch_utc
+from forecast_data.models import (
+    PIPELINE_LOCK_FILENAME, SCHEMA_VERSION, SchemaVersionError, align_5m_floor, to_epoch_utc,
+)
 from forecast_data.state import BackupRecord, StateDb
 from forecast_data.storage.duckdb_store import CompactionSummary, DuckDbParquetStore
 from forecast_data.storage.query_helpers import sql_quote
@@ -184,9 +186,12 @@ class RestoreResult:
 
 def _sqlite_online_backup(src_path: pathlib.Path, dst_path: pathlib.Path) -> None:
     dst_path.parent.mkdir(parents=True, exist_ok=True)
-    with contextlib.closing(sqlite3.connect(src_path, timeout=30.0)) as src_con:
-        with contextlib.closing(sqlite3.connect(dst_path)) as dst_con:
-            src_con.backup(dst_con)
+    try:
+        with contextlib.closing(sqlite3.connect(src_path, timeout=30.0)) as src_con:
+            with contextlib.closing(sqlite3.connect(dst_path)) as dst_con:
+                src_con.backup(dst_con)
+    except sqlite3.DatabaseError as exc:
+        raise BackupVerificationError(f"Failed backing up {src_path.name}: {exc}") from exc
 
 
 def _verify_sqlite(db_path: pathlib.Path) -> None:
@@ -354,14 +359,20 @@ class BackupService:
         self._object_store.cp(stage_dir / "manifest.json", f"{snap_uri}/manifest.json")
         self._object_store.cp(stage_dir / "latest.json", f"{base_uri}/latest.json")
 
+    def _lock_path(self) -> pathlib.Path:
+        return self._store.data_dir / PIPELINE_LOCK_FILENAME
+
     def _stage_snapshot(self, snapshot_id: str, created_utc: int, stage_dir: pathlib.Path) -> tuple[BackupManifest, str]:
-        _sqlite_online_backup(self._store.state_db_path, stage_dir / "state.sqlite")
+        staged_state = stage_dir / "state.sqlite"
+        _sqlite_online_backup(self._store.state_db_path, staged_state)
+        _verify_sqlite(staged_state)
         fdb_src = self._store.data_dir / _FORECASTING_DB_NAME
         staged_fdb: pathlib.Path | None = None
         if fdb_src.is_file():
             staged_fdb = stage_dir / _FORECASTING_DB_NAME
             _sqlite_online_backup(fdb_src, staged_fdb)
-        entries = _build_manifest_entries(self._store.data_dir, stage_dir / "state.sqlite", staged_fdb)
+            _verify_optional_sqlite(staged_fdb)
+        entries = _build_manifest_entries(self._store.data_dir, staged_state, staged_fdb)
         manifest = BackupManifest(1, snapshot_id, created_utc, entries)
         manifest_bytes = manifest.to_json_bytes()
         (stage_dir / "manifest.json").write_bytes(manifest_bytes)
@@ -370,23 +381,35 @@ class BackupService:
         )
         return manifest, hashlib.sha256(manifest_bytes).hexdigest()
 
+    def _prepare_and_stage_backup(
+        self, snapshot_id: str, created_utc: int, stage_dir: pathlib.Path, *, compact: bool, buffer_hours: int
+    ) -> tuple[CompactionSummary, BackupManifest, str]:
+        with advisory_file_lock(self._lock_path()):
+            try:
+                comp = self._compact_if_requested(compact, buffer_hours)
+                with StateDb(self._store.state_db_path):
+                    pass
+            except sqlite3.DatabaseError as exc:
+                raise BackupVerificationError(f"Unreadable SQLite database before backup: {exc}") from exc
+            manifest, manifest_sha = self._stage_snapshot(snapshot_id, created_utc, stage_dir)
+        return comp, manifest, manifest_sha
+
     def backup(self, bucket_uri: str, *, compact: bool = True, buffer_hours: int = 48) -> BackupResult:
         base_uri = validate_bucket_uri(bucket_uri)
         require_non_neg_int(buffer_hours, "buffer_hours")
         now = self._clock.now_utc()
         snapshot_id, created_utc = now.strftime("%Y%m%dT%H%M%SZ"), to_epoch_utc(now)
-        comp = self._compact_if_requested(compact, buffer_hours)
-        with StateDb(self._store.state_db_path):
-            pass
         stage_dir = self._store.data_dir / f".backup-stage-{uuid.uuid4().hex}"
         try:
-            manifest, manifest_sha = self._stage_snapshot(snapshot_id, created_utc, stage_dir)
+            comp, manifest, manifest_sha = self._prepare_and_stage_backup(
+                snapshot_id, created_utc, stage_dir, compact=compact, buffer_hours=buffer_hours
+            )
             self._upload_snapshot(
                 base_uri, snapshot_id, stage_dir, bool(manifest.parquet_paths), manifest.has_forecasting_db
             )
         finally:
             shutil.rmtree(stage_dir, ignore_errors=True)
-        with StateDb(self._store.state_db_path) as db:
+        with advisory_file_lock(self._lock_path()), StateDb(self._store.state_db_path) as db:
             db.record_backup(BackupRecord(snapshot_id, created_utc, base_uri, manifest.file_count, manifest.total_bytes, manifest_sha))
         return BackupResult(
             snapshot_id, created_utc, base_uri, manifest.file_count, manifest.total_bytes,
@@ -463,12 +486,11 @@ class BackupService:
         try:
             resolved = self._resolve_snapshot_id(base_uri, snapshot_id, stage_dir)
             manifest, manifest_sha = self._download_and_verify_stage(base_uri, resolved, stage_dir)
-            _swap_into_live_dir(
-                stage_dir,
-                self._store.data_dir,
-                has_parquet=bool(manifest.parquet_paths),
-                has_forecasting_db=manifest.has_forecasting_db,
-            )
+            with advisory_file_lock(self._lock_path()):
+                _swap_into_live_dir(
+                    stage_dir, self._store.data_dir,
+                    has_parquet=bool(manifest.parquet_paths), has_forecasting_db=manifest.has_forecasting_db,
+                )
         finally:
             shutil.rmtree(stage_dir, ignore_errors=True)
         verified = self.verify(self._store.data_dir)

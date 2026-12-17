@@ -262,6 +262,26 @@ class BackupServiceTest(unittest.TestCase):
         self.assertTrue((self.dst_dir / "state.sqlite").is_file())
         self.assertEqual(_read_forecasting_marker(self.dst_dir), "before-fail")
 
+    def test_backup_rejects_corrupt_sqlite_before_uploading_or_updating_latest(self) -> None:
+        _seed_store(self.src_dir, load_kw=40.0)
+        good = self._service(self.src_dir).backup(_BUCKET, compact=False)
+        latest_before = self.obj.objects[f"{_BUCKET}/latest.json"]
+        keys_before = set(self.obj.objects)
+
+        self.clock.advance(seconds=3600)
+        (self.src_dir / "forecasting.sqlite").write_bytes(b"corrupt-forecasting-db")
+        with self.assertRaises(BackupVerificationError):
+            self._service(self.src_dir).backup(_BUCKET, compact=False)
+        self.assertEqual(set(self.obj.objects), keys_before)
+        self.assertEqual(self.obj.objects[f"{_BUCKET}/latest.json"], latest_before)
+
+        (self.src_dir / "forecasting.sqlite").unlink()
+        (self.src_dir / "state.sqlite").write_bytes(b"corrupt-state-db")
+        with self.assertRaises(BackupVerificationError):
+            self._service(self.src_dir).backup(_BUCKET, compact=False)
+        self.assertEqual(set(self.obj.objects), keys_before)
+        self.assertEqual(json.loads(self.obj.objects[f"{_BUCKET}/latest.json"])["snapshot_id"], good.snapshot_id)
+
 
 if __name__ == "__main__":
     unittest.main()

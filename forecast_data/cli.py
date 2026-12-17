@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import pathlib
@@ -12,13 +13,13 @@ from datetime import date, timedelta
 from typing import TextIO
 
 from forecast_common.clock import Clock, SystemClock
-from forecast_common.files import atomic_write_text
+from forecast_common.files import advisory_file_lock, atomic_write_text
 from forecast_common.subprocess_util import format_cli_error
 from forecast_data.analytics import AnalyticsService
 from forecast_data.backup import BackupService, BackupVerificationError
 from forecast_data.boundaries import GcsCliObjectStore, HttpClient, ObjectStore, RequestsHttpClient
 from forecast_data.ingest import IngestService
-from forecast_data.models import SchemaVersionError, align_5m_floor
+from forecast_data.models import PIPELINE_LOCK_FILENAME, SchemaVersionError, align_5m_floor
 from forecast_data.pipeline_health import build_pipeline_health_snapshot
 from forecast_data.sources import SourceAuthError, SourceRegistry, default_registry, live_enabled_source_ids
 from forecast_data.state import StateDb
@@ -153,7 +154,8 @@ def _dispatch(
         )
         return asdict(res), (0 if res.failed_days == 0 and res.failed_catalogs == 0 else 1)
     cutoff = None if args.older_than_hours <= 0 else align_5m_floor(clock.now_utc()) - args.older_than_hours * 3600
-    comp = store.compact_from_sqlite(cutoff_utc=cutoff, only_reconciled=args.only_reconciled, prune_sqlite=True)
+    with advisory_file_lock(store.data_dir / PIPELINE_LOCK_FILENAME):
+        comp = store.compact_from_sqlite(cutoff_utc=cutoff, only_reconciled=args.only_reconciled, prune_sqlite=True)
     return asdict(comp), 0
 
 
@@ -240,10 +242,16 @@ def _run_sanitize(
     args: argparse.Namespace, store: DuckDbParquetStore, registry: SourceRegistry
 ) -> tuple[dict[str, object], int]:
     targets = registry.source_ids if args.source == "all" else (args.source,)
-    results = [
-        asdict(store.run_hygiene(sid, registry.get_spec(sid).hygiene.observation_cleaners, dry_run=args.dry_run))
-        for sid in targets
-    ]
+    lock_ctx = (
+        contextlib.nullcontext()
+        if args.dry_run
+        else advisory_file_lock(store.data_dir / PIPELINE_LOCK_FILENAME)
+    )
+    with lock_ctx:
+        results = [
+            asdict(store.run_hygiene(sid, registry.get_spec(sid).hygiene.observation_cleaners, dry_run=args.dry_run))
+            for sid in targets
+        ]
     flagged = sum(int(r["parquet_rows_flagged"]) + int(r["sqlite_rows_flagged"]) for r in results)
     code = 1 if (args.fail_on_violations and flagged > 0) else 0
     return {"command": "sanitize", "dry_run": args.dry_run, "results": results}, code
