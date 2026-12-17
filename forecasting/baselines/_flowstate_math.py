@@ -18,7 +18,7 @@ class PreparedFlowStateGrid:
 
     values: NDArray[np.float64]
     valid_steps: int
-    interpolated_steps: int
+    missing_steps: int
     staleness_seconds: int
     effective_horizon_steps: int
     scale_entities: int | None
@@ -47,22 +47,6 @@ def _collect_valid_window(
     return window, staleness
 
 
-def _passes_gap_and_missing_limits(
-    window: list[HistoryPoint],
-    origin_utc: int,
-    *,
-    max_gap_steps: int,
-    max_missing_fraction: float,
-) -> bool:
-    for prev, curr in zip(window, window[1:]):
-        gap = (curr.timestamp_utc - prev.timestamp_utc) // INTERVAL_SECONDS - 1
-        if gap > max_gap_steps:
-            return False
-    span_steps = (origin_utc - window[0].timestamp_utc) // INTERVAL_SECONDS + 1
-    missing_fraction = (span_steps - len(window)) / span_steps
-    return missing_fraction <= max_missing_fraction
-
-
 def _build_dense_values(
     window: list[HistoryPoint],
     *,
@@ -70,22 +54,23 @@ def _build_dense_values(
     grid_steps: int,
     normalize_by_active_entities: bool,
 ) -> tuple[NDArray[np.float64], int | None]:
-    if normalize_by_active_entities:
-        scale_entities: int | None = window[-1].active_entities
-        valid_vals = np.array([pt.load_kw / pt.active_entities for pt in window if pt.load_kw is not None], dtype=np.float64)
-    else:
-        scale_entities = None
-        valid_vals = np.array([pt.load_kw for pt in window if pt.load_kw is not None], dtype=np.float64)
-    if len(window) == grid_steps:
-        return valid_vals, scale_entities
-    idx = np.array([(pt.timestamp_utc - start_ts) // INTERVAL_SECONDS for pt in window], dtype=np.float64)
-    return np.interp(np.arange(grid_steps, dtype=np.float64), idx, valid_vals), scale_entities
+    scale_entities: int | None = window[-1].active_entities if normalize_by_active_entities else None
+    values = np.full(grid_steps, np.nan, dtype=np.float64)
+    for pt in window:
+        assert pt.load_kw is not None
+        idx = (pt.timestamp_utc - start_ts) // INTERVAL_SECONDS
+        values[idx] = pt.load_kw / pt.active_entities if normalize_by_active_entities else pt.load_kw
+    return values, scale_entities
 
 
 def prepare_flowstate_grid(
-    context: ForecastContext, request: ForecastRequest, *,
-    context_steps: int, min_valid_steps: int, max_staleness_seconds: int,
-    max_gap_steps: int, max_missing_fraction: float, normalize_by_active_entities: bool,
+    context: ForecastContext,
+    request: ForecastRequest,
+    *,
+    context_steps: int,
+    min_valid_steps: int,
+    max_staleness_seconds: int,
+    normalize_by_active_entities: bool,
 ) -> PreparedFlowStateGrid | None:
     collected = _collect_valid_window(
         context, request, context_steps=context_steps,
@@ -94,10 +79,6 @@ def prepare_flowstate_grid(
     if collected is None:
         return None
     window, staleness = collected
-    if not _passes_gap_and_missing_limits(
-        window, request.origin_utc, max_gap_steps=max_gap_steps, max_missing_fraction=max_missing_fraction
-    ):
-        return None
     start_ts, end_ts = window[0].timestamp_utc, window[-1].timestamp_utc
     grid_steps = (end_ts - start_ts) // INTERVAL_SECONDS + 1
     dense, scale_entities = _build_dense_values(

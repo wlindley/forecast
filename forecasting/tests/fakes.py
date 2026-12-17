@@ -308,7 +308,8 @@ class FakeFlowStateBackend(FlowStateBackend):
             return self._custom_fn(values, horizon_steps, scale_factor)
         if self._return_none:
             return None
-        base = float(values[-1])
+        finite = values[np.isfinite(values)]
+        base = float(finite[-1]) if finite.size else 0.0
         if self._offsets is not None:
             return self._quantiles, np.asarray([base + o for o in self._offsets], dtype=np.float64)
         offs = np.asarray([(q - 0.5) * 10.0 * self._scale for q in self._quantiles], dtype=np.float64)

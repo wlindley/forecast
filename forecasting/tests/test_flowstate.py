@@ -13,6 +13,7 @@ from forecasting.baselines._flowstate_backend import extract_flowstate_quantiles
 from forecasting.baselines.flowstate import (
     FLOWSTATE_DEFAULT_MODEL_ID,
     FLOWSTATE_DEFAULT_SCALE_FACTOR,
+    FLOWSTATE_FORMAT_VERSION,
     FLOWSTATE_MAX_CONTEXT_STEPS,
     FLOWSTATE_MODEL_NAME,
     FLOWSTATE_QUANTILES,
@@ -51,6 +52,24 @@ class _QuantileOutputBox:
     quantile_outputs: object
 
 
+@dataclass(frozen=True)
+class _MissingFlagConfig:
+    with_missing: bool
+    quantiles: tuple[float, ...] = FLOWSTATE_QUANTILES
+
+
+class _MissingAwarePredictor:
+    def __init__(self, with_missing: bool, output: _QuantileOutputBox, seen: list[np.ndarray]) -> None:
+        self.config = _MissingFlagConfig(with_missing)
+        self._output = output
+        self._seen = seen
+
+    def __call__(self, tensor: object, *, scale_factor: float, prediction_length: int, batch_first: bool) -> _QuantileOutputBox:
+        arr = tensor.detach().cpu().numpy().copy()  # type: ignore[attr-defined]
+        self._seen.append(arr)
+        return self._output
+
+
 def _make_context(
     points: tuple[HistoryPoint, ...],
     *,
@@ -80,8 +99,7 @@ class FlowStateConfigAndBoundaryTest(unittest.TestCase):
         bad_cases: list[dict[str, object]] = [
             {"model_id": ""}, {"revision": ""}, {"device": "  "}, {"normalize_by_active_entities": 1},
             {"context_steps": 11}, {"context_steps": 4097}, {"min_valid_steps": 1}, {"min_valid_steps": 5000},
-            {"max_staleness_seconds": 150}, {"max_staleness_seconds": -300}, {"max_gap_steps": -1},
-            {"max_missing_fraction": -0.01}, {"max_missing_fraction": 1.0}, {"scale_factor": 0.0},
+            {"max_staleness_seconds": 150}, {"max_staleness_seconds": -300}, {"scale_factor": 0.0},
             {"tail_df": 3.4}, {"tail_df": 30.1}, {"tail_df": float("nan")},
         ]
         for kwargs in bad_cases:
@@ -89,6 +107,8 @@ class FlowStateConfigAndBoundaryTest(unittest.TestCase):
                 FlowStateConfig(**kwargs)  # type: ignore[arg-type]
         with self.assertRaises(ValueError):
             FlowStateConfig.from_dict({"model_id": "x"})
+        with self.assertRaises(ValueError):
+            FlowStateConfig.from_dict({**cfg.to_dict(), "max_gap_steps": 12, "max_missing_fraction": 0.25})
         with self.assertRaises(TypeError):
             FlowStateForecaster(config="bad")  # type: ignore[arg-type]
         with self.assertRaises(TypeError):
@@ -141,14 +161,39 @@ class FlowStateConfigAndBoundaryTest(unittest.TestCase):
         backend = GraniteFlowStateBackend(revision="r1.1", device="cpu")
         self.assertEqual(backend.revision, "r1.1")
         self.assertEqual(backend.device, "cpu")
-        with self.assertRaises(ValueError):
-            backend.predict_quantiles(np.array([], dtype=np.float64), horizon_steps=12, scale_factor=0.1)
+        for bad_vals in (
+            np.array([], dtype=np.float64),
+            np.array([np.nan, np.nan], dtype=np.float64),
+            np.array([1.0, np.inf], dtype=np.float64),
+            np.array([1.0, -np.inf], dtype=np.float64),
+        ):
+            with self.subTest(bad_vals=bad_vals), self.assertRaises(ValueError):
+                backend.predict_quantiles(bad_vals, horizon_steps=12, scale_factor=0.1)
         with self.assertRaises(ValueError):
             backend.predict_quantiles(np.array([1.0, 2.0]), horizon_steps=12, scale_factor=0.0)
 
+        seen_tensors: list[np.ndarray] = []
+        box = _QuantileOutputBox(mean_3d, arr)
+        nan_vals = np.array([10.0, np.nan, np.nan, 14.0], dtype=np.float64)
+        aware_backend = GraniteFlowStateBackend(
+            load_predictor=lambda _m, _r, _d: _MissingAwarePredictor(True, box, seen_tensors)
+        )
+        res_nan = aware_backend.predict_quantiles(nan_vals, horizon_steps=12, scale_factor=0.1)
+        assert res_nan is not None
+        self.assertEqual(len(seen_tensors), 1)
+        self.assertTrue(np.isnan(seen_tensors[0][1, 0, 0]))
+        self.assertTrue(np.isnan(seen_tensors[0][2, 0, 0]))
+
+        no_missing_backend = GraniteFlowStateBackend(
+            load_predictor=lambda _m, _r, _d: _MissingAwarePredictor(False, box, seen_tensors)
+        )
+        self.assertIsNone(no_missing_backend.predict_quantiles(nan_vals, horizon_steps=12, scale_factor=0.1))
+        self.assertEqual(len(seen_tensors), 1)
+        self.assertIsNotNone(no_missing_backend.predict_quantiles(np.array([10.0, 14.0]), horizon_steps=12, scale_factor=0.1))
+
 
 class FlowStateGridAndAbstentionTest(unittest.TestCase):
-    def test_dense_grid_caps_at_4096_and_interpolates_brief_interior_gaps(self) -> None:
+    def test_dense_grid_caps_at_4096_and_preserves_native_nans_across_gaps(self) -> None:
         backend = FakeFlowStateBackend()
         model = FlowStateForecaster(
             backend=backend, context_steps=FLOWSTATE_MAX_CONTEXT_STEPS, normalize_by_active_entities=False
@@ -164,7 +209,7 @@ class FlowStateGridAndAbstentionTest(unittest.TestCase):
         self.assertEqual(seen_h, 12)
         self.assertAlmostEqual(seen_sf, FLOWSTATE_DEFAULT_SCALE_FACTOR, places=12)
         self.assertEqual(fc.metadata_dict["context_steps"], "4096")
-        self.assertEqual(fc.metadata_dict["interpolated_steps"], "0")
+        self.assertEqual(fc.metadata_dict["missing_steps"], "0")
 
         gapped = list(_dense_points(40, base_kw=10.0))
         gapped[10] = HistoryPoint(gapped[10].timestamp_utc, None, 0)
@@ -172,15 +217,65 @@ class FlowStateGridAndAbstentionTest(unittest.TestCase):
         fc_gap = model.predict(_make_context(tuple(gapped)), ForecastRequest(gapped[-1].timestamp_utc, 3600, 0.50))
         assert fc_gap is not None
         gap_vals = backend.calls[1][0]
-        self.assertAlmostEqual(gap_vals[10], 15.0, places=9)
-        self.assertAlmostEqual(gap_vals[11], 15.5, places=9)
-        self.assertEqual(fc_gap.metadata_dict["interpolated_steps"], "2")
+        self.assertEqual(gap_vals.size, 40)
+        self.assertTrue(np.isnan(gap_vals[10]))
+        self.assertTrue(np.isnan(gap_vals[11]))
+        self.assertAlmostEqual(gap_vals[9], 14.5, places=9)
+        self.assertAlmostEqual(gap_vals[12], 16.0, places=9)
+        self.assertEqual(fc_gap.metadata_dict["valid_steps"], "38")
+        self.assertEqual(fc_gap.metadata_dict["missing_steps"], "2")
+
+        sparse = [
+            HistoryPoint(p.timestamp_utc, None, 0) if (i % 2 == 1 and 0 < i < 79) else p
+            for i, p in enumerate(_dense_points(80, base_kw=20.0))
+        ]
+        fc_sparse = model.predict(_make_context(tuple(sparse)), ForecastRequest(sparse[-1].timestamp_utc, 3600, 0.50))
+        assert fc_sparse is not None
+        sparse_vals = backend.calls[2][0]
+        self.assertEqual(fc_sparse.metadata_dict["valid_steps"], "41")
+        self.assertEqual(fc_sparse.metadata_dict["missing_steps"], "39")
+        self.assertTrue(np.isnan(sparse_vals[1]))
+        self.assertTrue(np.isfinite(sparse_vals[0]))
+        self.assertTrue(np.isfinite(sparse_vals[-1]))
+
+    def test_upstream_outage_walk_forward_resumes_immediately_after_recovery(self) -> None:
+        backend = FakeFlowStateBackend()
+        model = FlowStateForecaster(backend=backend)
+        full = list(_dense_points(700, base_kw=100.0))
+        outage_start, outage_len = 100, 36
+        for i in range(outage_start, outage_start + outage_len):
+            full[i] = HistoryPoint(full[i].timestamp_utc, None, 0)
+
+        abstentions = 0
+        post_recovery_abstentions = 0
+        for idx in range(outage_start - 1, len(full)):
+            window_start = max(0, idx - 512)
+            ctx = _make_context(tuple(full[window_start : idx + 1]), as_of_utc=full[idx].timestamp_utc)
+            fc = model.predict(ctx, ForecastRequest(full[idx].timestamp_utc, 3600, 0.999))
+            if fc is None:
+                abstentions += 1
+                if idx >= outage_start + outage_len:
+                    post_recovery_abstentions += 1
+        self.assertEqual(abstentions, outage_len - 12)
+        self.assertEqual(post_recovery_abstentions, 0)
+
+        recovery_idx = outage_start + outage_len
+        rec_ctx = _make_context(tuple(full[: recovery_idx + 1]), as_of_utc=full[recovery_idx].timestamp_utc)
+        rec_backend = FakeFlowStateBackend()
+        rec_fc = FlowStateForecaster(backend=rec_backend).predict(
+            rec_ctx, ForecastRequest(full[recovery_idx].timestamp_utc, 3600, 0.999)
+        )
+        assert rec_fc is not None
+        self.assertEqual(rec_fc.metadata_dict["valid_steps"], str(outage_start + 1))
+        self.assertEqual(rec_fc.metadata_dict["missing_steps"], str(outage_len))
+        self.assertEqual(rec_fc.metadata_dict["staleness_seconds"], "0")
+        self.assertTrue(np.all(np.isnan(rec_backend.calls[0][0][outage_start : outage_start + outage_len])))
 
     def test_trailing_staleness_shifts_horizon_without_forward_fill_and_abstains_on_violations(self) -> None:
         backend = FakeFlowStateBackend()
         model = FlowStateForecaster(
             backend=backend, normalize_by_active_entities=False,
-            min_valid_steps=20, max_staleness_seconds=600, max_gap_steps=2, max_missing_fraction=0.20,
+            min_valid_steps=20, max_staleness_seconds=600,
         )
         base = list(_dense_points(30, base_kw=20.0))
         base[-1] = HistoryPoint(base[-1].timestamp_utc, None, 0)
@@ -196,16 +291,6 @@ class FlowStateGridAndAbstentionTest(unittest.TestCase):
         too_stale[-3] = HistoryPoint(too_stale[-3].timestamp_utc, None, 0)
         self.assertIsNone(model.predict(_make_context(tuple(too_stale), as_of_utc=origin), ForecastRequest(origin, 3600, 0.50)))
 
-        big_gap = list(_dense_points(30, base_kw=20.0))
-        for i in (10, 11, 12):
-            big_gap[i] = HistoryPoint(big_gap[i].timestamp_utc, None, 0)
-        self.assertIsNone(model.predict(_make_context(tuple(big_gap)), ForecastRequest(big_gap[-1].timestamp_utc, 3600, 0.50)))
-
-        many_missing = [
-            HistoryPoint(p.timestamp_utc, None, 0) if (i % 3 == 1 and 0 < i < 29) else p
-            for i, p in enumerate(_dense_points(30, base_kw=20.0))
-        ]
-        self.assertIsNone(model.predict(_make_context(tuple(many_missing)), ForecastRequest(many_missing[-1].timestamp_utc, 3600, 0.50)))
         self.assertIsNone(model.predict(_make_context(_dense_points(10)), ForecastRequest(T0 + 9 * 300, 3600, 0.50)))
         self.assertIsNone(model.predict(_make_context(()), ForecastRequest(T0, 3600, 0.50)))
         none_model = FlowStateForecaster(backend=FakeFlowStateBackend(return_none=True))
@@ -300,14 +385,13 @@ class FlowStateTailNormalizationAndCodecTest(unittest.TestCase):
         cfg = FlowStateConfig(
             model_id="ibm-granite/granite-timeseries-flowstate-r1", revision="r1.1",
             context_steps=512, min_valid_steps=16, max_staleness_seconds=1800,
-            max_missing_fraction=0.15, max_gap_steps=6, normalize_by_active_entities=False,
-            scale_factor=0.1, tail_df=3.75, device="cpu",
+            normalize_by_active_entities=False, scale_factor=0.1, tail_df=3.75, device="cpu",
         )
         model = FlowStateForecaster(config=cfg)
         codec = FlowStateCodec()
         raw = codec.serialize(model)
         parsed = json.loads(raw.decode("utf-8"))
-        self.assertEqual(parsed["format_version"], "1")
+        self.assertEqual(parsed["format_version"], FLOWSTATE_FORMAT_VERSION)
         self.assertEqual(parsed["config"], cfg.to_dict())
 
         store = InMemoryForecasterStore(default_registry())
@@ -319,16 +403,22 @@ class FlowStateTailNormalizationAndCodecTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             codec.serialize(PersistenceForecaster())
         good_manifest = ArtifactManifest(
-            "fs-art-1", FLOWSTATE_MODEL_NAME, "1", "1", (REF_HP,), T0, 3600, 0.999,
+            "fs-art-1", FLOWSTATE_MODEL_NAME, "1", FLOWSTATE_FORMAT_VERSION, (REF_HP,), T0, 3600, 0.999,
             HistorySpec(cfg.lookback_seconds), T0, "0" * 64, len(raw),
         )
         bad_manifest = ArtifactManifest(
-            "fs-art-1", FLOWSTATE_MODEL_NAME, "1", "2", (REF_HP,), T0, 3600, 0.999,
+            "fs-art-1", FLOWSTATE_MODEL_NAME, "1", "1", (REF_HP,), T0, 3600, 0.999,
             HistorySpec(cfg.lookback_seconds), T0, "0" * 64, len(raw),
         )
         with self.assertRaises(ValueError):
             codec.deserialize(raw, bad_manifest)
-        for bad_bytes in (b"\xff\xfe", b"{bad", b"[]", b'{"format_version":"2","config":{}}', b'{"format_version":"1"}'):
+        for bad_bytes in (
+            b"\xff\xfe",
+            b"{bad",
+            b"[]",
+            b'{"format_version":"1","config":{}}',
+            json.dumps({"format_version": FLOWSTATE_FORMAT_VERSION}).encode("utf-8"),
+        ):
             with self.subTest(bad_bytes=bad_bytes), self.assertRaises(ValueError):
                 codec.deserialize(bad_bytes, good_manifest)
 
