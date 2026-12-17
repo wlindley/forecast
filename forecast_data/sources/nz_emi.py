@@ -5,6 +5,11 @@ from datetime import date, datetime, timedelta
 
 import requests
 
+from forecast_data.hygiene import (
+    LoadBoundsCleaner,
+    SourceHygienePolicy,
+    TrailingCoverageGuard,
+)
 from forecast_data.models import (
     INTERVAL_SECONDS,
     CatalogBatch,
@@ -33,6 +38,21 @@ from forecast_data.sources.nz_emi_hist import (
 )
 from forecast_data.sources.nz_emi_live import NzEmiAuthError, NzEmiLiveClient
 
+NZ_EMI_MIN_LOAD_KW = -2_000_000.0
+NZ_EMI_MAX_LOAD_KW = 2_000_000.0
+NZ_EMI_MIN_COVERAGE_RATIO = 0.85
+NZ_EMI_MIN_REFERENCE_ENTITIES = 50
+NZ_EMI_LOAD_CLEANER = LoadBoundsCleaner(min_load_kw=NZ_EMI_MIN_LOAD_KW, max_load_kw=NZ_EMI_MAX_LOAD_KW)
+NZ_EMI_COVERAGE_GUARD = TrailingCoverageGuard(
+    levels=("total", "island"),
+    min_coverage_ratio=NZ_EMI_MIN_COVERAGE_RATIO,
+    min_reference_entities=NZ_EMI_MIN_REFERENCE_ENTITIES,
+)
+NZ_EMI_HYGIENE = SourceHygienePolicy(
+    observation_cleaners=(NZ_EMI_LOAD_CLEANER,),
+    series_guards=(NZ_EMI_COVERAGE_GUARD,),
+)
+
 NZ_EMI_SPEC = SourceSpec(
     source_id=NZ_SOURCE_ID,
     display_name="NZ EMI (5m RTD GXP)",
@@ -56,6 +76,7 @@ NZ_EMI_SPEC = SourceSpec(
     supports_reconcile=True,
     default_workers=4,
     attribution="New Zealand Electricity Authority (EMI)",
+    hygiene=NZ_EMI_HYGIENE,
 )
 
 

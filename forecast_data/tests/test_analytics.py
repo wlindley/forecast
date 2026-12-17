@@ -409,6 +409,29 @@ class AnalyticsServiceTest(unittest.TestCase):
         g_pts = g_svc.get_series(SeriesQuery("grid_g", T0, T0 + 600, level="zone", keys=("Z1",), resolution="5m")).series[0].points
         self.assertEqual([(p.load_kw, p.active_entities) for p in g_pts], [(120.0, 12.0), (None, 2.0)])
 
+    def test_nz_emi_causal_coverage_guard_on_total_and_island(self) -> None:
+        t_ref = T0
+        t_drop = T0 + 300
+        t_ok = T0 + 600
+        hier = [
+            HierarchyEntry("nz_emi", f"P{i:03d}", lvl, grp, date(2026, 1, 1))
+            for i in range(55)
+            for lvl, grp in (("total", "NZ"), ("island", "NI"), ("region", "Auckland"))
+        ]
+        with StateDb(self.store.state_db_path) as db:
+            db.replace_entity_hierarchy("nz_emi", hier)
+        obs = [Observation(t_ref, "nz_emi", f"P{i:03d}", 100.0, False, Quality.RECONCILED) for i in range(55)]
+        obs += [Observation(t_drop, "nz_emi", f"P{i:03d}", 100.0, False, Quality.RECONCILED) for i in range(10)]
+        obs += [Observation(t_ok, "nz_emi", f"P{i:03d}", 100.0, False, Quality.RECONCILED) for i in range(50)]
+        self.store.write_observations(obs)
+
+        tot = self.svc.get_series(SeriesQuery("nz_emi", t_drop, t_ok + 300, level="total", resolution="5m")).series[0].points
+        isl = self.svc.get_series(SeriesQuery("nz_emi", t_drop, t_ok + 300, level="island", keys=("NI",), resolution="5m")).series[0].points
+        reg = self.svc.get_series(SeriesQuery("nz_emi", t_drop, t_ok + 300, level="region", keys=("Auckland",), resolution="5m")).series[0].points
+        self.assertEqual([(p.load_kw, p.active_entities) for p in tot], [(None, 10.0), (5000.0, 50.0)])
+        self.assertEqual([(p.load_kw, p.active_entities) for p in isl], [(None, 10.0), (5000.0, 50.0)])
+        self.assertEqual([(p.load_kw, p.active_entities) for p in reg], [(1000.0, 10.0), (5000.0, 50.0)])
+
 
 if __name__ == "__main__":
     unittest.main()
