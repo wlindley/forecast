@@ -18,6 +18,7 @@ LIB_SH = WORKFLOW_SCRIPTS_DIR / "lib.sh"
 STATUS_PAGE_SH = WORKFLOW_SCRIPTS_DIR / "status-page.sh"
 BACKTEST_SH = WORKFLOW_SCRIPTS_DIR / "backtest.sh"
 AGENTS_VM_SNAPSHOTS_SH = WORKFLOW_SCRIPTS_DIR / "agents-vm-snapshots.sh"
+TESTS_SH = WORKFLOW_SCRIPTS_DIR / "tests.sh"
 
 _THIN_RUN_RE = re.compile(r"^bash infra/workflows/([a-z0-9_-]+\.sh)(?: [a-z0-9_-]+)?$")
 
@@ -372,6 +373,56 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             self.assertIn("--section active_model", calls[1])
             self.assertEqual(calls[2], f"push:{tmp}/status-data:Update active_model status snapshot")
             self.assertEqual(len(calls), 3)
+
+    def test_tests_sh_reuses_valid_cached_venv_and_rebuilds_on_hash_change(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            req = root / "requirements.txt"
+            req.write_text("pytest==1.0\n", encoding="utf-8")
+            venv = root / "venv"
+            log = root / "install.log"
+            install_stub = (
+                f'install_requirements() {{ '
+                f'echo "install:$1:$2" >> "{log}"; '
+                f'mkdir -p "$1/bin"; '
+                f'printf "#!/usr/bin/env bash\\nexit 0\\n" > "$1/bin/python"; '
+                f'chmod +x "$1/bin/python"; '
+                f'}}; '
+            )
+            r1 = _source_run(TESTS_SH, install_stub + f'ensure_venv "{venv}" "{req}"')
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            r2 = _source_run(TESTS_SH, install_stub + f'ensure_venv "{venv}" "{req}"')
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertIn("Reusing cached virtualenv", r2.stdout)
+            self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 1)
+
+            req.write_text("pytest==2.0\n", encoding="utf-8")
+            r3 = _source_run(TESTS_SH, install_stub + f'ensure_venv "{venv}" "{req}"')
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_tests_sh_main_runs_parallel_consolidated_mypy_runner(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / "work"
+            work.mkdir()
+            (work / "requirements.txt").write_text("mypy==1.0\n", encoding="utf-8")
+            venv = root / "venv"
+            (venv / "bin").mkdir(parents=True)
+            log = root / "run.log"
+            fake_py = venv / "bin" / "python"
+            fake_py.write_text(f'#!/usr/bin/env bash\necho "$*" >> "{log}"\n', encoding="utf-8")
+            fake_py.chmod(0o755)
+            mypy_cache = root / "mypy-cache"
+            res = _source_run(
+                TESTS_SH,
+                f'cd "{work}" && ensure_venv() {{ :; }} && main',
+                env={"TEST_VENV_DIR": str(venv), "MYPY_CACHE_DIR": str(mypy_cache), "TEST_JOBS": "4"},
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue(mypy_cache.is_dir())
+            line = log.read_text(encoding="utf-8").strip()
+            self.assertEqual(line, f"tools/run_tests.py --jobs 4 --consolidated-mypy --mypy-cache-dir {mypy_cache}")
 
 
 if __name__ == "__main__":
