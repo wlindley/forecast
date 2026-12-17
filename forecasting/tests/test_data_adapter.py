@@ -243,6 +243,36 @@ class DuckDbContextLoaderCoreTest(unittest.TestCase):
                 if child.is_file():
                     os.chmod(child, 0o644)
 
+    def test_fleet_total_coverage_guard_causal_parity_and_small_fleet_passthrough(self) -> None:
+        t_nov = to_epoch_utc(datetime(2026, 11, 30, 23, 50, tzinfo=timezone.utc))
+        t_dec = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))
+        obs = [Observation(t_nov, "heatpump", f"S{i}", 1.0, False, Quality.RECONCILED) for i in range(5)]
+        obs += [Observation(t_nov + 300, "heatpump", f"S{i}", 1.0, False, Quality.RECONCILED) for i in range(2)]
+        obs += [Observation(t_nov + 600, "heatpump", f"S{i}", 1.0, False, Quality.RECONCILED) for i in range(20)]
+        obs += [Observation(t_dec + 300, "heatpump", f"S{i}", 1.0, False, Quality.RECONCILED) for i in range(20)]
+        obs += [Observation(t_dec + 600, "heatpump", f"S{i}", 1.0, False, Quality.RECONCILED) for i in range(20)]
+        obs += [Observation(t_dec + 900, "heatpump", f"S{i}", 2.0, False, Quality.RECONCILED) for i in range(3)]
+        obs += [Observation(t_dec + 1200, "heatpump", f"S{i}", 1.5, False, Quality.RECONCILED) for i in range(20)]
+        self.store.write_observations(obs)
+
+        ref = SeriesRef("heatpump", "fleet_total")
+        ctx_early = self.loader.load_context(ref, as_of_utc=t_nov + 300, history_spec=HistorySpec(600))
+        self.assertEqual(ctx_early.target.points, (HistoryPoint(t_nov, 5.0, 5), HistoryPoint(t_nov + 300, 2.0, 2)))
+
+        ctx_cliff = self.loader.load_context(ref, as_of_utc=t_dec + 1200, history_spec=HistorySpec(1200))
+        self.assertEqual(ctx_cliff.target.points, (
+            HistoryPoint(t_dec + 300, 20.0, 20),
+            HistoryPoint(t_dec + 600, 20.0, 20),
+            HistoryPoint(t_dec + 900, None, 0),
+            HistoryPoint(t_dec + 1200, 30.0, 20),
+        ))
+        for pt in ctx_cliff.target.points:
+            self.assertEqual(self.loader.load_actual(ref, pt.timestamp_utc), pt)
+        self.assertEqual(
+            self.loader.load_actual(SeriesRef("heatpump", "per_active_mean"), t_dec + 900),
+            HistoryPoint(t_dec + 900, 2.0, 3),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

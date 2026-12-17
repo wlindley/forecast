@@ -35,7 +35,7 @@ from forecasting.candidate_store import GcsCandidateRegistryStore
 from forecasting.canonical import ScheduleRuleError
 from forecasting.data_adapter import DuckDbContextLoader
 from forecasting.forecast_log import SqliteForecastLogStore
-from forecasting.promotion import PromotionPolicy, promote_best_forecaster
+from forecasting.promotion import DEFAULT_MIN_EVALUATED_SLOTS, PromotionPolicy, promote_best_forecaster
 from forecasting.registry import ForecasterRegistry, default_registry
 from forecasting.runner import ActiveForecasterService, ForecasterResolver, switch_active_forecaster
 from forecasting.schedule_store import SqliteForecasterScheduleStore
@@ -70,7 +70,7 @@ def _add_promote_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     pr.add_argument("--effective-from", default=None, help="Optional explicit ISO-8601 timestamp or 'now'")
     pr.add_argument("--max-abstention-pct", type=float, default=5.0, help="Max allowed abstention %% per series")
     pr.add_argument("--min-improvement-pct", type=float, default=1.0, help="Min relative %% gain over active")
-    pr.add_argument("--min-evaluated-slots", type=int, default=288, help="Min evaluated 5m slots per series")
+    pr.add_argument("--min-evaluated-slots", type=int, default=DEFAULT_MIN_EVALUATED_SLOTS, help="Min evaluated 5m slots per series")
     pr.add_argument("--max-age-days", type=int, default=30, help="Max candidate age in days (0 disables)")
     pr.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON output")
 

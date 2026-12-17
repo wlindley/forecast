@@ -92,6 +92,14 @@ function meanOf(values: readonly (number | null)[]): number | null {
   return valid.reduce((acc, v) => acc + v, 0) / valid.length;
 }
 
+function geometricMeanOf(values: readonly (number | null)[]): number | null {
+  const valid = values.filter((v): v is number => v !== null && v >= 0);
+  if (valid.length === 0) return null;
+  if (valid.some((v) => v === 0)) return 0;
+  const logSum = valid.reduce((acc, v) => acc + Math.log(v), 0);
+  return Math.exp(logSum / valid.length);
+}
+
 function groupBySeries(entries: readonly ModelsLeaderboardEntry[]): readonly SeriesStatusSummary[] {
   const bySeries = new Map<string, ModelsLeaderboardEntry[]>();
   for (const e of entries) {
@@ -110,9 +118,10 @@ function groupBySeries(entries: readonly ModelsLeaderboardEntry[]): readonly Ser
     }));
 }
 
-function equalWeightedSeriesMean(
+function equalWeightedSeriesAggregate(
   entries: readonly ModelsLeaderboardEntry[],
   pick: (entry: ModelsLeaderboardEntry) => number | null,
+  combine: (values: readonly (number | null)[]) => number | null = meanOf,
 ): number | null {
   const bySeries = new Map<string, (number | null)[]>();
   for (const e of entries) {
@@ -121,7 +130,7 @@ function equalWeightedSeriesMean(
     bySeries.set(e.seriesId, list);
   }
   const perSeriesMeans = [...bySeries.values()].map(meanOf);
-  return meanOf(perSeriesMeans);
+  return combine(perSeriesMeans);
 }
 
 function collectUniqueArtifacts(entries: readonly ModelsLeaderboardEntry[]): readonly ModelsSavedArtifact[] {
@@ -170,11 +179,11 @@ function buildModelRow(
     modelName: first.modelName,
     modelVersion: first.modelVersion,
     modelKind: first.modelKind,
-    normalizedPinballPct: equalWeightedSeriesMean(entries, (e) => e.normalizedPinballPct),
-    pinballSkillScore: equalWeightedSeriesMean(entries, (e) => e.pinballSkillScore),
-    coveragePct: equalWeightedSeriesMean(entries, (e) => e.coveragePct),
+    normalizedPinballPct: equalWeightedSeriesAggregate(entries, (e) => e.normalizedPinballPct, geometricMeanOf),
+    pinballSkillScore: equalWeightedSeriesAggregate(entries, (e) => e.pinballSkillScore),
+    coveragePct: equalWeightedSeriesAggregate(entries, (e) => e.coveragePct),
     exceedanceCount: entries.reduce((acc, e) => acc + e.exceedanceCount, 0),
-    abstentionRatePct: equalWeightedSeriesMean(entries, (e) => e.abstentionRatePct),
+    abstentionRatePct: equalWeightedSeriesAggregate(entries, (e) => e.abstentionRatePct),
     fitSeconds,
     predictSeconds,
     runtimeSeconds: fitSeconds + predictSeconds,

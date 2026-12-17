@@ -21,11 +21,13 @@ from typing import Any
 import duckdb
 
 from forecast_common.validation import require_pos_int
+from forecast_data.hygiene import ObservationCleaner, SourceHygieneReport
 from forecast_data.models import (
     SCHEMA_VERSION, BackupRecord, Covariate, Entity, HierarchyEntry, IngestRun,
     Observation, ReconciliationAudit, SchemaVersionError,
     validate_identifier, validate_source_id,
 )
+from forecast_data.storage.hygiene_ops import run_source_hygiene
 from forecast_data.storage.query_helpers import (
     ResolvedHierarchySpan,
     hier_join_clauses,
@@ -1261,6 +1263,23 @@ class DuckDbParquetStore:
     def _glob_partitions(self, root: pathlib.Path, source: str | None) -> list[pathlib.Path]:
         pattern = f"source={source}/year=*/month=*/part.parquet" if source is not None else "source=*/year=*/month=*/part.parquet"
         return sorted(root.glob(pattern))
+
+    def list_observation_partitions(self, source: str) -> tuple[pathlib.Path, ...]:
+        return tuple(self._glob_partitions(self.observations_dir, validate_source_id(source)))
+
+    def run_hygiene(
+        self, source: str, cleaners: Sequence[ObservationCleaner], *, dry_run: bool = True
+    ) -> SourceHygieneReport:
+        src = validate_source_id(source)
+        return run_source_hygiene(
+            self.list_observation_partitions(src),
+            self.state_db_path,
+            src,
+            cleaners,
+            dry_run=dry_run,
+            memory_limit_mb=self._memory_limit_mb,
+            threads=self._threads,
+        )
 
     def _list_verified_cov_files(
         self, con: duckdb.DuckDBPyConnection, *, source: str | None, start_utc: int | None, end_utc: int | None

@@ -5,6 +5,7 @@ import shutil
 import tempfile
 from dataclasses import dataclass
 from enum import Enum
+from typing import Final
 
 from forecast_common.clock import Clock
 from forecast_common.files import swap_directory_atomic
@@ -35,6 +36,9 @@ from forecasting.registry import ForecasterRegistry
 from forecasting.runner import ForecasterResolver, switch_active_forecaster
 
 
+DEFAULT_MIN_EVALUATED_SLOTS: Final[int] = 4032
+
+
 class PromotionOutcome(str, Enum):
 
     PROMOTED = "promoted"
@@ -52,7 +56,7 @@ class PromotionPolicy:
     horizon_seconds: int = CANONICAL_HORIZON_SECONDS
     target_quantile: float = CANONICAL_TARGET_QUANTILE
     max_abstention_rate_pct: float = 5.0
-    min_evaluated_slots: int = 288
+    min_evaluated_slots: int = DEFAULT_MIN_EVALUATED_SLOTS
     min_relative_improvement: float = 0.01
     max_candidate_age_seconds: int | None = 30 * 86400
 
@@ -305,7 +309,7 @@ def _validate_target_before_sync(
 def _promotion_reason(winner: CandidateEvaluation, rel_imp: float | None) -> str:
     score_s = f"{winner.mean_normalized_pinball_pct:.4f}%" if winner.mean_normalized_pinball_pct is not None else "n/a"
     margin_s = f", +{rel_imp * 100.0:.2f}% vs active" if rel_imp is not None else ""
-    return f"Auto-promoted (mean norm pinball {score_s}{margin_s}; run {winner.candidate.run_id})"[:240]
+    return f"Auto-promoted (geomean norm pinball {score_s}{margin_s}; run {winner.candidate.run_id})"[:240]
 
 
 def _select_promotable_winner(

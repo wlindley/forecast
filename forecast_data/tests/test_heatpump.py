@@ -1,12 +1,18 @@
 import json
 import unittest
 from collections.abc import Mapping
-from datetime import date
+from datetime import date, datetime, timezone
 from urllib.parse import parse_qs, urlparse
 
-from forecast_data.models import INTERVAL_SECONDS, Quality
+import requests
+
+from forecast_data.models import INTERVAL_SECONDS, Entity, Quality
+from forecast_data.sources.base import PollContext
 from forecast_data.sources.heatpump import (
+    HEATPUMP_MAX_LOAD_KW,
+    HEATPUMP_MIN_LOAD_KW,
     HEATPUMP_SOURCE_ID,
+    HEATPUMP_SPEC,
     HeatpumpClient,
     HeatpumpSource,
     chunk_utc_range,
@@ -14,7 +20,7 @@ from forecast_data.sources.heatpump import (
     parse_catalog,
     parse_timeseries,
 )
-from forecast_data.tests.fakes import FakeHttpClient
+from forecast_data.tests.fakes import FakeHttpClient, make_http_error
 
 
 class HeatpumpParserTest(unittest.TestCase):
@@ -53,7 +59,7 @@ class HeatpumpParserTest(unittest.TestCase):
         entities = parse_catalog(raw)
         self.assertEqual(len(entities), 2)
         self.assertEqual((entities[0].source, entities[0].entity_id, entities[0].name), (HEATPUMP_SOURCE_ID, "1", "Selby, Yorkshire"))
-        self.assertEqual(entities[0].last_seen_utc, 1764892800)
+        self.assertIsNone(entities[0].last_seen_utc)
         self.assertEqual(entities[0].metadata_dict["hp_output"], "11.2")
         self.assertEqual(entities[0].metadata_dict["hp_manufacturer"], "Mitsubishi")
         self.assertEqual((entities[1].entity_id, entities[1].name, entities[1].last_seen_utc), ("2", "System 2", None))
@@ -104,6 +110,24 @@ class HeatpumpParserTest(unittest.TestCase):
         self.assertEqual(parse_timeseries("1", '{"success":false}', start_utc=t0, end_utc=t0 + 300).observations, ())
         with self.assertRaises(ValueError):
             parse_catalog('{"not": "a list"}')
+
+    def test_parse_timeseries_filters_out_of_bounds_readings_to_missing(self):
+        t0 = 1764892800
+        raw = json.dumps({
+            "heatpump_elec": [
+                [t0, HEATPUMP_MIN_LOAD_KW * 1000.0],
+                [t0 + 300, HEATPUMP_MAX_LOAD_KW * 1000.0],
+                [t0 + 600, -110.0],
+                [t0 + 900, -1529350.0],
+                [t0 + 1200, 25010.0],
+                [t0 + 1500, 1456670.0],
+            ],
+        })
+        batch = parse_timeseries("429", raw, start_utc=t0, end_utc=t0 + 1800, quality=Quality.RECONCILED)
+        self.assertEqual(
+            [(o.load_kw, o.is_missing) for o in batch.observations],
+            [(-0.1, False), (25.0, False), (None, True), (None, True), (None, True), (None, True)],
+        )
 
 
 class HeatpumpClientTest(unittest.TestCase):
@@ -159,3 +183,65 @@ class HeatpumpClientTest(unittest.TestCase):
         starts = [u.payload[2] for u in plan.units]  # type: ignore[index]
         self.assertEqual(starts, sorted(starts))
         self.assertEqual([u.payload[0] for u in plan.units[:2]], ["2", "10"])  # type: ignore[index]
+
+    def test_fetch_live_partial_failure_guard_withholds_or_persists(self):
+        t0 = 1764892800
+        known = tuple(Entity(HEATPUMP_SOURCE_ID, str(i), f"S{i}", last_seen_utc=t0) for i in range(1, 21))
+
+        def make_src(fail_count: int) -> HeatpumpSource:
+            failing = {str(i) for i in range(1, fail_count + 1)}
+
+            def handler(url: str, _hdrs: Mapping[str, str] | None) -> bytes:
+                sid = parse_qs(urlparse(url).query)["id"][0]
+                if sid in failing:
+                    raise make_http_error(503, url)
+                return json.dumps({"heatpump_elec": [[t0, 1500.0]]}).encode()
+
+            return HeatpumpSource(HeatpumpClient(FakeHttpClient(handler=handler)))
+
+        ctx = PollContext(now_utc=t0 + 300, known_entities=known, lookback_minutes=5, workers=2)
+        withheld = make_src(4).fetch_live(ctx)
+        self.assertEqual((withheld.succeeded_items, withheld.failed_items), (16, 4))
+        self.assertEqual((withheld.batch.observations, withheld.batch.covariates), ((), ()))
+
+        kept = make_src(3).fetch_live(ctx)
+        self.assertEqual((kept.succeeded_items, kept.failed_items), (17, 3))
+        self.assertEqual(len(kept.batch.observations), 17)
+
+    def test_reconcile_plan_rediscovers_systems_and_raises_on_high_failure_rate(self):
+        self.assertTrue(HEATPUMP_SPEC.supports_reconcile)
+        now_dt = datetime(2026, 12, 17, 2, 30, tzinfo=timezone.utc)
+        t_day = int(datetime(2026, 12, 16, 0, 0, tzinfo=timezone.utc).timestamp())
+        catalog = [{"id": i, "location": f"S{i}"} for i in range(1, 11)]
+
+        def ok_handler(url: str, _hdrs: Mapping[str, str] | None) -> bytes:
+            if url.endswith("/system/list/public.json"):
+                return json.dumps(catalog).encode()
+            sid = parse_qs(urlparse(url).query)["id"][0]
+            if sid == "1":
+                raise make_http_error(503, url)
+            return json.dumps({"heatpump_elec": [[t_day + 300, 2000.0], [t_day + 600, 1_500_000.0]]}).encode()
+
+        src = HeatpumpSource(HeatpumpClient(FakeHttpClient(handler=ok_handler)), reconcile_workers=2)
+        self.assertEqual(src.plan_reconcile(now_dt, 0), ())
+        units = src.plan_reconcile(now_dt, 2)
+        self.assertEqual([u.cursor_key for u in units], ["2026-12-15", "2026-12-16"])
+        batch = src.fetch_reconcile_unit(units[1])
+        assert batch is not None
+        self.assertTrue(all(o.quality == Quality.RECONCILED for o in batch.observations))
+        valid_obs = [o for o in batch.observations if not o.is_missing]
+        self.assertEqual(len(valid_obs), 9)
+        self.assertEqual(len(batch.entities), 9)
+        self.assertTrue(all(e.last_seen_utc == t_day + 300 for e in batch.entities))
+
+        def bad_handler(url: str, _hdrs: Mapping[str, str] | None) -> bytes:
+            if url.endswith("/system/list/public.json"):
+                return json.dumps(catalog).encode()
+            sid = parse_qs(urlparse(url).query)["id"][0]
+            if sid in {"1", "2"}:
+                raise make_http_error(503, url)
+            return json.dumps({"heatpump_elec": [[t_day + 300, 1000.0]]}).encode()
+
+        bad_src = HeatpumpSource(HeatpumpClient(FakeHttpClient(handler=bad_handler)), reconcile_workers=1)
+        with self.assertRaises(requests.RequestException):
+            bad_src.fetch_reconcile_unit(units[1])
