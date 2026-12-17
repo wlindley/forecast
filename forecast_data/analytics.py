@@ -11,6 +11,7 @@ import duckdb
 
 from forecast_common.clock import Clock
 from forecast_common.validation import require_pos_int
+from forecast_data.hygiene import wrap_guarded_5m_sql
 from forecast_data.models import (
     INTERVAL_SECONDS,
     CovariateSpec,
@@ -415,6 +416,10 @@ def _level_cte_sql(
     )
 
 
+def _obs_scan_start(resolved: _ResolvedQuery, start_utc: int) -> int:
+    return max(0, start_utc - resolved.spec.hygiene.series_scan_padding_seconds(resolved.level))
+
+
 def _base_5m_cte(
     resolved: _ResolvedQuery, start_utc: int, end_utc: int, *,
     keys_override: tuple[str, ...] | None = None, hier_spans: Sequence[ResolvedHierarchySpan] = (),
@@ -426,8 +431,13 @@ def _base_5m_cte(
         "SELECT CAST(NULL AS BIGINT) AS timestamp_utc, CAST(NULL AS VARCHAR) AS group_key, "
         "CAST(NULL AS DOUBLE) AS load_kw, CAST(0 AS BIGINT) AS active_entities WHERE FALSE"
     )
-    return _level_cte_sql(
-        "v_observations", select_aggs, empty, resolved, start_utc, end_utc, keys=keys, hier_spans=hier_spans
+    scan_start = _obs_scan_start(resolved, start_utc)
+    inner_sql, inner_params = _level_cte_sql(
+        "v_observations", select_aggs, empty, resolved, scan_start, end_utc, keys=keys, hier_spans=hier_spans
+    )
+    guards = resolved.spec.hygiene.guards_for_level(resolved.level)
+    return wrap_guarded_5m_sql(
+        inner_sql, inner_params, guards, start_utc, end_utc, include_group_key=True, interval_seconds=INTERVAL_SECONDS
     )
 
 
@@ -630,12 +640,13 @@ class AnalyticsService:
 
     def get_series(self, query: SeriesQuery) -> SeriesResponse:
         resolved = self._resolve_query(query)
+        scan_start = _obs_scan_start(resolved, query.start_utc)
         with self._query_slot(), self._store.open_query_connection(
-            source=query.source, start_utc=query.start_utc, end_utc=query.end_utc,
+            source=query.source, start_utc=scan_start, end_utc=query.end_utc,
             include_covariates=resolved.covariate_spec is not None,
             include_dimensions=(resolved.level == "fixed_cohort"),
         ) as con:
-            spans = _maybe_prepare_hier_map(con, self._store, resolved, query.keys, query.start_utc, query.end_utc)
+            spans = _maybe_prepare_hier_map(con, self._store, resolved, query.keys, scan_start, query.end_utc)
             sql, params = _build_series_sql(resolved, query.bucket_seconds, spans)
             cohort_size = _query_cohort_size(con, resolved)
             rows = con.execute(sql, params).fetchall()
@@ -648,12 +659,13 @@ class AnalyticsService:
 
     def explain_series(self, query: SeriesQuery) -> str:
         resolved = self._resolve_query(query)
+        scan_start = _obs_scan_start(resolved, query.start_utc)
         with self._query_slot(), self._store.open_query_connection(
-            source=query.source, start_utc=query.start_utc, end_utc=query.end_utc,
+            source=query.source, start_utc=scan_start, end_utc=query.end_utc,
             include_covariates=resolved.covariate_spec is not None,
             include_dimensions=(resolved.level == "fixed_cohort"),
         ) as con:
-            spans = _maybe_prepare_hier_map(con, self._store, resolved, query.keys, query.start_utc, query.end_utc)
+            spans = _maybe_prepare_hier_map(con, self._store, resolved, query.keys, scan_start, query.end_utc)
             sql, params = _build_series_sql(resolved, query.bucket_seconds, spans)
             row = con.execute(f"EXPLAIN {sql}", params).fetchone()
             assert row is not None
@@ -669,12 +681,13 @@ class AnalyticsService:
             ("selected", query.start_utc, query.end_utc)
         ]
         min_start, max_end = min(w[1] for w in win_ranges), max(w[2] for w in win_ranges)
+        scan_start = _obs_scan_start(resolved, min_start)
         key_override = resolved.single_key_override(series_key)
         with self._query_slot(), self._store.open_query_connection(
-            source=query.source, start_utc=min_start, end_utc=max_end,
+            source=query.source, start_utc=scan_start, end_utc=max_end,
             include_covariates=False, include_dimensions=(resolved.level == "fixed_cohort"),
         ) as con:
-            spans = _maybe_prepare_hier_map(con, self._store, resolved, key_override, min_start, max_end)
+            spans = _maybe_prepare_hier_map(con, self._store, resolved, key_override, scan_start, max_end)
             base_sql, base_params = _base_5m_cte(resolved, min_start, max_end, keys_override=key_override, hier_spans=spans)
             con.execute(f"CREATE TEMP TABLE _stats_base AS ({base_sql})", base_params)
             sql, params = _build_stats_union_sql(win_ranges)
@@ -687,11 +700,12 @@ class AnalyticsService:
         query = SeriesQuery(source=source, start_utc=start_utc, end_utc=end_utc)
         resolved = self._resolve_query(query)
         key_override = resolved.single_key_override(resolved.single_series_key())
+        scan_start = _obs_scan_start(resolved, start_utc)
         with self._query_slot(), self._store.open_query_connection(
-            source=query.source, start_utc=start_utc, end_utc=end_utc,
+            source=query.source, start_utc=scan_start, end_utc=end_utc,
             include_covariates=False, include_dimensions=False,
         ) as con:
-            spans = _maybe_prepare_hier_map(con, self._store, resolved, key_override, start_utc, end_utc)
+            spans = _maybe_prepare_hier_map(con, self._store, resolved, key_override, scan_start, end_utc)
             base_sql, base_params = _base_5m_cte(resolved, start_utc, end_utc, keys_override=key_override, hier_spans=spans)
             raw = con.execute(
                 f"WITH base AS ({base_sql}) "
@@ -709,11 +723,12 @@ class AnalyticsService:
         series_key = resolved.single_series_key()
         tz = resolved.spec.timezone
         key_override = resolved.single_key_override(series_key)
+        scan_start = _obs_scan_start(resolved, query.start_utc)
         with self._query_slot(), self._store.open_query_connection(
-            source=query.source, start_utc=query.start_utc, end_utc=query.end_utc,
+            source=query.source, start_utc=scan_start, end_utc=query.end_utc,
             include_covariates=False, include_dimensions=(resolved.level == "fixed_cohort"),
         ) as con:
-            spans = _maybe_prepare_hier_map(con, self._store, resolved, key_override, query.start_utc, query.end_utc)
+            spans = _maybe_prepare_hier_map(con, self._store, resolved, key_override, scan_start, query.end_utc)
             base_sql, params = _base_5m_cte(
                 resolved, query.start_utc, query.end_utc, keys_override=key_override, hier_spans=spans
             )
