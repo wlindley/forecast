@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import unittest
 
 from forecasting.boundaries.candidates import (
@@ -10,6 +11,7 @@ from forecasting.boundaries.candidates import (
     CandidateRegistry,
     CandidateSeriesScore,
     derive_artifact_bucket_uri,
+    geometric_mean,
     validate_gcs_uri,
 )
 
@@ -107,9 +109,26 @@ class CandidateSchemaTest(unittest.TestCase):
         self.assertEqual(tuple(s.series_id for s in rec.series_scores), ("heatpump/fleet_total", "nz_emi/total/NZ"))
         self.assertAlmostEqual(
             rec.canonical_mean_normalized_pinball_pct(("heatpump/fleet_total", "nz_emi/total/NZ")) or 0.0,
-            0.25,
+            math.sqrt(0.20 * 0.30),
         )
         self.assertIsNone(rec.canonical_mean_normalized_pinball_pct(("heatpump/fleet_total", "missing/s")))
+        self.assertIsNone(rec.canonical_mean_normalized_pinball_pct(()))
+
+        rec_zero = _record(
+            scores=(
+                _score("heatpump/fleet_total", normalized_pinball_pct=0.20),
+                _score("nz_emi/total/NZ", normalized_pinball_pct=0.0),
+            ),
+        )
+        self.assertEqual(
+            rec_zero.canonical_mean_normalized_pinball_pct(("heatpump/fleet_total", "nz_emi/total/NZ")),
+            0.0,
+        )
+        self.assertAlmostEqual(geometric_mean((0.20, 0.01)), math.sqrt(0.20 * 0.01))
+        self.assertEqual(geometric_mean((0.0, 0.5)), 0.0)
+        for bad_values in ((), (-0.1, 0.5), (0.0, -0.1), (0.1, float("nan")), (0.0, float("inf"))):
+            with self.assertRaises(ValueError):
+                geometric_mean(bad_values)
 
         reg = CandidateRegistry(updated_at_utc=_EVAL, candidates=(rec,))
         parsed = CandidateRegistry.from_json(reg.to_json())

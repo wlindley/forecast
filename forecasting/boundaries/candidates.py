@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
@@ -53,6 +54,22 @@ def validate_gcs_uri(uri: object, field_name: str = "gcs_uri") -> str:
 def derive_artifact_bucket_uri(bucket_uri: object) -> str:
     normalized = validate_gcs_uri(bucket_uri, "bucket_uri")
     return normalized if normalized.endswith("/backtest-artifacts") else f"{normalized}/backtest-artifacts"
+
+
+def geometric_mean(values: Sequence[float]) -> float:
+    if not values:
+        raise ValueError("geometric_mean requires at least one value")
+    log_sum = 0.0
+    has_zero = False
+    for raw in values:
+        val = require_finite_float(raw, "value")
+        if val < 0.0:
+            raise ValueError(f"geometric_mean requires non-negative values, got {val!r}")
+        if val == 0.0:
+            has_zero = True
+        elif not has_zero:
+            log_sum += math.log(val)
+    return 0.0 if has_zero else math.exp(log_sum / len(values))
 
 
 def _require_mapping_keys(data: object, allowed: frozenset[str], required: frozenset[str], name: str) -> Mapping[str, object]:
@@ -209,7 +226,7 @@ class CandidateRecord:
             if score is None or score.normalized_pinball_pct is None:
                 return None
             values.append(score.normalized_pinball_pct)
-        return sum(values) / len(values)
+        return geometric_mean(values)
 
     def to_dict(self) -> dict[str, object]:
         return {

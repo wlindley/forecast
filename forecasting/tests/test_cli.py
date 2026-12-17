@@ -183,8 +183,8 @@ class ForecastingCliTest(unittest.TestCase):
                         target_quantile=0.999, run_id="wk-1", run_mode="verify", spec_sha256="d" * 64,
                         subset_start_utc=_SAT1 - 86_400, subset_end_utc=_SAT1, evaluated_at_utc=_SUN_1700 - 300,
                         series_scores=(
-                            CandidateSeriesScore("heatpump/fleet_total", 400, 400, 0.15, 0.5),
-                            CandidateSeriesScore("nz_emi/total/NZ", 400, 400, 0.10, 0.5),
+                            CandidateSeriesScore("heatpump/fleet_total", 4032, 4032, 0.15, 0.5),
+                            CandidateSeriesScore("nz_emi/total/NZ", 4032, 4032, 0.10, 0.5),
                         ),
                     ),
                 ),
@@ -234,6 +234,28 @@ class ForecastingCliTest(unittest.TestCase):
             code, _, err = self._invoke(["promote", "--max-age-days", "-1"], clock=sun_clock, object_store=obj, env=env)
             self.assertEqual(code, 1)
             self.assertIn("--max-age-days", err)
+
+            short_obj = FakeObjectStore()
+            GcsCandidateRegistryStore(short_obj, "gs://my-backup-bucket/backtest-artifacts").save(
+                CandidateRegistry(
+                    updated_at_utc=_SUN_1700 - 300,
+                    candidates=(
+                        CandidateRecord(
+                            forecaster_id="seasonal_quantile@1", model_name="seasonal_quantile", model_version="1",
+                            params=(), artifact_id=None, artifact_gcs_uri=None, horizon_seconds=3600,
+                            target_quantile=0.999, run_id="wk-short", run_mode="verify", spec_sha256="e" * 64,
+                            subset_start_utc=_SAT1 - 86_400, subset_end_utc=_SAT1, evaluated_at_utc=_SUN_1700 - 300,
+                            series_scores=(
+                                CandidateSeriesScore("heatpump/fleet_total", 288, 288, 0.15, 0.5),
+                                CandidateSeriesScore("nz_emi/total/NZ", 288, 288, 0.10, 0.5),
+                            ),
+                        ),
+                    ),
+                )
+            )
+            code, out, err = self._invoke(["promote", "--dry-run", "--json"], clock=sun_clock, object_store=short_obj, env=env)
+            self.assertEqual((code, err), (0, ""))
+            self.assertEqual(json.loads(out)["outcome"], "no_eligible_candidates")
 
             obj.objects["gs://my-backup-bucket/backtest-artifacts/candidates.json"] = b"{bad"
             code, _, err = self._invoke(["promote", "--dry-run"], clock=sun_clock, object_store=obj, env=env)

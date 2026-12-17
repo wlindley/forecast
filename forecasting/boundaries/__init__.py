@@ -10,6 +10,7 @@ from forecasting.boundaries.candidates import (
     CandidateRegistryStore,
     CandidateSeriesScore,
     derive_artifact_bucket_uri,
+    geometric_mean,
     validate_gcs_uri,
 )
 from forecasting.boundaries.stores import (
@@ -37,6 +38,7 @@ __all__ = [
     "IssuedForecastRecord",
     "ParamValue",
     "derive_artifact_bucket_uri",
+    "geometric_mean",
     "normalize_params",
     "validate_forecaster_id",
     "validate_gcs_uri",
