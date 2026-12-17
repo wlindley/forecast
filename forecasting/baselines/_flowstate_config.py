@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 
-from forecast_common.validation import require_finite_float, require_non_empty_str, require_non_neg_int, require_pos_int
+from forecast_common.validation import require_finite_float, require_non_empty_str, require_pos_int
 from forecast_data import INTERVAL_SECONDS
 from forecasting.base import validate_param_keys
 from forecasting.baselines._flowstate_backend import FLOWSTATE_DEFAULT_MODEL_ID
@@ -11,7 +11,7 @@ from forecasting.models import require_aligned_span
 
 FLOWSTATE_MODEL_NAME = "flowstate_r1"
 FLOWSTATE_MODEL_VERSION = "1"
-FLOWSTATE_FORMAT_VERSION = "1"
+FLOWSTATE_FORMAT_VERSION = "2"
 FLOWSTATE_MAX_CONTEXT_STEPS = 4096
 FLOWSTATE_DEFAULT_CONTEXT_STEPS = 512
 FLOWSTATE_DEFAULT_SCALE_FACTOR = 24.0 / (86400 // INTERVAL_SECONDS)
@@ -28,8 +28,6 @@ class FlowStateConfig:
     context_steps: int = FLOWSTATE_DEFAULT_CONTEXT_STEPS
     min_valid_steps: int = 24
     max_staleness_seconds: int = 3600
-    max_missing_fraction: float = 0.25
-    max_gap_steps: int = 12
     normalize_by_active_entities: bool = True
     scale_factor: float = FLOWSTATE_DEFAULT_SCALE_FACTOR
     tail_df: float = FLOWSTATE_DEFAULT_TAIL_DF
@@ -58,19 +56,14 @@ class FlowStateConfig:
         stale = require_aligned_span(self.max_staleness_seconds, "max_staleness_seconds", allow_zero=True)
         if stale > ctx * INTERVAL_SECONDS:
             raise ValueError("max_staleness_seconds must be <= context_steps * 300")
-        require_non_neg_int(self.max_gap_steps, "max_gap_steps")
 
     def _validate_statistical_fields(self) -> None:
-        miss = require_finite_float(self.max_missing_fraction, "max_missing_fraction")
-        if not (0.0 <= miss < 1.0):
-            raise ValueError(f"max_missing_fraction must be in [0, 1), got {miss!r}")
         sf = require_finite_float(self.scale_factor, "scale_factor")
         if sf <= 0.0:
             raise ValueError(f"scale_factor must be > 0, got {sf!r}")
         df = require_finite_float(self.tail_df, "tail_df")
         if not (FLOWSTATE_MIN_TAIL_DF <= df <= FLOWSTATE_MAX_TAIL_DF):
             raise ValueError(f"tail_df must be in [{FLOWSTATE_MIN_TAIL_DF}, {FLOWSTATE_MAX_TAIL_DF}], got {df!r}")
-        object.__setattr__(self, "max_missing_fraction", miss)
         object.__setattr__(self, "scale_factor", sf)
         object.__setattr__(self, "tail_df", df)
 
