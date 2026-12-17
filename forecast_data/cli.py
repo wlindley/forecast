@@ -72,6 +72,10 @@ def _add_maintenance_subparsers(
     rs.add_argument("--catch-up", action="store_true")
     rs.add_argument("--days-back", "--nz-days-back", dest="days_back", type=int, default=3)
     rs.add_argument("--workers", type=int, default=None)
+    sn = sub.add_parser("sanitize", help="Check or clean historical observations using source hygiene rules")
+    sn.add_argument("--source", choices=source_choices, default="all")
+    sn.add_argument("--dry-run", action="store_true")
+    sn.add_argument("--fail-on-violations", action="store_true")
     sub.add_parser("verify", help="Verify local SQLite integrity, Parquet readability, and DuckDB views")
     _add_serve_and_snapshot_subparsers(sub)
 
@@ -232,6 +236,19 @@ def _run_snapshot_health(
     return snap, 0
 
 
+def _run_sanitize(
+    args: argparse.Namespace, store: DuckDbParquetStore, registry: SourceRegistry
+) -> tuple[dict[str, object], int]:
+    targets = registry.source_ids if args.source == "all" else (args.source,)
+    results = [
+        asdict(store.run_hygiene(sid, registry.get_spec(sid).hygiene.observation_cleaners, dry_run=args.dry_run))
+        for sid in targets
+    ]
+    flagged = sum(int(r["parquet_rows_flagged"]) + int(r["sqlite_rows_flagged"]) for r in results)
+    code = 1 if (args.fail_on_violations and flagged > 0) else 0
+    return {"command": "sanitize", "dry_run": args.dry_run, "results": results}, code
+
+
 def _execute(
     args: argparse.Namespace, client: HttpClient, obj_store: ObjectStore, clk: Clock,
     environ: Mapping[str, str], registry: SourceRegistry,
@@ -243,6 +260,8 @@ def _execute(
     if args.command == "snapshot-health":
         return _run_snapshot_health(args, data_dir, clk, environ, registry)
     store = DuckDbParquetStore(data_dir)
+    if args.command == "sanitize":
+        return _run_sanitize(args, store, registry)
     if args.command in ("backup", "restore", "verify"):
         return _execute_backup_cmd(args, store, obj_store, client, clk, environ, registry)
     sources = registry.create_all(client, environ)

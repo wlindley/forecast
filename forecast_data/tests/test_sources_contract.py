@@ -154,6 +154,10 @@ class DataSourceContractTest(unittest.TestCase):
 
                 rec_units = src.plan_reconcile(now_dt, days_back=2)
                 self.assertEqual(bool(rec_units), src.spec.supports_reconcile)
+                if rec_units:
+                    rec_batch = src.fetch_reconcile_unit(rec_units[0])
+                    if rec_batch is not None:
+                        self.assertTrue(all(o.source == sid for o in rec_batch.observations))
 
     def test_nz_adapter_hierarchy_filtering_auth_and_404_reconcile(self) -> None:
         cat = nsp_rows_to_catalog([

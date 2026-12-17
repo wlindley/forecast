@@ -19,7 +19,11 @@ from forecasting.base import (
     ForecasterCodec,
     validate_predict_inputs,
 )
-from forecasting.baselines._tail_math import DEFAULT_GPD_XI_MAX, shrink_gpd_shape
+from forecasting.baselines._tail_math import (
+    DEFAULT_GPD_XI_MAX,
+    compute_smoothed_tod_sigma,
+    shrink_gpd_shape,
+)
 from forecasting.models import (
     ArtifactManifest,
     Forecast,
@@ -311,15 +315,18 @@ def _eval_target_seasonal(
 
 def _compute_seasonal(
     win: _WindowData, as_of_utc: int, target_utc: int, tz: ZoneInfo, cfg: FourierHarmonicConfig
-) -> tuple[NDArray[np.float64], float] | None:
+) -> tuple[NDArray[np.float64], float, NDArray[np.intp], int] | None:
     n = win.filled.size
     bins = _harmonic_bins(win.eff_weeks, cfg.diurnal_harmonics, cfg.weekly_harmonics)
     target_off = _utc_offset_seconds(target_utc, tz)
+    target_tod = int(((target_utc + target_off) % _SECONDS_PER_DAY) // INTERVAL_SECONDS)
     const_off = _constant_window_offset(win.win_start, as_of_utc, tz)
     if const_off is not None:
         seasonal_utc, kept = _truncated_fft(win.filled, bins)
         delta_sec = (target_utc - win.win_start) + (target_off - const_off)
-        return seasonal_utc, _eval_target_seasonal(seasonal_utc, bins, kept, delta_sec)
+        local_sec = win.win_start + const_off + np.arange(n, dtype=np.int64) * INTERVAL_SECONDS
+        tod_slots = ((local_sec % _SECONDS_PER_DAY) // INTERVAL_SECONDS).astype(np.intp)
+        return seasonal_utc, _eval_target_seasonal(seasonal_utc, bins, kept, delta_sec), tod_slots, target_tod
     offsets = _utc_offset_array(win.win_start, n, tz)
     ref_off = int(offsets[-1])
     local_start = (as_of_utc + ref_off) - (n - 1) * INTERVAL_SECONDS
@@ -331,7 +338,8 @@ def _compute_seasonal(
     seasonal_local, kept = _truncated_fft(local_grid, bins)
     seasonal_utc = seasonal_local[local_slot % n]
     delta_sec = (target_utc + target_off) - local_start
-    return seasonal_utc, _eval_target_seasonal(seasonal_local, bins, kept, delta_sec)
+    tod_slots = ((local_sec % _SECONDS_PER_DAY) // INTERVAL_SECONDS).astype(np.intp)
+    return seasonal_utc, _eval_target_seasonal(seasonal_local, bins, kept, delta_sec), tod_slots, target_tod
 
 
 def _fit_gpd_quantile(
@@ -384,12 +392,9 @@ def _weighted_tail_quantile(
 
 
 def _calibrate_residuals(
-    remainder: NDArray[np.float64],
-    h_steps: int,
-    decay: float,
-    target_q: float,
-    cfg: FourierHarmonicConfig,
-) -> tuple[float, int, float, str] | None:
+    remainder: NDArray[np.float64], tod_slots: NDArray[np.intp], target_tod: int,
+    h_steps: int, decay: float, target_q: float, cfg: FourierHarmonicConfig,
+) -> tuple[float, int, float, str, float] | None:
     n = remainder.size
     max_s = (n - 1) - h_steps
     if max_s < 0:
@@ -402,13 +407,15 @@ def _calibrate_residuals(
     if origins.size < cfg.min_residual_samples:
         return None
     residuals = remainder[targets] - decay * remainder[origins]
+    sigma_tod, sigma_global = compute_smoothed_tod_sigma(residuals, tod_slots[targets], stride_steps=stride_steps)
+    target_sigma = float(sigma_tod[target_tod]) if sigma_global > 0.0 else 0.0
+    std_res = residuals / sigma_tod[tod_slots[targets]] if sigma_global > 0.0 else residuals
     decay_rate = math.log(2.0) * INTERVAL_SECONDS / (cfg.residual_half_life_days * float(_SECONDS_PER_DAY))
     weights = np.exp(-((n - 1) - targets) * decay_rate)
     overlap = max(1.0, h_steps / float(stride_steps))
-    q_res, n_eff, tail_mode = _weighted_tail_quantile(
-        residuals, weights, target_q, overlap, cfg.tail_threshold_quantile
-    )
-    return q_res, int(residuals.size), n_eff, tail_mode
+    q_z, n_eff, tail_mode = _weighted_tail_quantile(std_res, weights, target_q, overlap, cfg.tail_threshold_quantile)
+    q_res = target_sigma * q_z if sigma_global > 0.0 else q_z
+    return q_res, int(residuals.size), n_eff, tail_mode, target_sigma
 
 
 def _resolve_config(
@@ -465,27 +472,27 @@ class FourierHarmonicForecaster(Forecaster):
         seasonal_out = _compute_seasonal(win, context.as_of_utc, request.target_utc, tz, self._config)
         if seasonal_out is None:
             return None
-        seasonal_utc, s_target = seasonal_out
+        seasonal_utc, s_target, tod_slots, target_tod = seasonal_out
         remainder = win.raw - seasonal_utc
         h_eff_steps = (request.target_utc - latest.timestamp_utc) // INTERVAL_SECONDS
         decay = self._config.phi**h_eff_steps
-        cal = _calibrate_residuals(remainder, h_eff_steps, decay, request.target_quantile, self._config)
+        cal = _calibrate_residuals(remainder, tod_slots, target_tod, h_eff_steps, decay, request.target_quantile, self._config)
         if cal is None:
             return None
         return self._build_forecast(context, request, latest, win, s_target, decay * float(remainder[win.anchor_idx]), staleness, cal)
 
     def _build_forecast(
         self, context: ForecastContext, request: ForecastRequest, latest: HistoryPoint,
-        win: _WindowData, s_target: float, ar1_norm: float, staleness: int, cal: tuple[float, int, float, str],
+        win: _WindowData, s_target: float, ar1_norm: float, staleness: int, cal: tuple[float, int, float, str, float],
     ) -> Forecast:
-        q_res, n_res, n_eff, tail_mode = cal
+        q_res, n_res, n_eff, tail_mode, target_sigma = cal
         predicted_kw = (s_target + ar1_norm + q_res) * win.scale
         metadata = (
             ("source_timestamp_utc", str(latest.timestamp_utc)), ("staleness_seconds", str(staleness)),
             ("weeks_used", str(win.eff_weeks)), ("missing_fraction", f"{win.missing_frac:.6f}"),
             ("seasonal_kw", f"{s_target * win.scale:.6f}"), ("ar1_component_kw", f"{ar1_norm * win.scale:.6f}"),
-            ("residual_quantile_kw", f"{q_res * win.scale:.6f}"), ("residual_samples", str(n_res)),
-            ("effective_samples", f"{n_eff:.2f}"), ("tail_mode", tail_mode),
+            ("residual_quantile_kw", f"{q_res * win.scale:.6f}"), ("sigma_tod_kw", f"{target_sigma * win.scale:.6f}"),
+            ("residual_samples", str(n_res)), ("effective_samples", f"{n_eff:.2f}"), ("tail_mode", tail_mode),
         )
         return Forecast(
             context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,

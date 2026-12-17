@@ -18,7 +18,7 @@ MAX_CONTEXT_STEPS = 4096
 DEFAULT_CONTEXT_STEPS = 512
 DEFAULT_MAX_STALENESS_SECONDS = 3600
 DEFAULT_MIN_VALID_POINTS = 12
-DEFAULT_TAIL_DF = 4.0
+DEFAULT_TAIL_DF = 15.0
 
 _MIN_TAIL_DF = 2.0
 _MAX_TAIL_DF = 30.0
@@ -133,14 +133,13 @@ def extrapolate_toto_quantile(
     q = np.sort(arr)
     if NATIVE_QUANTILES[0] <= target_quantile <= NATIVE_QUANTILES[-1]:
         return float(np.interp(target_quantile, NATIVE_QUANTILES, q)), False
-    t_80 = float(special.stdtrit(tail_df, 0.8))
     t_90 = float(special.stdtrit(tail_df, 0.9))
     if target_quantile > NATIVE_QUANTILES[-1]:
-        q50, q80, q90 = float(q[4]), float(q[7]), float(q[8])
-        scale = max((q90 - q50) / t_90, (q80 - q50) / t_80, (q90 - q80) / (t_90 - t_80))
+        q50, q90 = float(q[4]), float(q[8])
+        scale = max(0.0, (q90 - q50) / t_90)
         t_q = float(special.stdtrit(tail_df, target_quantile))
         return q90 + scale * (t_q - t_90), True
-    q10, q20, q50 = float(q[0]), float(q[1]), float(q[4])
-    scale = max((q50 - q10) / t_90, (q50 - q20) / t_80, (q20 - q10) / (t_90 - t_80))
+    q10, q50 = float(q[0]), float(q[4])
+    scale = max(0.0, (q50 - q10) / t_90)
     t_q = float(special.stdtrit(tail_df, 1.0 - target_quantile))
     return q10 - scale * (t_q - t_90), True

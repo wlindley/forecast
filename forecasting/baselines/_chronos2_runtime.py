@@ -153,8 +153,8 @@ def build_calendar_covariates(ts_utc: NDArray[np.int64], tz: ZoneInfo) -> dict[s
     }
 
 
-def _student_t_tail_scale(q_anchor: float, q_mid: float, q_inner: float, t_anchor: float, t_inner: float) -> float:
-    return max((q_anchor - q_mid) / t_anchor, (q_anchor - q_inner) / (t_anchor - t_inner), 0.0)
+def _student_t_tail_scale(q_anchor: float, q_mid: float, t_anchor: float) -> float:
+    return max((q_anchor - q_mid) / t_anchor, 0.0)
 
 
 def extrapolate_quantile(
@@ -164,18 +164,13 @@ def extrapolate_quantile(
         raise ValueError(f"Expected {len(NATIVE_QUANTILES)} finite native quantile values")
     q_vals = np.maximum.accumulate(native_values)
     t_99 = float(stats.t.ppf(0.99, tail_df))
-    t_95 = float(stats.t.ppf(0.95, tail_df))
     if target_quantile > NATIVE_QUANTILES[-1]:
         t_q = float(stats.t.ppf(target_quantile, tail_df))
-        scale = _student_t_tail_scale(
-            float(q_vals[_IDX_Q99]), float(q_vals[_IDX_Q50]), float(q_vals[_IDX_Q95]), t_99, t_95
-        )
+        scale = _student_t_tail_scale(float(q_vals[_IDX_Q99]), float(q_vals[_IDX_Q50]), t_99)
         return float(q_vals[_IDX_Q99]) + scale * (t_q - t_99), "student_t_upper"
     if target_quantile < NATIVE_QUANTILES[0]:
         t_low = float(stats.t.ppf(1.0 - target_quantile, tail_df))
-        scale = _student_t_tail_scale(
-            -float(q_vals[_IDX_Q01]), -float(q_vals[_IDX_Q50]), -float(q_vals[_IDX_Q05]), t_99, t_95
-        )
+        scale = _student_t_tail_scale(-float(q_vals[_IDX_Q01]), -float(q_vals[_IDX_Q50]), t_99)
         return float(q_vals[_IDX_Q01]) - scale * (t_low - t_99), "student_t_lower"
     nearest_idx = int(np.argmin(np.abs(_NATIVE_QUANTILES_ARR - target_quantile)))
     if abs(NATIVE_QUANTILES[nearest_idx] - target_quantile) <= 1e-12:

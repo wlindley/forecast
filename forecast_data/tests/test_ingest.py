@@ -8,8 +8,9 @@ import time
 import unittest
 from datetime import date, datetime, timezone
 
+from forecast_data.hygiene import LoadBoundsCleaner, SourceHygienePolicy
 from forecast_data.ingest import IngestService
-from forecast_data.models import Covariate, Observation, Quality, SourceBatch, to_epoch_utc
+from forecast_data.models import Covariate, Observation, Quality, SourceBatch, SourceSpec, to_epoch_utc
 from forecast_data.sources.base import BackfillUnit, SourceAuthError
 from forecast_data.sources.heatpump import HeatpumpClient, HeatpumpSource
 from forecast_data.sources.nz_emi import NzEmiSource
@@ -114,6 +115,7 @@ class IngestServiceTest(unittest.TestCase):
             {"id": 11, "location": "OldSite", "last_updated": t0 - 30 * 86400},
         ]).encode()
         avail_10 = json.dumps({"feeds": {"heatpump_elec": {"start_time": t0, "end_time": t0 + 3600}}}).encode()
+        avail_11 = json.dumps({"feeds": {"heatpump_elec": {"start_time": t0 - 40 * 86400, "end_time": t0 - 30 * 86400}}}).encode()
         ts_payload = json.dumps({"heatpump_elec": [[t0, 2000.0]]}).encode()
 
         def handler(url: str, _hdrs: object) -> bytes:
@@ -122,18 +124,21 @@ class IngestServiceTest(unittest.TestCase):
             if "timeseries/available?id=10" in url:
                 return avail_10
             if "timeseries/available?id=11" in url:
-                return b'{"success": false}'
+                return avail_11
             if "timeseries/data" in url:
                 return ts_payload
             raise make_http_error(404, url)
 
         http = FakeHttpClient(handler=handler)
-        svc = IngestService(self.state, self.store, self.clock, {"heatpump": HeatpumpSource(HeatpumpClient(http))})
+        svc = IngestService(self.state, self.store, self.clock, {"heatpump": HeatpumpSource(HeatpumpClient(http), reconcile_workers=1)})
         self.assertEqual(svc.backfill("heatpump", date(2026, 12, 3), date(2026, 12, 3), workers=1).succeeded_items, 1)
         self.assertEqual(svc.backfill("heatpump", date(2026, 12, 3), date(2026, 12, 3), workers=1).skipped_items, 1)
         calls_before = len(http.calls)
         self.assertEqual(svc.poll("heatpump", lookback_minutes=60, active_within_days=14, workers=1).succeeded_items, 1)
         self.assertTrue(all("id=10" in c.url for c in http.calls[calls_before:]))
+        rec = svc.reconcile(days_back=1, buffer_hours=12, refresh_catalogs=False, source_ids=("heatpump",))
+        self.assertEqual((rec.reconciled_days, rec.failed_days), (1, 0))
+        self.assertEqual(svc.reconcile(days_back=1, buffer_hours=12, refresh_catalogs=False, source_ids=("heatpump",)).skipped_days, 1)
 
     def test_backfill_compacts_periodically_and_flushes_stranded_rows_on_resume(self) -> None:
         mid_run_parquet_exists: list[bool] = []
@@ -259,6 +264,32 @@ class IngestServiceTest(unittest.TestCase):
                     self.assertEqual(res.compacted_observations, 1)
                     self.assertEqual(len(state.list_entities("src_b")), 1)
                     self.assertTrue(any("src_a" in line for line in logs.output))
+
+    def test_ingest_applies_source_hygiene_cleaners_for_custom_sources(self) -> None:
+        base = FakeDataSource(source_id="grid_clean")
+        hygiene = SourceHygienePolicy(observation_cleaners=(LoadBoundsCleaner(min_load_kw=0.0, max_load_kw=100.0),))
+        spec = SourceSpec(
+            source_id="grid_clean", display_name="Grid Clean", timezone="UTC", earliest_date=date(2026, 1, 1),
+            supports_live=True, supports_reconcile=True, hygiene=hygiene,
+        )
+
+        class _DirtySource(FakeDataSource):
+            @property
+            def spec(self) -> SourceSpec:
+                return spec
+
+            def fetch_backfill_unit(self, unit: BackfillUnit) -> SourceBatch:
+                ts = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))
+                return SourceBatch((
+                    Observation(ts, "grid_clean", "N1", 50.0, False, Quality.RECONCILED),
+                    Observation(ts + 300, "grid_clean", "N1", 999.0, False, Quality.RECONCILED),
+                ))
+
+        del base
+        svc = IngestService(self.state, self.store, self.clock, {"grid_clean": _DirtySource(source_id="grid_clean")})
+        svc.backfill("grid_clean", date(2026, 12, 1), date(2026, 12, 1), compact=False, refresh_catalog=False)
+        rows = self.state.fetch_live_observations("grid_clean", 0, 2_000_000_000)
+        self.assertEqual([(r.load_kw, r.is_missing) for r in rows], [(50.0, False), (None, True)])
 
 
 if __name__ == "__main__":

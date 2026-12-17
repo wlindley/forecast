@@ -149,13 +149,12 @@ def build_past_covariates(
 def _extrapolate_student_t(
     target_q: float, q50: float, q95: float, q_hi: float, hi_level: float, df: float
 ) -> float:
+    del q95
     if q_hi <= q50:
         return q_hi
-    mid_level = min(0.95, hi_level - 1e-6)
-    t_hi, t_mid, t_target = float(student_t.ppf(hi_level, df)), float(student_t.ppf(mid_level, df)), float(student_t.ppf(target_q, df))
+    t_hi, t_target = float(student_t.ppf(hi_level, df)), float(student_t.ppf(target_q, df))
     sigma_body = (q_hi - q50) / t_hi if t_hi > 0.0 else 0.0
-    sigma_tail = (q_hi - q95) / (t_hi - t_mid) if t_hi > t_mid else 0.0
-    return q_hi + max(sigma_tail, sigma_body) * (t_target - t_hi)
+    return q_hi + sigma_body * (t_target - t_hi)
 
 
 def _extrapolate_pareto(

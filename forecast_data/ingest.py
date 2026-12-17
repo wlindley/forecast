@@ -11,7 +11,7 @@ import requests
 
 from forecast_common.clock import Clock
 from forecast_common.validation import require_non_neg_int, require_pos_int
-from forecast_data.models import Entity, Observation, SourceBatch, align_5m_floor, to_epoch_utc
+from forecast_data.models import Entity, Observation, SourceBatch, align_5m_floor, clean_batch, to_epoch_utc
 from forecast_data.sources.base import BackfillUnit, DataSource, PollContext, ReconcileUnit
 from forecast_data.state import ReconciliationAudit, StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore, ParquetBackfillWriter
@@ -237,7 +237,7 @@ class IngestService:
                 failed += 1
                 self._handle_unit_failure(sid, scope, unit, err, run_id, rows, fail_fast, committer)
                 continue
-            rows += on_batch(unit.cursor_key, batch, self._now_epoch())
+            rows += on_batch(unit.cursor_key, clean_batch(batch, src.spec.hygiene), self._now_epoch())
             ok += 1
         return ok, failed, rows
 
@@ -323,7 +323,7 @@ class IngestService:
         except Exception as exc:
             self._state.finish_ingest_run(run_id, self._now_epoch(), "failed", 0, str(exc))
             raise
-        rows = self._persist_batch(res.batch)
+        rows = self._persist_batch(clean_batch(res.batch, src.spec.hygiene))
         if res.new_cursor is not None:
             self._state.set_checkpoint(source_id, "poll_cursor", "latest", "done", now, res.new_cursor)
         return self._finish_summary(run_id, source_id, "poll", res.succeeded_items, 0, res.failed_items, rows)
@@ -350,10 +350,11 @@ class IngestService:
             return "failed"
         if batch is None:
             return "skipped"
+        cleaned = clean_batch(batch, src.spec.hygiene)
         live_rows = self._fetch_existing_live(sid, unit.start_utc, unit.end_utc)
         now = self._now_epoch()
-        audit = _compute_parity_audit(sid, unit.trading_date, now, live_rows, batch.observations)
-        self._persist_batch(batch)
+        audit = _compute_parity_audit(sid, unit.trading_date, now, live_rows, cleaned.observations)
+        self._persist_batch(cleaned)
         self._state.record_reconciliation_audit(audit)
         self._state.set_checkpoint(sid, "reconcile_day", unit.cursor_key, "done", now)
         if unit.backfill_cursor_key is not None:
