@@ -28,7 +28,7 @@ Your only channel to the user is GitHub (`gh` CLI and `git`); no human is watchi
    ```
    Write bodies to a temp file and pass `--body-file`.
 4. Finish by posting **exactly one** marked comment on this thread (even on failure: explain the blocker), then leave `main` checked out with a clean working tree.
-5. **Manual owner steps**: Whenever this issue or PR requires manual steps from `{owner}` (e.g., `.github/workflows/*.yml` edits/merges, host `sudo` setup, Cloud Run deploys, GitHub App/ruleset/secret updates), open a dedicated GitHub issue assigned to `{owner}` with label `manual-step` (ensure with `gh label create manual-step --force`) whose body begins with:
+5. **Manual owner steps**: Whenever this issue or PR requires manual steps from `{owner}` (e.g., `.github/workflows/*.yml` edits, host `sudo` setup, Cloud Run deploys, GitHub App/ruleset/secret updates — never solely to merge a PR), open a dedicated GitHub issue assigned to `{owner}` with label `manual-step` (ensure with `gh label create manual-step --force`) whose body begins with:
    ```
    🤖 **Agent:** Manual steps required: <summary>
    <!-- forecast-agent -->
