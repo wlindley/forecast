@@ -87,9 +87,12 @@ class HygienePrimitivesTest(unittest.TestCase):
         hi_only = LoadBoundsCleaner(max_load_kw=100.0, rule_name="cap_100")
         self.assertTrue(hi_only.is_valid_load(-50.0) and not hi_only.is_valid_load(100.1))
         self.assertEqual(hi_only.sql_violation_predicate(), SqlPredicate("NOT is_missing AND load_kw > ?", (100.0,)))
-        for bad_kwargs in ({}, {"min_load_kw": 10.0, "max_load_kw": 5.0}, {"min_load_kw": float("nan")}):
-            with self.assertRaises(ValueError):
-                LoadBoundsCleaner(**bad_kwargs)
+        with self.assertRaises(ValueError):
+            LoadBoundsCleaner()
+        with self.assertRaises(ValueError):
+            LoadBoundsCleaner(min_load_kw=10.0, max_load_kw=5.0)
+        with self.assertRaises(ValueError):
+            LoadBoundsCleaner(min_load_kw=float("nan"))
 
     def test_batch_failure_policy_thresholds_and_validation(self) -> None:
         policy = BatchFailurePolicy(min_items=10, max_failure_ratio=0.15)
@@ -106,14 +109,14 @@ class HygienePrimitivesTest(unittest.TestCase):
         guard = TrailingCoverageGuard(levels=("fleet_total",), window_seconds=3600, min_coverage_ratio=0.85, min_reference_entities=10)
         self.assertEqual((guard.name, guard.applies_to_level("fleet_total"), guard.applies_to_level("entity")), ("trailing_coverage", True, False))
         self.assertEqual((guard.scan_padding_seconds("fleet_total"), guard.scan_padding_seconds("entity")), (3600, 0))
-        for kwargs in (
-            {"levels": ()},
-            {"levels": ("fleet_total", "fleet_total")},
-            {"min_coverage_ratio": 0.0},
-            {"min_reference_entities": 0},
-        ):
-            with self.assertRaises(ValueError):
-                TrailingCoverageGuard(**kwargs)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            TrailingCoverageGuard(levels=())
+        with self.assertRaises(ValueError):
+            TrailingCoverageGuard(levels=("fleet_total", "fleet_total"))
+        with self.assertRaises(ValueError):
+            TrailingCoverageGuard(min_coverage_ratio=0.0)
+        with self.assertRaises(ValueError):
+            TrailingCoverageGuard(min_reference_entities=0)
 
         con = duckdb.connect(":memory:")
         try:

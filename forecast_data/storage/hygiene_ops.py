@@ -118,6 +118,14 @@ def _scan_parquet_sql(
     return flagged_total, modified
 
 
+def _count_sqlite_pred(con: sqlite3.Connection, source: str, pred: SqlPredicate) -> int:
+    row = con.execute(
+        f"SELECT COUNT(*) FROM live_observations WHERE source = ? AND ({pred.where_sql})",
+        [source, *pred.params],
+    ).fetchone()
+    return 0 if row is None else int(row[0])
+
+
 def _scan_sqlite_sql(
     db_path: pathlib.Path,
     source: str,
@@ -130,19 +138,11 @@ def _scan_sqlite_sql(
     if not db_path.is_file():
         return 0
     with contextlib.closing(_open_sqlite(db_path, read_only=dry_run)) as con:
-        row = con.execute(
-            f"SELECT COUNT(*) FROM live_observations WHERE source = ? AND ({combined.where_sql})",
-            [source, *combined.params],
-        ).fetchone()
-        flagged = 0 if row is None else int(row[0])
+        flagged = _count_sqlite_pred(con, source, combined)
         for cleaner in cleaners:
             pred = cleaner.sql_violation_predicate()
             assert pred is not None
-            r = con.execute(
-                f"SELECT COUNT(*) FROM live_observations WHERE source = ? AND ({pred.where_sql})",
-                [source, *pred.params],
-            ).fetchone()
-            rule_counts[cleaner.name] += 0 if r is None else int(r[0])
+            rule_counts[cleaner.name] += _count_sqlite_pred(con, source, pred)
         if flagged > 0 and not dry_run:
             with con:
                 con.execute(
@@ -260,14 +260,9 @@ def _scan_sqlite_python(
 
 
 def run_source_hygiene(
-    partitions: Sequence[pathlib.Path],
-    state_db_path: pathlib.Path,
-    source: str,
-    cleaners: Sequence[ObservationCleaner],
-    *,
-    dry_run: bool = True,
-    memory_limit_mb: int = 512,
-    threads: int = 2,
+    partitions: Sequence[pathlib.Path], state_db_path: pathlib.Path, source: str,
+    cleaners: Sequence[ObservationCleaner], *, dry_run: bool = True,
+    memory_limit_mb: int = 512, threads: int = 2,
 ) -> SourceHygieneReport:
     src = validate_source_id(source)
     if not cleaners:
