@@ -478,7 +478,6 @@ def main(argv: list[str] | None = None) -> int:
         GitHubShepherdClient(args.repo, gh_run),
         shepherd_runner,
         trust,
-        manual_steps=manual_step_gh,
     )
     verifier = ManualStepVerifier(manual_step_gh, runner, trust)
     workspace = GitCloneWorkspace(args.cwd, env_factory=env_factory)
