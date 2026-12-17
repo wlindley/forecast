@@ -134,7 +134,7 @@ export function ModelsLeaderboardCard({
       <div className="card-head">
         <h2>Model Leaderboard</h2>
         <span className="meta">
-          {rows.length} evaluated model{rows.length === 1 ? "" : "s"} · equal-weighted across series · click column headers to sort
+          {rows.length} evaluated model{rows.length === 1 ? "" : "s"} · geometric-mean wQL across series · click column headers to sort
         </span>
       </div>
       {(failedModels.length > 0 || staleRows.length > 0) && (
