@@ -10,7 +10,14 @@ from urllib.parse import urlencode
 
 import requests
 
+from forecast_common.validation import require_pos_int
 from forecast_data.boundaries.http import HttpClient
+from forecast_data.hygiene import (
+    BatchFailurePolicy,
+    LoadBoundsCleaner,
+    SourceHygienePolicy,
+    TrailingCoverageGuard,
+)
 from forecast_data.models import (
     INTERVAL_SECONDS,
     CatalogBatch,
@@ -42,6 +49,17 @@ HEATPUMP_SOURCE_ID = "heatpump"
 EARLIEST_HEATPUMP_DATE = date(2020, 9, 10)
 DEFAULT_BASE_URL = "https://heatpumpmonitor.org"
 DEFAULT_CHUNK_DAYS = 30
+HEATPUMP_MIN_LOAD_KW = -0.1
+HEATPUMP_MAX_LOAD_KW = 25.0
+HEATPUMP_RECONCILE_WORKERS = 2
+HEATPUMP_LOAD_CLEANER = LoadBoundsCleaner(min_load_kw=HEATPUMP_MIN_LOAD_KW, max_load_kw=HEATPUMP_MAX_LOAD_KW)
+HEATPUMP_COVERAGE_GUARD = TrailingCoverageGuard(levels=("fleet_total",))
+HEATPUMP_HYGIENE = SourceHygienePolicy(
+    observation_cleaners=(HEATPUMP_LOAD_CLEANER,),
+    series_guards=(HEATPUMP_COVERAGE_GUARD,),
+    poll_failure_policy=BatchFailurePolicy(),
+    reconcile_failure_policy=BatchFailurePolicy(),
+)
 TARGET_FEED = "heatpump_elec"
 COVARIATE_FEEDS = ("immersion_elec", "heatpump_heat", "heatpump_outsideT", "heatpump_roomT")
 REQUESTED_FEEDS = (TARGET_FEED, *COVARIATE_FEEDS)
@@ -66,9 +84,10 @@ HEATPUMP_SPEC = SourceSpec(
     entity_level_label="Individual System",
     supports_fleet_modes=True,
     supports_live=True,
-    supports_reconcile=False,
+    supports_reconcile=True,
     default_workers=4,
     attribution="HeatpumpMonitor.org / OpenEnergyMonitor",
+    hygiene=HEATPUMP_HYGIENE,
 )
 _CATALOG_META_KEYS = (
     "location", "hp_manufacturer", "hp_model", "hp_type", "hp_output",
@@ -157,7 +176,7 @@ def _catalog_entry_to_entity(item: object) -> Entity | None:
     )
     return Entity(
         HEATPUMP_SOURCE_ID, str(sys_id), location or f"System {sys_id}",
-        metadata=meta, last_seen_utc=_non_neg_int(item.get("last_updated")),
+        metadata=meta,
     )
 
 
@@ -218,7 +237,10 @@ def parse_timeseries(
     covs: list[Covariate] = []
     for ts in utc_grid_5m(start, end):
         elec = series[TARGET_FEED].get(ts)
-        obs.append(Observation(ts, HEATPUMP_SOURCE_ID, sid, None if elec is None else w_to_kw(elec), elec is None, quality))
+        load_kw = None if elec is None else w_to_kw(elec)
+        if load_kw is not None and not HEATPUMP_HYGIENE.is_valid_load(load_kw, entity_id=sid, timestamp_utc=ts):
+            load_kw = None
+        obs.append(Observation(ts, HEATPUMP_SOURCE_ID, sid, load_kw, load_kw is None, quality))
         for feed_name, cov_name, convert_w in _COV_FEED_MAP:
             val = series[feed_name].get(ts)
             if val is not None:
@@ -297,8 +319,9 @@ def _filter_active_entities(
 
 class HeatpumpSource(DataSource):
 
-    def __init__(self, client: HeatpumpClient) -> None:
+    def __init__(self, client: HeatpumpClient, *, reconcile_workers: int = HEATPUMP_RECONCILE_WORKERS) -> None:
         self._client = client
+        self._reconcile_workers = require_pos_int(reconcile_workers, "reconcile_workers")
 
     @property
     def spec(self) -> SourceSpec:
@@ -313,17 +336,38 @@ class HeatpumpSource(DataSource):
         except requests.RequestException as exc:
             return sid, None, exc
 
-    def _safe_poll_entity(
-        self, task: tuple[Entity, int, int]
+    def _safe_fetch_entity(
+        self, task: tuple[Entity, int, int, Quality]
     ) -> tuple[Entity, HeatpumpBatch | None, Exception | None]:
-        ent, start_utc, end_utc = task
+        ent, start_utc, end_utc, quality = task
         try:
             batch = self._client.fetch_timeseries(
-                ent.entity_id, start_utc, end_utc, feeds=REQUESTED_FEEDS, quality=Quality.LIVE,
+                ent.entity_id, start_utc, end_utc, feeds=REQUESTED_FEEDS, quality=quality,
             )
             return ent, batch, None
         except requests.RequestException as exc:
             return ent, None, exc
+
+    def _collect_entity_batches(
+        self, entities: Sequence[Entity], start_utc: int, end_utc: int, *, quality: Quality, workers: int
+    ) -> tuple[tuple[Observation, ...], tuple[Covariate, ...], tuple[Entity, ...], int, int]:
+        obs: list[Observation] = []
+        covs: list[Covariate] = []
+        updated: list[Entity] = []
+        ok = failed = 0
+        tasks = [(e, start_utc, end_utc, quality) for e in entities]
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for ent, batch, err in pool.map(self._safe_fetch_entity, tasks):
+                if err is not None or batch is None:
+                    failed += 1
+                    continue
+                obs.extend(batch.observations)
+                covs.extend(batch.covariates)
+                seen = [o.timestamp_utc for o in batch.observations if not o.is_missing]
+                if seen:
+                    updated.append(Entity(ent.source, ent.entity_id, ent.name, ent.metadata, ent.first_seen_utc, max(seen)))
+                ok += 1
+        return tuple(obs), tuple(covs), tuple(updated), ok, failed
 
     def plan_backfill(
         self,
@@ -385,27 +429,36 @@ class HeatpumpSource(DataSource):
         start_utc = max(0, end_utc - ctx.lookback_minutes * 60)
         catalog = ctx.known_entities if ctx.known_entities else self._client.fetch_catalog()
         active = _filter_active_entities(catalog, ctx.now_utc, ctx.active_within_days, ctx.entity_ids)
-        obs: list[Observation] = []
-        covs: list[Covariate] = []
-        updated: list[Entity] = list(catalog) if not ctx.known_entities else []
-        ok = failed = 0
-        with ThreadPoolExecutor(max_workers=ctx.workers) as pool:
-            for ent, batch, err in pool.map(self._safe_poll_entity, [(e, start_utc, end_utc) for e in active]):
-                if err is not None or batch is None:
-                    failed += 1
-                    continue
-                obs.extend(batch.observations)
-                covs.extend(batch.covariates)
-                seen = [o.timestamp_utc for o in batch.observations if not o.is_missing]
-                if seen:
-                    updated.append(Entity(ent.source, ent.entity_id, ent.name, ent.metadata, ent.first_seen_utc, max(seen)))
-                ok += 1
-        return PollBatch(SourceBatch(tuple(obs), tuple(covs), tuple(updated)), succeeded_items=ok, failed_items=failed)
+        base_entities = tuple(catalog) if not ctx.known_entities else ()
+        obs, covs, updated, ok, failed = self._collect_entity_batches(
+            active, start_utc, end_utc, quality=Quality.LIVE, workers=ctx.workers,
+        )
+        policy = HEATPUMP_HYGIENE.poll_failure_policy
+        if policy is not None and policy.exceeds_threshold(len(active), failed):
+            return PollBatch(SourceBatch((), (), base_entities), succeeded_items=ok, failed_items=failed)
+        return PollBatch(SourceBatch(obs, covs, base_entities + updated), succeeded_items=ok, failed_items=failed)
 
     def plan_reconcile(self, now_utc: datetime, days_back: int) -> tuple[ReconcileUnit, ...]:
-        del now_utc, days_back
-        return ()
+        if days_back <= 0:
+            return ()
+        today_utc = now_utc.astimezone(timezone.utc).date()
+        units: list[ReconcileUnit] = []
+        for offset in range(days_back, 0, -1):
+            day = today_utc - timedelta(days=offset)
+            day_start, day_end = _date_range_to_utc(day, day)
+            units.append(ReconcileUnit(day.isoformat(), day, day_start, day_end, backfill_scope="reconcile_day"))
+        return tuple(units)
 
     def fetch_reconcile_unit(self, unit: ReconcileUnit) -> SourceBatch | None:
-        del unit
-        return None
+        catalog = self._client.fetch_catalog()
+        if not catalog:
+            return None
+        obs, covs, updated, _ok, failed = self._collect_entity_batches(
+            catalog, unit.start_utc, unit.end_utc, quality=Quality.RECONCILED, workers=self._reconcile_workers,
+        )
+        policy = HEATPUMP_HYGIENE.reconcile_failure_policy
+        if policy is not None and policy.exceeds_threshold(len(catalog), failed):
+            raise requests.RequestException(
+                f"Heatpump reconcile failed for {failed}/{len(catalog)} systems on {unit.trading_date}"
+            )
+        return SourceBatch(obs, covs, updated)
