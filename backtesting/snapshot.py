@@ -84,6 +84,8 @@ def _best_result(sorted_results: Sequence[SeriesModelResult]) -> SeriesModelResu
     return min(
         sorted_results,
         key=lambda r: (
+            r.overall.normalized_pinball_pct is None,
+            0.0 if r.overall.normalized_pinball_pct is None else r.overall.normalized_pinball_pct,
             r.overall.mean_pinball_kw is None,
             0.0 if r.overall.mean_pinball_kw is None else r.overall.mean_pinball_kw,
             r.series.canonical_id, r.horizon_seconds, r.target_quantile, r.model_alias,
@@ -238,14 +240,21 @@ def _best_pinball_by_series(rows: Sequence[Mapping[str, Any]]) -> dict[str, floa
     return best
 
 
+def _opt_rank_metric(row: Mapping[str, Any], key: str) -> tuple[bool, float]:
+    raw = row.get(key)
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return (False, float(raw))
+    return (True, 0.0)
+
+
 def _best_leaderboard_row(rows: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
     if not rows:
         return None
     return min(
         rows,
         key=lambda r: (
-            r.get("meanPinballKw") is None,
-            0.0 if r.get("meanPinballKw") is None else float(r["meanPinballKw"]),
+            *_opt_rank_metric(r, "normalizedPinballPct"),
+            *_opt_rank_metric(r, "meanPinballKw"),
             str(r["seriesId"]), int(r["horizonSeconds"]), float(r["targetQuantile"]), str(r["modelAlias"]),
         ),
     )
@@ -272,12 +281,12 @@ def _build_summary_text(
     if best is None:
         return f"Run {run_result.run_id} ({run_result.spec.mode.value}): no evaluated results."
     model_count = len({str(r["modelAlias"]) for r in leaderboard})
-    pb, cov = best.get("meanPinballKw"), best.get("coveragePct")
-    pb_str = "n/a" if pb is None else f"{float(pb):.3f} kW"
+    wql, cov = best.get("normalizedPinballPct"), best.get("coveragePct")
+    wql_str = "n/a" if wql is None else f"{float(wql):.3f}%"
     cov_str = "n/a" if cov is None else f"{float(cov):.1f}%"
     return (
         f"Run {run_result.run_id} ({run_result.spec.mode.value}) · "
-        f"{model_count} models · best: {best['modelAlias']} (pinball {pb_str}, cov {cov_str})"
+        f"{model_count} models · best: {best['modelAlias']} (wQL {wql_str}, cov {cov_str})"
     )
 
 

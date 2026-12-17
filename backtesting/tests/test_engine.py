@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import math
 import pathlib
 import tempfile
 import unittest
@@ -291,6 +292,9 @@ class WalkForwardAndSaveTest(unittest.TestCase):
             loaded = store.load(saved.artifact_id)
             self.assertEqual(loaded.manifest.series, (SERIES_HP, SERIES_NZ))
             self.assertEqual(loaded.manifest.tags_dict["series_count"], "2")
+            assert res_hp.overall.normalized_pinball_pct is not None and res_nz.overall.normalized_pinball_pct is not None
+            expected_geomean = math.sqrt(res_hp.overall.normalized_pinball_pct * res_nz.overall.normalized_pinball_pct)
+            self.assertEqual(loaded.manifest.tags_dict["mean_normalized_pinball_pct"], f"{expected_geomean:.6f}")
             as_of = subset.end_utc - INTERVAL_SECONDS
             req = ForecastRequest(as_of, 3600, 0.999)
             fc_hp = loaded.forecaster.predict(loader.load_context(SERIES_HP, as_of, loaded.forecaster.spec.history), req)

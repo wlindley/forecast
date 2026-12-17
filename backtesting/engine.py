@@ -23,7 +23,7 @@ from forecasting import (
     ArtifactManifest, ArtifactProvenance, ContextLoader, EvaluatedSlot, Forecast,
     Forecaster, ForecasterRegistry, ForecasterStore, ForecastRequest, HistorySpec,
     InMemoryContextLoader, LocalForecasterStore, SeriesRef, default_registry, evaluate_slots,
-    require_aligned_span, validate_artifact_id,
+    geometric_mean, require_aligned_span, validate_artifact_id,
 )
 
 from backtesting.metrics import (
@@ -831,7 +831,7 @@ def _build_provenance_tags(
 ) -> tuple[tuple[str, str], ...]:
     merged = summaries[0] if len(summaries) == 1 else merge_evaluation_summaries(summaries)
     norm_vals = [s.normalized_pinball_pct for s in summaries if s.normalized_pinball_pct is not None]
-    mean_norm = (sum(norm_vals) / len(norm_vals)) if len(norm_vals) == len(summaries) else None
+    mean_norm = geometric_mean(norm_vals) if len(norm_vals) == len(summaries) and norm_vals else None
     return (
         ("run_id", run_id), ("model_alias", model_alias), ("series_count", str(len(summaries))),
         ("mean_pinball_kw", "" if merged.mean_pinball_kw is None else f"{merged.mean_pinball_kw:.6f}"),
