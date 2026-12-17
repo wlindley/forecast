@@ -111,6 +111,7 @@ class WorkerPromptTest(unittest.TestCase):
         t = make_thread(entry(OWNER, "add feature", 0))
         text = worker_prompt(t, TRUST)
         self.assertIn("manual-step", text)
+        self.assertIn("never solely to merge a PR", text)
         self.assertIn(MANUAL_STEP_MARKER, text)
         self.assertIn("## Verification", text)
 
