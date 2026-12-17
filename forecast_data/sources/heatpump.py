@@ -53,7 +53,7 @@ HEATPUMP_MIN_LOAD_KW = -0.1
 HEATPUMP_MAX_LOAD_KW = 25.0
 HEATPUMP_RECONCILE_WORKERS = 2
 HEATPUMP_LOAD_CLEANER = LoadBoundsCleaner(min_load_kw=HEATPUMP_MIN_LOAD_KW, max_load_kw=HEATPUMP_MAX_LOAD_KW)
-HEATPUMP_COVERAGE_GUARD = TrailingCoverageGuard(levels=("fleet_total",))
+HEATPUMP_COVERAGE_GUARD = TrailingCoverageGuard(levels=("fleet_total", "fixed_cohort"))
 HEATPUMP_HYGIENE = SourceHygienePolicy(
     observation_cleaners=(HEATPUMP_LOAD_CLEANER,),
     series_guards=(HEATPUMP_COVERAGE_GUARD,),

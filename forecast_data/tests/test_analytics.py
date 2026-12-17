@@ -391,7 +391,7 @@ class AnalyticsServiceTest(unittest.TestCase):
         coh_pts = self.svc.get_series(
             SeriesQuery("heatpump", t_cliff, t_recov + 300, level="fixed_cohort", cohort_before_utc=t_prev_month, resolution="5m")
         ).series[0].points
-        self.assertEqual(coh_pts[0].load_kw, 6.0)
+        self.assertEqual([(p.load_kw, p.active_entities) for p in coh_pts], [(None, 3.0), (30.0, 20.0)])
         comp = self.svc.get_daily_completeness("heatpump", t_cliff, t_cliff + 86400)
         self.assertEqual(comp[0].valid_slots, 1)
 
