@@ -13,6 +13,7 @@ from datetime import date, datetime, timezone
 from forecast_data.analytics import (
     AnalyticsService, LivenessSummary, ResolvedHierarchySpan, SeriesQuery, choose_resolution, resolve_hierarchy_intervals,
 )
+from forecast_data.hygiene import SourceHygienePolicy, TrailingCoverageGuard
 from forecast_data.models import (
     Covariate, CovariateSpec, Entity, HierarchyEntry, HierarchyLevel,
     Observation, Quality, RollupAgg, SourceSpec, to_epoch_utc,
@@ -363,6 +364,50 @@ class AnalyticsServiceTest(unittest.TestCase):
         live2 = svc.get_liveness()
         self.assertEqual(live2, LivenessSummary(status="ok", now_utc=live1.now_utc + 45))
         self.assertEqual((tracked.freshness_calls, tracked.fp_calls), (0, 0))
+
+    def test_fleet_total_causal_coverage_guard_and_custom_hierarchy_guard(self) -> None:
+        t_prev_month = to_epoch_utc(datetime(2026, 11, 30, 23, 50, tzinfo=timezone.utc))
+        t_cliff = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))
+        t_recov = t_cliff + 300
+        obs = [
+            Observation(t_prev_month + step, "heatpump", f"S{i}", 1.0, False, Quality.RECONCILED)
+            for step in (0, 300)
+            for i in range(20)
+        ]
+        obs += [Observation(t_cliff, "heatpump", f"S{i}", 2.0, False, Quality.RECONCILED) for i in range(3)]
+        obs += [Observation(t_recov, "heatpump", f"S{i}", 1.5, False, Quality.RECONCILED) for i in range(20)]
+        self.store.write_observations(obs)
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_entities([Entity("heatpump", f"S{i}", f"Site {i}", (), t_prev_month - 86400, t_recov) for i in range(20)])
+
+        fleet = self.svc.get_series(SeriesQuery("heatpump", t_cliff, t_recov + 300, level="fleet_total", resolution="5m"))
+        pts = fleet.series[0].points
+        self.assertEqual([(p.timestamp_utc, p.load_kw, p.active_entities) for p in pts], [
+            (t_cliff, None, 3.0),
+            (t_recov, 30.0, 20.0),
+        ])
+        mean_pts = self.svc.get_series(SeriesQuery("heatpump", t_cliff, t_recov + 300, level="per_active_mean", resolution="5m")).series[0].points
+        self.assertEqual(mean_pts[0].load_kw, 2.0)
+        coh_pts = self.svc.get_series(
+            SeriesQuery("heatpump", t_cliff, t_recov + 300, level="fixed_cohort", cohort_before_utc=t_prev_month, resolution="5m")
+        ).series[0].points
+        self.assertEqual(coh_pts[0].load_kw, 6.0)
+        comp = self.svc.get_daily_completeness("heatpump", t_cliff, t_cliff + 86400)
+        self.assertEqual(comp[0].valid_slots, 1)
+
+        guarded_spec = SourceSpec(
+            source_id="grid_g", display_name="Grid G", timezone="UTC", earliest_date=date(2026, 1, 1),
+            hierarchy_levels=(HierarchyLevel("zone", "Zone"),),
+            hygiene=SourceHygienePolicy(series_guards=(TrailingCoverageGuard(levels=("zone",), window_seconds=3600, min_coverage_ratio=0.8, min_reference_entities=10),)),
+        )
+        with StateDb(self.store.state_db_path) as db:
+            db.replace_entity_hierarchy("grid_g", [HierarchyEntry("grid_g", f"G{i}", "zone", "Z1", date(2026, 1, 1)) for i in range(12)])
+        g_obs = [Observation(T0, "grid_g", f"G{i}", 10.0, False, Quality.RECONCILED) for i in range(12)]
+        g_obs += [Observation(T0 + 300, "grid_g", f"G{i}", 10.0, False, Quality.RECONCILED) for i in range(2)]
+        self.store.write_observations(g_obs)
+        g_svc = AnalyticsService(self.store, self.clock, (guarded_spec,))
+        g_pts = g_svc.get_series(SeriesQuery("grid_g", T0, T0 + 600, level="zone", keys=("Z1",), resolution="5m")).series[0].points
+        self.assertEqual([(p.load_kw, p.active_entities) for p in g_pts], [(120.0, 12.0), (None, 2.0)])
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ from forecast_data import (
     validate_5m_timestamp,
     validate_identifier,
     validate_source_id,
+    wrap_guarded_5m_sql,
 )
 from forecasting.base import ContextLoader, history_window_bounds
 from forecasting.models import CovariatePoint, ForecastContext, HistoryPoint, HistorySpec, SeriesHistory, SeriesRef
@@ -48,19 +49,29 @@ def _scoped_rows_sql(
     return f"SELECT {cols} FROM {table} o {join_sql} {where} {ent_where}", [*base, *ent_params]
 
 
+def _obs_scan_start(spec: SourceSpec, level: str, start_utc: int) -> int:
+    return max(0, start_utc - spec.hygiene.series_scan_padding_seconds(level))
+
+
 def _target_obs_sql(
     spec: SourceSpec, ref: SeriesRef, start_utc: int, end_utc: int, hier_spans: Sequence[ResolvedHierarchySpan]
 ) -> tuple[str, list[object]]:
+    scan_start = _obs_scan_start(spec, ref.level, start_utc)
     inner, params = _scoped_rows_sql(
         "v_observations", "o.timestamp_utc, o.entity_id, o.load_kw, o.is_missing",
-        spec, ref, start_utc, end_utc, hier_spans=hier_spans,
+        spec, ref, scan_start, end_utc, hier_spans=hier_spans,
     )
     agg = "AVG(load_kw)" if ref.level == "per_active_mean" else "SUM(load_kw)"
-    return (
-        f"SELECT timestamp_utc, {agg} FILTER (WHERE NOT is_missing), "
-        f"COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) FROM ({inner}) "
-        "GROUP BY timestamp_utc ORDER BY timestamp_utc"
-    ), params
+    agg_sql = (
+        f"SELECT timestamp_utc, {agg} FILTER (WHERE NOT is_missing) AS load_kw, "
+        f"COUNT(DISTINCT entity_id) FILTER (WHERE NOT is_missing) AS active_entities FROM ({inner}) "
+        "GROUP BY timestamp_utc"
+    )
+    guards = spec.hygiene.guards_for_level(ref.level)
+    guarded_sql, guarded_params = wrap_guarded_5m_sql(
+        agg_sql, params, guards, start_utc, end_utc, include_group_key=False, interval_seconds=INTERVAL_SECONDS
+    )
+    return f"{guarded_sql} ORDER BY timestamp_utc", guarded_params
 
 
 def _target_cov_sql(
@@ -177,7 +188,10 @@ class DuckDbContextLoader(ContextLoader):
             return ()
         sql, params = _target_obs_sql(spec, ref, start_utc, end_utc, hier_spans)
         rows = con.execute(sql, params).fetchall()
-        return tuple(HistoryPoint(int(r[0]), None if r[1] is None else float(r[1]), int(r[2])) for r in rows)
+        return tuple(
+            HistoryPoint(int(r[0]), None, 0) if r[1] is None else HistoryPoint(int(r[0]), float(r[1]), int(r[2]))
+            for r in rows
+        )
 
     def _query_covariates(
         self, con: duckdb.DuckDBPyConnection, spec: SourceSpec, ref: SeriesRef,
@@ -231,11 +245,12 @@ class DuckDbContextLoader(ContextLoader):
             if cov not in spec.covariate_map:
                 raise ValueError(f"Unsupported covariate {cov!r} for source {spec.source_id!r}")
         start_utc, end_utc = history_window_bounds(as_of_utc, history_spec.lookback_seconds)
+        obs_scan_start = _obs_scan_start(spec, resolved.level, start_utc)
         child_lb = history_spec.effective_children_lookback_seconds
         win_start = (
-            min(start_utc, history_window_bounds(as_of_utc, child_lb)[0])
+            min(obs_scan_start, history_window_bounds(as_of_utc, child_lb)[0])
             if (history_spec.include_children and resolved.level != "entity" and child_lb > 0)
-            else start_utc
+            else obs_scan_start
         )
         with self._store.open_query_connection(
             source=spec.source_id, start_utc=win_start, end_utc=end_utc,
@@ -255,11 +270,12 @@ class DuckDbContextLoader(ContextLoader):
         validate_5m_timestamp(target_utc)
         spec = self._get_spec(resolved.source)
         end_utc = target_utc + INTERVAL_SECONDS
+        scan_start = _obs_scan_start(spec, resolved.level, target_utc)
         with self._store.open_query_connection(
-            source=spec.source_id, start_utc=target_utc, end_utc=end_utc,
+            source=spec.source_id, start_utc=scan_start, end_utc=end_utc,
             include_covariates=False, include_dimensions=(resolved.level == "fixed_cohort"),
         ) as raw_con:
             con = cast(duckdb.DuckDBPyConnection, raw_con)
-            spans = self._prepare_hier_spans(con, spec, resolved, target_utc, end_utc)
+            spans = self._prepare_hier_spans(con, spec, resolved, scan_start, end_utc)
             pts = self._query_points(con, spec, resolved, target_utc, end_utc, spans)
         return pts[0] if pts else None
