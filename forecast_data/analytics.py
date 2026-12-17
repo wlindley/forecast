@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import contextlib
+import pathlib
+import sqlite3
 import threading
 from collections import defaultdict
 from collections.abc import Sequence
@@ -14,6 +16,7 @@ from forecast_common.validation import require_pos_int
 from forecast_data.hygiene import wrap_guarded_5m_sql
 from forecast_data.models import (
     INTERVAL_SECONDS,
+    SCHEMA_VERSION,
     CovariateSpec,
     RollupAgg,
     SourceSpec,
@@ -191,6 +194,19 @@ class SourceFreshness:
 class LivenessSummary:
     status: str
     now_utc: int
+
+
+@dataclass(frozen=True)
+class DbCheckStatus:
+    ok: bool
+    detail: str
+
+
+@dataclass(frozen=True)
+class ReadinessSummary:
+    status: str
+    now_utc: int
+    databases: dict[str, DbCheckStatus]
 
 
 @dataclass(frozen=True)
@@ -517,6 +533,27 @@ def _query_cohort_size(con: _QueryCon, resolved: _ResolvedQuery) -> int | None:
     return query_cohort_size(con, resolved.spec.source_id, resolved.query.cohort_before_utc)
 
 
+def _check_sqlite_ready(
+    db_path: pathlib.Path, *, expected_schema_version: int | None = None
+) -> DbCheckStatus:
+    if not db_path.is_file():
+        return DbCheckStatus(True, "absent")
+    try:
+        uri = f"{db_path.resolve().as_uri()}?mode=ro"
+        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as con:
+            con.execute("PRAGMA busy_timeout=5000")
+            qc = con.execute("PRAGMA quick_check(1)").fetchone()
+            if not qc or str(qc[0]) != "ok":
+                return DbCheckStatus(False, f"quick_check failed: {qc!r}")
+            if expected_schema_version is not None:
+                ver = con.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
+                if ver is None or str(ver[0]) != str(expected_schema_version):
+                    return DbCheckStatus(False, f"unexpected schema_version: {None if ver is None else ver[0]!r}")
+    except (sqlite3.DatabaseError, OSError) as exc:
+        return DbCheckStatus(False, str(exc))
+    return DbCheckStatus(True, "ok")
+
+
 class AnalyticsService:
 
     def __init__(
@@ -606,6 +643,15 @@ class AnalyticsService:
 
     def get_liveness(self) -> LivenessSummary:
         return LivenessSummary(status="ok", now_utc=to_epoch_utc(self._clock.now_utc()))
+
+    def get_readiness(self) -> ReadinessSummary:
+        now_utc = to_epoch_utc(self._clock.now_utc())
+        databases = {
+            "state": _check_sqlite_ready(self._store.state_db_path, expected_schema_version=SCHEMA_VERSION),
+            "forecasting": _check_sqlite_ready(self._store.data_dir / "forecasting.sqlite"),
+        }
+        status = "ok" if all(item.ok for item in databases.values()) else "error"
+        return ReadinessSummary(status=status, now_utc=now_utc, databases=databases)
 
     def get_health(self) -> HealthSummary:
         now_utc = to_epoch_utc(self._clock.now_utc())

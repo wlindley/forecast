@@ -178,6 +178,31 @@ class ExternalImportTest(unittest.TestCase):
                 fetcher=FakeHttpFetcher({bad_json_url: "{corrupt"}),
             )
 
+    def test_import_enforces_max_age_seconds_staleness_gate(self) -> None:
+        url = "http://127.0.0.1:8080/api/snapshots/active_model"
+        fetcher = FakeHttpFetcher({url: _sample_snapshot_json()})
+        store = InMemoryHistoryStore()
+        clock = FakeClock(_T1)
+
+        res = import_external_snapshot(
+            section_id="active_model", store=store, clock=clock, url=url, fetcher=fetcher, max_age_seconds=1800
+        )
+        self.assertEqual(res.section_id, "active_model")
+
+        stale_store = InMemoryHistoryStore()
+        with self.assertRaises(ExternalImportError) as ctx:
+            import_external_snapshot(
+                section_id="active_model", store=stale_store, clock=clock, url=url, fetcher=fetcher, max_age_seconds=1799
+            )
+        self.assertIn("stale", str(ctx.exception))
+        self.assertIsNone(stale_store.load_latest("active_model"))
+
+        for bad_max in (0, -10):
+            with self.assertRaises(ValueError):
+                import_external_snapshot(
+                    section_id="active_model", store=stale_store, clock=clock, url=url, fetcher=fetcher, max_age_seconds=bad_max
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
