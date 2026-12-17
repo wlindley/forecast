@@ -829,6 +829,48 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         finally:
             _restore_tree_perms(ro_dir)
 
+    def test_writable_duckdb_queries_attach_isolated_snapshot_not_live_sqlite(self) -> None:
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_entities([Entity("nz_emi", "OTA2201", "Otahuhu")])
+            db.upsert_observations([Observation(TS_DEC, "nz_emi", "OTA2201", 100.0, False, Quality.LIVE)])
+            with self.store.open_query_connection() as con:
+                dbs = dict((str(r[1]), str(r[2])) for r in con.execute("PRAGMA database_list").fetchall())
+                self.assertIn("state_db", dbs)
+                attached = pathlib.Path(dbs["state_db"])
+                self.assertNotEqual(attached.resolve(), self.store.state_db_path.resolve())
+                self.assertNotEqual(attached.stat().st_ino, self.store.state_db_path.stat().st_ino)
+                self.assertEqual(attached, self.store.duckdb_staged_sqlite_path)
+                self.assertEqual(_one(con, "SELECT COUNT(timestamp_utc) FROM v_observations")[0], 1)
+
+            db.upsert_observations([Observation(TS_DEC2, "nz_emi", "OTA2201", 120.0, False, Quality.LIVE)])
+            with self.store.open_query_connection() as con2:
+                self.assertEqual(_one(con2, "SELECT COUNT(timestamp_utc) FROM v_observations")[0], 2)
+
+        staged = self.store.duckdb_staged_sqlite_path
+        assert staged is not None
+        self.store.close()
+        self.assertIsNone(self.store.duckdb_staged_sqlite_path)
+        self.assertFalse(staged.parent.exists())
+
+    def test_interleaved_state_db_writes_duckdb_reads_and_compaction_preserve_integrity(self) -> None:
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_entities([Entity("nz_emi", "OTA2201", "Otahuhu")])
+            db.upsert_observations([
+                Observation(TS_NOV, "nz_emi", "OTA2201", 90.0, False, Quality.RECONCILED),
+                Observation(TS_DEC, "nz_emi", "OTA2201", 100.0, False, Quality.LIVE),
+            ])
+            fresh = self.store.inspect_source_freshness()["nz_emi"]
+            self.assertEqual(fresh.observation_count, 2)
+            summary = self.store.compact_from_sqlite(cutoff_utc=TS_DEC, prune_sqlite=True)
+            self.assertEqual(summary.observations_compacted, 1)
+            db.upsert_observations([Observation(TS_DEC2, "nz_emi", "OTA2201", 110.0, False, Quality.LIVE)])
+            with self.store.open_query_connection() as con:
+                self.assertEqual(_one(con, "SELECT COUNT(timestamp_utc) FROM v_observations")[0], 3)
+
+        with sqlite3.connect(self.store.state_db_path) as check_con:
+            self.assertEqual(check_con.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+        self.store.close()
+
 
 if __name__ == "__main__":
     unittest.main()
