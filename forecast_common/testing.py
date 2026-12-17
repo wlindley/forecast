@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 import unittest
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -46,11 +46,24 @@ class FakeClock(Clock):
         self._now = require_utc(when_utc, "when_utc")
 
 
+CONSOLIDATED_MYPY_ENV = "FORECAST_CONSOLIDATED_MYPY_TARGETS"
+
+
 def _normalize_targets(target: str | Sequence[str]) -> tuple[str, ...]:
     targets = (target,) if isinstance(target, str) else tuple(target)
     if not targets:
         raise ValueError("target must specify at least one mypy path")
     return targets
+
+
+def is_mypy_target_covered(target: str | Sequence[str], env: Mapping[str, str] | None = None) -> bool:
+    targets = _normalize_targets(target)
+    source = os.environ if env is None else env
+    raw = source.get(CONSOLIDATED_MYPY_ENV, "")
+    if not raw:
+        return False
+    covered = {item.strip().strip("/") for item in raw.split(",") if item.strip()}
+    return all(t.strip().strip("/") in covered for t in targets)
 
 
 def _build_mypy_env(mypypath: str | None) -> dict[str, str] | None:
@@ -70,6 +83,8 @@ def assert_mypy_passes(
     run_cmd: RunCommand = subprocess.run,
 ) -> None:
     targets = _normalize_targets(target)
+    if run_cmd is subprocess.run and is_mypy_target_covered(targets):
+        return
     cwd = Path(repo_root) if repo_root is not None else _DEFAULT_REPO_ROOT
     cmd = [sys.executable, "-m", "mypy", *MYPY_FLAGS, *targets]
     proc = run_cmd(cmd, cwd=cwd, env=_build_mypy_env(mypypath), capture_output=True, text=True, check=False)
