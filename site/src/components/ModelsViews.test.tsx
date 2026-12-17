@@ -30,11 +30,11 @@ describe("modelsLeaderboard helpers", () => {
     expect(shortSeriesLabel("uk_grid:demand")).toBe("UK");
   });
 
-  it("aggregates model rows with equal-weighted cross-series wQL, skill, coverage, and per-series breakdown", () => {
+  it("aggregates model rows with geometric-mean cross-series wQL, equal-weighted skill/coverage, and per-series breakdown", () => {
     const rows = aggregateLeaderboardByModel(payload.leaderboard);
     expect(rows).toHaveLength(2);
     const margin = rows.find((r) => r.modelAlias === "margin_v2")!;
-    expect(margin.normalizedPinballPct).toBeCloseTo((0.038 + 0.049) / 2, 6);
+    expect(margin.normalizedPinballPct).toBeCloseTo(Math.sqrt(0.038 * 0.049), 6);
     expect(margin.pinballSkillScore).toBeCloseTo((0.38 + 0.25) / 2, 6);
     expect(margin.coveragePct).toBeCloseTo((99.94 + 99.85) / 2, 6);
     expect(margin.exceedanceCount).toBe(3);
@@ -43,6 +43,24 @@ describe("modelsLeaderboard helpers", () => {
       "nightly-margin_v2-20261211",
       "nightly-margin_v2-nz",
     ]);
+
+    const baseEntry = payload.leaderboard[0];
+    const zeroRows = aggregateLeaderboardByModel([
+      { ...baseEntry, seriesId: "heatpump:fleet_total", modelAlias: "zero_nz", normalizedPinballPct: 0.2 },
+      { ...baseEntry, seriesId: "nz_emi:total:NZ", modelAlias: "zero_nz", normalizedPinballPct: 0 },
+    ]);
+    expect(zeroRows[0].normalizedPinballPct).toBe(0);
+
+    const scaleRows = aggregateLeaderboardByModel([
+      { ...baseEntry, seriesId: "heatpump:fleet_total", modelAlias: "hp_impr", normalizedPinballPct: 0.18 },
+      { ...baseEntry, seriesId: "nz_emi:total:NZ", modelAlias: "hp_impr", normalizedPinballPct: 0.01 },
+      { ...baseEntry, seriesId: "heatpump:fleet_total", modelAlias: "nz_impr", normalizedPinballPct: 0.2 },
+      { ...baseEntry, seriesId: "nz_emi:total:NZ", modelAlias: "nz_impr", normalizedPinballPct: 0.009 },
+    ]);
+    const hpImpr = scaleRows.find((r) => r.modelAlias === "hp_impr")!;
+    const nzImpr = scaleRows.find((r) => r.modelAlias === "nz_impr")!;
+    expect(hpImpr.normalizedPinballPct).toBeCloseTo(Math.sqrt(0.18 * 0.01), 10);
+    expect(hpImpr.normalizedPinballPct).toBeCloseTo(nzImpr.normalizedPinballPct!, 10);
   });
 
   it("sorts by combined wQL, coverage, runtime, and places nulls last in both directions", () => {
@@ -130,6 +148,7 @@ describe("ModelsViews components", () => {
     );
     expect(html).toContain('aria-sort="ascending"');
     expect(html).toContain("Combined wQL (%)");
+    expect(html).toContain("geometric-mean wQL across series");
     expect(html).toContain("Per-Series Coverage");
     expect(html).toContain('data-model-row="margin_v2"');
     expect(html).toContain('data-model-row="persistence"');

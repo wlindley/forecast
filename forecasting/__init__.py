@@ -33,6 +33,7 @@ from forecasting.boundaries import (
     IssuedForecastRecord,
     ParamValue,
     derive_artifact_bucket_uri,
+    geometric_mean,
     normalize_params,
     validate_forecaster_id,
     validate_gcs_uri,
@@ -71,6 +72,7 @@ from forecasting.models import (
     validate_artifact_id,
 )
 from forecasting.promotion import (
+    DEFAULT_MIN_EVALUATED_SLOTS,
     CandidateEvaluation,
     PromotionDecision,
     PromotionOutcome,
@@ -117,6 +119,7 @@ __all__ = [
     "CANONICAL_HORIZON_SECONDS",
     "CANONICAL_TARGET_QUANTILE",
     "CANONICAL_TIMEZONE",
+    "DEFAULT_MIN_EVALUATED_SLOTS",
     "FORECASTING_SCHEMA_VERSION",
     "MAX_EXCEEDANCE_MARKERS",
     "PACIFIC_ZONE",
@@ -188,6 +191,7 @@ __all__ = [
     "evaluate_candidates",
     "evaluate_slots",
     "format_pacific_iso",
+    "geometric_mean",
     "history_window_bounds",
     "is_pacific_weekend",
     "normalize_params",

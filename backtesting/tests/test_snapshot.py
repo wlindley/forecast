@@ -71,12 +71,13 @@ def _make_summary(
     covered: int = 19,
     abstained: int = 0,
     baseline_pinball: float | None = 1.0,
+    ref_mean_actual_kw: float = 100.0,
 ) -> BacktestEvaluationSummary:
     if evaluated == 0:
         return BacktestEvaluationSummary(
             total_slots=abstained, evaluated_slots=0, abstained_slots=abstained,
             covered_slots=0, missing_actual_slots=0, target_quantile=0.999,
-            mean_pinball_kw=None, reference_mean_actual_kw=100.0 if abstained else None,
+            mean_pinball_kw=None, reference_mean_actual_kw=ref_mean_actual_kw if abstained else None,
             mean_excess_kw=None, mean_shortfall_kw=None, max_shortfall_kw=None,
             mae_kw=None, rmse_kw=None, mean_bias_kw=None,
             baseline_pinball_kw=baseline_pinball, fallback_pinball_kw=baseline_pinball,
@@ -87,7 +88,7 @@ def _make_summary(
     return BacktestEvaluationSummary(
         total_slots=evaluated + abstained, evaluated_slots=evaluated, abstained_slots=abstained,
         covered_slots=covered, missing_actual_slots=0, target_quantile=0.999,
-        mean_pinball_kw=mean_pinball, reference_mean_actual_kw=100.0,
+        mean_pinball_kw=mean_pinball, reference_mean_actual_kw=ref_mean_actual_kw,
         mean_excess_kw=2.0, mean_shortfall_kw=0.5 if has_exc else 0.0,
         max_shortfall_kw=1.5 if has_exc else 0.0, mae_kw=2.5, rmse_kw=3.0, mean_bias_kw=1.0,
         baseline_pinball_kw=baseline_pinball, fallback_pinball_kw=mean_pinball,
@@ -258,6 +259,41 @@ class ModelsSnapshotCoreTest(unittest.TestCase):
             ],
         )
         self.assertAlmostEqual(snap["history"][0]["metrics"]["bestPinballBySeries"][SERIES.canonical_id], 0.1)
+
+    def test_best_result_and_summary_rank_by_normalized_pinball_across_load_scales(self) -> None:
+        spec = ExperimentSpec(
+            name="scale_rank",
+            mode=RunMode.VERIFY,
+            models=(
+                ModelCandidateSpec("hp_model", "persistence", ModelKind.DIRECT),
+                ModelCandidateSpec("nz_model", "seasonal_quantile", ModelKind.DIRECT),
+                ModelCandidateSpec("abstained_model", "persistence", ModelKind.DIRECT),
+            ),
+            series=(SERIES_HP, SERIES_NZ),
+            subset=_base_subset(96),
+            walk_forward=_base_wf(),
+        )
+        results = (
+            SeriesModelResult(
+                "hp_model", "persistence", "1", ModelKind.DIRECT, SERIES_HP, 3600, 0.999,
+                _make_summary(0.05, ref_mean_actual_kw=25.0),
+            ),
+            SeriesModelResult(
+                "nz_model", "seasonal_quantile", "1", ModelKind.DIRECT, SERIES_NZ, 3600, 0.999,
+                _make_summary(50.0, ref_mean_actual_kw=500_000.0),
+            ),
+            SeriesModelResult(
+                "abstained_model", "persistence", "1", ModelKind.DIRECT, SERIES_HP, 3600, 0.999,
+                _make_summary(None, evaluated=0, abstained=10),
+            ),
+        )
+        run_result = BacktestRunResult("run-scale", spec, compute_spec_sha256(spec), T0, T0 + 60, results)
+        snap = build_models_snapshot(run_result, FakeClock(_NOW))
+        recent = snap["payload"]["recentRuns"][0]
+        self.assertEqual(recent["bestModelAlias"], "nz_model")
+        self.assertEqual(recent["bestSeriesId"], SERIES_NZ.canonical_id)
+        self.assertAlmostEqual(recent["bestMeanPinballKw"], 50.0)
+        self.assertIn("best: nz_model (wQL 0.010%, cov 95.0%)", snap["summary"])
 
     def test_recent_runs_merges_deduplicates_caps_and_ignores_invalid_prior(self) -> None:
         spec = ExperimentSpec(

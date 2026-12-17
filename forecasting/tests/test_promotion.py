@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import pathlib
 import tempfile
 import unittest
@@ -17,6 +18,7 @@ from forecasting.canonical import ScheduleRuleError
 from forecasting.forecast_log import InMemoryForecastLogStore
 from forecasting.models import ArtifactProvenance, SeriesRef
 from forecasting.promotion import (
+    DEFAULT_MIN_EVALUATED_SLOTS,
     PromotionOutcome,
     PromotionPolicy,
     evaluate_candidates,
@@ -53,13 +55,13 @@ def _cand(
     nz_pinball: float | None = 0.20,
     hp_abs: float | None = 0.0,
     nz_abs: float | None = 0.0,
-    hp_slots: int = 500,
-    nz_slots: int = 500,
+    hp_slots: int = 4500,
+    nz_slots: int = 4500,
     include_nz: bool = True,
 ) -> CandidateRecord:
-    scores = [CandidateSeriesScore("heatpump/fleet_total", hp_slots, max(hp_slots, 500), hp_pinball, hp_abs, mean_pinball_kw=0.5)]
+    scores = [CandidateSeriesScore("heatpump/fleet_total", hp_slots, max(hp_slots, 4500), hp_pinball, hp_abs, mean_pinball_kw=0.5)]
     if include_nz:
-        scores.append(CandidateSeriesScore("nz_emi/total/NZ", nz_slots, max(nz_slots, 500), nz_pinball, nz_abs, mean_pinball_kw=20.0))
+        scores.append(CandidateSeriesScore("nz_emi/total/NZ", nz_slots, max(nz_slots, 4500), nz_pinball, nz_abs, mean_pinball_kw=20.0))
     return CandidateRecord(
         forecaster_id=forecaster_id or f"{model_name}@{model_version}",
         model_name=model_name,
@@ -80,22 +82,44 @@ def _cand(
 
 
 class EvaluateCandidatesTest(unittest.TestCase):
-    def test_ranking_by_equal_weighted_normalized_pinball_and_tie_break(self) -> None:
+    def test_ranking_by_geometric_mean_normalized_pinball_equal_relative_weight_and_tie_break(self) -> None:
         reg = default_registry()
-        c_pers = _cand(model_name="persistence", hp_pinball=0.40, nz_pinball=0.10)
-        c_sq = _cand(model_name="seasonal_quantile", hp_pinball=0.25, nz_pinball=0.125)
-        c_art = _cand(
+        c_pers = _cand(model_name="persistence", hp_pinball=0.20, nz_pinball=0.01)
+        c_hp_imp = _cand(model_name="seasonal_quantile", hp_pinball=0.18, nz_pinball=0.01)
+        c_nz_imp = _cand(
             model_name="persistence",
             forecaster_id="pers-art@1",
             artifact_id="art-1",
             artifact_gcs_uri="gs://bucket/backtest-artifacts/art-1",
-            hp_pinball=0.125,
-            nz_pinball=0.25,
+            hp_pinball=0.20,
+            nz_pinball=0.009,
         )
-        ev = evaluate_candidates(CandidateRegistry(candidates=(c_pers, c_sq, c_art)), reg, now_utc=_NOW)
+        ev = evaluate_candidates(CandidateRegistry(candidates=(c_pers, c_hp_imp, c_nz_imp)), reg, now_utc=_NOW)
         self.assertEqual([e.candidate.forecaster_id for e in ev], ["pers-art@1", "seasonal_quantile@1", "persistence@1"])
         self.assertTrue(all(e.eligible for e in ev))
-        self.assertAlmostEqual(ev[0].mean_normalized_pinball_pct or 0.0, 0.1875)
+        expected_imp_score = math.sqrt(0.18 * 0.01)
+        self.assertAlmostEqual(ev[0].mean_normalized_pinball_pct or 0.0, expected_imp_score)
+        self.assertAlmostEqual(ev[1].mean_normalized_pinball_pct or 0.0, expected_imp_score)
+
+        c_nz_strong = _cand(model_name="seasonal_quantile", hp_pinball=0.20, nz_pinball=0.005)
+        c_hp_slight = _cand(model_name="persistence", hp_pinball=0.19, nz_pinball=0.015)
+        ev_scale = evaluate_candidates(CandidateRegistry(candidates=(c_nz_strong, c_hp_slight)), reg, now_utc=_NOW)
+        self.assertEqual(ev_scale[0].candidate.model_name, "seasonal_quantile")
+
+    def test_min_evaluated_slots_default_rejects_short_windows_and_accepts_14_days(self) -> None:
+        reg = default_registry()
+        self.assertEqual(DEFAULT_MIN_EVALUATED_SLOTS, 4032)
+        self.assertEqual(PromotionPolicy().min_evaluated_slots, 4032)
+        for short_slots in (288, 2016, 4031):
+            ev_short = evaluate_candidates(
+                CandidateRegistry(candidates=(_cand(hp_slots=short_slots, nz_slots=4032),)), reg, now_utc=_NOW
+            )
+            self.assertFalse(ev_short[0].eligible)
+            self.assertTrue(any("evaluated_slots" in r for r in ev_short[0].reasons))
+        ev_ok = evaluate_candidates(
+            CandidateRegistry(candidates=(_cand(hp_slots=4032, nz_slots=4032),)), reg, now_utc=_NOW
+        )
+        self.assertTrue(ev_ok[0].eligible)
 
     def test_ineligibility_reasons_for_each_guardrail(self) -> None:
         reg = default_registry()
@@ -208,8 +232,20 @@ class PromoteBestForecasterTest(unittest.TestCase):
         self.assertEqual(d_prom.outcome, PromotionOutcome.PROMOTED)
         self.assertEqual(d_prom.effective_from_utc, _SUN_1700_PT + INTERVAL_SECONDS)
         self.assertEqual(d_prom.promoted_entry.model_name if d_prom.promoted_entry else None, "seasonal_quantile")
+        self.assertIn("geomean norm pinball", d_prom.promoted_entry.reason if d_prom.promoted_entry else "")
         self.assertAlmostEqual(d_prom.relative_improvement or 0.0, 0.01)
         self.assertIn("outcome", d_prom.to_dict())
+
+        nz_sched = InMemoryForecasterScheduleStore()
+        self._seed_active(nz_sched, model="persistence")
+        c_base = _cand(model_name="persistence", hp_pinball=0.20, nz_pinball=0.01)
+        c_nz_win = _cand(model_name="seasonal_quantile", hp_pinball=0.20, nz_pinball=0.009)
+        d_nz = promote_best_forecaster(
+            InMemoryCandidateRegistryStore(CandidateRegistry(candidates=(c_base, c_nz_win))),
+            nz_sched, flog, reg, art, clock,
+        )
+        self.assertEqual(d_nz.outcome, PromotionOutcome.PROMOTED)
+        self.assertAlmostEqual(d_nz.relative_improvement or 0.0, 1.0 - math.sqrt(0.9))
 
     def test_artifact_sync_verification_fast_path_and_corruption_fail_closed(self) -> None:
         reg = default_registry()
