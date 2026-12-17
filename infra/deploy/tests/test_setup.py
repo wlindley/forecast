@@ -98,6 +98,19 @@ class SetupScriptTest(unittest.TestCase):
             self.assertIn("already registered", configured.stdout)
             self.assertNotIn("Next: register", configured.stdout)
 
+    def test_ensure_venv_pth_writes_pth_and_fails_when_site_packages_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            venv = Path(tmp) / "venv"
+            missing = _source_and_run(f'ensure_venv_pth "{venv}" "/opt/forecast-data/current"')
+            self.assertNotEqual(missing.returncode, 0)
+            site_dir = venv / "lib" / "python3.12" / "site-packages"
+            site_dir.mkdir(parents=True)
+            ok = _source_and_run(f'ensure_venv_pth "{venv}" "/opt/forecast-data/current"')
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            pth = site_dir / "forecast_current.pth"
+            self.assertEqual(pth.read_text(encoding="utf-8"), "/opt/forecast-data/current\n")
+            self.assertEqual(os.stat(pth).st_mode & 0o777, 0o644)
+
 
 class RepoSystemdUnitsPolicyTest(unittest.TestCase):
     def test_real_forecast_data_systemd_units_pass_strict_validator(self) -> None:

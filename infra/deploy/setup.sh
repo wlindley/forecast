@@ -115,19 +115,32 @@ ensure_dirs() {
   fi
 }
 
+ensure_venv_pth() {
+  local venv_dir=$1 target_dir=${2:-${ROOT_DIR}/current}
+  local site_dir pth_file found=0
+  for site_dir in "${venv_dir}"/lib/python*/site-packages; do
+    [[ -d ${site_dir} ]] || continue
+    found=1
+    pth_file="${site_dir}/forecast_current.pth"
+    printf '%s\n' "${target_dir}" >"${pth_file}"
+    chmod 644 "${pth_file}"
+  done
+  [[ ${found} -eq 1 ]]
+}
+
 _ensure_migrated_venv() {
   local req_file=$1 venv_dir=$2
-  if [[ -f ${venv_dir}/.ready ]]; then
-    return 0
+  if [[ ! -f ${venv_dir}/.ready ]]; then
+    rm -rf "${venv_dir}"
+    if [[ -d ${ROOT_DIR}/venv && ! -L ${ROOT_DIR}/venv ]]; then
+      cp -a "${ROOT_DIR}/venv" "${venv_dir}"
+    else
+      python3 -m venv "${venv_dir}"
+      "${venv_dir}/bin/pip" install --quiet -r "${req_file}"
+    fi
+    printf 'ok\n' >"${venv_dir}/.ready"
   fi
-  rm -rf "${venv_dir}"
-  if [[ -d ${ROOT_DIR}/venv && ! -L ${ROOT_DIR}/venv ]]; then
-    cp -a "${ROOT_DIR}/venv" "${venv_dir}"
-  else
-    python3 -m venv "${venv_dir}"
-    "${venv_dir}/bin/pip" install --quiet -r "${req_file}"
-  fi
-  printf 'ok\n' >"${venv_dir}/.ready"
+  ensure_venv_pth "${venv_dir}" "${ROOT_DIR}/current"
 }
 
 _swap_legacy_symlinks() {
@@ -207,6 +220,10 @@ sync_active_release() {
   if [[ -L ${ROOT_DIR}/current && -f /etc/forecast-data/config.env ]]; then
     local active
     active=$(basename "$(readlink "${ROOT_DIR}/current")")
+    if [[ -d ${ROOT_DIR}/current/venv ]]; then
+      ensure_venv_pth "${ROOT_DIR}/current/venv" "${ROOT_DIR}/current"
+      chown "${DEPLOY_USER}:${DEPLOY_USER}" "${ROOT_DIR}"/current/venv/lib/python*/site-packages/forecast_current.pth
+    fi
     "${APPLY_BIN}" activate "${active}" >/dev/null
     rm -rf "${ROOT_DIR}/.legacy-app" "${ROOT_DIR}/.legacy-venv"
     log "activated ${active} and aligned systemd units"

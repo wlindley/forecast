@@ -35,6 +35,17 @@ def _set_world_readable(root: Path) -> None:
             os.chmod(fpath, 0o755 if (mode & stat.S_IXUSR) else 0o644)
 
 
+def ensure_venv_pth(venv_dir: Path, target_dir: Path) -> None:
+    expected = f"{target_dir}\n"
+    for site_dir in sorted(venv_dir.glob("lib/python*/site-packages")):
+        if not site_dir.is_dir():
+            continue
+        pth = site_dir / "forecast_current.pth"
+        if not pth.is_file() or pth.read_text(encoding="utf-8") != expected:
+            pth.write_text(expected, encoding="utf-8")
+            os.chmod(pth, 0o644)
+
+
 class Deployer:
 
     def __init__(
@@ -151,6 +162,7 @@ class Deployer:
         venv_dir = self._paths.venv_dir(req_hash)
         ready = venv_dir / ".ready"
         if ready.is_file():
+            ensure_venv_pth(venv_dir, self._paths.current_link)
             return venv_dir
         if venv_dir.exists():
             shutil.rmtree(venv_dir)
@@ -162,6 +174,7 @@ class Deployer:
             res = self._runner.run(cmd)
             if res.returncode != 0:
                 raise DeployError(f"Venv build failed ({res.returncode}): {res.stderr.strip()}")
+        ensure_venv_pth(venv_dir, self._paths.current_link)
         _set_world_readable(venv_dir)
         ready.write_text("ok\n", encoding="utf-8")
         os.chmod(ready, 0o644)

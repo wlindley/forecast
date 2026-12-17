@@ -62,5 +62,21 @@ class RenderConfigEnvTest(unittest.TestCase):
         self.assertLess(entries.index("/snap/google-cloud-sdk/current/bin"), entries.index("/snap/bin"))
 
 
+class EnsureVenvPthTest(unittest.TestCase):
+    def test_writes_world_readable_pth_and_fails_without_site_packages(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            venv = os.path.join(tmp, "venv")
+            self.assertNotEqual(call("ensure_venv_pth", venv, "/opt/forecast-data/current").returncode, 0)
+            site_dir = os.path.join(venv, "lib", "python3.12", "site-packages")
+            os.makedirs(site_dir)
+            res = call("ensure_venv_pth", venv, "/opt/forecast-data/current")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            pth = os.path.join(site_dir, "forecast_current.pth")
+            with open(pth, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "/opt/forecast-data/current\n")
+            self.assertEqual(os.stat(pth).st_mode & 0o777, 0o644)
+
+
 if __name__ == "__main__":
     unittest.main()

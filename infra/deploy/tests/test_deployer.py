@@ -3,12 +3,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 from forecast_deploy.boundaries import CommandResult, HttpResponse, acquire_deploy_lock, atomic_symlink_swap
-from forecast_deploy.deployer import Deployer
+from forecast_deploy.deployer import Deployer, ensure_venv_pth
 from forecast_deploy.models import DeployError, DeployPaths, HealthConfig, UnitValidationError
 from tests.fakes import DEFAULT_UNITS, FakeClock, FakeCommandRunner, FakeHttpClient, create_staged_release
 
@@ -50,6 +52,7 @@ def _venv_creating_handler(paths: DeployPaths, *, smoke_rc: int = 0, activate_rc
         if len(cmd) >= 4 and cmd[1:3] == ("-m", "venv"):
             venv_dir = Path(cmd[3])
             (venv_dir / "bin").mkdir(parents=True, exist_ok=True)
+            (venv_dir / "lib" / "python3.12" / "site-packages").mkdir(parents=True, exist_ok=True)
             (venv_dir / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
             (venv_dir / "bin" / "pip").write_text("#!/bin/sh\n", encoding="utf-8")
             return CommandResult(0, "", "")
@@ -104,7 +107,10 @@ class DeployerTest(unittest.TestCase):
             meta = json.loads((rel_dir / "release.json").read_text(encoding="utf-8"))
             self.assertEqual(meta["sha"], SHA_A)
             req_hash = hashlib.sha256(b"duckdb==1.2.0\n").hexdigest()[:16]
-            self.assertTrue((paths.venv_dir(req_hash) / ".ready").is_file())
+            venv_dir = paths.venv_dir(req_hash)
+            self.assertTrue((venv_dir / ".ready").is_file())
+            pth = venv_dir / "lib" / "python3.12" / "site-packages" / "forecast_current.pth"
+            self.assertEqual(pth.read_text(encoding="utf-8"), f"{paths.current_link}\n")
             self.assertEqual(deployer.list_releases(), (outcome.release_id, "20261208T030000Z-333333333333"))
             self.assertEqual(len(list(paths.venvs_dir.iterdir())), 2)
             self.assertEqual(clock.sleeps, [1])
@@ -118,6 +124,7 @@ class DeployerTest(unittest.TestCase):
             src = _make_checkout(root, requirements=reqs)
             venv_dir = paths.venv_dir(req_hash)
             (venv_dir / "bin").mkdir(parents=True)
+            (venv_dir / "lib" / "python3.12" / "site-packages").mkdir(parents=True)
             (venv_dir / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
             (venv_dir / ".ready").write_text("ok\n", encoding="utf-8")
 
@@ -125,6 +132,8 @@ class DeployerTest(unittest.TestCase):
             deployer = Deployer(paths, runner, FakeHttpClient([HttpResponse(200, '{"status":"ok"}')]), FakeClock())
             self.assertTrue(deployer.deploy(src, SHA_A).ok)
             self.assertFalse(any("-m" in c and "venv" in c for c in runner.calls))
+            pth = venv_dir / "lib" / "python3.12" / "site-packages" / "forecast_current.pth"
+            self.assertEqual(pth.read_text(encoding="utf-8"), f"{paths.current_link}\n")
 
             (venv_dir / ".ready").unlink()
             runner2 = FakeCommandRunner(_venv_creating_handler(paths))
@@ -134,6 +143,7 @@ class DeployerTest(unittest.TestCase):
             self.assertTrue(deployer2.deploy(src, SHA_B).ok)
             self.assertTrue(any("-m" in c and "venv" in c for c in runner2.calls))
             self.assertTrue((venv_dir / ".ready").is_file())
+            self.assertEqual(pth.read_text(encoding="utf-8"), f"{paths.current_link}\n")
 
     def test_smoke_failure_and_bad_units_abort_before_sudo_apply(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -289,6 +299,25 @@ class DeployerTest(unittest.TestCase):
             self.assertFalse(out2.healthy)
             self.assertEqual(out2.attempts, 2)
             self.assertEqual(http2.timeouts, [5.0, 1.0])
+
+    def test_venv_pth_allows_importing_current_without_pythonpath(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = DeployPaths(root / "opt")
+            rel_dir = paths.releases_dir / "20261208T010000Z-111111111111"
+            (rel_dir / "forecast_data").mkdir(parents=True)
+            (rel_dir / "forecast_data" / "__init__.py").write_text("VALUE = 42\n", encoding="utf-8")
+            atomic_symlink_swap("releases/20261208T010000Z-111111111111", paths.current_link)
+            venv_dir = paths.venv_dir("0123456789abcdef")
+            subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv_dir)], check=True)
+            ensure_venv_pth(venv_dir, paths.current_link)
+            env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+            proc = subprocess.run(
+                [str(venv_dir / "bin" / "python"), "-c", "import forecast_data; print(forecast_data.VALUE)"],
+                cwd=str(root), env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), "42")
 
 
 if __name__ == "__main__":

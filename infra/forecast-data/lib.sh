@@ -57,3 +57,16 @@ PYTHONPATH=/opt/forecast-data/current
 PATH=/opt/forecast-data/current/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/google-cloud-cli/current/bin:/snap/google-cloud-sdk/current/bin:/snap/bin
 EOF
 }
+
+ensure_venv_pth() {
+  local venv_dir=$1 target_dir=${2:-/opt/forecast-data/current}
+  local site_dir pth_file found=0
+  for site_dir in "${venv_dir}"/lib/python*/site-packages; do
+    [[ -d ${site_dir} ]] || continue
+    found=1
+    pth_file="${site_dir}/forecast_current.pth"
+    printf '%s\n' "${target_dir}" >"${pth_file}"
+    chmod 644 "${pth_file}"
+  done
+  [[ ${found} -eq 1 ]]
+}
