@@ -285,11 +285,16 @@ class Chronos2QuantileAndTailTest(unittest.TestCase):
         self.assertEqual(mode_001, "student_t_lower")
         self.assertAlmostEqual(val_001, mu + sigma * float(stats.t.ppf(0.001, df)), places=6)
 
+        val_99, mode_99 = extrapolate_quantile(native_vals, 0.99, df)
+        self.assertEqual(mode_99, "native")
+        self.assertAlmostEqual(val_99, float(native_vals[-1]), places=9)
+        self.assertEqual(Chronos2Config().tail_df, 15.0)
+
         spiky = native_vals.copy()
         spiky[-1] = spiky[-2] + 40.0
         spiky_999, _ = extrapolate_quantile(spiky, 0.999, df)
-        t95, t99, t999 = (float(stats.t.ppf(q, df)) for q in (0.95, 0.99, 0.999))
-        expected_spiky = spiky[-1] + (40.0 / (t99 - t95)) * (t999 - t99)
+        t99, t999 = (float(stats.t.ppf(q, df)) for q in (0.99, 0.999))
+        expected_spiky = spiky[-1] + ((spiky[-1] - spiky[10]) / t99) * (t999 - t99)
         self.assertAlmostEqual(spiky_999, expected_spiky, places=6)
 
         zeros = np.zeros(len(NATIVE_QUANTILES), dtype=np.float64)
