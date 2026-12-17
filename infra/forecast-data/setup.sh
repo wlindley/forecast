@@ -62,13 +62,13 @@ write_config() {
 
 _ensure_bootstrap_venv() {
   local req_file=$1 venv_dir=$2
-  if [[ -f ${venv_dir}/.ready ]]; then
-    return 0
+  if [[ ! -f ${venv_dir}/.ready ]]; then
+    rm -rf "${venv_dir}"
+    python3 -m venv "${venv_dir}"
+    "${venv_dir}/bin/pip" install --quiet --upgrade -r "${req_file}"
+    printf 'ok\n' >"${venv_dir}/.ready"
   fi
-  rm -rf "${venv_dir}"
-  python3 -m venv "${venv_dir}"
-  "${venv_dir}/bin/pip" install --quiet --upgrade -r "${req_file}"
-  printf 'ok\n' >"${venv_dir}/.ready"
+  ensure_venv_pth "${venv_dir}" "${CURRENT_LINK}"
 }
 
 _activate_bootstrap_symlinks() {
