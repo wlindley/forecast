@@ -46,7 +46,7 @@ NOW = datetime(2025, 12, 10, 12, 0, tzinfo=timezone.utc)
 
 def _summary(
     *,
-    evaluated: int = 300,
+    evaluated: int = 4032,
     abstained: int = 3,
     mean_pinball: float = 1.25,
     ref_mean: float = 100.0,
