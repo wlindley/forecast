@@ -141,6 +141,18 @@ def _row_to_hierarchy(row: tuple[object, ...]) -> HierarchyEntry:
     )
 
 
+_EXPECTED_TABLES = frozenset({
+    "schema_meta", "live_observations", "live_covariates", "entities",
+    "entity_hierarchy", "checkpoints", "reconciliation_audit", "ingest_runs", "backup_history",
+})
+
+
+def _ensure_wal_mode(con: sqlite3.Connection) -> None:
+    row = con.execute("PRAGMA journal_mode").fetchone()
+    if row is None or str(row[0]).lower() != "wal":
+        con.execute("PRAGMA journal_mode=WAL")
+
+
 def _check_or_init_v2(con: sqlite3.Connection, db_path: pathlib.Path) -> None:
     tables = {
         str(r[0]) for r in con.execute(
@@ -158,6 +170,14 @@ def _check_or_init_v2(con: sqlite3.Connection, db_path: pathlib.Path) -> None:
                 f"Incompatible state.sqlite schema at {db_path} (found {found or 'v1'}, expected v{SCHEMA_VERSION}). "
                 "Delete the old v1 data directory and re-run backfill."
             )
+        _ensure_wal_mode(con)
+        if _EXPECTED_TABLES.issubset(tables):
+            return
+        con.executescript(_SCHEMA_SQL)
+        con.commit()
+        return
+    con.execute("PRAGMA auto_vacuum=INCREMENTAL")
+    con.execute("PRAGMA journal_mode=WAL")
     con.executescript(_SCHEMA_SQL)
     con.execute("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
     con.commit()
@@ -170,10 +190,8 @@ class StateDb:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._con = sqlite3.connect(self.path, timeout=30.0)
         try:
-            self._con.execute("PRAGMA auto_vacuum=INCREMENTAL")
-            self._con.execute("PRAGMA journal_mode=WAL")
-            self._con.execute("PRAGMA synchronous=NORMAL")
-            self._con.execute("PRAGMA busy_timeout=10000")
+            self._con.execute("PRAGMA busy_timeout=30000")
+            self._con.execute("PRAGMA synchronous=FULL")
             _check_or_init_v2(self._con, self.path)
         except Exception:
             self._con.close()

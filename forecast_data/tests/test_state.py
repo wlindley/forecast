@@ -144,6 +144,21 @@ class StateDbTest(unittest.TestCase):
         with StateDb(self.db_path) as second:
             self.assertIsNone(second.get_checkpoint("heatpump", "missing", "k"))
 
+    def test_reopen_sets_full_sync_busy_timeout_and_skips_write_lock(self) -> None:
+        with StateDb(self.db_path) as second:
+            sync = second._con.execute("PRAGMA synchronous").fetchone()[0]
+            busy = second._con.execute("PRAGMA busy_timeout").fetchone()[0]
+            self.assertEqual((sync, busy), (2, 30000))
+
+        blocker = sqlite3.connect(self.db_path, timeout=0.2, isolation_level=None)
+        try:
+            blocker.execute("BEGIN IMMEDIATE")
+            with StateDb(self.db_path) as reopened:
+                self.assertEqual(reopened.list_entities(), ())
+        finally:
+            blocker.execute("ROLLBACK")
+            blocker.close()
+
 
 if __name__ == "__main__":
     unittest.main()
