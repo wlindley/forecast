@@ -35,7 +35,7 @@ def _build_metadata(
         ("model_id", config.model_id),
         ("context_steps", str(int(grid.values.size))),
         ("valid_steps", str(grid.valid_steps)),
-        ("interpolated_steps", str(grid.interpolated_steps)),
+        ("missing_steps", str(grid.missing_steps)),
         ("staleness_seconds", str(grid.staleness_seconds)),
         ("scale_factor", f"{config.scale_factor:.8f}"),
         ("tail_df", f"{config.tail_df:g}"),
@@ -77,8 +77,7 @@ class FlowStateForecaster(Forecaster):
         cfg = self._config
         grid = prepare_flowstate_grid(
             context, request, context_steps=cfg.context_steps, min_valid_steps=cfg.min_valid_steps,
-            max_staleness_seconds=cfg.max_staleness_seconds, max_gap_steps=cfg.max_gap_steps,
-            max_missing_fraction=cfg.max_missing_fraction,
+            max_staleness_seconds=cfg.max_staleness_seconds,
             normalize_by_active_entities=cfg.normalize_by_active_entities,
         )
         if grid is None:

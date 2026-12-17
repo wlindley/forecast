@@ -78,8 +78,10 @@ def _validate_backend_inputs(values: NDArray[np.float64], horizon_steps: int, sc
     sf = require_finite_float(scale_factor, "scale_factor")
     if sf <= 0.0:
         raise ValueError(f"scale_factor must be > 0, got {sf!r}")
-    if values.ndim != 1 or values.size == 0 or not np.all(np.isfinite(values)):
-        raise ValueError("values must be a non-empty 1D finite float64 array")
+    if values.ndim != 1 or values.size == 0:
+        raise ValueError("values must be a non-empty 1D float64 array")
+    if np.isinf(values).any() or not np.isfinite(values).any():
+        raise ValueError("values must contain finite observations and no infinities")
 
 
 def _default_load_predictor(model_id: str, revision: str | None, device: str) -> Any:
@@ -135,6 +137,8 @@ class GraniteFlowStateBackend(FlowStateBackend):
     ) -> tuple[tuple[float, ...], NDArray[np.float64]] | None:
         _validate_backend_inputs(values, horizon_steps, scale_factor)
         predictor = self._get_predictor()
+        if np.isnan(values).any() and getattr(getattr(predictor, "config", None), "with_missing", True) is False:
+            return None
         tensor = torch.tensor(values, dtype=torch.float32, device=self._device).reshape(-1, 1, 1)
         with torch.inference_mode():
             output = predictor(
