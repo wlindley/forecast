@@ -166,6 +166,8 @@ def _dispatch_health(params: dict[str, list[str]], analytics: AnalyticsService) 
     mode = _first(params, "mode", "full") or "full"
     if mode == "liveness":
         return asdict(analytics.get_liveness())
+    if mode == "ready":
+        return asdict(analytics.get_readiness())
     if mode == "full":
         return asdict(analytics.get_health())
     raise ValueError(f"Unsupported health mode: {mode!r}")
@@ -252,6 +254,27 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
         ctype = f"{mime}; charset=utf-8" if mime and mime.startswith("text/") else (mime or "application/octet-stream")
         self._send_bytes(HTTPStatus.OK, target.read_bytes(), ctype, cache_control="no-cache")
 
+    def _serve_api(self, path: str, query: str) -> None:
+        try:
+            payload = _dispatch_api(
+                path,
+                parse_qs(query, keep_blank_values=False),
+                self.server.analytics,
+                self.server.snapshots_dir,
+                self.server.live_enabled_sources,
+            )
+            if payload is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+                return
+            code = HTTPStatus.SERVICE_UNAVAILABLE if (path == "/api/health" and payload.get("status") == "error") else HTTPStatus.OK
+            self._send_json(code, payload)
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except Exception as exc:
+            if not self.server.quiet:
+                _LOGGER.exception("Unhandled error handling %s", self.path)
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"{type(exc).__name__}: {exc}"})
+
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
@@ -264,24 +287,7 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
         if not path.startswith("/api/"):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
             return
-        try:
-            payload = _dispatch_api(
-                path,
-                parse_qs(parsed.query, keep_blank_values=False),
-                self.server.analytics,
-                self.server.snapshots_dir,
-                self.server.live_enabled_sources,
-            )
-            if payload is None:
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
-                return
-            self._send_json(HTTPStatus.OK, payload)
-        except ValueError as exc:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-        except Exception as exc:
-            if not self.server.quiet:
-                _LOGGER.exception("Unhandled error handling %s", self.path)
-            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"{type(exc).__name__}: {exc}"})
+        self._serve_api(path, parsed.query)
 
 
 def create_server(

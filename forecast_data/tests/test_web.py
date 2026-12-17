@@ -317,6 +317,29 @@ class WebAppTest(unittest.TestCase):
             srv.server_close()
             t.join(timeout=5.0)
 
+    def test_readiness_endpoint_reports_ok_and_503_on_corrupt_sqlite(self) -> None:
+        r_ok = requests.get(f"{self.base_url}/api/health", params={"mode": "ready"}, timeout=5)
+        self.assertEqual(r_ok.status_code, 200)
+        body = r_ok.json()
+        self.assertEqual(body["status"], "ok")
+        self.assertEqual(body["databases"]["state"], {"ok": True, "detail": "ok"})
+        self.assertEqual(body["databases"]["forecasting"], {"ok": True, "detail": "absent"})
+
+        fdb = self.store.data_dir / "forecasting.sqlite"
+        fdb.write_bytes(b"corrupt-forecasting-db")
+        r_bad_fdb = requests.get(f"{self.base_url}/api/health", params={"mode": "ready"}, timeout=5)
+        self.assertEqual(r_bad_fdb.status_code, 503)
+        self.assertEqual(r_bad_fdb.json()["status"], "error")
+        self.assertFalse(r_bad_fdb.json()["databases"]["forecasting"]["ok"])
+        self.assertTrue(r_bad_fdb.json()["databases"]["state"]["ok"])
+        fdb.unlink()
+
+        self.store.state_db_path.write_bytes(b"corrupt-state-db")
+        r_bad_state = requests.get(f"{self.base_url}/api/health", params={"mode": "ready"}, timeout=5)
+        self.assertEqual(r_bad_state.status_code, 503)
+        self.assertEqual(r_bad_state.json()["status"], "error")
+        self.assertFalse(r_bad_state.json()["databases"]["state"]["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()
