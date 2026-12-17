@@ -221,6 +221,17 @@ class DataSourceContractTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             reg.create("missing", FakeHttpClient())
 
+    def test_nz_emi_hygiene_policy_bounds_and_guards(self) -> None:
+        spec = default_registry().get_spec("nz_emi")
+        self.assertTrue(spec.hygiene.is_valid_load(-500_000.0))
+        self.assertTrue(spec.hygiene.is_valid_load(600_000.0))
+        self.assertFalse(spec.hygiene.is_valid_load(-2_500_000.0))
+        self.assertFalse(spec.hygiene.is_valid_load(2_500_000.0))
+        self.assertFalse(spec.hygiene.is_valid_load(float("nan")))
+        self.assertEqual(len(spec.hygiene.guards_for_level("total")), 1)
+        self.assertEqual(len(spec.hygiene.guards_for_level("island")), 1)
+        self.assertEqual(len(spec.hygiene.guards_for_level("region")), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
