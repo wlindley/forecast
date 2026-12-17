@@ -21,6 +21,7 @@ from forecasting.base import (
     validate_predict_inputs,
 )
 from forecasting.baselines._tail_math import (
+    compute_smoothed_tod_sigma,
     weighted_effective_sample_size,
     weighted_linear_quantile,
 )
@@ -43,9 +44,6 @@ RAMP_BLENDED_SEASONAL_PARAM_KEYS: frozenset[str] = frozenset(
 _SLOTS_PER_DAY = 86_400 // INTERVAL_SECONDS
 _TOTAL_BUCKETS = 2 * _SLOTS_PER_DAY
 _DST_ANCHOR_SECONDS = 2 * 86_400
-_MAD_SCALE = 1.4826
-_VOL_FLOOR_RATIO = 0.25
-_VOL_MIN_EPS = 1e-6
 
 
 def _require_positive_float(value: object, name: str) -> float:
@@ -211,29 +209,6 @@ def _loo_medians(stats: _BucketStats, keys: NDArray[np.intp], vals: NDArray[np.f
     return np.where(cnt >= 2, np.where((cnt % 2) == 0, even_out, odd_out), np.nan)
 
 
-def _compute_tod_volatility(values: NDArray[np.float64], tod_slots: NDArray[np.intp]) -> NDArray[np.float64]:
-    if values.size < 2:
-        return np.ones(_SLOTS_PER_DAY, dtype=np.float64)
-    diffs = values[1:] - values[:-1]
-    valid = np.isfinite(diffs)
-    diff_tods = tod_slots[1:]
-    k, d = (diff_tods, diffs) if bool(np.all(valid)) else (diff_tods[valid], diffs[valid])
-    if d.size < 2:
-        return np.ones(_SLOTS_PER_DAY, dtype=np.float64)
-    cnts = np.bincount(k, minlength=_SLOTS_PER_DAY)
-    tod_mean = np.bincount(k, weights=d, minlength=_SLOTS_PER_DAY) / np.maximum(cnts, 1)
-    mad_stats = _compute_bucket_stats(k, np.abs(d - tod_mean[k]), _SLOTS_PER_DAY)
-    enough = mad_stats.counts >= 3
-    if bool(np.any(enough)):
-        global_mad = _MAD_SCALE * float(np.median(mad_stats.medians[enough]))
-    else:
-        global_mad = _MAD_SCALE * float(np.median(np.abs(d - float(np.median(d)))))
-    if global_mad <= _VOL_MIN_EPS:
-        return np.ones(_SLOTS_PER_DAY, dtype=np.float64)
-    tod_sigma = np.where(enough, _MAD_SCALE * mad_stats.medians, global_mad)
-    return np.maximum(tod_sigma, max(_VOL_MIN_EPS, _VOL_FLOOR_RATIO * global_mad))
-
-
 def _weighted_quantile(
     values: NDArray[np.float64], weights: NDArray[np.float64], target_quantile: float
 ) -> tuple[float, float]:
@@ -328,33 +303,31 @@ class RampBlendedSeasonalForecaster(Forecaster):
 
     def _calibrate_residuals(
         self, values: NDArray[np.float64], buckets: NDArray[np.intp], tod_slots: NDArray[np.intp],
-        seasonal: _SeasonalProfile, sigma: NDArray[np.float64], h_steps: int, blend_w: float,
-        ramp_factor: float, level_decay: float, target_quantile: float,
-    ) -> tuple[float, int, float]:
+        seasonal: _SeasonalProfile, h_steps: int, blend_w: float, ramp_factor: float, level_decay: float, target_quantile: float,
+    ) -> tuple[NDArray[np.float64], float, int, float]:
         max_s = values.size - 1 - h_steps
         if max_s < 0:
-            return 0.0, 0, 0.0
+            return np.ones(_SLOTS_PER_DAY, dtype=np.float64), 0.0, 0, 0.0
         stride = self._params.residual_stride_seconds // INTERVAL_SECONDS
         origins = np.arange(max_s % stride, max_s + 1, stride, dtype=np.intp)
         targets = origins + h_steps
         valid = np.isfinite(values[origins]) & np.isfinite(values[targets])
         origins, targets = origins[valid], targets[valid]
         if origins.size == 0:
-            return 0.0, 0, 0.0
-        slopes = _theil_sen_slopes(
-            values, origins, self._w_steps, self._diff_matrix, self._pair_i, self._pair_j, self._inv_dt
-        )
+            return np.ones(_SLOTS_PER_DAY, dtype=np.float64), 0.0, 0, 0.0
+        slopes = _theil_sen_slopes(values, origins, self._w_steps, self._diff_matrix, self._pair_i, self._pair_j, self._inv_dt)
         y_orig, y_targ = values[origins], values[targets]
         s_targ = _loo_medians(seasonal.bucket_stats, buckets[targets], y_targ)
         if seasonal.tod_stats is not None:
             loo_t = _loo_medians(seasonal.tod_stats, tod_slots[targets], y_targ)
             s_targ = np.where(np.isfinite(s_targ), s_targ, np.where(np.isfinite(loo_t), loo_t, seasonal.global_median))
         y_hat = blend_w * (y_orig + slopes * ramp_factor) + (1.0 - blend_w) * (s_targ + (y_orig - seasonal.profile[buckets[origins]]) * level_decay)
-        z_res = (y_targ - y_hat) / sigma[tod_slots[targets]]
-        decay = -math.log(2.0) * INTERVAL_SECONDS / (self._params.residual_half_life_days * 86_400.0)
-        weights = np.exp(((values.size - 1) - targets) * decay)
+        errs = y_targ - y_hat
+        sigma_tod, sigma_global = compute_smoothed_tod_sigma(errs, tod_slots[targets], stride_steps=stride)
+        z_res = errs / sigma_tod[tod_slots[targets]] if sigma_global > 0.0 else errs
+        weights = np.exp(((values.size - 1) - targets) * (-math.log(2.0) * INTERVAL_SECONDS / (self._params.residual_half_life_days * 86_400.0)))
         z_q, n_eff = _weighted_quantile(z_res, weights, target_quantile)
-        return z_q, int(z_res.size), n_eff
+        return sigma_tod, z_q, int(z_res.size), n_eff
 
     def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
         validate_predict_inputs(context, request)
@@ -372,20 +345,17 @@ class RampBlendedSeasonalForecaster(Forecaster):
         target_bucket, target_tod = _local_slot_for_ts(request.target_utc, tz)
         h_eff = request.target_utc - latest.timestamp_utc
         y_hat, blend_w, ramp_factor, level_decay = self._point_forecast(values, buckets, seasonal.profile, latest_idx, target_bucket, h_eff)
-        sigma = _compute_tod_volatility(values, tod_slots)
-        z_q, n_res, n_eff = self._calibrate_residuals(
-            values, buckets, tod_slots, seasonal, sigma, h_eff // INTERVAL_SECONDS,
-            blend_w, ramp_factor, level_decay, request.target_quantile,
+        sigma_tod, z_q, n_res, n_eff = self._calibrate_residuals(
+            values, buckets, tod_slots, seasonal, h_eff // INTERVAL_SECONDS, blend_w, ramp_factor, level_decay, request.target_quantile,
         )
         scale = float(latest.active_entities) if self._params.normalize_by_active_entities else 1.0
+        sigma_target = float(sigma_tod[target_tod])
         meta = (
             ("source_timestamp_utc", str(latest.timestamp_utc)), ("staleness_seconds", str(staleness)),
-            ("blend_weight", f"{blend_w:.6f}"), ("calibration_residuals", str(n_res)), ("effective_samples", f"{n_eff:.2f}"),
+            ("blend_weight", f"{blend_w:.6f}"), ("calibration_residuals", str(n_res)),
+            ("effective_samples", f"{n_eff:.2f}"), ("sigma_tod_kw", f"{sigma_target * scale:.6f}"),
         )
-        return Forecast(
-            context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
-            (y_hat + float(sigma[target_tod]) * z_q) * scale, self._spec.name, self._spec.version, meta,
-        )
+        return Forecast(context.series, request.origin_utc, request.horizon_seconds, request.target_quantile, (y_hat + sigma_target * z_q) * scale, self._spec.name, self._spec.version, meta)
 
 
 class RampBlendedSeasonalCodec(ForecasterCodec):

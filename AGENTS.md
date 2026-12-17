@@ -36,7 +36,7 @@ Keep `.github/workflows/*.yml` files **as small as possible** and put all shell 
 
 ## Manual Steps Handoff (Mandatory)
 
-Whenever an issue or PR requires manual steps from `wlindley` (for example: `.github/workflows/*.yml` edits or merges, `sudo bash infra/setup-vm.sh` / `infra/deploy/setup.sh`, Cloud Run deploys, GitHub App/ruleset/secret updates, or runner registration), create a dedicated GitHub issue:
+Whenever an issue or PR requires manual steps from `wlindley` (for example: `.github/workflows/*.yml` edits, `sudo bash infra/setup-vm.sh` / `infra/deploy/setup.sh`, Cloud Run deploys, GitHub App/ruleset/secret updates, or runner registration — never solely to merge a PR), create a dedicated GitHub issue:
 
 1. **Metadata**: Assign to `wlindley` and apply label `manual-step` (ensure the label exists idempotently with `gh label create manual-step --description "Manual steps required from repo owner" --color D93F0B --force`).
 2. **Marker header**: Begin the issue body with:
