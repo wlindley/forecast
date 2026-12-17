@@ -14,9 +14,11 @@ import requests
 
 from forecast_data.boundaries.object_store import ObjectStore
 from forecast_data.cli import main
+from forecast_data.hygiene import LoadBoundsCleaner, SourceHygienePolicy
 from forecast_data.models import (
     CatalogBatch, Entity, Observation, Quality, SourceBatch, SourceSpec, to_epoch_utc,
 )
+from forecast_data.storage import DuckDbParquetStore
 from forecast_data.sources.base import (
     BackfillPlan, BackfillUnit, DataSource, PollBatch, PollContext, ReconcileUnit,
 )
@@ -311,6 +313,41 @@ class CliTest(unittest.TestCase):
         )
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["results"][0]["source"], "caiso_sim")
+
+    def test_sanitize_subcommand_checks_cleans_and_supports_custom_sources(self) -> None:
+        ts = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))
+        store = DuckDbParquetStore(self.data_dir)
+        store.write_observations([
+            Observation(ts, "heatpump", "429", 1456.67, False, Quality.RECONCILED),
+            Observation(ts + 300, "heatpump", "10", 2.0, False, Quality.RECONCILED),
+            Observation(ts, "nz_emi", "ISL0661", -100.0, False, Quality.RECONCILED),
+            Observation(ts, "solar_sim", "S1", 999.0, False, Quality.RECONCILED),
+        ])
+        with StateDb(store.state_db_path) as db:
+            db.upsert_observations([Observation(ts + 600, "heatpump", "700", -500.0, False, Quality.LIVE)])
+
+        code_fail, out_fail, err_fail = self._run(["sanitize", "--source", "heatpump", "--dry-run", "--fail-on-violations"])
+        self.assertEqual(code_fail, 1, err_fail)
+        res_dry = json.loads(out_fail)["results"][0]
+        self.assertEqual((res_dry["parquet_rows_flagged"], res_dry["sqlite_rows_flagged"], res_dry["partitions_modified"]), (1, 1, 0))
+
+        code_clean, out_clean, err_clean = self._run(["sanitize", "--source", "heatpump"])
+        self.assertEqual(code_clean, 0, err_clean)
+        self.assertEqual(json.loads(out_clean)["results"][0]["partitions_modified"], 1)
+
+        code_ok, out_ok, err_ok = self._run(["sanitize", "--source", "all", "--dry-run", "--fail-on-violations"])
+        self.assertEqual(code_ok, 0, err_ok)
+        self.assertEqual(sum(r["parquet_rows_flagged"] + r["sqlite_rows_flagged"] for r in json.loads(out_ok)["results"]), 0)
+
+        custom_spec = SourceSpec(
+            "solar_sim", "Solar Sim", "UTC", date(2026, 1, 1),
+            hygiene=SourceHygienePolicy(observation_cleaners=(LoadBoundsCleaner(min_load_kw=-50.0, max_load_kw=50.0),)),
+        )
+        reg = default_registry()
+        reg.register(custom_spec, lambda _h, _e: reg.create("heatpump", _h, _e))
+        code_custom, out_custom, err_custom = self._run(["sanitize", "--source", "solar_sim"], registry=reg)
+        self.assertEqual(code_custom, 0, err_custom)
+        self.assertEqual(json.loads(out_custom)["results"][0]["parquet_rows_flagged"], 1)
 
 
 if __name__ == "__main__":
