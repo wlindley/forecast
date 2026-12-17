@@ -19,7 +19,7 @@ import {
   type PinballDisplayMode,
   type PinballSwitchInput,
 } from "./pinballDiagnostics";
-import { PinballDiagnosticsStrip } from "./PinballDiagnosticsStrip";
+import { AlignedChartsScroll, PinballDiagnosticsStrip } from "./PinballDiagnosticsStrip";
 
 export interface ForecastVsActualChartProps {
   readonly series: ActiveModelSeriesPayload;
@@ -147,10 +147,8 @@ export function ForecastVsActualChart({
       {!model.hasData ? (
         <p className="meta">No forecast or actual points in this window yet.</p>
       ) : (
-        <>
-          <div className="svg-scroll-wrap">
-            <ForecastSvg model={model} title={`${series.label} ${window} forecast vs actual chart`} />
-          </div>
+        <AlignedChartsScroll>
+          <ForecastSvg model={model} title={`${series.label} ${window} forecast vs actual chart`} />
           <PinballDiagnosticsStrip
             strip={strip}
             buildPinball={buildPinball}
@@ -158,7 +156,7 @@ export function ForecastVsActualChart({
             stepLabel={window === "24h" ? "Per-5m" : "Hourly"}
             titlePrefix={`${series.label} ${window}`}
           />
-        </>
+        </AlignedChartsScroll>
       )}
     </section>
   );

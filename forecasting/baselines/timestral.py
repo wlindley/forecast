@@ -25,6 +25,7 @@ from forecasting.baselines._timestral_math import (
 )
 from forecasting.models import (
     ArtifactManifest,
+    ComputeTier,
     Forecast,
     ForecastContext,
     ForecasterSpec,
@@ -161,6 +162,7 @@ class TimestralForecaster(Forecaster):
                 "Zero-shot Timestral TSFM probabilistic forecaster with heavy-tailed upper-tail "
                 "extrapolation (code Apache-2.0; Mistral weights under Modified MIT license)."
             ),
+            compute_tier=ComputeTier.HEAVY,
         )
 
     @property

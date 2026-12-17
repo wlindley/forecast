@@ -53,6 +53,25 @@ def _extract_quantile_matrix(raw_quantiles: Any, horizon_steps: int) -> NDArray[
     return np.asarray(matrix, dtype=np.float64)
 
 
+def _resolve_patch_size(model: Any) -> int:
+    patch_size = getattr(getattr(model, "config", None), "patch_size", None)
+    if isinstance(patch_size, int) and not isinstance(patch_size, bool) and patch_size > 1:
+        return patch_size
+    return 1
+
+
+def _pad_to_patch_multiple(
+    values: NDArray[np.float32], valid_mask: NDArray[np.bool_], patch_size: int
+) -> tuple[NDArray[np.float32], NDArray[np.bool_]]:
+    rem = int(values.size) % patch_size
+    if rem == 0:
+        return values, valid_mask
+    pad = patch_size - rem
+    padded_values = np.concatenate((np.zeros(pad, dtype=np.float32), values))
+    padded_mask = np.concatenate((np.zeros(pad, dtype=np.bool_), valid_mask))
+    return padded_values, padded_mask
+
+
 def _default_load_model(checkpoint_id: str, device: str) -> Any:
     return Toto2Model.from_pretrained(checkpoint_id).to(torch.device(device)).eval()
 
@@ -86,10 +105,11 @@ class TorchTotoBackend(TotoBackend):
         model = self._get_model(checkpoint_id, device)
         dev = torch.device(device)
         clean = np.where(valid_mask, values, np.float32(0.0)).astype(np.float32, copy=False)
-        target = torch.as_tensor(clean, dtype=torch.float32, device=dev).reshape(1, 1, -1)
-        target_mask = torch.as_tensor(valid_mask, dtype=torch.bool, device=dev).reshape(1, 1, -1)
+        padded_values, padded_mask = _pad_to_patch_multiple(clean, valid_mask, _resolve_patch_size(model))
+        target = torch.as_tensor(padded_values, dtype=torch.float32, device=dev).reshape(1, 1, -1)
+        target_mask = torch.as_tensor(padded_mask, dtype=torch.bool, device=dev).reshape(1, 1, -1)
         series_ids = torch.zeros((1, 1), dtype=torch.long, device=dev)
-        kwargs: dict[str, Any] = {"horizon": horizon_steps, "has_missing_values": not bool(valid_mask.all())}
+        kwargs: dict[str, Any] = {"horizon": horizon_steps, "has_missing_values": not bool(padded_mask.all())}
         if decode_block_size is not None:
             kwargs["decode_block_size"] = decode_block_size
         with torch.inference_mode():

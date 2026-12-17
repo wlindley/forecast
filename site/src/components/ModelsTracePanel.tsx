@@ -17,7 +17,7 @@ import {
   type CombinedWqlSeriesInput,
   type PinballDisplayMode,
 } from "./pinballDiagnostics";
-import { OverlayPinballDiagnosticsStrip, PinballDiagnosticsStrip } from "./PinballDiagnosticsStrip";
+import { AlignedChartsScroll, OverlayPinballDiagnosticsStrip, PinballDiagnosticsStrip } from "./PinballDiagnosticsStrip";
 
 function TraceSvg({ model, title }: { readonly model: TraceChartModel; readonly title: string }): ReactElement {
   return (
@@ -244,8 +244,8 @@ function OverlayTraceBody({
       {!model.hasData ? (
         <p className="meta">No trace points available in this view mode.</p>
       ) : (
-        <>
-          <div className="svg-scroll-wrap"><OverlayTraceSvg model={model} title={title} /></div>
+        <AlignedChartsScroll>
+          <OverlayTraceSvg model={model} title={title} />
           <OverlayPinballDiagnosticsStrip
             strips={strips}
             buildCombinedWql={buildCombinedWql}
@@ -253,7 +253,7 @@ function OverlayTraceBody({
             stepLabel={viewMode === "detail" ? "Per-5m" : "Hourly"}
             titlePrefix={`${traces[0].modelAlias} overlay`}
           />
-        </>
+        </AlignedChartsScroll>
       )}
     </>
   );
@@ -293,8 +293,8 @@ function SingleTraceBody({
       {!model.hasData ? (
         <p className="meta">No trace points available in this view mode.</p>
       ) : (
-        <>
-          <div className="svg-scroll-wrap"><TraceSvg model={model} title={title} /></div>
+        <AlignedChartsScroll>
+          <TraceSvg model={model} title={title} />
           <PinballDiagnosticsStrip
             strip={strip}
             buildPinball={buildPinball}
@@ -302,7 +302,7 @@ function SingleTraceBody({
             stepLabel={viewMode === "detail" ? "Per-5m" : "Hourly"}
             titlePrefix={`${trace.modelAlias} ${trace.seriesId}`}
           />
-        </>
+        </AlignedChartsScroll>
       )}
     </>
   );
