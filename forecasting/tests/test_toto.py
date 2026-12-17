@@ -209,9 +209,13 @@ class TotoExtrapolationAndForecastTest(unittest.TestCase):
 
         skewed = np.array([80.0, 85.0, 90.0, 95.0, 100.0, 102.0, 104.0, 106.0, 130.0], dtype=np.float64)
         q999_skew, _ = extrapolate_toto_quantile(skewed, 0.999, df)
-        t_80, t_90, t_999 = float(special.stdtrit(df, 0.8)), float(special.stdtrit(df, 0.9)), float(special.stdtrit(df, 0.999))
-        expected_skew = 130.0 + ((130.0 - 106.0) / (t_90 - t_80)) * (t_999 - t_90)
+        t_90, t_999 = float(special.stdtrit(df, 0.9)), float(special.stdtrit(df, 0.999))
+        expected_skew = 130.0 + ((130.0 - 100.0) / t_90) * (t_999 - t_90)
         self.assertAlmostEqual(q999_skew, expected_skew, places=9)
+        self.assertEqual(TotoConfig().tail_df, 15.0)
+        q99_default, ext99 = extrapolate_toto_quantile(skewed, 0.99, TotoConfig().tail_df)
+        self.assertTrue(ext99)
+        self.assertLess(q99_default, extrapolate_toto_quantile(skewed, 0.99, 4.0)[0])
 
         crossed = exact_t[::-1].copy()
         self.assertAlmostEqual(extrapolate_toto_quantile(crossed, 0.999, df)[0], q999, places=9)

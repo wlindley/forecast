@@ -123,24 +123,18 @@ def _validate_and_sort_quantiles(
     return np.asarray(levels, dtype=np.float64), np.sort(values.astype(np.float64, copy=False))
 
 
-def _extrapolate_upper_tail(q50: float, q80: float, q90: float, target_quantile: float, tail_df: float) -> float:
-    t80 = float(student_t.ppf(0.80, tail_df))
-    t90 = float(student_t.ppf(_UPPER_TAIL_ANCHOR, tail_df))
+def _extrapolate_upper_tail(q50: float, q_hi: float, hi_level: float, target_quantile: float, tail_df: float) -> float:
+    t_hi = float(student_t.ppf(hi_level, tail_df))
     tq = float(student_t.ppf(target_quantile, tail_df))
-    sigma_50_90 = max(0.0, q90 - q50) / t90
-    sigma_80_90 = max(0.0, q90 - q80) / (t90 - t80)
-    sigma = max(sigma_50_90, sigma_80_90)
-    return q90 + sigma * (tq - t90)
+    sigma = max(0.0, q_hi - q50) / t_hi
+    return q_hi + sigma * (tq - t_hi)
 
 
-def _extrapolate_lower_tail(q10: float, q20: float, q50: float, target_quantile: float, tail_df: float) -> float:
-    t80 = float(student_t.ppf(0.80, tail_df))
-    t90 = float(student_t.ppf(_UPPER_TAIL_ANCHOR, tail_df))
+def _extrapolate_lower_tail(q_lo: float, q50: float, lo_level: float, target_quantile: float, tail_df: float) -> float:
+    t_hi = float(student_t.ppf(1.0 - lo_level, tail_df))
     tq = float(student_t.ppf(1.0 - target_quantile, tail_df))
-    sigma_10_50 = max(0.0, q50 - q10) / t90
-    sigma_10_20 = max(0.0, q20 - q10) / (t90 - t80)
-    sigma = max(sigma_10_50, sigma_10_20)
-    return q10 - sigma * (tq - t90)
+    sigma = max(0.0, q50 - q_lo) / t_hi
+    return q_lo - sigma * (tq - t_hi)
 
 
 def extract_target_quantile(
@@ -151,14 +145,10 @@ def extract_target_quantile(
     tail_df: float,
 ) -> tuple[float, bool]:
     lvls, sorted_vals = _validate_and_sort_quantiles(levels, values)
-    if target_quantile > _UPPER_TAIL_ANCHOR:
-        q50 = float(np.interp(0.50, lvls, sorted_vals))
-        q80 = float(np.interp(0.80, lvls, sorted_vals))
-        q90 = float(np.interp(_UPPER_TAIL_ANCHOR, lvls, sorted_vals))
-        return _extrapolate_upper_tail(q50, q80, q90, target_quantile, tail_df), True
-    if target_quantile < _LOWER_TAIL_ANCHOR:
-        q10 = float(np.interp(_LOWER_TAIL_ANCHOR, lvls, sorted_vals))
-        q20 = float(np.interp(0.20, lvls, sorted_vals))
-        q50 = float(np.interp(0.50, lvls, sorted_vals))
-        return _extrapolate_lower_tail(q10, q20, q50, target_quantile, tail_df), True
-    return float(np.interp(target_quantile, lvls, sorted_vals)), False
+    lo_level, hi_level = float(lvls[0]), float(lvls[-1])
+    if lo_level <= target_quantile <= hi_level:
+        return float(np.interp(target_quantile, lvls, sorted_vals)), False
+    q50 = float(np.interp(0.50, lvls, sorted_vals))
+    if target_quantile > hi_level:
+        return _extrapolate_upper_tail(q50, float(sorted_vals[-1]), hi_level, target_quantile, tail_df), True
+    return _extrapolate_lower_tail(float(sorted_vals[0]), q50, lo_level, target_quantile, tail_df), True
