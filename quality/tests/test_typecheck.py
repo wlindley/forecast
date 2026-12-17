@@ -22,6 +22,13 @@ _MYPY_FLAGS: tuple[str, ...] = (
 
 class QualityTypecheckTest(unittest.TestCase):
     def test_mypy_passes_for_quality(self) -> None:
+        covered = {
+            item.strip().strip("/")
+            for item in os.environ.get("FORECAST_CONSOLIDATED_MYPY_TARGETS", "").split(",")
+            if item.strip()
+        }
+        if "quality" in covered:
+            return
         cmd = [sys.executable, "-m", "mypy", *_MYPY_FLAGS, "quality"]
         result = subprocess.run(cmd, cwd=_REPO_ROOT, capture_output=True, text=True, check=False)
         output = (result.stdout + result.stderr).strip()

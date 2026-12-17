@@ -25,8 +25,32 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - id: setup-python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: astral-sh/setup-uv@v5
+      - name: Cache Python virtualenv
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/forecast-venv
+          key: venv-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('requirements.txt') }}
+      - name: Cache site node_modules
+        uses: actions/cache@v4
+        with:
+          path: site/node_modules
+          key: node-modules-${{ runner.os }}-node22-${{ hashFiles('site/package-lock.json') }}
+      - name: Cache mypy incremental state
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/forecast-mypy
+          key: mypy-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('requirements.txt') }}-${{ github.sha }}
+          restore-keys: |
+            mypy-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('requirements.txt') }}-
       - name: Run unit tests
+        env:
+          TEST_JOBS: "4"
         run: bash infra/workflows/tests.sh

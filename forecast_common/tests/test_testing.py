@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import os
 import subprocess
 import unittest
 from collections.abc import Sequence
@@ -9,9 +10,11 @@ from pathlib import Path
 
 from forecast_common.clock import Clock
 from forecast_common.testing import (
+    CONSOLIDATED_MYPY_ENV,
     FakeClock,
     assert_bash_syntax_and_shellcheck,
     assert_mypy_passes,
+    is_mypy_target_covered,
 )
 
 
@@ -65,6 +68,24 @@ class TestingHelpersTest(unittest.TestCase):
             assert_mypy_passes(self, "pkg_a", run_cmd=fail_runner)
         with self.assertRaises(ValueError):
             assert_mypy_passes(self, (), run_cmd=ok_runner)
+
+    def test_consolidated_mypy_coverage_check_is_fail_closed(self) -> None:
+        self.assertFalse(is_mypy_target_covered("pkg_a", {}))
+        self.assertTrue(is_mypy_target_covered("pkg_a", {CONSOLIDATED_MYPY_ENV: "pkg_a,pkg_b"}))
+        self.assertTrue(is_mypy_target_covered(("pkg_a/", "pkg_b"), {CONSOLIDATED_MYPY_ENV: "pkg_a, pkg_b"}))
+        self.assertFalse(is_mypy_target_covered(("pkg_a", "pkg_c"), {CONSOLIDATED_MYPY_ENV: "pkg_a,pkg_b"}))
+        previous = os.environ.get(CONSOLIDATED_MYPY_ENV)
+        os.environ[CONSOLIDATED_MYPY_ENV] = "nonexistent_pkg_xyz"
+        try:
+            assert_mypy_passes(self, "nonexistent_pkg_xyz")
+            ok_runner = _ScriptedRunner([subprocess.CompletedProcess(["mypy"], 0, "", "")])
+            assert_mypy_passes(self, "nonexistent_pkg_xyz", run_cmd=ok_runner)
+            self.assertEqual(len(ok_runner.calls), 1)
+        finally:
+            if previous is None:
+                os.environ.pop(CONSOLIDATED_MYPY_ENV, None)
+            else:
+                os.environ[CONSOLIDATED_MYPY_ENV] = previous
 
     def test_assert_bash_syntax_and_shellcheck_runs_both_and_skips_when_missing(self) -> None:
         scripts = [Path("/repo/infra/a.sh"), Path("/repo/infra/b.sh")]

@@ -7,17 +7,23 @@ import unittest
 from pathlib import Path
 
 from run_tests import (
+    CONSOLIDATED_MYPY_ENV,
+    CONSOLIDATED_MYPY_SUITE,
+    CONSOLIDATED_MYPY_TARGETS,
     REQUIRED_SUITES,
     CoverageOutcome,
     RunReport,
     SuiteResult,
     TestSuite,
+    default_jobs,
     discover_suites,
     main,
+    merge_shard_results,
     parse_tests_run,
     resolve_top_level_dir,
     run_all_suites,
     select_suites,
+    shard_suite_modules,
 )
 from tests.fakes import FakeRunner
 
@@ -235,6 +241,128 @@ class CliAndEndToEndTest(unittest.TestCase):
         self.assertEqual(discovered["tools/issue_agent/tests"], "tools")
         self.assertEqual(discovered["infra/budget-guard/tests"], "infra/budget-guard")
         self.assertIsNone(discovered["infra/github/tests"])
+
+    def test_consolidated_mypy_targets_cover_every_typecheck_suite(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        covered = set(CONSOLIDATED_MYPY_TARGETS)
+        for path in sorted(repo_root.rglob("test_typecheck.py")):
+            if "node_modules" in path.parts or ".git" in path.parts:
+                continue
+            pkg_root = path.relative_to(repo_root).parents[1].as_posix()
+            self.assertTrue(
+                any(target == pkg_root or target.startswith(pkg_root + "/") for target in covered),
+                f"{path} is not covered by CONSOLIDATED_MYPY_TARGETS",
+            )
+
+
+class ParallelShardingAndMypyTest(unittest.TestCase):
+    def test_default_jobs_caps_low_memory_hosts_and_scales_with_cpus(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            low_mem = Path(tmp) / "low_meminfo"
+            low_mem.write_text("MemTotal:        3800000 kB\n", encoding="utf-8")
+            high_mem = Path(tmp) / "high_meminfo"
+            high_mem.write_text("MemTotal:       16000000 kB\n", encoding="utf-8")
+            self.assertEqual(default_jobs(cpu_count=4, meminfo_path=low_mem), 1)
+            self.assertEqual(default_jobs(cpu_count=8, meminfo_path=high_mem), 4)
+            self.assertEqual(default_jobs(cpu_count=2, meminfo_path=high_mem), 2)
+            self.assertEqual(default_jobs(cpu_count=3, meminfo_path=Path(tmp) / "missing"), 3)
+
+    def test_shard_suite_modules_balances_large_suites_and_skips_small_or_unrooted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _touch(root / "big" / "__init__.py")
+            _touch(root / "big" / "tests" / "__init__.py")
+            for idx in range(6):
+                _touch(root / "big" / "tests" / f"test_{idx:02d}.py", "x" * ((idx + 1) * 100))
+            suite = TestSuite("big/tests", ".")
+            self.assertEqual(shard_suite_modules(suite, root, jobs=1, min_files=4, min_bytes=100), ())
+            self.assertEqual(shard_suite_modules(TestSuite("big/tests", None), root, jobs=3, min_files=4, min_bytes=100), ())
+            shards = shard_suite_modules(suite, root, jobs=3, min_files=4, min_bytes=100)
+        self.assertEqual(len(shards), 3)
+        flattened = sorted(mod for shard in shards for mod in shard)
+        self.assertEqual(flattened, [f"big.tests.test_{idx:02d}" for idx in range(6)])
+        cmd = suite.command(python_bin="py3", verbose=False, modules=shards[0])
+        self.assertEqual(cmd[:3], ("py3", "-m", "unittest"))
+        self.assertEqual(cmd[3:], shards[0])
+
+    def test_merge_shard_results_aggregates_counts_and_propagates_failures(self) -> None:
+        suite = TestSuite("pkg/tests", ".")
+        ok1 = SuiteResult(suite, 0, 4, "out1\n", 1.2)
+        ok2 = SuiteResult(suite, 0, 6, "out2\n", 0.8)
+        merged_ok = merge_shard_results(suite, (ok1, ok2))
+        self.assertTrue(merged_ok.passed)
+        self.assertEqual(merged_ok.tests_run, 10)
+        self.assertAlmostEqual(merged_ok.duration_seconds, 2.0)
+
+        merged_fail = merge_shard_results(suite, (ok1, SuiteResult(suite, 1, 2, "err\n", 0.5)))
+        self.assertFalse(merged_fail.passed)
+        self.assertEqual(merged_fail.returncode, 1)
+
+        merged_zero = merge_shard_results(suite, (ok1, SuiteResult(suite, 0, 0, "Ran 0 tests\n", 0.1)))
+        self.assertFalse(merged_zero.passed)
+        self.assertEqual(merged_zero.tests_run, 0)
+
+        merged_none = merge_shard_results(suite, (ok1, SuiteResult(suite, 0, None, "boom\n", 0.1)))
+        self.assertFalse(merged_none.passed)
+        self.assertIsNone(merged_none.tests_run)
+
+    def test_parallel_and_consolidated_mypy_runs_once_and_preserves_result_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("a", "b", "c"):
+                _touch(root / name / "tests" / f"test_{name}.py")
+            cache_dir = root / "mypy_cache"
+            fake = FakeRunner({
+                "a/tests": (0, "Ran 2 tests in 0.01s\nOK\n"),
+                "b/tests": (0, "Ran 3 tests in 0.01s\nOK\n"),
+                "c/tests": (0, "Ran 4 tests in 0.01s\nOK\n"),
+                "mypy": (0, "Success: no issues found\n"),
+            })
+            report = run_all_suites(
+                root, required_suites=frozenset(), run_cmd=fake, jobs=2,
+                consolidated_mypy=True, mypy_cache_dir=cache_dir,
+            )
+        self.assertTrue(report.ok)
+        self.assertEqual([r.suite.start_dir for r in report.results], ["a/tests", "b/tests", "c/tests", CONSOLIDATED_MYPY_SUITE])
+        self.assertEqual(report.total_tests, 10)
+        mypy_calls = [c for c, _ in fake.calls if "mypy" in c]
+        self.assertEqual(len(mypy_calls), 1)
+        self.assertIn("--cache-dir", mypy_calls[0])
+        self.assertIn(str(cache_dir), mypy_calls[0])
+        self.assertNotIn("--no-incremental", mypy_calls[0])
+        suite_envs = [env for (cmd, _), env in zip(fake.calls, fake.envs) if "-s" in cmd]
+        self.assertTrue(all(env is not None and CONSOLIDATED_MYPY_ENV in env for env in suite_envs))
+
+    def test_consolidated_mypy_skipped_when_filtered_and_rejects_bad_jobs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _touch(root / "a" / "tests" / "test_a.py")
+            fake = FakeRunner({"a/tests": (0, "Ran 1 test in 0.01s\nOK\n")})
+            report = run_all_suites(
+                root, required_suites=frozenset(), filters=("a/tests",),
+                run_cmd=fake, jobs=2, consolidated_mypy=True,
+            )
+            self.assertTrue(report.ok)
+            self.assertEqual([r.suite.start_dir for r in report.results], ["a/tests"])
+            with self.assertRaises(ValueError):
+                run_all_suites(root, required_suites=frozenset(), run_cmd=fake, jobs=0)
+
+    def test_sharded_suite_runs_real_unittest_modules_end_to_end(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _touch(root / "demo" / "__init__.py")
+            _touch(root / "demo" / "tests" / "__init__.py")
+            for idx in range(16):
+                pad = " " * 13_000
+                _touch(
+                    root / "demo" / "tests" / f"test_m{idx:02d}.py",
+                    f"import unittest\nPAD = {pad!r}\nclass T{idx}(unittest.TestCase):\n"
+                    f"    def test_ok(self): self.assertEqual({idx}, {idx})\n",
+                )
+            buf = io.StringIO()
+            rc = main(["-j", "2", "--quiet", "demo/tests"], repo_root=root, stream=buf)
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertIn("1/1 suites passed (16 tests)", buf.getvalue())
 
 
 if __name__ == "__main__":
