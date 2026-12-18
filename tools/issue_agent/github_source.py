@@ -159,9 +159,13 @@ class GitHubSource:
     def _entries(self, path: str, kind: EntryKind) -> list[Entry]:
         return [_entry(item, kind) for item in self._api(path)]
 
-    def _thread(self, kind: Kind, raw: dict, extra: list[Entry], *, manual_step: bool = False) -> Thread:
+    def _thread(
+        self, kind: Kind, raw: dict, extra: list[Entry], *, manual_step: bool = False, mention_only: bool = False,
+    ) -> Thread:
         entries = (_entry(raw, EntryKind.ISSUE_BODY), *extra)
-        return Thread(kind, raw["number"], raw["title"], raw["url"], entries, manual_step=manual_step)
+        return Thread(
+            kind, raw["number"], raw["title"], raw["url"], entries, manual_step=manual_step, mention_only=mention_only,
+        )
 
     def _open_issue_raws(self) -> list[dict]:
         owner_raws = self._list("issue", _OPEN_ISSUE_FIELDS, "--author", self._owner)
@@ -231,13 +235,18 @@ class GitHubSource:
 
     def pull_requests(self) -> list[Thread]:
         fields = "number,title,url,author,body,createdAt"
-        raws = filter(self._opened_by_agent, self._list("pr", fields))
-        return [self._thread(Kind.PULL_REQUEST, r, self._pr_entries_and_decisions(r["number"])[0])
-                for r in raws]
+        raws = filter(self._is_shepherd_pr, self._list("pr", fields))
+        return [
+            self._thread(
+                Kind.PULL_REQUEST, r, self._pr_entries_and_decisions(r["number"])[0],
+                mention_only=not self._opened_by_agent(r),
+            )
+            for r in raws
+        ]
 
     def _build_pr_state(self, raw: dict) -> PullRequestState:
         entries, decisions = self._pr_entries_and_decisions(raw["number"])
-        thread = self._thread(Kind.PULL_REQUEST, raw, entries)
+        thread = self._thread(Kind.PULL_REQUEST, raw, entries, mention_only=not self._opened_by_agent(raw))
         state = PullRequestState(
             thread=thread,
             head_ref=raw["headRefName"],
