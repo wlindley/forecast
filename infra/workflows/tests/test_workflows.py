@@ -429,6 +429,29 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             line = log.read_text(encoding="utf-8").strip()
             self.assertEqual(line, f"tools/run_tests.py --jobs 4 --consolidated-mypy --mypy-cache-dir {mypy_cache}")
 
+    def test_post_merge_manual_steps_sh_invokes_python_module(self) -> None:
+        script = WORKFLOW_SCRIPTS_DIR / "post-merge-manual-steps.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            event_file = root / "event.json"
+            event_file.write_text('{"pull_request": {"number": 244, "merged": true}}', encoding="utf-8")
+            log = root / "calls.log"
+            harness = f'python3() {{ echo "${{PYTHONPATH:-}}|$*" >> "{log}"; }}; main'
+            res = _source_run(
+                script,
+                harness,
+                env={
+                    "GITHUB_EVENT_PATH": str(event_file),
+                    "GITHUB_REPOSITORY": "wlindley/forecast",
+                    "PYTHONPATH": "",
+                },
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(
+                log.read_text(encoding="utf-8").strip(),
+                f"tools|-m issue_agent.post_merge_manual_step --event-path {event_file} --repo wlindley/forecast --owner wlindley",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

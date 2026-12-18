@@ -20,6 +20,7 @@ main() {
       --repo wlindley/forecast \
       --owner wlindley \
       --agent-login "forecast-agent[bot]" \
+      --agent-login "github-actions[bot]" \
       --app-config tools/issue_agent/app.json
 }
 
