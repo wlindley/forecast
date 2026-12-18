@@ -174,6 +174,13 @@ class OwnerAuthoredPrPolicyTest(unittest.TestCase):
         self.assertEqual(classify_pr(same_ts, TRUST), Eligibility.NOT_APPROVED)
         reapproved = self._owner_pr(self._comment("approved", 5, 1), self._comment("wait", 6, 2), self._comment("Approved.", 7, 3))
         self.assertEqual(classify_pr(reapproved, TRUST), Eligibility.ELIGIBLE)
+        mentioned_thread = Thread(
+            Kind.PULL_REQUEST, 42, "Manual PR", "https://example/42",
+            (Entry(OWNER, "Manual PR", at(0), kind=EntryKind.ISSUE_BODY), self._comment("@forecast-agent fix", 5, 1)),
+            mention_only=True,
+        )
+        mentioned_pr = PullRequestState(mentioned_thread, "fix", "a" * 40, "main", False, False, False, (), CheckStatus.PASSED)
+        self.assertEqual(classify_pr(mentioned_pr, TRUST), Eligibility.DEFER_TO_WORKER)
 
     def test_owner_pr_escalation_pauses_until_strictly_newer_approval(self) -> None:
         esc = format_escalation_comment(42, "a" * 40, "ci fail", ["test failed"], "Fixed", ["a.py"])
