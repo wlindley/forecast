@@ -6,8 +6,9 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "${SCRIPT_DIR}/lib.sh"
 
 check_db_readiness() {
+  local timeout=${DB_READINESS_TIMEOUT_SECONDS:-60}
   local body
-  if ! body=$(curl -fsS --max-time 10 http://127.0.0.1:8080/api/health?mode=ready 2>&1); then
+  if ! body=$(curl -fsS --max-time "${timeout}" http://127.0.0.1:8080/api/health?mode=ready 2>&1); then
     echo "DB readiness check failed: ${body}" >&2
     return 1
   fi
@@ -16,6 +17,7 @@ check_db_readiness() {
 collect_sections() {
   local history_dir=$1
   local max_age=${ACTIVE_MODEL_MAX_AGE_SECONDS:-3600}
+  local health_timeout=${PIPELINE_HEALTH_TIMEOUT_SECONDS:-60}
   local failed=()
 
   if ! check_db_readiness; then
@@ -31,7 +33,8 @@ collect_sections() {
   if ! python3 -m status_page import-external \
     --section pipeline_health \
     --url http://127.0.0.1:8080/api/snapshots/pipeline_health \
-    --history-dir "${history_dir}"; then
+    --history-dir "${history_dir}" \
+    --timeout "${health_timeout}"; then
     failed+=("pipeline_health")
   fi
   if ! python3 -m status_page collect-ops-harness \

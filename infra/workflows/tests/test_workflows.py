@@ -337,6 +337,26 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
                 ],
             )
 
+    def test_agents_vm_snapshots_uses_extended_readiness_and_pipeline_health_timeouts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log_file = Path(tmp) / "calls.log"
+            harness = (
+                f'curl() {{ echo "curl:$*" >> "{log_file}"; echo ok; }}; '
+                f'python3() {{ echo "py:$*" >> "{log_file}"; }}; '
+                f'collect_sections "{tmp}"'
+            )
+            res = _source_run(
+                AGENTS_VM_SNAPSHOTS_SH,
+                harness,
+                env={"GITHUB_REPOSITORY": "wlindley/forecast"},
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            calls = log_file.read_text(encoding="utf-8").splitlines()
+            self.assertIn("--max-time 60", calls[0])
+            self.assertIn("http://127.0.0.1:8080/api/health?mode=ready", calls[0])
+            self.assertIn("--section pipeline_health", calls[2])
+            self.assertIn("--timeout 60", calls[2])
+
     def test_status_page_fast_subcommand_reuses_in_ci_and_skips_push(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -554,6 +554,20 @@ def _check_sqlite_ready(
     return DbCheckStatus(True, "ok")
 
 
+def _sqlite_file_fingerprint(db_path: pathlib.Path) -> tuple[int, int, int, int, int] | None:
+    try:
+        st = db_path.stat()
+    except OSError:
+        return None
+    wal = db_path.with_name(f"{db_path.name}-wal")
+    try:
+        wst = wal.stat()
+        wal_mtime, wal_size = wst.st_mtime_ns, wst.st_size
+    except OSError:
+        wal_mtime, wal_size = 0, 0
+    return (st.st_ino, st.st_mtime_ns, st.st_size, wal_mtime, wal_size)
+
+
 class AnalyticsService:
 
     def __init__(
@@ -574,6 +588,8 @@ class AnalyticsService:
         self._query_sem = threading.Semaphore(max_concurrent_queries) if max_concurrent_queries is not None else None
         self._freshness_lock = threading.Lock()
         self._freshness_cache: tuple[tuple[tuple[str, int, int], ...], dict[str, SourceFreshnessStats]] | None = None
+        self._readiness_lock = threading.Lock()
+        self._readiness_cache: dict[str, tuple[tuple[int, int, int, int, int], DbCheckStatus]] = {}
         self._specs: dict[str, SourceSpec] = {}
         for spec in specs:
             if spec.source_id in self._specs:
@@ -644,11 +660,31 @@ class AnalyticsService:
     def get_liveness(self) -> LivenessSummary:
         return LivenessSummary(status="ok", now_utc=to_epoch_utc(self._clock.now_utc()))
 
+    def _check_cached_readiness(
+        self, key: str, db_path: pathlib.Path, *, expected_schema_version: int | None = None
+    ) -> DbCheckStatus:
+        with self._readiness_lock:
+            fp = _sqlite_file_fingerprint(db_path)
+            if fp is None:
+                self._readiness_cache.pop(key, None)
+                return DbCheckStatus(True, "absent")
+            cached = self._readiness_cache.get(key)
+            if cached is not None and cached[0] == fp:
+                return cached[1]
+            result = _check_sqlite_ready(db_path, expected_schema_version=expected_schema_version)
+            if result.ok:
+                self._readiness_cache[key] = (fp, result)
+            else:
+                self._readiness_cache.pop(key, None)
+            return result
+
     def get_readiness(self) -> ReadinessSummary:
         now_utc = to_epoch_utc(self._clock.now_utc())
         databases = {
-            "state": _check_sqlite_ready(self._store.state_db_path, expected_schema_version=SCHEMA_VERSION),
-            "forecasting": _check_sqlite_ready(self._store.data_dir / "forecasting.sqlite"),
+            "state": self._check_cached_readiness(
+                "state", self._store.state_db_path, expected_schema_version=SCHEMA_VERSION
+            ),
+            "forecasting": self._check_cached_readiness("forecasting", self._store.data_dir / "forecasting.sqlite"),
         }
         status = "ok" if all(item.ok for item in databases.values()) else "error"
         return ReadinessSummary(status=status, now_utc=now_utc, databases=databases)
