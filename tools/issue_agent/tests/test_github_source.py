@@ -303,7 +303,7 @@ class PullRequestStatesTest(unittest.TestCase):
         }
         fake = FakeGh(prs=[owner_unapproved, owner_approved, untrusted], api=api, objects=objects)
         src = GitHubSource(REPO, OWNER, fake, agent_logins={BOT})
-        self.assertEqual(src.pull_requests(), [])
+        self.assertEqual([(t.number, t.mention_only) for t in src.pull_requests()], [(7, True), (8, True)])
         self.assertEqual(src.pending(), [])
         states = src.pull_request_states()
         self.assertEqual([s.thread.number for s in states], [7, 8])
@@ -312,6 +312,31 @@ class PullRequestStatesTest(unittest.TestCase):
         self.assertFalse(any(sha_unapproved in " ".join(c) for c in fake.calls))
         self.assertFalse(any("issues/9/comments" in " ".join(c) for c in fake.calls))
         self.assertFalse(any(sha_untrusted in " ".join(c) for c in fake.calls))
+
+    def test_owner_pr_wakes_on_agent_mention_and_acknowledges_comment_only(self) -> None:
+        owner_comment_pr = raw(10, "Manual PR", {"login": OWNER})
+        owner_inline_pr = raw(11, "Manual PR 2", {"login": OWNER})
+        untrusted_pr = raw(12, "Fork PR", {"login": "mallory"})
+        api = {
+            f"repos/{REPO}/issues/10/comments": [rest("@forecast-agent please check", 5, comment_id=901)],
+            f"repos/{REPO}/pulls/11/comments": [rest("@forecast-agent simplify", 6, comment_id=902)],
+            f"repos/{REPO}/issues/12/comments": [rest("@forecast-agent hi", 7, comment_id=903)],
+        }
+        fake = FakeGh(prs=[owner_comment_pr, owner_inline_pr, untrusted_pr], api=api)
+        src = GitHubSource(REPO, OWNER, fake, agent_logins={BOT})
+        found = src.pending()
+        self.assertEqual([(t.kind, t.number, t.mention_only) for t in found], [
+            (Kind.PULL_REQUEST, 10, True),
+            (Kind.PULL_REQUEST, 11, True),
+        ])
+        for item in found:
+            src.acknowledge(item)
+        posts = [c for c in fake.calls if "--method" in c]
+        self.assertEqual(posts, [
+            ["api", "--method", "POST", f"repos/{REPO}/issues/comments/901/reactions", "-f", "content=eyes"],
+            ["api", "--method", "POST", f"repos/{REPO}/pulls/comments/902/reactions", "-f", "content=eyes"],
+        ])
+        self.assertFalse(any("issues/12/comments" in " ".join(c) for c in fake.calls))
 
 
 class ManualStepSourceTest(unittest.TestCase):

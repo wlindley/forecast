@@ -154,7 +154,7 @@ def latest_escalation_at(thread: Thread, trust: Trust) -> datetime | None:
 def classify_pr(pr: PullRequestState, trust: Trust) -> Eligibility:
     if pr.is_draft or pr.is_cross_repo or pr.base_ref != "main":
         return Eligibility.INELIGIBLE
-    if not is_owner_authored(pr, trust.owner) and pr.thread.needs_response(trust):
+    if (not is_owner_authored(pr, trust.owner) or pr.thread.mention_only) and pr.thread.needs_response(trust):
         return Eligibility.DEFER_TO_WORKER
     approval = latest_owner_approval(pr, trust)
     if approval is None:
