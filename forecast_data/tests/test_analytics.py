@@ -432,6 +432,24 @@ class AnalyticsServiceTest(unittest.TestCase):
         self.assertEqual([(p.load_kw, p.active_entities) for p in isl], [(None, 10.0), (5000.0, 50.0)])
         self.assertEqual([(p.load_kw, p.active_entities) for p in reg], [(1000.0, 10.0), (5000.0, 50.0)])
 
+    def test_readiness_caches_healthy_db_and_invalidates_on_change(self) -> None:
+        with StateDb(self.store.state_db_path):
+            pass
+        first = self.svc.get_readiness()
+        self.assertEqual(first.status, "ok")
+        self.assertEqual(first.databases["state"].detail, "ok")
+        self.assertEqual(first.databases["forecasting"].detail, "absent")
+        self.assertIn("state", self.svc._readiness_cache)
+
+        second = self.svc.get_readiness()
+        self.assertEqual(second.status, "ok")
+
+        self.store.state_db_path.write_bytes(b"corrupt-state-db")
+        corrupt = self.svc.get_readiness()
+        self.assertEqual(corrupt.status, "error")
+        self.assertFalse(corrupt.databases["state"].ok)
+        self.assertNotIn("state", self.svc._readiness_cache)
+
 
 if __name__ == "__main__":
     unittest.main()

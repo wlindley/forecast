@@ -450,6 +450,9 @@ def _stage_duckdb_sqlite_snapshot(
         with _open_sqlite(db_path) as src_con:
             _verify_sqlite_v2_con(src_con, db_path)
             with contextlib.closing(sqlite3.connect(staged_db)) as dst_con:
+                dst_con.execute("PRAGMA journal_mode=OFF")
+                dst_con.execute("PRAGMA synchronous=OFF")
+                dst_con.execute("PRAGMA locking_mode=EXCLUSIVE")
                 src_con.backup(dst_con)
         os.chmod(staged_db, 0o600)
     except Exception:
