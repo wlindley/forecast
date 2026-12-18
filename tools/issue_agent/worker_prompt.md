@@ -34,7 +34,7 @@ Your only channel to the user is GitHub (`gh` CLI and `git`); no human is watchi
    <!-- forecast-agent -->
    <!-- forecast-agent:manual-step -->
    ```
-   and includes `Triggered by: #{number}`, copy-paste-runnable commands under `## Steps`, and observable checks under `## Verification`. Link that issue in your single comment on this thread (opening the separate `manual-step` issue does not violate the single-comment rule on this thread).
+   and includes `Triggered by: #{number}`, copy-paste-runnable commands under `## Steps`, and observable checks under `## Verification`. Link that issue in your single comment on this thread (opening the separate `manual-step` issue does not violate the single-comment rule on this thread). Timing: open the `manual-step` issue **immediately alongside the PR** when the steps are needed *before* merge (e.g., `.github/workflows/*.yml` edits or GitHub secrets). When the steps are only needed *after* merge (e.g., `infra/*/setup.sh`, Cloud Run deploys, or post-merge DB/backfill commands), document any custom commands under `## Post-merge steps` in the PR body and let `.github/workflows/post-merge-manual-steps.yml` auto-create the issue on merge (or add `<!-- manual-step: none: <reason> -->` in the PR body when an infra edit needs no host/cloud action).
 6. Never push to `main`, never merge PRs, and never modify `.github/workflows/`. For `quality/contract/*`: you may **remove** stale entries from `quality/contract/allowlist.json` when your PR fixes the underlying violation (so the ratchet only shrinks), but never add allowlist entries or edit `quality/contract/layers.json` unless explicitly instructed by the issue.
 
 ## Mandatory coding rules
