@@ -27,6 +27,8 @@ from issue_agent.boundaries import (
 )
 from issue_agent.conflict_check import MergeSnapshot
 from issue_agent.manual_step_policy import ClosedManualStepIssue
+from issue_agent.post_merge_manual_step import PostMergeGitHubClient
+from issue_agent.post_merge_manual_step_policy import ManualStepIssueRef, MergedPullRequest
 from issue_agent.shepherd_policy import PullRequestState
 from issue_agent.thread import Thread
 
@@ -486,3 +488,44 @@ class FakeManualStepSource(ManualStepSource):
                 raise item
             return list(item)
         return list(self._issues)
+
+
+class FakePostMergeGitHub(PostMergeGitHubClient):
+
+    def __init__(
+        self,
+        *,
+        pr: MergedPullRequest,
+        issues: tuple[ManualStepIssueRef, ...] = (),
+        next_issue_number: int = 300,
+    ) -> None:
+        self._pr = pr
+        self._issues = issues
+        self._next = next_issue_number
+        self.calls: list[str] = []
+        self.created: list[tuple[str, str, str]] = []
+        self.comments: list[tuple[int, str]] = []
+        self.label_ensured = False
+
+    def fetch_pr(self, pr_number: int) -> MergedPullRequest:
+        self.calls.append(f"pr:{pr_number}")
+        return self._pr
+
+    def fetch_manual_step_issues(self) -> tuple[ManualStepIssueRef, ...]:
+        self.calls.append("issues")
+        return self._issues
+
+    def ensure_manual_step_label(self) -> None:
+        self.label_ensured = True
+        self.calls.append("label")
+
+    def create_manual_step_issue(self, title: str, body: str, assignee: str) -> int:
+        num = self._next
+        self._next += 1
+        self.created.append((title, body, assignee))
+        self.calls.append(f"create:{num}")
+        return num
+
+    def comment_pr(self, pr_number: int, body: str) -> None:
+        self.comments.append((pr_number, body))
+        self.calls.append(f"comment:{pr_number}")
