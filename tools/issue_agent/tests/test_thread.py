@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from issue_agent.thread import (
-    MARKER, CodeLocation, Entry, EntryKind, Kind, Thread, Trust, pending,
+    MARKER, CodeLocation, Entry, EntryKind, Kind, Thread, Trust, has_agent_mention, pending,
 )
 
 OWNER, BOT = "wlindley", "forecast-agent[bot]"
@@ -16,8 +16,8 @@ def entry(author, body, minute, *, kind=None, source_id=None):
                  kind=kind, source_id=source_id)
 
 
-def thread(*entries, number=1, manual_step=False):
-    return Thread(Kind.ISSUE, number, "t", "u", tuple(entries), manual_step=manual_step)
+def thread(*entries, number=1, manual_step=False, mention_only=False):
+    return Thread(Kind.ISSUE, number, "t", "u", tuple(entries), manual_step=manual_step, mention_only=mention_only)
 
 
 class NeedsResponseTest(unittest.TestCase):
@@ -228,6 +228,46 @@ class ManualStepThreadTest(unittest.TestCase):
         follow = thread(body, q1, reply, verifier, q2, manual_step=True)
         self.assertTrue(follow.needs_response(WITH_BOT))
         self.assertEqual(follow.unanswered_requests(WITH_BOT), (q2,))
+
+
+class MentionOnlyThreadTest(unittest.TestCase):
+    def test_rejects_non_bool_mention_only_flag(self):
+        bad_values: tuple[Any, ...] = (1, 0, "yes", None)
+        for bad in bad_values:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    Thread(Kind.PULL_REQUEST, 1, "t", "u", (), mention_only=bad)
+
+    def test_has_agent_mention_matches_word_boundaries_and_ignores_code(self):
+        for yes in ("@forecast-agent please fix", "Hey @Forecast-Agent, thoughts?", "cc @forecast-agent."):
+            self.assertTrue(has_agent_mention(yes), yes)
+        for no in (
+            "plain comment",
+            "use `@forecast-agent` in comments",
+            "```\n@forecast-agent\n```",
+            "~~~md\n@forecast-agent\n~~~",
+            "@forecast-agent-dev hi",
+            "user@forecast-agent.com",
+        ):
+            self.assertFalse(has_agent_mention(no), no)
+
+    def test_mention_only_wakes_only_on_owner_mention_and_resets_after_reply(self):
+        body = entry(OWNER, "Manual PR describing `@forecast-agent`", 0, kind=EntryKind.ISSUE_BODY)
+        plain = entry(OWNER, "looks ok", 1, kind=EntryKind.ISSUE_COMMENT, source_id=10)
+        untrusted = entry("eve", "@forecast-agent help", 2, kind=EntryKind.ISSUE_COMMENT, source_id=11)
+        ask = entry(OWNER, "@forecast-agent can you rework this?", 3, kind=EntryKind.ISSUE_COMMENT, source_id=12)
+        extra = entry(OWNER, "also update tests", 4, kind=EntryKind.ISSUE_COMMENT, source_id=13)
+        reply = entry(BOT, f"{MARKER}\nDone.", 5, kind=EntryKind.ISSUE_COMMENT, source_id=14)
+        approved = entry(OWNER, "approved", 6, kind=EntryKind.ISSUE_COMMENT, source_id=15)
+
+        self.assertFalse(thread(body, plain, untrusted, mention_only=True).needs_response(WITH_BOT))
+        woken = thread(body, plain, untrusted, ask, extra, mention_only=True)
+        self.assertTrue(woken.needs_response(WITH_BOT))
+        self.assertEqual(woken.unanswered_requests(WITH_BOT), (plain, ask, extra))
+        self.assertFalse(thread(body, ask, reply, approved, mention_only=True).needs_response(WITH_BOT))
+
+        mentioned_body = entry(OWNER, "@forecast-agent please review", 0, kind=EntryKind.ISSUE_BODY)
+        self.assertEqual(thread(mentioned_body, mention_only=True).unanswered_requests(WITH_BOT), (mentioned_body,))
 
 
 if __name__ == "__main__":
