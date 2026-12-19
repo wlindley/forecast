@@ -55,7 +55,7 @@ Future agents should read and preserve these product-level goals and constraints
 - **No vanity or composite scores:** Never publish composite decimal scores (e.g. `"8.4/10"`), raw LOC/velocity charts, or mean function length; use ordinal BARS anchor levels, tail counts, behavioral hotspots, and anti-Goodhart pincer metrics.
 - **Strict CI conformance ratchet:** Deterministic architecture and test-hygiene violations are gated in CI with an allowlist that can only shrink; automated agents must not weaken `quality/contract/*` unless explicitly instructed.
 - **Strictly advisory signals:** Coverage, nightly LLM code review, and nightly rotating mutation testing never gate PRs or merges, and LLM code review never feeds into `issue-agent` prompts.
-- **LLM review boundaries:** Runs only on `main` (never PRs), keeps deterministic proxies hidden from the judge for independence, and pauses when Claude quota hits `>= 75%` (or monthly spend cap) to protect interactive quota.
+- **LLM review boundaries:** Runs only on `main` (never PRs), keeps deterministic proxies hidden from the judge for independence, and pauses when Claude quota hits `>= 75%` (or quota telemetry is unavailable) to protect interactive quota.
 
 ### Autonomous Issue Agent & PR Shepherd
 - **Subscription-quota cap:** Run headless `agy` under the owner's subscription quota (no uncapped pay-per-token API billing), falling back across models only on quota errors.

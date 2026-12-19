@@ -345,7 +345,40 @@ describe("PageRegistry and pages", () => {
     expect(html).toContain("96.4%");
     expect(html).toContain("6.7%");
     expect(html).toContain("W:24.5% / 5h:12%");
-    expect(html).toContain("$4.18 / $25 mo");
+    expect(html).toContain("$4.18 est. MTD");
+    expect(html).not.toContain("Qualitative Code Review Error");
+    expect(html).not.toContain("Qualitative Code Review Warning");
+
+    const staleHtml = renderToStaticMarkup(
+      <CodeReviewPage
+        manifest={MANIFEST}
+        entry={{ ...crEntry, status: "stale", summary: "2/68 modules reviewed · stale (80.0h since last review)" }}
+        snapshot={crSnap}
+        onNavigate={() => {}}
+        timeZone="America/Los_Angeles"
+      />,
+    );
+    expect(staleHtml).toContain("Qualitative Code Review Warning");
+    expect(staleHtml).toContain("stale (80.0h since last review)");
+
+    const basePayload = makeSampleCodeReviewPayload();
+    const errPayload = {
+      ...basePayload,
+      coverage: { eligibleModuleCount: 68, evaluatedModuleCount: 0, pendingModuleCount: 68 },
+      modules: [],
+      judgeHealth: { ...(basePayload.judgeHealth as Record<string, unknown>), quotaUnavailable: true, quotaCapped: true },
+    };
+    const errHtml = renderToStaticMarkup(
+      <CodeReviewPage
+        manifest={MANIFEST}
+        entry={{ ...crEntry, status: "error", summary: "0/68 modules reviewed · quota telemetry unavailable" }}
+        snapshot={{ ...crSnap, status: "error", payload: errPayload }}
+        onNavigate={() => {}}
+        timeZone="America/Los_Angeles"
+      />,
+    );
+    expect(errHtml).toContain("Qualitative Code Review Error");
+    expect(errHtml).toContain("Quota telemetry unavailable");
   });
 
   it("renders CodeQualityPage mutation score column, age badges, and MutationTestingCard", () => {

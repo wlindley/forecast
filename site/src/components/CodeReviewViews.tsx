@@ -176,8 +176,10 @@ export function JudgeHealthFooterCard({ health }: { readonly health: CodeReviewJ
         <div className="topbar-meta">
           <span className="pill mono">{health.activeModelId}</span>
           <span className="pill mono">rubric v{health.rubricVersion} ({health.rubricHash})</span>
-          {health.quotaCapped && <span className="pill pill--warn">Claude quota capped (&ge;{health.maxClaudeQuotaPct}%)</span>}
-          {health.budgetCapped && <span className="pill pill--warn">Monthly USD cap reached</span>}
+          {health.quotaUnavailable && <span className="pill pill--err">Quota telemetry unavailable</span>}
+          {health.quotaCapped && !health.quotaUnavailable && (
+            <span className="pill pill--warn">Claude quota capped (&ge;{health.maxClaudeQuotaPct}%)</span>
+          )}
         </div>
       </div>
       <div className="pincer-grid">
@@ -199,7 +201,7 @@ export function JudgeHealthFooterCard({ health }: { readonly health: CodeReviewJ
         <div className="pincer-tile">
           <div className="kpi-label">Claude Quota &amp; Spend</div>
           <div className="kpi-value mono">{quotaText}</div>
-          <div className="meta">cap &lt;{health.maxClaudeQuotaPct}% · ${health.monthlySpendUsd.toFixed(2)} / ${health.monthlyBudgetUsd.toFixed(0)} mo</div>
+          <div className="meta">cap &lt;{health.maxClaudeQuotaPct}% · ${health.monthlySpendUsd.toFixed(2)} est. MTD</div>
         </div>
       </div>
     </section>

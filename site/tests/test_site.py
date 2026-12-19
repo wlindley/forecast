@@ -91,7 +91,7 @@ _SEED_AND_BUILD_BUNDLE_SCRIPT = "\n".join((
     "scores = {d: DimensionScore(4, rubric.dimension(d).label_for(4), (finding,)) for d in DIMENSION_IDS}",
     "proxies = ModuleProxies(D1Proxy(8.0, 4, 0, 0), D2Proxy(120, 0.5, 2.0, 0.4, 0), D3Proxy('code_review/tests/test_rubrics.py', 4, 95.0, 0, 0, 0), D4Proxy(10, 2, 0, 1.0, True))",
     "rev = ModuleReview('code_review/rubrics.py', 'code_review', git.sha, now, 'claude-opus-5-5-medium', rubric.version, 0.5, 120, scores, proxies)",
-    "health = make_judge_health(active_model_id='claude-opus-5-5-medium', rubric=rubric, grounded_citations=4, total_citations=4, flip_rate_30d_pct=5.0, audit_comparisons_30d=20, cache_hits=10, cache_misses=2, quota=QuotaUsage(18.0, 5.0), max_claude_quota_pct=75.0, quota_capped=False, monthly_spend_usd=1.25, monthly_budget_usd=25.0, budget_capped=False)",
+    "health = make_judge_health(active_model_id='claude-opus-5-5-medium', rubric=rubric, grounded_citations=4, total_citations=4, flip_rate_30d_pct=5.0, audit_comparisons_30d=20, cache_hits=10, cache_misses=2, quota=QuotaUsage(18.0, 5.0), max_claude_quota_pct=75.0, quota_capped=False, monthly_spend_usd=1.25)",
     "cr_snap, cr_pt = build_code_review_snapshot(repository='wlindley/forecast', git=git, generated_at=now, rubric=rubric, eligible_count=12, reviews=[rev], history=[], health=health)",
     "store.save_latest(cr_snap); store.append_history('code_review', cr_pt)",
     "",

@@ -14,7 +14,6 @@ from code_review import (
     DEFAULT_MAX_UNITS,
     DEFAULT_MIN_MODULE_SLOC,
     DEFAULT_MODEL_CHAIN,
-    DEFAULT_MONTHLY_BUDGET_USD,
     JudgeRunner,
     QuotaReader,
     ReviewConfig,
@@ -38,7 +37,6 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--max-units", type=int, default=DEFAULT_MAX_UNITS, help="Max cache-miss units to score per run.")
     run_p.add_argument("--audit-units", type=int, default=DEFAULT_AUDIT_UNITS, help="Random unchanged audit units per run.")
     run_p.add_argument("--max-claude-quota-pct", type=float, default=DEFAULT_MAX_CLAUDE_QUOTA_PCT, help="Stop LLM calls when Claude quota used >= this %%.")
-    run_p.add_argument("--monthly-budget-usd", type=float, default=DEFAULT_MONTHLY_BUDGET_USD, help="Fallback monthly estimated USD cap (0 disables).")
     run_p.add_argument("--no-write-history", action="store_true", help="Run without writing cache.json or snapshots.")
     sub.add_parser("rubric-info", help="Print active pinned BARS rubric metadata as JSON.")
     return parser
@@ -65,17 +63,18 @@ def _cmd_run(
     cfg = ReviewConfig(
         repo_dir=args.repo_dir, history_dir=args.history_dir, repository=args.repository, model_chain=chain,
         min_sloc=args.min_sloc, max_units=args.max_units, audit_units=args.audit_units,
-        max_claude_quota_pct=args.max_claude_quota_pct, monthly_budget_usd=args.monthly_budget_usd,
-        write_history=not args.no_write_history,
+        max_claude_quota_pct=args.max_claude_quota_pct, write_history=not args.no_write_history,
     )
     summary = run_review_pipeline(
         cfg, judge=judge, quota_reader=quota_reader, clock=clock,
         git_reader=git_reader, git_history_reader=git_history_reader, rng=rng,
     )
     out.write(json.dumps({
-        "summary": summary.snapshot.summary, "evaluatedNow": summary.evaluated_now, "auditedNow": summary.audited_now,
+        "status": summary.snapshot.status.value, "summary": summary.snapshot.summary,
+        "evaluatedNow": summary.evaluated_now, "auditedNow": summary.audited_now,
+        "attemptedNow": summary.attempted_now, "failedNow": summary.failed_now,
         "cacheHits": summary.cache_hits, "cacheMisses": summary.cache_misses,
-        "quotaCapped": summary.quota_capped, "budgetCapped": summary.budget_capped,
+        "quotaCapped": summary.quota_capped, "quotaUnavailable": summary.quota_unavailable,
     }, indent=2) + "\n")
     return 0
 

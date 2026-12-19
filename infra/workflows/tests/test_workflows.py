@@ -472,6 +472,20 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
                 f"tools|-m issue_agent.post_merge_manual_step --event-path {event_file} --repo wlindley/forecast --owner wlindley",
             )
 
+    def test_code_review_sh_emits_warning_and_error_annotations(self) -> None:
+        script = WORKFLOW_SCRIPTS_DIR / "code-review.sh"
+        ok_res = _source_run(script, 'emit_code_review_status \'{"status": "ok", "summary": "8/10 reviewed"}\'')
+        self.assertEqual(ok_res.returncode, 0, ok_res.stderr)
+        self.assertEqual(ok_res.stdout.strip(), "")
+
+        stale_res = _source_run(script, 'emit_code_review_status \'{"status": "stale", "summary": "4/10 · quota-capped"}\'')
+        self.assertEqual(stale_res.returncode, 0, stale_res.stderr)
+        self.assertIn("::warning::Qualitative code review is stale: 4/10 · quota-capped", stale_res.stdout)
+
+        err_res = _source_run(script, 'emit_code_review_status \'{"status": "error", "summary": "0/10 · judge failed"}\'')
+        self.assertEqual(err_res.returncode, 1)
+        self.assertIn("::error::Qualitative code review failed: 0/10 · judge failed", err_res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
