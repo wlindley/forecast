@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import csv
 import json
+import logging
 import os
 import pathlib
 import shutil
@@ -659,7 +660,12 @@ def _delete_compacted_rows(
 def _reclaim_sqlite_space(db_path: pathlib.Path) -> None:
     with _open_sqlite(db_path) as con:
         con.execute("PRAGMA incremental_vacuum")
-        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        row = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    if row is not None and int(row[0]) != 0:
+        logging.getLogger(__name__).warning(
+            "wal_checkpoint(TRUNCATE) blocked on %s (busy=%s, log=%s, checkpointed=%s)",
+            db_path, row[0], row[1], row[2],
+        )
 
 
 def _parse_partition_key(path: pathlib.Path) -> tuple[str, int, int] | None:

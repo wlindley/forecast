@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
+import os
 import pathlib
 import sqlite3
 import tempfile
@@ -12,10 +14,11 @@ from forecast_data.backup import (
     BackupManifest,
     BackupService,
     BackupVerificationError,
+    _swap_into_live_dir,
     validate_bucket_uri,
     validate_snapshot_id,
 )
-from forecast_data.models import Entity, Observation, Quality, to_epoch_utc
+from forecast_data.models import PIPELINE_LOCK_FILENAME, Entity, Observation, Quality, to_epoch_utc
 from forecast_data.state import StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
 from forecast_common.testing import FakeClock
@@ -250,8 +253,6 @@ class BackupServiceTest(unittest.TestCase):
         self.assertFalse((self.dst_dir / "forecasting.sqlite").exists())
 
     def test_swap_rollback_preserves_state_and_forecasting_db_on_failure(self) -> None:
-        from forecast_data.backup import _swap_into_live_dir
-
         _seed_store(self.dst_dir, load_kw=33.0)
         _seed_forecasting_db(self.dst_dir, marker="before-fail")
         broken_stage = self.root / "broken_stage"
@@ -281,6 +282,30 @@ class BackupServiceTest(unittest.TestCase):
             self._service(self.src_dir).backup(_BUCKET, compact=False)
         self.assertEqual(set(self.obj.objects), keys_before)
         self.assertEqual(json.loads(self.obj.objects[f"{_BUCKET}/latest.json"])["snapshot_id"], good.snapshot_id)
+
+    def test_backup_holds_pipeline_lock_during_upload(self) -> None:
+        _seed_store(self.src_dir, load_kw=45.0)
+        lock_path = self.src_dir / PIPELINE_LOCK_FILENAME
+        locked_during_upload: list[bool] = []
+
+        class _LockProbeStore(FakeObjectStore):
+            def cp(self, src: pathlib.Path | str, dst: pathlib.Path | str) -> None:
+                fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o640)
+                try:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        locked_during_upload.append(False)
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    except BlockingIOError:
+                        locked_during_upload.append(True)
+                finally:
+                    os.close(fd)
+                super().cp(src, dst)
+
+        svc = BackupService(DuckDbParquetStore(self.src_dir), _LockProbeStore(), self.clock)
+        svc.backup(_BUCKET, compact=False)
+        self.assertTrue(locked_during_upload)
+        self.assertTrue(all(locked_during_upload))
 
 
 if __name__ == "__main__":
