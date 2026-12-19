@@ -272,7 +272,7 @@ def _compute_relative_improvement(
 ) -> tuple[float | None, bool]:
     if active_before is None:
         return None, False
-    active_eval = next((e for e in eligible if e.candidate.identity_key == active_before.identity_key), None)
+    active_eval = next((e for e in eligible if e.candidate.forecaster_identity_key == active_before.identity_key), None)
     if active_eval is None or active_eval.mean_normalized_pinball_pct is None or winner.mean_normalized_pinball_pct is None:
         return None, False
     active_score = active_eval.mean_normalized_pinball_pct
@@ -322,7 +322,7 @@ def _select_promotable_winner(
     if not eligible:
         return None, None, PromotionDecision(PromotionOutcome.NO_ELIGIBLE_CANDIDATES, now_utc, active_before, None, None, None, None, evaluations)
     winner = eligible[0]
-    if active_before is not None and winner.candidate.identity_key == active_before.identity_key:
+    if active_before is not None and winner.candidate.forecaster_identity_key == active_before.identity_key:
         return None, None, PromotionDecision(PromotionOutcome.ALREADY_ACTIVE, now_utc, active_before, winner, None, 0.0, None, evaluations)
     rel_imp, active_is_zero = _compute_relative_improvement(winner, eligible, active_before)
     if active_is_zero or (rel_imp is not None and rel_imp < policy.min_relative_improvement):
