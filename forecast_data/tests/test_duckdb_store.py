@@ -599,13 +599,15 @@ class DuckDbParquetStoreTest(unittest.TestCase):
             td1 = pathlib.Path(str(_one(con1, "SELECT current_setting('temp_directory')")[0]))
             self.assertEqual(td1.parent, self.store.data_dir / ".duckdb_tmp")
             self.assertTrue(td1.is_dir())
+            self.assertFalse((td1 / "_sqlite_live_observations.csv").exists())
             with self.store.open_query_connection(
                 source="nz_emi", start_utc=TS_NOV, end_utc=TS_NOV + 300, include_covariates=False, include_dimensions=False
             ) as con2:
                 dbs2 = {str(r[0]) for r in con2.execute("SELECT database_name FROM duckdb_databases()").fetchall()}
-                self.assertIn("state_db", dbs2)
+                self.assertNotIn("state_db", dbs2)
                 td2 = pathlib.Path(str(_one(con2, "SELECT current_setting('temp_directory')")[0]))
                 self.assertNotEqual(td1, td2)
+                self.assertTrue((td2 / "_sqlite_live_observations.csv").is_file())
             self.assertFalse(td2.exists())
         self.assertFalse(td1.exists())
 
@@ -829,28 +831,23 @@ class DuckDbParquetStoreTest(unittest.TestCase):
         finally:
             _restore_tree_perms(ro_dir)
 
-    def test_writable_duckdb_queries_attach_isolated_snapshot_not_live_sqlite(self) -> None:
+    def test_writable_duckdb_queries_never_attach_sqlite_and_serve_live_updates(self) -> None:
         with StateDb(self.store.state_db_path) as db:
             db.upsert_entities([Entity("nz_emi", "OTA2201", "Otahuhu")])
             db.upsert_observations([Observation(TS_DEC, "nz_emi", "OTA2201", 100.0, False, Quality.LIVE)])
             with self.store.open_query_connection() as con:
-                dbs = dict((str(r[1]), str(r[2])) for r in con.execute("PRAGMA database_list").fetchall())
-                self.assertIn("state_db", dbs)
-                attached = pathlib.Path(dbs["state_db"])
-                self.assertNotEqual(attached.resolve(), self.store.state_db_path.resolve())
-                self.assertNotEqual(attached.stat().st_ino, self.store.state_db_path.stat().st_ino)
-                self.assertEqual(attached, self.store.duckdb_staged_sqlite_path)
+                dbs = {str(r[1]) for r in con.execute("PRAGMA database_list").fetchall()}
+                self.assertNotIn("state_db", dbs)
+                self.assertIsNone(self.store.staged_sqlite_path)
                 self.assertEqual(_one(con, "SELECT COUNT(timestamp_utc) FROM v_observations")[0], 1)
+                self.assertEqual(_one(con, "SELECT COUNT(entity_id) FROM v_entities")[0], 1)
 
             db.upsert_observations([Observation(TS_DEC2, "nz_emi", "OTA2201", 120.0, False, Quality.LIVE)])
             with self.store.open_query_connection() as con2:
                 self.assertEqual(_one(con2, "SELECT COUNT(timestamp_utc) FROM v_observations")[0], 2)
 
-        staged = self.store.duckdb_staged_sqlite_path
-        assert staged is not None
         self.store.close()
-        self.assertIsNone(self.store.duckdb_staged_sqlite_path)
-        self.assertFalse(staged.parent.exists())
+        self.assertIsNone(self.store.staged_sqlite_path)
 
     def test_interleaved_state_db_writes_duckdb_reads_and_compaction_preserve_integrity(self) -> None:
         with StateDb(self.store.state_db_path) as db:
