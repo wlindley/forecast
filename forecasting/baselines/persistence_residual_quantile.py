@@ -17,6 +17,7 @@ from forecasting.base import (
     DirectForecasterRegistration,
     Forecaster,
     ForecasterCodec,
+    validate_can_predict_args,
     validate_param_keys,
     validate_predict_inputs,
 )
@@ -346,6 +347,21 @@ class PersistenceResidualQuantileForecaster(Forecaster):
     @property
     def normalize_by_active_entities(self) -> bool:
         return self._normalize_by_active_entities
+
+    def can_predict(
+        self, horizon_seconds: int, *, available_history_seconds: int | None = None
+    ) -> tuple[bool, str | None]:
+        horizon, available = validate_can_predict_args(
+            horizon_seconds, available_history_seconds=available_history_seconds
+        )
+        effective_lb = self._lookback_seconds if available is None else min(self._lookback_seconds, available)
+        max_pairs = effective_lb // horizon
+        if max_pairs < self._min_samples:
+            return (
+                False,
+                f"lookback ({effective_lb}s) holds at most {max_pairs} non-overlapping {horizon}s pairs (< min_samples={self._min_samples})",
+            )
+        return (True, None)
 
     def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
         validate_predict_inputs(context, request)

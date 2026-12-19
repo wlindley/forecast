@@ -3,8 +3,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 import json
 
+from forecast_data import INTERVAL_SECONDS
 from forecasting.base import (
-    DirectForecasterRegistration, Forecaster, ForecasterCodec, validate_param_keys, validate_predict_inputs,
+    DirectForecasterRegistration, Forecaster, ForecasterCodec, validate_can_predict_args, validate_param_keys,
+    validate_predict_inputs,
 )
 from forecasting.baselines._flowstate_backend import (
     FLOWSTATE_DEFAULT_MODEL_ID, FLOWSTATE_QUANTILES, FlowStateBackend, GraniteFlowStateBackend,
@@ -26,6 +28,8 @@ from forecasting.baselines._flowstate_math import PreparedFlowStateGrid, extract
 from forecasting.models import (
     ArtifactManifest, ComputeTier, Forecast, ForecastContext, ForecasterSpec, ForecastRequest, HistorySpec,
 )
+
+FLOWSTATE_MAX_NATIVE_HORIZON_SECONDS = 6 * 3600
 
 
 def _build_metadata(
@@ -71,6 +75,19 @@ class FlowStateForecaster(Forecaster):
     @property
     def config(self) -> FlowStateConfig:
         return self._config
+
+    def can_predict(
+        self, horizon_seconds: int, *, available_history_seconds: int | None = None
+    ) -> tuple[bool, str | None]:
+        horizon, available = validate_can_predict_args(
+            horizon_seconds, available_history_seconds=available_history_seconds
+        )
+        if horizon > FLOWSTATE_MAX_NATIVE_HORIZON_SECONDS:
+            return (False, f"horizon ({horizon}s) exceeds native cap ({FLOWSTATE_MAX_NATIVE_HORIZON_SECONDS}s)")
+        min_span = self._config.min_valid_steps * INTERVAL_SECONDS
+        if available is not None and available < min_span:
+            return (False, f"available_history_seconds ({available}s) is < min_valid_steps span ({min_span}s)")
+        return (True, None)
 
     def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
         validate_predict_inputs(context, request)

@@ -18,6 +18,7 @@ from forecasting.base import (
     DirectForecasterRegistration,
     Forecaster,
     ForecasterCodec,
+    validate_can_predict_args,
     validate_predict_inputs,
 )
 from forecasting.baselines._chronos2_runtime import (
@@ -43,6 +44,7 @@ from forecasting.models import (
 
 CHRONOS2_MODEL_NAME = "chronos2_small"
 CHRONOS2_MODEL_VERSION = "1"
+MAX_NATIVE_HORIZON_SECONDS = 24 * 3600
 CHRONOS2_FORMAT_VERSION = "1"
 DEFAULT_CHRONOS2_MODEL_ID = "autogluon/chronos-2-small"
 DEFAULT_CONTEXT_STEPS = 512
@@ -191,6 +193,19 @@ class Chronos2Forecaster(Forecaster):
     @property
     def config(self) -> Chronos2Config:
         return self._config
+
+    def can_predict(
+        self, horizon_seconds: int, *, available_history_seconds: int | None = None
+    ) -> tuple[bool, str | None]:
+        horizon, available = validate_can_predict_args(
+            horizon_seconds, available_history_seconds=available_history_seconds
+        )
+        if horizon > MAX_NATIVE_HORIZON_SECONDS:
+            return (False, f"horizon ({horizon}s) exceeds native cap ({MAX_NATIVE_HORIZON_SECONDS}s)")
+        min_span = self._config.min_valid_points * INTERVAL_SECONDS
+        if available is not None and available < min_span:
+            return (False, f"available_history_seconds ({available}s) is < min_valid_points span ({min_span}s)")
+        return (True, None)
 
     def _build_inference_request(
         self, prepared: _PreparedContext, context: ForecastContext, request: ForecastRequest

@@ -14,6 +14,7 @@ from forecasting.base import (
     DirectForecasterRegistration,
     Forecaster,
     ForecasterCodec,
+    validate_can_predict_args,
     validate_predict_inputs,
 )
 from forecasting.baselines._hedge_eval import (
@@ -230,6 +231,8 @@ def _select_eval_origins(
     stride = config.eval_stride_seconds // INTERVAL_SECONDS
     win_steps = config.eval_window_seconds // INTERVAL_SECONDS
     s_min = max(0, (hist.dense_load.size - 1) - win_steps)
+    if s_max < s_min:
+        return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64)
     count = (s_max - s_min) // stride + 1
     idx = (s_max - np.arange(count - 1, -1, -1, dtype=np.int32) * stride)
     actuals = hist.dense_load[idx + h_steps]
@@ -383,6 +386,25 @@ class PinballHedgeEnsembleForecaster(Forecaster):
     @property
     def members(self) -> tuple[Forecaster, ...]:
         return self._members
+
+    def can_predict(
+        self, horizon_seconds: int, *, available_history_seconds: int | None = None
+    ) -> tuple[bool, str | None]:
+        horizon, available = validate_can_predict_args(
+            horizon_seconds, available_history_seconds=available_history_seconds
+        )
+        if horizon >= self._config.eval_window_seconds:
+            return (
+                False,
+                f"horizon ({horizon}s) must be < eval_window_seconds ({self._config.eval_window_seconds}s)",
+            )
+        if available is not None and available <= horizon:
+            return (False, f"available_history_seconds ({available}s) must exceed horizon ({horizon}s)")
+        for member in self._members:
+            ok, _ = member.can_predict(horizon, available_history_seconds=available)
+            if ok:
+                return (True, None)
+        return (False, f"no ensemble member supports horizon {horizon}s")
 
     def _evaluate_all_members(
         self,

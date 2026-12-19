@@ -6,7 +6,9 @@ import json
 
 from forecast_common.validation import require_finite_float, require_non_empty_str, require_pos_int
 from forecast_data import INTERVAL_SECONDS
-from forecasting.base import DirectForecasterRegistration, Forecaster, ForecasterCodec, validate_predict_inputs
+from forecasting.base import (
+    DirectForecasterRegistration, Forecaster, ForecasterCodec, validate_can_predict_args, validate_predict_inputs,
+)
 from forecasting.baselines._timestral_backend import (
     TorchTimestralBackend,
     extract_horizon_quantiles,
@@ -37,6 +39,7 @@ from forecasting.models import (
 TIMESTRAL_MODEL_NAME = "timestral_28m"
 TIMESTRAL_MODEL_VERSION = "1"
 TIMESTRAL_FORMAT_VERSION = "1"
+MAX_NATIVE_HORIZON_SECONDS = 24 * 3600
 
 DEFAULT_MODEL_ID = "mistralai/Timestral-28M"
 TIMESTRAL_5M_MODEL_ID = "mistralai/Timestral-5M"
@@ -168,6 +171,19 @@ class TimestralForecaster(Forecaster):
     @property
     def spec(self) -> ForecasterSpec:
         return self._spec
+
+    def can_predict(
+        self, horizon_seconds: int, *, available_history_seconds: int | None = None
+    ) -> tuple[bool, str | None]:
+        horizon, available = validate_can_predict_args(
+            horizon_seconds, available_history_seconds=available_history_seconds
+        )
+        if horizon > MAX_NATIVE_HORIZON_SECONDS:
+            return (False, f"horizon ({horizon}s) exceeds native cap ({MAX_NATIVE_HORIZON_SECONDS}s)")
+        min_span = self._config.min_valid_points * INTERVAL_SECONDS
+        if available is not None and available < min_span:
+            return (False, f"available_history_seconds ({available}s) is < min_valid_points span ({min_span}s)")
+        return (True, None)
 
     @property
     def config(self) -> TimestralConfig:

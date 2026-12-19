@@ -287,7 +287,17 @@ class BacktestEvaluationSummaryTest(unittest.TestCase):
 
         neg_ref = summarize_backtest_slots(_make_slots((-20.0, -10.0), (-15.0, -5.0)))
         self.assertAlmostEqual(neg_ref.reference_mean_actual_kw or 0.0, -15.0)
-        self.assertIsNone(neg_ref.normalized_pinball_pct)
+        self.assertAlmostEqual(neg_ref.reference_mean_abs_actual_kw or 0.0, 15.0)
+        self.assertAlmostEqual(neg_ref.normalized_pinball_pct or 0.0, ((neg_ref.mean_pinball_kw or 0.0) / 15.0) * 100.0)
+
+        zero_cross = summarize_backtest_slots(_make_slots((-100.0, 100.0), (-90.0, 110.0)))
+        self.assertAlmostEqual(zero_cross.reference_mean_actual_kw or 0.0, 0.0)
+        self.assertAlmostEqual(zero_cross.reference_mean_abs_actual_kw or 0.0, 100.0)
+        self.assertAlmostEqual(zero_cross.normalized_pinball_pct or 0.0, ((zero_cross.mean_pinball_kw or 0.0) / 100.0) * 100.0)
+
+        all_zero = summarize_backtest_slots(_make_slots((0.0, 0.0), (5.0, 5.0)))
+        self.assertAlmostEqual(all_zero.reference_mean_abs_actual_kw or 0.0, 0.0)
+        self.assertIsNone(all_zero.normalized_pinball_pct)
 
     def test_validation_rejects_inconsistent_counts_duplicates_and_bad_payloads(self) -> None:
         dup = EvaluatedSlot(_BASE_UTC, _BASE_UTC - _HORIZON, 10.0, 10.0)

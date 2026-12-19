@@ -8,13 +8,23 @@ from forecast_data import INTERVAL_SECONDS
 from forecasting.canonical import (
     CANONICAL_BENCHMARK_TARGETS,
     CANONICAL_HORIZON_SECONDS,
+    CANONICAL_HORIZON_SECONDS_TUPLE,
+    CANONICAL_HORIZONS,
     CANONICAL_TARGET_QUANTILE,
     CANONICAL_TIMEZONE,
+    HORIZON_1H_SECONDS,
+    HORIZON_1M_SECONDS,
+    HORIZON_1W_SECONDS,
     PACIFIC_ZONE,
+    CanonicalHorizon,
     CanonicalSeriesTarget,
     ScheduleRuleError,
+    canonical_horizon_by_seconds,
+    canonical_horizon_by_slug,
+    format_horizon_slug,
     format_pacific_iso,
     is_pacific_weekend,
+    parse_horizon_seconds,
     previous_pacific_saturday_utc,
     require_pacific_weekend,
 )
@@ -33,6 +43,28 @@ class CanonicalConstantsTest(unittest.TestCase):
         self.assertEqual(CANONICAL_TIMEZONE, "America/Los_Angeles")
         self.assertEqual(PACIFIC_ZONE, ZoneInfo("America/Los_Angeles"))
         self.assertEqual(CANONICAL_HORIZON_SECONDS, 3600)
+        self.assertEqual(HORIZON_1H_SECONDS, 3600)
+        self.assertEqual(HORIZON_1W_SECONDS, 604800)
+        self.assertEqual(HORIZON_1M_SECONDS, 2592000)
+        self.assertEqual(CANONICAL_HORIZON_SECONDS_TUPLE, (3600, 604800, 2592000))
+        self.assertEqual(tuple(h.slug for h in CANONICAL_HORIZONS), ("1h", "1w", "1m"))
+        self.assertEqual(canonical_horizon_by_seconds(3600), CANONICAL_HORIZONS[0])
+        self.assertEqual(canonical_horizon_by_seconds(604800), CANONICAL_HORIZONS[1])
+        self.assertEqual(canonical_horizon_by_seconds(2592000), CANONICAL_HORIZONS[2])
+        self.assertIsNone(canonical_horizon_by_seconds(7200))
+        self.assertEqual(canonical_horizon_by_slug("1W"), CANONICAL_HORIZONS[1])
+        self.assertIsNone(canonical_horizon_by_slug("2w"))
+        self.assertEqual(parse_horizon_seconds("1h"), 3600)
+        self.assertEqual(parse_horizon_seconds("1w"), 604800)
+        self.assertEqual(parse_horizon_seconds("1m"), 2592000)
+        self.assertEqual(parse_horizon_seconds("7200"), 7200)
+        self.assertEqual(parse_horizon_seconds(3600), 3600)
+        self.assertEqual(format_horizon_slug(3600), "1h")
+        self.assertEqual(format_horizon_slug(604800), "1w")
+        self.assertEqual(format_horizon_slug(2592000), "1m")
+        self.assertEqual(format_horizon_slug(86400), "1d")
+        self.assertEqual(format_horizon_slug(7200), "2h")
+        self.assertEqual(format_horizon_slug(900), "15m")
         self.assertEqual(CANONICAL_TARGET_QUANTILE, 0.999)
         self.assertEqual(len(CANONICAL_BENCHMARK_TARGETS), 2)
         hp, nz = CANONICAL_BENCHMARK_TARGETS
@@ -41,7 +73,30 @@ class CanonicalConstantsTest(unittest.TestCase):
         self.assertEqual(nz.series, SeriesRef("nz_emi", "total", key="NZ"))
         self.assertEqual(nz.series_id, "nz_emi/total/NZ")
 
-    def test_canonical_series_target_rejects_invalid_fields(self) -> None:
+    def test_canonical_horizon_and_series_target_reject_invalid_fields(self) -> None:
+        with self.assertRaises(ValueError):
+            CanonicalHorizon("bad slug", 3600, "1h", "1h")
+        with self.assertRaises(ValueError):
+            CanonicalHorizon("1h", 0, "1h", "1h")
+        with self.assertRaises(ValueError):
+            CanonicalHorizon("1h", 350, "1h", "1h")
+        with self.assertRaises(ValueError):
+            CanonicalHorizon("1h", 3600, "  ", "1h")
+        with self.assertRaises(ValueError):
+            CanonicalHorizon("1h", 3600, "1 Hour", "")
+        with self.assertRaises(ValueError):
+            canonical_horizon_by_seconds(0)
+        with self.assertRaises(ValueError):
+            canonical_horizon_by_slug(123)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            parse_horizon_seconds("bogus")
+        with self.assertRaises(ValueError):
+            parse_horizon_seconds(True)
+        with self.assertRaises(ValueError):
+            parse_horizon_seconds(150)
+        with self.assertRaises(ValueError):
+            format_horizon_slug(150)
+
         ref = SeriesRef("heatpump", "fleet_total")
         with self.assertRaises(ValueError):
             CanonicalSeriesTarget("not-a-ref", "Label", "Short")  # type: ignore[arg-type]

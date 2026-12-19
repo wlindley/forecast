@@ -15,6 +15,7 @@ from forecasting.base import (
     DirectForecasterRegistration,
     Forecaster,
     ForecasterCodec,
+    validate_can_predict_args,
     validate_predict_inputs,
 )
 from forecasting.baselines._evt_math import (
@@ -212,6 +213,25 @@ class EvtPotResidualWrapper(Forecaster):
     @property
     def min_exceedances(self) -> int:
         return self._min_exceedances
+
+    def can_predict(
+        self, horizon_seconds: int, *, available_history_seconds: int | None = None
+    ) -> tuple[bool, str | None]:
+        horizon, available = validate_can_predict_args(
+            horizon_seconds, available_history_seconds=available_history_seconds
+        )
+        base_ok, base_reason = self._base.can_predict(horizon, available_history_seconds=available)
+        if not base_ok:
+            return (False, f"base model {self._base.spec.name}: {base_reason}")
+        effective_lb = self._lookback_seconds if available is None else min(self._lookback_seconds, available)
+        min_tail_span = max(14 * 86_400, self._min_exceedances * self._stride_seconds)
+        remaining = effective_lb - horizon
+        if remaining < min_tail_span:
+            return (
+                False,
+                f"residual window ({effective_lb}s) minus horizon ({horizon}s) leaves {remaining}s (< {min_tail_span}s)",
+            )
+        return (True, None)
 
     def _compute_tail_quantile(
         self, target_ts: NDArray[np.int64], z: NDArray[np.float64], target_quantile: float
