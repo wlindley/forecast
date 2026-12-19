@@ -2,22 +2,92 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import re
 from typing import Final
 from zoneinfo import ZoneInfo
 
 from forecast_common.validation import require_non_empty_str, require_non_neg_int
 from forecast_data import validate_5m_timestamp
-from forecasting.models import SeriesRef
+from forecasting.models import SeriesRef, require_aligned_span
 
 CANONICAL_TIMEZONE: Final[str] = "America/Los_Angeles"
-CANONICAL_HORIZON_SECONDS: Final[int] = 3600
+HORIZON_1H_SECONDS: Final[int] = 3600
+HORIZON_1W_SECONDS: Final[int] = 7 * 86400
+HORIZON_1M_SECONDS: Final[int] = 30 * 86400
+CANONICAL_HORIZON_SECONDS: Final[int] = HORIZON_1H_SECONDS
 CANONICAL_TARGET_QUANTILE: Final[float] = 0.999
 PACIFIC_ZONE: Final[ZoneInfo] = ZoneInfo(CANONICAL_TIMEZONE)
 _PACIFIC_WEEKEND_WEEKDAYS: Final[frozenset[int]] = frozenset({5, 6})
+_HORIZON_SLUG_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9_-]{0,15}$")
 
 
 class ScheduleRuleError(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class CanonicalHorizon:
+
+    slug: str
+    horizon_seconds: int
+    label: str
+    short_label: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.slug, str) or not _HORIZON_SLUG_RE.match(self.slug):
+            raise ValueError(f"slug must match {_HORIZON_SLUG_RE.pattern}, got {self.slug!r}")
+        require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
+        require_non_empty_str(self.label, "label", trimmed=True)
+        require_non_empty_str(self.short_label, "short_label", trimmed=True)
+
+
+CANONICAL_HORIZONS: Final[tuple[CanonicalHorizon, ...]] = (
+    CanonicalHorizon("1h", HORIZON_1H_SECONDS, "1 Hour Ahead", "1h"),
+    CanonicalHorizon("1w", HORIZON_1W_SECONDS, "1 Week Ahead", "1w"),
+    CanonicalHorizon("1m", HORIZON_1M_SECONDS, "1 Month Ahead (30d)", "1m"),
+)
+CANONICAL_HORIZON_SECONDS_TUPLE: Final[tuple[int, ...]] = tuple(h.horizon_seconds for h in CANONICAL_HORIZONS)
+_HORIZONS_BY_SECONDS: Final[dict[int, CanonicalHorizon]] = {h.horizon_seconds: h for h in CANONICAL_HORIZONS}
+_HORIZONS_BY_SLUG: Final[dict[str, CanonicalHorizon]] = {h.slug: h for h in CANONICAL_HORIZONS}
+
+
+def canonical_horizon_by_seconds(horizon_seconds: int) -> CanonicalHorizon | None:
+    span = require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False)
+    return _HORIZONS_BY_SECONDS.get(span)
+
+
+def canonical_horizon_by_slug(slug: str) -> CanonicalHorizon | None:
+    if not isinstance(slug, str):
+        raise ValueError(f"slug must be str, got {type(slug).__name__}")
+    return _HORIZONS_BY_SLUG.get(slug.strip().lower())
+
+
+def parse_horizon_seconds(value: str | int) -> int:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return require_aligned_span(value, "horizon_seconds", allow_zero=False)
+    if not isinstance(value, str):
+        raise ValueError(f"horizon must be int or str, got {type(value).__name__}")
+    token = value.strip().lower()
+    known = _HORIZONS_BY_SLUG.get(token)
+    if known is not None:
+        return known.horizon_seconds
+    try:
+        parsed = int(token)
+    except ValueError as exc:
+        raise ValueError(f"unsupported horizon {value!r}") from exc
+    return require_aligned_span(parsed, "horizon_seconds", allow_zero=False)
+
+
+def format_horizon_slug(horizon_seconds: int) -> str:
+    span = require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False)
+    known = _HORIZONS_BY_SECONDS.get(span)
+    if known is not None:
+        return known.slug
+    if span % 86400 == 0:
+        return f"{span // 86400}d"
+    if span % 3600 == 0:
+        return f"{span // 3600}h"
+    return f"{span // 60}m"
 
 
 @dataclass(frozen=True)
