@@ -269,6 +269,24 @@ class ForecastingCliTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("snap-confine denied", err)
 
+    def test_migrate_subcommand_v1_to_v2_and_idempotent(self) -> None:
+        from forecasting.tests.test_sqlite_schema import _create_v1_db
+
+        clock = FakeClock(datetime.fromtimestamp(_AS_OF, tz=timezone.utc))
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = pathlib.Path(tmp)
+            _create_v1_db(data_dir / "forecasting.sqlite")
+            code, out, err = self._invoke(["migrate", "--data-dir", tmp, "--json"], clock=clock)
+            self.assertEqual((code, err), (0, ""))
+            payload = json.loads(out)
+            self.assertEqual((payload["fromVersion"], payload["toVersion"]), (1, 2))
+            self.assertFalse(payload["alreadyCurrent"])
+            self.assertTrue((data_dir / "forecasting.sqlite.v1.bak").is_file())
+
+            code2, out2, err2 = self._invoke(["migrate", "--data-dir", tmp], clock=clock)
+            self.assertEqual((code2, err2), (0, ""))
+            self.assertIn("already v2", out2)
+
 
 if __name__ == "__main__":
     unittest.main()
