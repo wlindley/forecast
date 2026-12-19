@@ -115,14 +115,14 @@ class ForecasterScheduleStoreContractTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             db_path = pathlib.Path(tmp) / "v2.sqlite"
-            with SqliteForecasterScheduleStore(db_path) as store:
-                self.assertEqual(store.schema_version, 2)
+            with SqliteForecasterScheduleStore(db_path) as sql_store:
+                self.assertEqual(sql_store.schema_version, 2)
                 e_1h = ActiveForecasterEntry(_SAT1, "persistence@1", "persistence", "1", horizon_seconds=HORIZON_1H_SECONDS)
                 e_1w = ActiveForecasterEntry(_SAT1, "seasonal_quantile@1", "seasonal_quantile", "1", horizon_seconds=HORIZON_1W_SECONDS)
-                store.append(e_1h)
-                store.append(e_1w)
-                self.assertEqual(store.list_entries(horizon_seconds=HORIZON_1H_SECONDS), (e_1h,))
-                self.assertEqual(store.list_entries(horizon_seconds=HORIZON_1W_SECONDS), (e_1w,))
+                sql_store.append(e_1h)
+                sql_store.append(e_1w)
+                self.assertEqual(sql_store.list_entries(horizon_seconds=HORIZON_1H_SECONDS), (e_1h,))
+                self.assertEqual(sql_store.list_entries(horizon_seconds=HORIZON_1W_SECONDS), (e_1w,))
 
             v1_path = pathlib.Path(tmp) / "v1.sqlite"
             _create_v1_db(v1_path)
