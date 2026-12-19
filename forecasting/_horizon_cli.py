@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import subprocess
+import sys
+from collections.abc import Mapping
+from dataclasses import replace
+from typing import TextIO
+
+from forecast_common.clock import Clock
+from forecast_common.files import atomic_write_text
+from forecasting.base import ContextLoader, ForecasterStore
+from forecasting.canonical import (
+    CANONICAL_HORIZON_SECONDS,
+    CANONICAL_HORIZON_SECONDS_TUPLE,
+    format_horizon_slug,
+)
+from forecasting.forecast_log import SqliteForecastLogStore
+from forecasting.registry import ForecasterRegistry
+from forecasting.runner import ActiveForecasterService, ForecasterResolver
+from forecasting.schedule_store import SqliteForecasterScheduleStore
+from forecasting.snapshot import ACTIVE_MODEL_SECTION_ID, build_active_model_snapshot
+from forecasting.sqlite_schema import FORECASTING_SCHEMA_V1
+
+
+def run_horizon_inproc(
+    args: argparse.Namespace,
+    horizon: int,
+    *,
+    data_dir: pathlib.Path,
+    sched: SqliteForecasterScheduleStore,
+    flog: SqliteForecastLogStore,
+    loader: ContextLoader,
+    registry: ForecasterRegistry,
+    artifact_store: ForecasterStore,
+    clock: Clock,
+) -> dict[str, object]:
+    svc = ActiveForecasterService(
+        sched, flog, loader, ForecasterResolver(registry, artifact_store), clock, horizon_seconds=horizon,
+    )
+    boot = svc.ensure_bootstrapped(bootstrap_days=args.bootstrap_days) if args.bootstrap_days > 0 else None
+    latest_h = flog.latest_origin_utc(horizon_seconds=horizon)
+    if args.bootstrap_days > 0 and (boot is not None or latest_h is None):
+        summary = replace(svc.backfill(days=args.bootstrap_days, bootstrap=False), bootstrapped_entry=boot)
+    else:
+        summary = svc.issue_due_forecasts(lookback_minutes=args.lookback_minutes)
+    payload: dict[str, object] = {"command": "run", "horizonSeconds": horizon, "issue": summary.to_dict()}
+    if horizon == CANONICAL_HORIZON_SECONDS or args.snapshot_out is not None:
+        snap = build_active_model_snapshot(sched, flog, loader, clock, horizon_seconds=horizon, window_days=30)
+        snap_path = args.snapshot_out or (data_dir / "snapshots" / ACTIVE_MODEL_SECTION_ID / "latest.json")
+        atomic_write_text(snap_path, json.dumps(snap, indent=2) + "\n")
+        payload["snapshotPath"] = str(snap_path)
+        payload["snapshotStatus"] = snap["status"]
+    return payload
+
+
+def run_horizon_subprocess(
+    args: argparse.Namespace,
+    horizon: int,
+    *,
+    data_dir: pathlib.Path,
+    env: Mapping[str, str],
+) -> tuple[dict[str, object], bool]:
+    cmd = [
+        sys.executable, "-m", "forecasting.cli", "run",
+        "--data-dir", str(data_dir), "--horizon", str(horizon),
+        "--bootstrap-days", str(args.bootstrap_days), "--lookback-minutes", str(args.lookback_minutes),
+    ]
+    if horizon == CANONICAL_HORIZON_SECONDS and args.snapshot_out is not None:
+        cmd.extend(["--snapshot-out", str(args.snapshot_out)])
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, env=dict(env))
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip() or f"exit code {proc.returncode}"
+        return {"horizonSeconds": horizon, "error": detail}, False
+    try:
+        parsed = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        return {"horizonSeconds": horizon, "error": f"invalid child JSON: {exc}"}, False
+    if not isinstance(parsed, dict):
+        return {"horizonSeconds": horizon, "error": "non-object child JSON"}, False
+    return parsed, True
+
+
+def _assemble_multi_run_payload(results: Mapping[str, object]) -> dict[str, object]:
+    payload: dict[str, object] = {"command": "run", "horizons": dict(results)}
+    primary = results.get(format_horizon_slug(CANONICAL_HORIZON_SECONDS))
+    if isinstance(primary, dict):
+        for key in ("issue", "snapshotPath", "snapshotStatus"):
+            if key in primary:
+                payload[key] = primary[key]
+    return payload
+
+
+def run_all_horizons(
+    args: argparse.Namespace, *, schema_version: int, isolated: bool, data_dir: pathlib.Path,
+    env: Mapping[str, str], out: TextIO, sched: SqliteForecasterScheduleStore | None = None,
+    flog: SqliteForecastLogStore | None = None, loader: ContextLoader | None = None,
+    registry: ForecasterRegistry | None = None, artifact_store: ForecasterStore | None = None,
+    clock: Clock | None = None,
+) -> int:
+    results: dict[str, object] = {}
+    all_ok = True
+    for horizon in CANONICAL_HORIZON_SECONDS_TUPLE:
+        slug = format_horizon_slug(horizon)
+        if schema_version == FORECASTING_SCHEMA_V1 and horizon != CANONICAL_HORIZON_SECONDS:
+            results[slug] = {"horizonSeconds": horizon, "skipped": "schema_v1"}
+            continue
+        if isolated:
+            res, ok = run_horizon_subprocess(args, horizon, data_dir=data_dir, env=env)
+        else:
+            assert sched is not None and flog is not None and loader is not None
+            assert registry is not None and artifact_store is not None and clock is not None
+            res = run_horizon_inproc(
+                args, horizon, data_dir=data_dir, sched=sched, flog=flog,
+                loader=loader, registry=registry, artifact_store=artifact_store, clock=clock,
+            )
+            ok = True
+        results[slug], all_ok = res, all_ok and ok
+    out.write(json.dumps(_assemble_multi_run_payload(results), indent=2) + "\n")
+    return 0 if all_ok else 1
