@@ -8,7 +8,7 @@ from numpy.typing import NDArray
 
 from forecast_data import INTERVAL_SECONDS
 from forecasting.base import (
-    DirectForecasterRegistration, Forecaster, ForecasterCodec, validate_predict_inputs,
+    DirectForecasterRegistration, Forecaster, ForecasterCodec, validate_can_predict_args, validate_predict_inputs,
 )
 from forecasting.baselines._toto_backend import NATIVE_QUANTILES, TorchTotoBackend, TotoBackend
 from forecasting.baselines._toto_math import (
@@ -24,11 +24,12 @@ from forecasting.models import (
 TOTO_MODEL_NAME = "toto_2_22m"
 TOTO_MODEL_VERSION = "1"
 TOTO_FORMAT_VERSION = "1"
+MAX_NATIVE_HORIZON_SECONDS = 24 * 3600
 
 __all__ = [
     "DEFAULT_CHECKPOINT_ID", "DEFAULT_CONTEXT_STEPS", "DEFAULT_MAX_STALENESS_SECONDS",
-    "DEFAULT_MIN_VALID_POINTS", "DEFAULT_TAIL_DF", "MAX_CONTEXT_STEPS", "NATIVE_QUANTILES",
-    "REGISTRATION", "TOTO_FORMAT_VERSION", "TOTO_MODEL_NAME", "TOTO_MODEL_VERSION",
+    "DEFAULT_MIN_VALID_POINTS", "DEFAULT_TAIL_DF", "MAX_CONTEXT_STEPS", "MAX_NATIVE_HORIZON_SECONDS",
+    "NATIVE_QUANTILES", "REGISTRATION", "TOTO_FORMAT_VERSION", "TOTO_MODEL_NAME", "TOTO_MODEL_VERSION",
     "TorchTotoBackend", "TotoBackend", "TotoCodec", "TotoConfig", "TotoForecaster",
     "extrapolate_toto_quantile",
 ]
@@ -89,6 +90,19 @@ class TotoForecaster(Forecaster):
     @property
     def config(self) -> TotoConfig:
         return self._config
+
+    def can_predict(
+        self, horizon_seconds: int, *, available_history_seconds: int | None = None
+    ) -> tuple[bool, str | None]:
+        horizon, available = validate_can_predict_args(
+            horizon_seconds, available_history_seconds=available_history_seconds
+        )
+        if horizon > MAX_NATIVE_HORIZON_SECONDS:
+            return (False, f"horizon ({horizon}s) exceeds native cap ({MAX_NATIVE_HORIZON_SECONDS}s)")
+        min_span = self._config.min_valid_points * INTERVAL_SECONDS
+        if available is not None and available < min_span:
+            return (False, f"available_history_seconds ({available}s) is < min_valid_points span ({min_span}s)")
+        return (True, None)
 
     def _run_backend_and_build_forecast(
         self,
