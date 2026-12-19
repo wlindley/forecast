@@ -287,6 +287,70 @@ class ForecastingCliTest(unittest.TestCase):
             self.assertEqual((code2, err2), (0, ""))
             self.assertIn("already v2", out2)
 
+    def test_multi_horizon_cli_commands_and_v1_skip(self) -> None:
+        from forecasting.tests.test_sqlite_schema import _create_v1_db
+
+        clock = FakeClock(datetime.fromtimestamp(_AS_OF, tz=timezone.utc))
+        loader = _seeded_loader(_AS_OF, hours=48)
+        with tempfile.TemporaryDirectory() as tmp:
+            sat1_iso = datetime.fromtimestamp(_SAT1, tz=_PT).isoformat()
+            code, out, err = self._invoke(
+                ["switch", "--data-dir", tmp, "--horizon", "1w", "--model", "seasonal_quantile", "--effective-from", sat1_iso],
+                clock=clock,
+            )
+            self.assertEqual((code, err), (0, ""))
+            self.assertEqual(json.loads(out)["horizonSeconds"], 604800)
+
+            code_bad, _, err_bad = self._invoke(
+                ["switch", "--data-dir", tmp, "--horizon", "1m", "--model", "diurnal_ratio", "--effective-from", sat1_iso],
+                clock=clock,
+            )
+            self.assertEqual(code_bad, 1)
+            self.assertIn("cannot predict", err_bad)
+
+            code, out, err = self._invoke(
+                ["backfill", "--data-dir", tmp, "--horizon", "1w", "--days", "1"], clock=clock, loader=loader
+            )
+            self.assertEqual((code, err), (0, ""))
+            self.assertEqual(json.loads(out)["horizonSeconds"], 604800)
+
+            code, out, _ = self._invoke(["status", "--data-dir", tmp, "--json"], clock=clock)
+            st = json.loads(out)
+            self.assertEqual(st["horizons"]["1w"]["activeForecaster"]["forecaster_id"], "seasonal_quantile@1")
+            self.assertIsNone(st["horizons"]["1h"]["activeForecaster"])
+
+            code, out, _ = self._invoke(["snapshot", "--data-dir", tmp, "--horizon", "1w", "--days", "1"], clock=clock, loader=loader)
+            snap = json.loads(out)
+            self.assertEqual(snap["payload"]["horizonSeconds"], 604800)
+            self.assertEqual(snap["payload"]["activeForecaster"]["forecasterId"], "seasonal_quantile@1")
+
+            v1_dir = pathlib.Path(tmp) / "v1"
+            v1_dir.mkdir()
+            _create_v1_db(v1_dir / "forecasting.sqlite")
+            code, out, err = self._invoke(
+                ["run", "--data-dir", str(v1_dir), "--bootstrap-days", "0", "--lookback-minutes", "15"],
+                clock=clock, loader=loader,
+            )
+            self.assertEqual((code, err), (0, ""))
+            v1_run = json.loads(out)
+            self.assertEqual(v1_run["horizons"]["1w"]["skipped"], "schema_v1")
+            self.assertEqual(v1_run["horizons"]["1m"]["skipped"], "schema_v1")
+
+    def test_isolated_subprocess_run_executes_all_horizons(self) -> None:
+        import sys
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [sys.executable, "-m", "forecasting.cli", "run", "--data-dir", tmp, "--bootstrap-days", "0", "--lookback-minutes", "15"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["command"], "run")
+            self.assertEqual(set(payload["horizons"].keys()), {"1h", "1w", "1m"})
+            self.assertEqual(payload["horizons"]["1w"]["horizonSeconds"], 604800)
+            self.assertEqual(payload["horizons"]["1m"]["horizonSeconds"], 2592000)
+
 
 if __name__ == "__main__":
     unittest.main()
