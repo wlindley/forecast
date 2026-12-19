@@ -140,6 +140,16 @@ class WindowScoreSummaryTest(unittest.TestCase):
         self.assertIsNone(w_zero.normalized_pinball_pct)
         self.assertIsNone(w_zero.mean_excess_pct)
 
+        signed_slots = (
+            EvaluatedSlot(_END_UTC - 300, _END_UTC - 3900, -100.0, -90.0),
+            EvaluatedSlot(_END_UTC, _END_UTC - 3600, 100.0, 110.0),
+        )
+        signed_wins = compute_trailing_windows(signed_slots, end_utc=_END_UTC)
+        self.assertAlmostEqual(signed_wins["1h"].reference_mean_actual_kw or 0.0, 0.0)
+        self.assertAlmostEqual(signed_wins["1h"].reference_mean_abs_actual_kw or 0.0, 100.0)
+        self.assertAlmostEqual(signed_wins["1h"].normalized_pinball_pct or 0.0, 0.01, places=9)
+        self.assertAlmostEqual(signed_wins["1h"].mean_excess_pct or 0.0, 10.0, places=9)
+
         with self.assertRaises(ValueError):
             summarize_window((zero_slot, zero_slot), window_key="1h", window_seconds=3600, end_utc=_END_UTC)
         with self.assertRaises(ValueError):

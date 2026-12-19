@@ -35,7 +35,7 @@ _SUMMARY_ALLOWED_KEYS = _SUMMARY_REQUIRED_KEYS | frozenset(
         "baseline_pinball_kw", "fallback_pinball_kw", "custom_metrics", "compute",
         "scored_slots", "exceedance_count", "coverage_pct", "exceedance_rate_pct",
         "abstention_rate_pct", "normalized_pinball_pct", "pinball_skill_score",
-        "conditional_shortfall_kw",
+        "conditional_shortfall_kw", "reference_mean_abs_actual_kw",
     }
 )
 _ArrayReducer = Callable[[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]], float | None]
@@ -295,6 +295,7 @@ class BacktestEvaluationSummary:
     fallback_pinball_kw: float | None = None
     custom_metrics: tuple[tuple[str, float | None], ...] = ()
     compute: ComputeCost = ComputeCost()
+    reference_mean_abs_actual_kw: float | None = None
 
     def __post_init__(self) -> None:
         self._validate_counts()
@@ -338,6 +339,11 @@ class BacktestEvaluationSummary:
                 self, "reference_mean_actual_kw",
                 require_finite_float(self.reference_mean_actual_kw, "reference_mean_actual_kw"),
             )
+        if self.reference_mean_abs_actual_kw is not None:
+            object.__setattr__(
+                self, "reference_mean_abs_actual_kw",
+                _require_non_neg_finite(self.reference_mean_abs_actual_kw, "reference_mean_abs_actual_kw"),
+            )
         for name in ("baseline_pinball_kw", "fallback_pinball_kw"):
             val = getattr(self, name)
             if val is not None:
@@ -367,10 +373,19 @@ class BacktestEvaluationSummary:
         return None if self.scored_slots == 0 else (self.abstained_slots / self.scored_slots) * 100.0
 
     @property
+    def _normalization_scale_kw(self) -> float | None:
+        if self.reference_mean_abs_actual_kw is not None:
+            return self.reference_mean_abs_actual_kw if self.reference_mean_abs_actual_kw > 0.0 else None
+        if self.reference_mean_actual_kw is not None and self.reference_mean_actual_kw > 0.0:
+            return self.reference_mean_actual_kw
+        return None
+
+    @property
     def normalized_pinball_pct(self) -> float | None:
-        if self.mean_pinball_kw is None or self.reference_mean_actual_kw is None or self.reference_mean_actual_kw <= 0.0:
+        scale = self._normalization_scale_kw
+        if self.mean_pinball_kw is None or scale is None:
             return None
-        return (self.mean_pinball_kw / self.reference_mean_actual_kw) * 100.0
+        return (self.mean_pinball_kw / scale) * 100.0
 
     @property
     def pinball_skill_score(self) -> float | None:
@@ -397,6 +412,7 @@ class BacktestEvaluationSummary:
             "exceedance_rate_pct": self.exceedance_rate_pct, "abstention_rate_pct": self.abstention_rate_pct,
             "target_quantile": self.target_quantile, "mean_pinball_kw": self.mean_pinball_kw,
             "reference_mean_actual_kw": self.reference_mean_actual_kw,
+            "reference_mean_abs_actual_kw": self.reference_mean_abs_actual_kw,
             "normalized_pinball_pct": self.normalized_pinball_pct,
             "mean_excess_kw": self.mean_excess_kw, "mean_shortfall_kw": self.mean_shortfall_kw,
             "conditional_shortfall_kw": self.conditional_shortfall_kw, "max_shortfall_kw": self.max_shortfall_kw,
@@ -426,6 +442,7 @@ class BacktestEvaluationSummary:
             rmse_kw=m["rmse_kw"], mean_bias_kw=m["mean_bias_kw"],
             baseline_pinball_kw=m.get("baseline_pinball_kw"), fallback_pinball_kw=m.get("fallback_pinball_kw"),
             custom_metrics=tuple((k, v) for k, v in raw_custom.items()), compute=compute,
+            reference_mean_abs_actual_kw=m.get("reference_mean_abs_actual_kw"),
         )
 
 
@@ -489,12 +506,31 @@ def _compute_evaluated_stats(
     )
 
 
+def _resolve_reference_means(
+    scored: Sequence[EvaluatedSlot],
+    reference_mean_actual_kw: float | None,
+    reference_mean_abs_actual_kw: float | None,
+) -> tuple[float | None, float | None]:
+    actuals = np.array([s.actual_kw for s in scored], dtype=np.float64) if scored else np.empty(0, dtype=np.float64)
+    ref_mean = (
+        require_finite_float(reference_mean_actual_kw, "reference_mean_actual_kw")
+        if reference_mean_actual_kw is not None
+        else (float(np.mean(actuals)) if actuals.size else None)
+    )
+    if reference_mean_abs_actual_kw is not None:
+        return ref_mean, _require_non_neg_finite(reference_mean_abs_actual_kw, "reference_mean_abs_actual_kw")
+    if reference_mean_actual_kw is not None:
+        return ref_mean, abs(ref_mean) if ref_mean is not None else None
+    return ref_mean, (float(np.mean(np.abs(actuals))) if actuals.size else None)
+
+
 def summarize_backtest_slots(
     slots: Sequence[EvaluatedSlot],
     *,
     target_quantile: float = CANONICAL_TARGET_QUANTILE,
     baseline_slots: Sequence[EvaluatedSlot] | None = None,
     reference_mean_actual_kw: float | None = None,
+    reference_mean_abs_actual_kw: float | None = None,
     custom_metrics: Sequence[ScoringMetric] = (),
     compute: ComputeCost = ComputeCost(),
 ) -> BacktestEvaluationSummary:
@@ -502,11 +538,7 @@ def summarize_backtest_slots(
     validated = _validate_unique_slots(slots, "slots")
     scored = [s for s in validated if s.actual_kw is not None]
     evaluated = [s for s in scored if s.predicted_kw is not None]
-    ref_mean = (
-        require_finite_float(reference_mean_actual_kw, "reference_mean_actual_kw")
-        if reference_mean_actual_kw is not None
-        else (float(np.mean(np.array([s.actual_kw for s in scored], dtype=np.float64))) if scored else None)
-    )
+    ref_mean, ref_abs_mean = _resolve_reference_means(scored, reference_mean_actual_kw, reference_mean_abs_actual_kw)
     base_pb, fb_pb = (
         _compute_baseline_and_fallback(scored, baseline_slots, q) if baseline_slots is not None else (None, None)
     )
@@ -518,6 +550,7 @@ def summarize_backtest_slots(
         mean_shortfall_kw=mean_sf, max_shortfall_kw=max_sf, mae_kw=mae, rmse_kw=rmse, mean_bias_kw=bias,
         baseline_pinball_kw=base_pb, fallback_pinball_kw=fb_pb,
         custom_metrics=_evaluate_custom_metrics(custom_metrics, validated), compute=compute,
+        reference_mean_abs_actual_kw=ref_abs_mean,
     )
 
 

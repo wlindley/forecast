@@ -127,6 +127,8 @@ class WindowScoreSummary:
     max_shortfall_kw: float | None
     mean_actual_kw: float | None
     reference_mean_actual_kw: float | None = None
+    mean_abs_actual_kw: float | None = None
+    reference_mean_abs_actual_kw: float | None = None
 
     def __post_init__(self) -> None:
         require_non_empty_str(self.window_key, "window_key", trimmed=True)
@@ -143,6 +145,7 @@ class WindowScoreSummary:
         if self.scored_slots > self.total_slots:
             raise ValueError("scored_slots cannot exceed total_slots")
         self._validate_means()
+        self._validate_reference_means()
 
     def _validate_means(self) -> None:
         eval_fields = (
@@ -164,10 +167,21 @@ class WindowScoreSummary:
             if self.mean_actual_kw is None:
                 raise ValueError("mean_actual_kw is required when scored_slots > 0")
             object.__setattr__(self, "mean_actual_kw", require_finite_float(self.mean_actual_kw, "mean_actual_kw"))
+
+    def _validate_reference_means(self) -> None:
         if self.reference_mean_actual_kw is not None:
             object.__setattr__(
                 self, "reference_mean_actual_kw",
                 require_finite_float(self.reference_mean_actual_kw, "reference_mean_actual_kw"),
+            )
+        if self.mean_abs_actual_kw is not None:
+            object.__setattr__(
+                self, "mean_abs_actual_kw", _require_non_neg_finite(self.mean_abs_actual_kw, "mean_abs_actual_kw")
+            )
+        if self.reference_mean_abs_actual_kw is not None:
+            object.__setattr__(
+                self, "reference_mean_abs_actual_kw",
+                _require_non_neg_finite(self.reference_mean_abs_actual_kw, "reference_mean_abs_actual_kw"),
             )
 
     @property
@@ -195,16 +209,26 @@ class WindowScoreSummary:
         return None if self.scored_slots == 0 else (self.abstained_slots / self.scored_slots) * 100.0
 
     @property
+    def _normalization_scale_kw(self) -> float | None:
+        if self.reference_mean_abs_actual_kw is not None:
+            return self.reference_mean_abs_actual_kw if self.reference_mean_abs_actual_kw > 0.0 else None
+        if self.reference_mean_actual_kw is not None and self.reference_mean_actual_kw > 0.0:
+            return self.reference_mean_actual_kw
+        return None
+
+    @property
     def normalized_pinball_pct(self) -> float | None:
-        if self.mean_pinball_kw is None or self.reference_mean_actual_kw is None or self.reference_mean_actual_kw <= 0.0:
+        scale = self._normalization_scale_kw
+        if self.mean_pinball_kw is None or scale is None:
             return None
-        return (self.mean_pinball_kw / self.reference_mean_actual_kw) * 100.0
+        return (self.mean_pinball_kw / scale) * 100.0
 
     @property
     def mean_excess_pct(self) -> float | None:
-        if self.mean_excess_kw is None or self.reference_mean_actual_kw is None or self.reference_mean_actual_kw <= 0.0:
+        scale = self._normalization_scale_kw
+        if self.mean_excess_kw is None or scale is None:
             return None
-        return (self.mean_excess_kw / self.reference_mean_actual_kw) * 100.0
+        return (self.mean_excess_kw / scale) * 100.0
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -218,6 +242,7 @@ class WindowScoreSummary:
             "normalized_pinball_pct": self.normalized_pinball_pct, "mean_excess_kw": self.mean_excess_kw,
             "mean_excess_pct": self.mean_excess_pct, "max_shortfall_kw": self.max_shortfall_kw,
             "mean_actual_kw": self.mean_actual_kw, "reference_mean_actual_kw": self.reference_mean_actual_kw,
+            "reference_mean_abs_actual_kw": self.reference_mean_abs_actual_kw,
         }
 
 
@@ -279,32 +304,28 @@ def _collect_window_slots(
 
 
 def summarize_window(
-    slots: Sequence[EvaluatedSlot],
-    *,
-    window_key: str,
-    window_seconds: int,
-    end_utc: int,
-    reference_mean_actual_kw: float | None = None,
+    slots: Sequence[EvaluatedSlot], *, window_key: str, window_seconds: int, end_utc: int,
+    reference_mean_actual_kw: float | None = None, reference_mean_abs_actual_kw: float | None = None,
 ) -> WindowScoreSummary:
     span = require_aligned_span(window_seconds, "window_seconds", allow_zero=False)
     end = validate_5m_timestamp(end_utc)
     if end < span:
         raise ValueError(f"end_utc ({end}) must be >= window_seconds ({span})")
     start = end - span
-    in_window = _collect_window_slots(slots, start, end, window_key)
-    scored_slots = [s for s in in_window if s.actual_kw is not None]
+    scored_slots = [s for s in _collect_window_slots(slots, start, end, window_key) if s.actual_kw is not None]
     eval_slots = [s for s in scored_slots if s.predicted_kw is not None]
-    evaluated = len(eval_slots)
-    abstained = len(scored_slots) - evaluated
-    covered = sum(1 for s in eval_slots if s.covered is True)
+    n_eval, n_scored = len(eval_slots), len(scored_slots)
     return WindowScoreSummary(
         window_key=window_key, window_seconds=span, start_utc=start, end_utc=end,
-        evaluated_slots=evaluated, abstained_slots=abstained, covered_slots=covered,
-        mean_pinball_kw=(sum(s.pinball_kw or 0.0 for s in eval_slots) / evaluated) if evaluated else None,
-        mean_excess_kw=(sum(s.excess_kw or 0.0 for s in eval_slots) / evaluated) if evaluated else None,
+        evaluated_slots=n_eval, abstained_slots=n_scored - n_eval,
+        covered_slots=sum(1 for s in eval_slots if s.covered is True),
+        mean_pinball_kw=(sum(s.pinball_kw or 0.0 for s in eval_slots) / n_eval) if n_eval else None,
+        mean_excess_kw=(sum(s.excess_kw or 0.0 for s in eval_slots) / n_eval) if n_eval else None,
         max_shortfall_kw=max((s.shortfall_kw or 0.0 for s in eval_slots), default=None),
-        mean_actual_kw=(sum(s.actual_kw or 0.0 for s in scored_slots) / len(scored_slots)) if scored_slots else None,
+        mean_actual_kw=(sum(s.actual_kw or 0.0 for s in scored_slots) / n_scored) if n_scored else None,
         reference_mean_actual_kw=reference_mean_actual_kw,
+        mean_abs_actual_kw=(sum(abs(s.actual_kw or 0.0) for s in scored_slots) / n_scored) if n_scored else None,
+        reference_mean_abs_actual_kw=reference_mean_abs_actual_kw,
     )
 
 
@@ -313,8 +334,12 @@ def compute_trailing_windows(
     *,
     end_utc: int,
 ) -> dict[str, WindowScoreSummary]:
-    ref_mean = summarize_window(slots, window_key="30d", window_seconds=30 * 86400, end_utc=end_utc).mean_actual_kw
+    ref_30d = summarize_window(slots, window_key="30d", window_seconds=30 * 86400, end_utc=end_utc)
     return {
-        key: summarize_window(slots, window_key=key, window_seconds=secs, end_utc=end_utc, reference_mean_actual_kw=ref_mean)
+        key: summarize_window(
+            slots, window_key=key, window_seconds=secs, end_utc=end_utc,
+            reference_mean_actual_kw=ref_30d.mean_actual_kw,
+            reference_mean_abs_actual_kw=ref_30d.mean_abs_actual_kw,
+        )
         for key, secs in TRAILING_WINDOWS
     }

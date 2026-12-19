@@ -475,6 +475,7 @@ def merge_evaluation_summaries(
         baseline_pinball_kw=_weighted_mean([s.baseline_pinball_kw for s in summaries], base_w),
         fallback_pinball_kw=_weighted_mean([s.fallback_pinball_kw for s in summaries], fb_w),
         custom_metrics=_merge_custom_metrics(summaries), compute=_merge_compute_cost(summaries),
+        reference_mean_abs_actual_kw=_weighted_mean([s.reference_mean_abs_actual_kw for s in summaries], scored_w),
     )
 
 
