@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from datetime import date, datetime, timezone
 
+from forecast_common.testing import FakeClock
+from forecast_data.analytics import AnalyticsService
 from forecast_data.models import (
     Entity,
     HierarchyEntry,
@@ -133,6 +135,30 @@ class VolatilityEngineTest(unittest.TestCase):
             compute_level_summaries(self.store, HEATPUMP_SPEC, LevelSummaryQuery("heatpump", ("island",), T0, T0 + 600))
         with self.assertRaises(ValueError):
             compute_level_summaries(self.store, HEATPUMP_SPEC, LevelSummaryQuery("heatpump", ("fixed_cohort",), T0, T0 + 600))
+
+    def test_scoped_fingerprint_and_analytics_cache(self) -> None:
+        self._seed_hierarchy()
+        self.store.write_observations([
+            Observation(T0, "nz_emi", "G1", 100.0, False, Quality.RECONCILED),
+            Observation(T0, "heatpump", "1", 10.0, False, Quality.RECONCILED),
+        ])
+        fp_hp_before = self.store.fingerprint_window("heatpump", T0, T0 + 600)
+        fp_nz_old = self.store.fingerprint_window("nz_emi", T0 - 86400, T0)
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_observations([Observation(T0 + 300, "nz_emi", "G1", 150.0, False, Quality.LIVE)])
+        self.assertEqual(fp_hp_before, self.store.fingerprint_window("heatpump", T0, T0 + 600))
+        self.assertEqual(fp_nz_old, self.store.fingerprint_window("nz_emi", T0 - 86400, T0))
+
+        svc = AnalyticsService(self.store, FakeClock(datetime(2026, 12, 2, tzinfo=timezone.utc)), (NZ_EMI_SPEC, HEATPUMP_SPEC))
+        q = LevelSummaryQuery("nz_emi", ("total", "island"), T0, T0 + 600)
+        r1 = svc.get_level_summaries(q)
+        r2 = svc.get_level_summaries(LevelSummaryQuery("nz_emi", ("island",), T0, T0 + 600))
+        self.assertIs(r1[1], r2[0])
+        with StateDb(self.store.state_db_path) as db:
+            db.upsert_observations([Observation(T0 + 300, "nz_emi", "G1", 250.0, False, Quality.LIVE)])
+        r3 = svc.get_level_summaries(LevelSummaryQuery("nz_emi", ("island",), T0, T0 + 600))
+        self.assertIsNot(r1[1], r3[0])
+        self.assertAlmostEqual(r3[0].rows[0].max_kw or 0.0, 250.0)
 
 
 if __name__ == "__main__":

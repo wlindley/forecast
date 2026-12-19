@@ -84,7 +84,7 @@ class VolatilityModelsTest(unittest.TestCase):
         self.assertAlmostEqual(row.ramp_1h_up_p99_pct or 0.0, 25.0)
         self.assertAlmostEqual(row.diff_24h_abs_p95_pct or 0.0, 15.0)
         payload = row.to_dict()
-        self.assertAlmostEqual(float(payload["upper_tail_ratio"]), 2.0)
+        self.assertEqual(payload["upper_tail_ratio"], 2.0)
 
         neg = _row("GEN1", min_kw=-50.0, p50_kw=-10.0, mean_kw=-5.0, p95_kw=10.0, p999_kw=30.0, max_kw=0.0)
         self.assertIsNone(neg.p95_to_p50)
