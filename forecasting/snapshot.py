@@ -240,5 +240,7 @@ def build_active_model_snapshot(
     ]
     return _assemble_snapshot(
         now_dt, as_of_utc, horizon, quantile, days,
-        schedule_store.list_entries(), schedule_store.active_at(as_of_utc), series_payloads,
+        schedule_store.list_entries(horizon_seconds=horizon),
+        schedule_store.active_at(as_of_utc, horizon_seconds=horizon),
+        series_payloads,
     )
