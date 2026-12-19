@@ -20,12 +20,16 @@ from forecasting.boundaries import (
     CandidateRegistryStore,
     ForecasterScheduleStore,
     ForecastLogStore,
+    geometric_mean,
     validate_gcs_uri,
 )
 from forecasting.canonical import (
     CANONICAL_BENCHMARK_TARGETS,
     CANONICAL_HORIZON_SECONDS,
     CANONICAL_TARGET_QUANTILE,
+    HORIZON_1H_SECONDS,
+    HORIZON_1M_SECONDS,
+    HORIZON_1W_SECONDS,
     CanonicalSeriesTarget,
     ScheduleRuleError,
     format_pacific_iso,
@@ -37,6 +41,7 @@ from forecasting.runner import ForecasterResolver, switch_active_forecaster
 
 
 DEFAULT_MIN_EVALUATED_SLOTS: Final[int] = 4032
+_ZERO_SCORE_FLOOR: Final[float] = 1e-6
 
 
 class PromotionOutcome(str, Enum):
@@ -47,6 +52,7 @@ class PromotionOutcome(str, Enum):
     NO_ELIGIBLE_CANDIDATES = "no_eligible_candidates"
     ALREADY_ACTIVE = "already_active"
     BELOW_IMPROVEMENT_MARGIN = "below_improvement_margin"
+    COOLDOWN_ACTIVE = "cooldown_active"
 
 
 @dataclass(frozen=True)
@@ -59,6 +65,7 @@ class PromotionPolicy:
     min_evaluated_slots: int = DEFAULT_MIN_EVALUATED_SLOTS
     min_relative_improvement: float = 0.01
     max_candidate_age_seconds: int | None = 30 * 86400
+    switch_cooldown_seconds: int = 0
 
     def __post_init__(self) -> None:
         if not self.targets or not all(isinstance(t, CanonicalSeriesTarget) for t in self.targets):
@@ -78,10 +85,35 @@ class PromotionPolicy:
         object.__setattr__(self, "min_relative_improvement", min_imp)
         if self.max_candidate_age_seconds is not None:
             require_pos_int(self.max_candidate_age_seconds, "max_candidate_age_seconds")
+        require_non_neg_int(self.switch_cooldown_seconds, "switch_cooldown_seconds")
 
     @property
     def required_series_ids(self) -> tuple[str, ...]:
         return tuple(target.series_id for target in self.targets)
+
+
+def default_promotion_policy(
+    horizon_seconds: int = CANONICAL_HORIZON_SECONDS,
+    *,
+    targets: tuple[CanonicalSeriesTarget, ...] = CANONICAL_BENCHMARK_TARGETS,
+) -> PromotionPolicy:
+    horizon = require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False)
+    if horizon == HORIZON_1H_SECONDS:
+        return PromotionPolicy(
+            targets=targets, horizon_seconds=horizon, min_evaluated_slots=DEFAULT_MIN_EVALUATED_SLOTS,
+            min_relative_improvement=0.01, max_candidate_age_seconds=30 * 86400, switch_cooldown_seconds=0,
+        )
+    if horizon == HORIZON_1W_SECONDS:
+        return PromotionPolicy(
+            targets=targets, horizon_seconds=horizon, min_evaluated_slots=60 * 288,
+            min_relative_improvement=0.015, max_candidate_age_seconds=30 * 86400, switch_cooldown_seconds=14 * 86400,
+        )
+    if horizon == HORIZON_1M_SECONDS:
+        return PromotionPolicy(
+            targets=targets, horizon_seconds=horizon, min_evaluated_slots=180 * 288,
+            min_relative_improvement=0.02, max_candidate_age_seconds=60 * 86400, switch_cooldown_seconds=30 * 86400,
+        )
+    return PromotionPolicy(targets=targets, horizon_seconds=horizon)
 
 
 @dataclass(frozen=True)
@@ -152,7 +184,9 @@ def _check_series_scores(cand: CandidateRecord, policy: PromotionPolicy) -> list
     return reasons
 
 
-def _check_resolvability(cand: CandidateRecord, forecaster_registry: ForecasterRegistry) -> list[str]:
+def _check_resolvability(
+    cand: CandidateRecord, forecaster_registry: ForecasterRegistry, horizon_seconds: int
+) -> list[str]:
     if cand.artifact_id is not None:
         key = (cand.model_name, cand.model_version)
         return [] if key in forecaster_registry.codec_keys else [f"missing codec for {cand.model_name}@{cand.model_version}"]
@@ -162,10 +196,23 @@ def _check_resolvability(cand: CandidateRecord, forecaster_registry: ForecasterR
     if spec.version != cand.model_version:
         return [f"model version mismatch: candidate={cand.model_version!r}, local={spec.version!r}"]
     try:
-        forecaster_registry.create(cand.model_name, cand.params_dict)
+        forecaster = forecaster_registry.create(cand.model_name, cand.params_dict)
     except (KeyError, ValueError, TypeError) as exc:
         return [f"cannot instantiate {cand.model_name!r}: {exc}"]
-    return []
+    ok, reason = forecaster.can_predict(horizon_seconds)
+    return [] if ok else [f"{cand.model_name!r} cannot predict {horizon_seconds}s: {reason}"]
+
+
+def _source_balanced_score(cand: CandidateRecord, targets: tuple[CanonicalSeriesTarget, ...]) -> float | None:
+    by_series = cand.scores_by_series
+    grouped: dict[str, list[float]] = {}
+    for target in targets:
+        score = by_series.get(target.series_id)
+        if score is None or score.normalized_pinball_pct is None:
+            return None
+        grouped.setdefault(target.series.source, []).append(max(score.normalized_pinball_pct, _ZERO_SCORE_FLOOR))
+    source_scores = [geometric_mean(vals) for vals in grouped.values()]
+    return geometric_mean(source_scores) if source_scores else None
 
 
 def _evaluate_one(
@@ -179,8 +226,8 @@ def _evaluate_one(
     if policy.max_candidate_age_seconds is not None and now_utc - cand.evaluated_at_utc > policy.max_candidate_age_seconds:
         reasons.append(f"stale evaluation (age {now_utc - cand.evaluated_at_utc}s > {policy.max_candidate_age_seconds}s)")
     reasons.extend(_check_series_scores(cand, policy))
-    reasons.extend(_check_resolvability(cand, forecaster_registry))
-    mean_score = cand.canonical_mean_normalized_pinball_pct(policy.required_series_ids)
+    reasons.extend(_check_resolvability(cand, forecaster_registry, policy.horizon_seconds))
+    mean_score = _source_balanced_score(cand, policy.targets)
     return CandidateEvaluation(cand, not reasons and mean_score is not None, mean_score, tuple(reasons))
 
 
@@ -325,6 +372,9 @@ def _select_promotable_winner(
     if active_before is not None and winner.candidate.forecaster_identity_key == active_before.identity_key:
         return None, None, PromotionDecision(PromotionOutcome.ALREADY_ACTIVE, now_utc, active_before, winner, None, 0.0, None, evaluations)
     rel_imp, active_is_zero = _compute_relative_improvement(winner, eligible, active_before)
+    if active_before is not None and policy.switch_cooldown_seconds > 0:
+        if now_utc - active_before.effective_from_utc < policy.switch_cooldown_seconds:
+            return None, None, PromotionDecision(PromotionOutcome.COOLDOWN_ACTIVE, now_utc, active_before, winner, None, rel_imp, None, evaluations)
     if active_is_zero or (rel_imp is not None and rel_imp < policy.min_relative_improvement):
         return None, None, PromotionDecision(PromotionOutcome.BELOW_IMPROVEMENT_MARGIN, now_utc, active_before, winner, None, rel_imp, None, evaluations)
     return winner, rel_imp, None
@@ -335,6 +385,7 @@ def _apply_promotion(
     rel_imp: float | None,
     target_utc: int,
     now_utc: int,
+    horizon_seconds: int,
     schedule_store: ForecasterScheduleStore,
     forecast_log: ForecastLogStore,
     forecaster_registry: ForecasterRegistry,
@@ -351,6 +402,7 @@ def _apply_promotion(
         model_name=winner.candidate.model_name, model_version=winner.candidate.model_version,
         params=winner.candidate.params, artifact_id=winner.candidate.artifact_id,
         recorded_at_utc=now_utc, reason=_promotion_reason(winner, rel_imp),
+        horizon_seconds=horizon_seconds,
     )
     appended = switch_active_forecaster(schedule_store, forecast_log, ForecasterResolver(forecaster_registry, artifact_store), entry)
     return appended, synced_id
@@ -363,7 +415,8 @@ def promote_best_forecaster(
     policy: PromotionPolicy = PromotionPolicy(), object_store: ObjectStore | None = None,
     artifact_bucket_uri: str | None = None, effective_from_utc: int | None = None, dry_run: bool = False,
 ) -> PromotionDecision:
-    now_utc, active_before = to_epoch_utc(clock.now_utc()), schedule_store.latest()
+    now_utc = to_epoch_utc(clock.now_utc())
+    active_before = schedule_store.latest(horizon_seconds=policy.horizon_seconds)
     registry = candidate_store.load()
     if registry is None:
         return PromotionDecision(PromotionOutcome.NO_REGISTRY, now_utc, active_before, None, None, None, None, ())
@@ -372,13 +425,13 @@ def promote_best_forecaster(
     if noop is not None or winner is None:
         assert noop is not None
         return noop
-    latest_origin = forecast_log.latest_origin_utc()
+    latest_origin = forecast_log.latest_origin_utc(horizon_seconds=policy.horizon_seconds)
     target_utc = _resolve_effective_from_utc(now_utc, effective_from_utc, active_before, latest_origin)
     if dry_run:
         return PromotionDecision(PromotionOutcome.DRY_RUN_WOULD_PROMOTE, now_utc, active_before, winner, None, rel_imp, target_utc, evaluations)
     _validate_target_before_sync(target_utc, active_before, latest_origin)
     appended, synced_id = _apply_promotion(
-        winner, rel_imp, target_utc, now_utc, schedule_store, forecast_log,
+        winner, rel_imp, target_utc, now_utc, policy.horizon_seconds, schedule_store, forecast_log,
         forecaster_registry, artifact_store, object_store, artifact_bucket_uri,
     )
     return PromotionDecision(PromotionOutcome.PROMOTED, now_utc, active_before, winner, appended, rel_imp, target_utc, evaluations, synced_id)
