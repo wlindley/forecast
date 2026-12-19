@@ -34,6 +34,21 @@ Keep `.github/workflows/*.yml` files **as small as possible** and put all shell 
 - **Quality conformance ratchet**: Never add entries to `quality/contract/allowlist.json` or edit `quality/contract/layers.json` unless explicitly instructed.
 - **Workflow permissions**: The autonomous `issue-agent` (`forecast-agent[bot]`) intentionally lacks GitHub `workflows` permission and must never edit `.github/workflows/` (though it can freely edit and test `infra/workflows/*.sh`).
 
+## Design & Planning Process
+
+For non-trivial designs (new modules, public interface/schema changes, cross-package refactors, or infra/security boundary changes) — **after** resolving any clarifying questions:
+
+1. **Explore deeply**: Think through all details and generate **at least 5 genuinely distinct alternatives** (no strawmen). You may draft a longer internal technical spec (module DAG, interfaces, boundary test cases) for implementation, but do not present that longer spec for user review.
+2. **Clean-room critique**: Pass a neutral, read-only packet (problem, repo constraints, draft design, and alternatives — without preference framing) to a **clean subagent** using the runtime's `pro`/high-tier model to critique and recommend improvements. Never spawn nested `agy` CLI subprocesses; if no native subagent tool is available, state explicitly in the brief that clean-room critique was unavailable.
+3. **Integrate selectively**: Evaluate the critique and incorporate what improves the design.
+4. **Present concisely for approval**: Keep the user-facing design brief **`< 500` words** (for particularly complex designs it may exceed 500 words, but keep it as concise as possible with a **hard upper limit of `1000` words**):
+   - Recommended design with **pros and cons**.
+   - **Key decisions** as bullet points.
+   - **Rejected alternatives** as bullet points (1–3 sentences each: what it is and why it was rejected).
+   - **Open questions & decisions needed** combined at the end as a **numbered list** so the user can reply by number.
+
+Exemptions: trivial edits, small bug fixes, `shepherd`, `verifier`, `manual-step` help threads, and the reviewer subagent itself (no recursion).
+
 ## Manual Steps Handoff (Mandatory)
 
 Whenever an issue or PR requires manual steps from `wlindley` (for example: `.github/workflows/*.yml` edits, `sudo bash infra/setup-vm.sh` / `infra/deploy/setup.sh`, Cloud Run deploys, GitHub App/ruleset/secret updates, or runner registration — never solely to merge a PR), create a dedicated GitHub issue:

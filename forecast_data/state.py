@@ -245,6 +245,18 @@ class StateDb:
             for c in rows
         ])
 
+    def delete_live_window(self, source: str, start_utc: int, end_utc: int) -> None:
+        src = validate_source_id(source)
+        with self._con:
+            self._con.execute(
+                "DELETE FROM live_observations WHERE source = ? AND timestamp_utc >= ? AND timestamp_utc < ?",
+                (src, start_utc, end_utc),
+            )
+            self._con.execute(
+                "DELETE FROM live_covariates WHERE source = ? AND timestamp_utc >= ? AND timestamp_utc < ?",
+                (src, start_utc, end_utc),
+            )
+
     def fetch_live_covariates(
         self, source: str, start_utc: int, end_utc: int, *, name: str | None = None, quality: Quality | None = None
     ) -> tuple[Covariate, ...]:

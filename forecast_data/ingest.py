@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import csv
 import logging
 import pathlib
+import tempfile
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -21,6 +23,7 @@ from forecast_data.state import ReconciliationAudit, StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore, ParquetBackfillWriter
 
 DEFAULT_COMPACT_EVERY_ROWS = 10_000_000
+_RECONCILE_FLUSH_EVERY_ROWS = 250_000
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -44,27 +47,83 @@ class ReconcileSummary:
     failed_catalogs: int = 0
 
 
-def _compute_parity_audit(
+_PARITY_AUDIT_SQL = (
+    "WITH incoming AS ("
+    "SELECT timestamp_utc, entity_id, load_kw FROM read_csv('{csv_q}', header=false, "
+    "columns={{'timestamp_utc': 'BIGINT', 'entity_id': 'VARCHAR', 'load_kw': 'DOUBLE'}})), "
+    "live AS ("
+    "SELECT timestamp_utc, entity_id, load_kw FROM v_observations "
+    "WHERE source = ? AND quality = 'live' AND NOT is_missing AND load_kw IS NOT NULL "
+    "AND timestamp_utc >= ? AND timestamp_utc < ?) "
+    "SELECT COUNT(l.load_kw), COUNT(*) - COUNT(l.load_kw), "
+    "MAX(ABS(i.load_kw - l.load_kw)), AVG(ABS(i.load_kw - l.load_kw)) "
+    "FROM incoming i LEFT JOIN live l USING (timestamp_utc, entity_id)"
+)
+
+
+def _compute_parity_audit_sql(
+    store: DuckDbParquetStore,
     source_id: str,
-    trading_date: date,
+    unit: ReconcileUnit,
     reconciled_utc: int,
-    live_rows: Sequence[tuple[int, str, float | None, bool]],
     rec_obs: Sequence[Observation],
 ) -> ReconciliationAudit:
-    live_map = {(ts, eid): load for ts, eid, load, missing in live_rows if not missing and load is not None}
-    diffs: list[float] = []
-    missing_live = 0
-    for rec in rec_obs:
-        if rec.is_missing or rec.load_kw is None:
-            continue
-        live_val = live_map.get((rec.timestamp_utc, rec.entity_id))
-        if live_val is None:
-            missing_live += 1
-        else:
-            diffs.append(abs(rec.load_kw - live_val))
-    max_diff = max(diffs) if diffs else None
-    mean_diff = (sum(diffs) / len(diffs)) if diffs else None
-    return ReconciliationAudit(source_id, trading_date, reconciled_utc, len(diffs), missing_live, max_diff, mean_diff)
+    valid = [(o.timestamp_utc, o.entity_id, o.load_kw) for o in rec_obs if not o.is_missing and o.load_kw is not None]
+    if not valid:
+        return ReconciliationAudit(source_id, unit.trading_date, reconciled_utc, 0, 0, None, None)
+    with tempfile.TemporaryDirectory(prefix="reconcile_audit_") as tmp:
+        csv_path = pathlib.Path(tmp) / "incoming.csv"
+        with csv_path.open("w", newline="", encoding="utf-8") as fh:
+            csv.writer(fh).writerows(valid)
+        csv_q = str(csv_path).replace("'", "''")
+        with store.open_query_connection(
+            source=source_id, start_utc=unit.start_utc, end_utc=unit.end_utc,
+            include_covariates=False, include_dimensions=False,
+        ) as con:
+            row = con.execute(
+                _PARITY_AUDIT_SQL.format(csv_q=csv_q), [source_id, unit.start_utc, unit.end_utc]
+            ).fetchone()
+    assert row is not None
+    matched, missing_live = int(row[0]), int(row[1])
+    max_diff = None if row[2] is None else float(row[2])
+    mean_diff = None if row[3] is None else float(row[3])
+    return ReconciliationAudit(source_id, unit.trading_date, reconciled_utc, matched, missing_live, max_diff, mean_diff)
+
+
+class _DirectReconcileCommitter:
+
+    def __init__(
+        self, state: StateDb, writer: ParquetBackfillWriter, source_id: str, lock_path: pathlib.Path,
+        flush_every_rows: int = _RECONCILE_FLUSH_EVERY_ROWS,
+    ) -> None:
+        self._state = state
+        self._writer = writer
+        self._source_id = source_id
+        self._lock_path = lock_path
+        self._flush_every_rows = flush_every_rows
+        self._pending: list[tuple[ReconcileUnit, ReconciliationAudit, int]] = []
+
+    def stage(self, unit: ReconcileUnit, batch: SourceBatch, audit: ReconciliationAudit, now_utc: int) -> None:
+        if batch.entities:
+            with advisory_file_lock(self._lock_path):
+                self._state.upsert_entities(batch.entities)
+        self._writer.stage_batch(batch.observations, batch.covariates)
+        self._pending.append((unit, audit, now_utc))
+        if self._writer.staged_rows >= self._flush_every_rows:
+            self.flush()
+
+    def flush(self) -> None:
+        if not self._pending:
+            return
+        with advisory_file_lock(self._lock_path):
+            self._writer.flush_all()
+            for unit, audit, now_utc in self._pending:
+                self._state.delete_live_window(self._source_id, unit.start_utc, unit.end_utc)
+                self._state.record_reconciliation_audit(audit)
+                self._state.set_checkpoint(self._source_id, "reconcile_day", unit.cursor_key, "done", now_utc)
+                if unit.backfill_cursor_key is not None:
+                    self._state.set_checkpoint(self._source_id, unit.backfill_scope, unit.backfill_cursor_key, "done", now_utc)
+        self._pending.clear()
 
 
 def _validate_backfill_args(workers: int, compact_every_rows: int) -> None:
@@ -350,24 +409,7 @@ class IngestService:
                 self._state.set_checkpoint(source_id, "poll_cursor", "latest", "done", now, res.new_cursor)
             return self._finish_summary(run_id, source_id, "poll", res.succeeded_items, 0, res.failed_items, rows)
 
-    def _fetch_existing_live(
-        self, source_id: str, start_utc: int, end_utc: int
-    ) -> list[tuple[int, str, float | None, bool]]:
-        with self._store.open_query_connection(
-            source=source_id,
-            start_utc=start_utc,
-            end_utc=end_utc,
-            include_covariates=False,
-            include_dimensions=False,
-        ) as con:
-            rows = con.execute(
-                "SELECT timestamp_utc, entity_id, load_kw, is_missing FROM v_observations "
-                "WHERE source = ? AND quality = 'live' AND timestamp_utc >= ? AND timestamp_utc < ?",
-                [source_id, start_utc, end_utc],
-            ).fetchall()
-        return [(int(r[0]), str(r[1]), r[2], bool(r[3])) for r in rows]
-
-    def _reconcile_unit(self, src: DataSource, unit: ReconcileUnit) -> str:
+    def _reconcile_unit(self, src: DataSource, unit: ReconcileUnit, committer: _DirectReconcileCommitter) -> str:
         sid = src.spec.source_id
         existing = self._state.get_checkpoint(sid, "reconcile_day", unit.cursor_key)
         if existing is not None and existing.status == "done":
@@ -379,15 +421,9 @@ class IngestService:
         if batch is None:
             return "skipped"
         cleaned = clean_batch(batch, src.spec.hygiene)
-        live_rows = self._fetch_existing_live(sid, unit.start_utc, unit.end_utc)
         now = self._now_epoch()
-        audit = _compute_parity_audit(sid, unit.trading_date, now, live_rows, cleaned.observations)
-        with advisory_file_lock(self._lock_path()):
-            self._persist_batch(cleaned)
-            self._state.record_reconciliation_audit(audit)
-            self._state.set_checkpoint(sid, "reconcile_day", unit.cursor_key, "done", now)
-            if unit.backfill_cursor_key is not None:
-                self._state.set_checkpoint(sid, unit.backfill_scope, unit.backfill_cursor_key, "done", now)
+        audit = _compute_parity_audit_sql(self._store, sid, unit, now, cleaned.observations)
+        committer.stage(unit, cleaned, audit, now)
         return "reconciled"
 
     def _try_refresh_catalog(self, source_id: str) -> bool:
@@ -405,11 +441,14 @@ class IngestService:
         if refresh_catalogs and not self._try_refresh_catalog(src.spec.source_id):
             failed_catalogs = 1
         if src.spec.supports_reconcile and days_back > 0:
-            for unit in src.plan_reconcile(now_dt, days_back):
-                outcome = self._reconcile_unit(src, unit)
-                reconciled += int(outcome == "reconciled")
-                skipped += int(outcome == "skipped")
-                failed += int(outcome == "failed")
+            with self._store.open_backfill_writer() as writer:
+                committer = _DirectReconcileCommitter(self._state, writer, src.spec.source_id, self._lock_path())
+                for unit in src.plan_reconcile(now_dt, days_back):
+                    outcome = self._reconcile_unit(src, unit, committer)
+                    reconciled += int(outcome == "reconciled")
+                    skipped += int(outcome == "skipped")
+                    failed += int(outcome == "failed")
+                committer.flush()
         return reconciled, skipped, failed, failed_catalogs
 
     def reconcile(
