@@ -85,6 +85,7 @@ class ActiveForecasterEntry:
     artifact_id: str | None = None
     recorded_at_utc: int = 0
     reason: str = ""
+    horizon_seconds: int = CANONICAL_HORIZON_SECONDS
 
     def __post_init__(self) -> None:
         require_pacific_weekend(self.effective_from_utc, "effective_from_utc")
@@ -96,6 +97,7 @@ class ActiveForecasterEntry:
             validate_artifact_id(self.artifact_id)
         require_non_neg_int(self.recorded_at_utc, "recorded_at_utc")
         object.__setattr__(self, "reason", _validate_reason(self.reason))
+        require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
 
     @property
     def identity_key(self) -> tuple[str, str, tuple[tuple[str, ParamValue], ...], str | None]:
@@ -113,6 +115,7 @@ class ActiveForecasterEntry:
         return {
             "effective_from_utc": self.effective_from_utc,
             "effective_from_pacific": self.effective_from_pacific,
+            "horizon_seconds": self.horizon_seconds,
             "forecaster_id": self.forecaster_id,
             "model_name": self.model_name,
             "model_version": self.model_version,
@@ -141,19 +144,20 @@ class ActiveForecasterEntry:
             artifact_id=data.get("artifact_id"),  # type: ignore[arg-type]
             recorded_at_utc=data.get("recorded_at_utc", 0),  # type: ignore[arg-type]
             reason=data.get("reason", ""),  # type: ignore[arg-type]
+            horizon_seconds=data.get("horizon_seconds", CANONICAL_HORIZON_SECONDS),  # type: ignore[arg-type]
         )
 
 
 class ForecasterScheduleStore(ABC):
 
     @abstractmethod
-    def list_entries(self) -> tuple[ActiveForecasterEntry, ...]: ...
+    def list_entries(self, *, horizon_seconds: int = CANONICAL_HORIZON_SECONDS) -> tuple[ActiveForecasterEntry, ...]: ...
 
     @abstractmethod
-    def latest(self) -> ActiveForecasterEntry | None: ...
+    def latest(self, *, horizon_seconds: int = CANONICAL_HORIZON_SECONDS) -> ActiveForecasterEntry | None: ...
 
     @abstractmethod
-    def active_at(self, origin_utc: int) -> ActiveForecasterEntry | None: ...
+    def active_at(self, origin_utc: int, *, horizon_seconds: int = CANONICAL_HORIZON_SECONDS) -> ActiveForecasterEntry | None: ...
 
     @abstractmethod
     def append(self, entry: ActiveForecasterEntry) -> ActiveForecasterEntry: ...
@@ -224,4 +228,6 @@ class ForecastLogStore(ABC):
     ) -> tuple[IssuedForecastRecord, ...]: ...
 
     @abstractmethod
-    def latest_origin_utc(self, series_id: str | None = None) -> int | None: ...
+    def latest_origin_utc(
+        self, series_id: str | None = None, *, horizon_seconds: int | None = None
+    ) -> int | None: ...
