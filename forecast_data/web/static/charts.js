@@ -196,5 +196,92 @@
     renderDurationCurve(el, profileResp);
   }
 
-  global.ForecastCharts = { renderSeries, renderDiurnal, renderDistribution };
+  function localFormatter(tz) {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz || "UTC", year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+    });
+  }
+
+  function formatWallClock(fmt, ts) {
+    const parts = {};
+    fmt.formatToParts(new Date(ts * 1000)).forEach((p) => { parts[p.type] = p.value; });
+    return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}`;
+  }
+
+  function medianPositive(points) {
+    const vals = points.map((p) => p.load_kw).filter((v) => v !== null && v !== undefined && Number.isFinite(v)).sort((a, b) => a - b);
+    if (!vals.length) return null;
+    const mid = Math.floor(vals.length / 2);
+    const med = vals.length % 2 ? vals[mid] : (vals[mid - 1] + vals[mid]) / 2;
+    return med > 0 ? med : null;
+  }
+
+  function scaleValues(plot, scale) {
+    const raw = (plot.points || []).map((p) => p.load_kw);
+    if (scale === "raw") return { ys: raw, note: null };
+    if (scale === "zscore") {
+      const vals = raw.filter((v) => v !== null && v !== undefined && Number.isFinite(v));
+      if (!vals.length) return { ys: raw.map(() => null), note: `${plot.label}: no finite points` };
+      const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+      const variance = vals.reduce((a, v) => a + (v - mean) * (v - mean), 0) / vals.length;
+      const std = Math.sqrt(variance);
+      if (std <= 0) return { ys: raw.map(() => null), note: `${plot.label}: constant series (std = 0)` };
+      return { ys: raw.map((v) => (v === null || v === undefined ? null : (v - mean) / std)), note: null };
+    }
+    const denom = (plot.p50Kw !== null && plot.p50Kw !== undefined && plot.p50Kw > 0) ? plot.p50Kw : medianPositive(plot.points || []);
+    if (!denom) return { ys: raw.map(() => null), note: `${plot.label}: p50 ≤ 0 (cannot divide by p50)` };
+    return { ys: raw.map((v) => (v === null || v === undefined ? null : v / denom)), note: null };
+  }
+
+  function alignSeries(points, ys, tz, align) {
+    if (align !== "local") return { xs: isoTimes(points), ys };
+    const fmt = localFormatter(tz);
+    const xs = [];
+    const outYs = [];
+    let prev = null;
+    for (let i = 0; i < points.length; i += 1) {
+      const wall = formatWallClock(fmt, points[i].timestamp_utc);
+      if (prev !== null && wall <= prev) { xs.push(null); outYs.push(null); }
+      xs.push(wall);
+      outYs.push(ys[i]);
+      prev = wall;
+    }
+    return { xs, ys: outYs };
+  }
+
+  function renderCompareOverlay(el, refPlot, tgtPlot, opts) {
+    if (!ensurePlotly(el)) return [];
+    const items = [refPlot, tgtPlot].filter((p) => p && p.points && p.points.length);
+    if (!items.length) { renderEmpty(el, "No observations in the selected window."); return []; }
+    const scale = (opts && opts.scale) || "p50";
+    const align = (opts && opts.align) || "utc";
+    const notes = [];
+    const traces = items.map((plot, idx) => {
+      const scaled = scaleValues(plot, scale);
+      if (scaled.note) notes.push(scaled.note);
+      const aligned = alignSeries(plot.points, scaled.ys, plot.timezone, align);
+      const tr = {
+        x: aligned.xs, y: aligned.ys, type: "scatter", mode: "lines",
+        name: align === "local" ? `${plot.label} (${plot.timezone || "UTC"})` : plot.label,
+        line: { color: idx === 0 ? "#38bdf8" : "#f472b6", width: 1.9 }, connectgaps: false,
+      };
+      if (scale === "raw" && idx === 1) tr.yaxis = "y2";
+      return tr;
+    });
+    const yTitle = scale === "p50" ? "Normalized Load (÷ p50)" : (scale === "zscore" ? "Z-Score ((y − μ) / σ)" : `${items[0].label} (kW)`);
+    const layout = {
+      ...BASE_LAYOUT,
+      xaxis: { ...BASE_LAYOUT.xaxis, title: align === "local" ? "Local Wall-Clock Time (source timezone, non-UTC)" : "UTC Time" },
+      yaxis: { ...BASE_LAYOUT.yaxis, title: yTitle },
+    };
+    if (scale === "raw" && items.length > 1) {
+      layout.yaxis2 = { title: `${items[1].label} (kW)`, overlaying: "y", side: "right", showgrid: false };
+    }
+    el.textContent = "";
+    global.Plotly.newPlot(el, traces, layout, { responsive: true });
+    return notes;
+  }
+
+  global.ForecastCharts = { renderSeries, renderDiurnal, renderDistribution, renderCompareOverlay };
 })(window);
