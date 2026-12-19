@@ -403,9 +403,13 @@ export interface CodeReviewJudgeHealth {
   readonly claudeFiveHourUsedPct: number | null;
   readonly maxClaudeQuotaPct: number;
   readonly quotaCapped: boolean;
+  readonly quotaUnavailable?: boolean;
   readonly monthlySpendUsd: number;
-  readonly monthlyBudgetUsd: number;
-  readonly budgetCapped: boolean;
+  readonly monthlyBudgetUsd?: number;
+  readonly budgetCapped?: boolean;
+  readonly attemptedNow?: number;
+  readonly failedNow?: number;
+  readonly lastEvaluatedAt?: string | null;
 }
 
 export interface CodeReviewPayload {

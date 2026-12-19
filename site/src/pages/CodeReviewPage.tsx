@@ -6,7 +6,8 @@ import {
 } from "../components/CodeReviewViews";
 import { ModuleDrillDownCard } from "../components/ModuleDrillDownCard";
 import { StatusBadge } from "../components/StatusBadge";
-import type { CodeReviewPayload } from "../data/types";
+import { formatLocalDateTime } from "../data/timeFormat";
+import type { CodeReviewPayload, SectionStatus } from "../data/types";
 import { parseCodeReviewPayload } from "../data/validators";
 import type { PageProps } from "./pageProps";
 
@@ -17,6 +18,36 @@ function safeCodeReviewPayload(raw: Readonly<Record<string, unknown>> | undefine
   } catch {
     return null;
   }
+}
+
+function ReviewStatusBanner({
+  status, summary, data, timeZone,
+}: {
+  readonly status: SectionStatus;
+  readonly summary: string;
+  readonly data: CodeReviewPayload;
+  readonly timeZone?: string;
+}): ReactElement | null {
+  const { judgeHealth: h, coverage: c } = data;
+  const needsBanner =
+    status === "stale" || status === "error" || h.quotaCapped || h.quotaUnavailable === true
+    || (c.eligibleModuleCount > 0 && c.evaluatedModuleCount === 0);
+  if (!needsBanner) return null;
+  const heading = status === "error" ? "Qualitative Code Review Error" : "Qualitative Code Review Warning";
+  const lastEval = h.lastEvaluatedAt ?? null;
+  return (
+    <section className="card" role="status" aria-label="Qualitative code review status alert">
+      <div className="card-head">
+        <h2>{heading}</h2>
+        <StatusBadge status={status} />
+      </div>
+      <p className="meta">{summary}</p>
+      <p className="meta">
+        Last module evaluated:{" "}
+        <span className="mono">{lastEval ? formatLocalDateTime(lastEval, timeZone) : "None"}</span>
+      </p>
+    </section>
+  );
 }
 
 export function CodeReviewPage({ entry, snapshot, timeZone }: PageProps): ReactElement {
@@ -42,6 +73,7 @@ export function CodeReviewPage({ entry, snapshot, timeZone }: PageProps): ReactE
 
   return (
     <div className="stack">
+      <ReviewStatusBanner status={entry.status} summary={entry.summary} data={data} timeZone={timeZone} />
       <DimensionDistributionsCard data={data} history={snapshot.history} timeZone={timeZone} />
       <ModuleHeatmapCard
         data={data}

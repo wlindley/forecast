@@ -129,6 +129,13 @@ function parseDimensionSummary(raw: unknown): CodeReviewDimensionSummary {
   };
 }
 
+function optBool(o: Record<string, unknown>, k: string, fallback = false): boolean {
+  const v = o[k];
+  if (v === undefined || v === null) return fallback;
+  if (typeof v !== "boolean") throw new SchemaValidationError(`${k} must be a boolean`);
+  return v;
+}
+
 function parseJudgeHealth(raw: unknown): CodeReviewJudgeHealth {
   const o = asObj(raw, "judgeHealth");
   return {
@@ -138,7 +145,13 @@ function parseJudgeHealth(raw: unknown): CodeReviewJudgeHealth {
     cacheHitRatePct: optNum(o, "cacheHitRatePct"), cacheHits: reqNum(o, "cacheHits"), cacheMisses: reqNum(o, "cacheMisses"),
     claudeWeeklyUsedPct: optNum(o, "claudeWeeklyUsedPct"), claudeFiveHourUsedPct: optNum(o, "claudeFiveHourUsedPct"),
     maxClaudeQuotaPct: reqNum(o, "maxClaudeQuotaPct"), quotaCapped: reqBool(o, "quotaCapped"),
-    monthlySpendUsd: reqNum(o, "monthlySpendUsd"), monthlyBudgetUsd: reqNum(o, "monthlyBudgetUsd"), budgetCapped: reqBool(o, "budgetCapped"),
+    quotaUnavailable: optBool(o, "quotaUnavailable", false),
+    monthlySpendUsd: reqNum(o, "monthlySpendUsd"),
+    monthlyBudgetUsd: optNum(o, "monthlyBudgetUsd") ?? 0,
+    budgetCapped: optBool(o, "budgetCapped", false),
+    attemptedNow: optNum(o, "attemptedNow") ?? 0,
+    failedNow: optNum(o, "failedNow") ?? 0,
+    lastEvaluatedAt: optStr(o, "lastEvaluatedAt"),
   };
 }
 
