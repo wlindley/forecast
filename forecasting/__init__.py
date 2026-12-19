@@ -88,6 +88,7 @@ from forecasting.promotion import (
     PromotionDecision,
     PromotionOutcome,
     PromotionPolicy,
+    default_promotion_policy,
     evaluate_candidates,
     promote_best_forecaster,
     sync_artifact_from_gcs,
@@ -117,7 +118,14 @@ from forecasting.snapshot import (
     MAX_EXCEEDANCE_MARKERS,
     build_active_model_snapshot,
 )
-from forecasting.sqlite_schema import FORECASTING_SCHEMA_VERSION, ForecastingSchemaError
+from forecasting.sqlite_schema import (
+    FORECASTING_SCHEMA_V1,
+    FORECASTING_SCHEMA_VERSION,
+    ForecastingSchemaError,
+    MigrationResult,
+    migrate_forecasting_db,
+    read_forecasting_schema_version,
+)
 
 __all__ = [
     "ACTIVE_MODEL_FRESHNESS_SECONDS",
@@ -133,6 +141,7 @@ __all__ = [
     "CANONICAL_TARGET_QUANTILE",
     "CANONICAL_TIMEZONE",
     "DEFAULT_MIN_EVALUATED_SLOTS",
+    "FORECASTING_SCHEMA_V1",
     "FORECASTING_SCHEMA_VERSION",
     "HORIZON_1H_SECONDS",
     "HORIZON_1M_SECONDS",
@@ -186,6 +195,7 @@ __all__ = [
     "IssuedForecastRecord",
     "LoadedForecaster",
     "LocalForecasterStore",
+    "MigrationResult",
     "ParamValue",
     "PersistenceCodec",
     "PersistenceForecaster",
@@ -204,6 +214,7 @@ __all__ = [
     "canonical_horizon_by_seconds",
     "canonical_horizon_by_slug",
     "compute_trailing_windows",
+    "default_promotion_policy",
     "default_registry",
     "derive_artifact_bucket_uri",
     "discover_registrations",
@@ -214,11 +225,13 @@ __all__ = [
     "geometric_mean",
     "history_window_bounds",
     "is_pacific_weekend",
+    "migrate_forecasting_db",
     "normalize_params",
     "parse_horizon_seconds",
     "pinball_loss",
     "previous_pacific_saturday_utc",
     "promote_best_forecaster",
+    "read_forecasting_schema_version",
     "require_aligned_span",
     "require_pacific_weekend",
     "summarize_window",

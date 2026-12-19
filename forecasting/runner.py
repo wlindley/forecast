@@ -100,13 +100,13 @@ def switch_active_forecaster(
     if not isinstance(entry, ActiveForecasterEntry):
         raise TypeError(f"entry must be ActiveForecasterEntry, got {type(entry).__name__}")
     resolver.resolve(entry)
-    latest_entry = schedule_store.latest()
+    latest_entry = schedule_store.latest(horizon_seconds=entry.horizon_seconds)
     if latest_entry is not None and entry.effective_from_utc <= latest_entry.effective_from_utc:
         raise ScheduleRuleError(
             f"effective_from_utc ({entry.effective_from_utc}) must be strictly after latest "
             f"({latest_entry.effective_from_utc})"
         )
-    latest_origin = forecast_log.latest_origin_utc()
+    latest_origin = forecast_log.latest_origin_utc(horizon_seconds=entry.horizon_seconds)
     if latest_origin is not None and entry.effective_from_utc <= latest_origin:
         raise ScheduleRuleError(
             f"effective_from_utc ({entry.effective_from_utc}) cannot backdate across already-issued "

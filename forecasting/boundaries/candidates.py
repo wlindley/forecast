@@ -23,7 +23,7 @@ from forecasting.models import require_aligned_span, require_quantile, require_v
 CANDIDATE_REGISTRY_SCHEMA_VERSION: Final[int] = 1
 CANDIDATE_REGISTRY_FILENAME: Final[str] = "candidates.json"
 CANDIDATE_RUN_MODES: Final[frozenset[str]] = frozenset({"verify", "train_and_verify"})
-CandidateIdentityKey = tuple[str, str, tuple[tuple[str, ParamValue], ...], str | None]
+CandidateIdentityKey = tuple[str, str, tuple[tuple[str, ParamValue], ...], str | None, int, float]
 
 _BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$")
 _SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -112,10 +112,10 @@ def _normalize_scores(raw: object) -> tuple[CandidateSeriesScore, ...]:
     return tuple(items)
 
 
-def _record_sort_key(rec: CandidateRecord) -> tuple[str, str, str, str, str]:
+def _record_sort_key(rec: CandidateRecord) -> tuple[int, float, str, str, str, str, str]:
     return (
-        rec.model_name, rec.model_version, rec.artifact_id or "",
-        rec.forecaster_id, json.dumps(rec.params_dict, sort_keys=True),
+        rec.horizon_seconds, rec.target_quantile, rec.model_name, rec.model_version,
+        rec.artifact_id or "", rec.forecaster_id, json.dumps(rec.params_dict, sort_keys=True),
     )
 
 
@@ -205,8 +205,15 @@ class CandidateRecord:
         object.__setattr__(self, "series_scores", _normalize_scores(self.series_scores))
 
     @property
-    def identity_key(self) -> CandidateIdentityKey:
+    def forecaster_identity_key(self) -> tuple[str, str, tuple[tuple[str, ParamValue], ...], str | None]:
         return (self.model_name, self.model_version, self.params, self.artifact_id)
+
+    @property
+    def identity_key(self) -> CandidateIdentityKey:
+        return (
+            self.model_name, self.model_version, self.params, self.artifact_id,
+            self.horizon_seconds, self.target_quantile,
+        )
 
     @property
     def params_dict(self) -> dict[str, ParamValue]:

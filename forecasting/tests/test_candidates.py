@@ -208,6 +208,24 @@ class CandidateSchemaTest(unittest.TestCase):
         self.assertEqual(json.loads(raw)["schema_version"], 1)
         self.assertEqual(CandidateRegistry.from_json(raw), reg2)
 
+        r_1w = CandidateRecord(
+            forecaster_id="persistence@1", model_name="persistence", model_version="1", params=(),
+            artifact_id=None, artifact_gcs_uri=None, horizon_seconds=604800, target_quantile=0.999,
+            run_id="run-1w", run_mode="verify", spec_sha256=_SHA, subset_start_utc=_START,
+            subset_end_utc=_END, evaluated_at_utc=_EVAL, series_scores=r_old.series_scores,
+        )
+        r_q95 = CandidateRecord(
+            forecaster_id="persistence@1", model_name="persistence", model_version="1", params=(),
+            artifact_id=None, artifact_gcs_uri=None, horizon_seconds=3600, target_quantile=0.95,
+            run_id="run-q95", run_mode="verify", spec_sha256=_SHA, subset_start_utc=_START,
+            subset_end_utc=_END, evaluated_at_utc=_EVAL, series_scores=r_old.series_scores,
+        )
+        reg3 = reg2.upsert([r_1w, r_q95], updated_at_utc=_EVAL + 7200)
+        self.assertEqual(len(reg3.candidates), 5)
+        self.assertNotEqual(r_old.identity_key, r_1w.identity_key)
+        self.assertNotEqual(r_old.identity_key, r_q95.identity_key)
+        self.assertEqual(r_old.forecaster_identity_key, r_1w.forecaster_identity_key)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -40,7 +40,7 @@ from forecasting.registry import ForecasterRegistry, default_registry
 from forecasting.runner import ActiveForecasterService, ForecasterResolver, switch_active_forecaster
 from forecasting.schedule_store import SqliteForecasterScheduleStore
 from forecasting.snapshot import ACTIVE_MODEL_SECTION_ID, build_active_model_snapshot
-from forecasting.sqlite_schema import ForecastingSchemaError
+from forecasting.sqlite_schema import ForecastingSchemaError, migrate_forecasting_db
 
 DEFAULT_DATA_DIR = "/var/lib/forecast-data"
 
@@ -108,6 +108,9 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_data_dir_arg(sn)
     sn.add_argument("--days", type=int, default=30)
     sn.add_argument("--out", type=pathlib.Path, default=None)
+    mg = sub.add_parser("migrate", help="Migrate forecasting.sqlite to the latest schema version with backup")
+    _add_data_dir_arg(mg)
+    mg.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
     _add_promote_subparser(sub)
     return parser
 
@@ -278,6 +281,21 @@ _CLI_ERRORS = (
 )
 
 
+def _cmd_migrate(args: argparse.Namespace, db_path: pathlib.Path, out: TextIO) -> int:
+    result = migrate_forecasting_db(db_path)
+    if args.as_json:
+        out.write(json.dumps({"command": "migrate", **result.to_dict()}, indent=2) + "\n")
+        return 0
+    if result.already_current:
+        out.write(f"Schema at {result.db_path} is already v{result.to_version}.\n")
+    else:
+        out.write(
+            f"Migrated {result.db_path} v{result.from_version}->v{result.to_version} "
+            f"({result.migrated_schedule_rows} schedule rows; backup: {result.backup_path}).\n"
+        )
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None, *, clock: Clock | None = None, registry: ForecasterRegistry | None = None,
     context_loader: ContextLoader | None = None, artifact_store: ForecasterStore | None = None,
@@ -288,13 +306,15 @@ def main(
     active_env = os.environ if env is None else env
     args = _build_parser().parse_args(list(argv) if argv is not None else None)
     data_dir = pathlib.Path(getattr(args, "data_dir", None) or active_env.get("FORECAST_DATA_DIR", DEFAULT_DATA_DIR))
-    active_reg = registry or default_registry()
-    deps = _CliDeps(
-        data_dir, active_reg, artifact_store or LocalForecasterStore(data_dir / "models", active_reg),
-        context_loader, object_store, candidate_store, clock or SystemClock(), active_env, out,
-    )
     db_path = data_dir / "forecasting.sqlite"
     try:
+        if args.command == "migrate":
+            return _cmd_migrate(args, db_path, out)
+        active_reg = registry or default_registry()
+        deps = _CliDeps(
+            data_dir, active_reg, artifact_store or LocalForecasterStore(data_dir / "models", active_reg),
+            context_loader, object_store, candidate_store, clock or SystemClock(), active_env, out,
+        )
         with SqliteForecasterScheduleStore(db_path) as sched, SqliteForecastLogStore(db_path) as flog:
             return _dispatch(args, sched, flog, deps)
     except _CLI_ERRORS as exc:

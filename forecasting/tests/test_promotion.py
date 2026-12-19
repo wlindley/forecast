@@ -335,6 +335,59 @@ class PromoteBestForecasterTest(unittest.TestCase):
             self.assertEqual(bad_sched.list_entries(), ())
             self.assertFalse(bad_store.artifact_dir("pers-art-1").exists())
 
+    def test_horizon_presets_source_balanced_scoring_cooldown_and_can_predict(self) -> None:
+        from forecasting.canonical import (
+            CanonicalSeriesTarget,
+            HORIZON_1H_SECONDS,
+            HORIZON_1M_SECONDS,
+            HORIZON_1W_SECONDS,
+        )
+        from forecasting.promotion import default_promotion_policy
+
+        p1h = default_promotion_policy(HORIZON_1H_SECONDS)
+        p1w = default_promotion_policy(HORIZON_1W_SECONDS)
+        p1m = default_promotion_policy(HORIZON_1M_SECONDS)
+        self.assertEqual((p1h.min_evaluated_slots, p1h.switch_cooldown_seconds), (4032, 0))
+        self.assertEqual((p1w.min_evaluated_slots, p1w.switch_cooldown_seconds), (17280, 14 * 86400))
+        self.assertEqual((p1m.min_evaluated_slots, p1m.switch_cooldown_seconds), (51840, 30 * 86400))
+
+        reg = default_registry()
+        targets = (
+            CanonicalSeriesTarget(SeriesRef("heatpump", "fleet_total"), "HP", "HP"),
+            CanonicalSeriesTarget(SeriesRef("nz_emi", "region", "NI"), "NI", "NI"),
+            CanonicalSeriesTarget(SeriesRef("nz_emi", "region", "SI"), "SI", "SI"),
+        )
+        c_balanced = CandidateRecord(
+            forecaster_id="seasonal_quantile@1", model_name="seasonal_quantile", model_version="1", params=(),
+            artifact_id=None, artifact_gcs_uri=None, horizon_seconds=HORIZON_1H_SECONDS, target_quantile=0.999,
+            run_id="r-bal", run_mode="verify", spec_sha256=_SHA, subset_start_utc=_START, subset_end_utc=_END,
+            evaluated_at_utc=_NOW - 600,
+            series_scores=(
+                CandidateSeriesScore("heatpump/fleet_total", 4500, 4500, 0.0, 0.0),
+                CandidateSeriesScore("nz_emi/region/NI", 4500, 4500, 0.10, 0.0),
+                CandidateSeriesScore("nz_emi/region/SI", 4500, 4500, 0.40, 0.0),
+            ),
+        )
+        ev = evaluate_candidates(
+            CandidateRegistry(candidates=(c_balanced,)), reg, now_utc=_NOW, policy=PromotionPolicy(targets=targets)
+        )
+        self.assertTrue(ev[0].eligible)
+        self.assertAlmostEqual(ev[0].mean_normalized_pinball_pct or 0.0, math.sqrt(1e-6 * math.sqrt(0.10 * 0.40)))
+
+        c_bad_1m = _cand(model_name="diurnal_ratio", horizon_seconds=HORIZON_1M_SECONDS, hp_slots=52000, nz_slots=52000)
+        ev_1m = evaluate_candidates(CandidateRegistry(candidates=(c_bad_1m,)), reg, now_utc=_NOW, policy=p1m)
+        self.assertFalse(ev_1m[0].eligible)
+        self.assertTrue(any("cannot predict" in r for r in ev_1m[0].reasons))
+
+        sched, flog = InMemoryForecasterScheduleStore(), InMemoryForecastLogStore()
+        sched.append(ActiveForecasterEntry(_SAT_0000_PT, "persistence@1", "persistence", "1", horizon_seconds=HORIZON_1W_SECONDS))
+        c_1w_pers = _cand(model_name="persistence", horizon_seconds=HORIZON_1W_SECONDS, hp_slots=18000, nz_slots=18000, hp_pinball=0.30, nz_pinball=0.30)
+        c_1w_sq = _cand(model_name="seasonal_quantile", horizon_seconds=HORIZON_1W_SECONDS, hp_slots=18000, nz_slots=18000, hp_pinball=0.10, nz_pinball=0.10)
+        c_store = InMemoryCandidateRegistryStore(CandidateRegistry(candidates=(c_1w_pers, c_1w_sq)))
+        clock = FakeClock(datetime.fromtimestamp(_NOW, tz=timezone.utc))
+        d_cool = promote_best_forecaster(c_store, sched, flog, reg, InMemoryForecasterStore(reg), clock, policy=p1w)
+        self.assertEqual(d_cool.outcome, PromotionOutcome.COOLDOWN_ACTIVE)
+
 
 if __name__ == "__main__":
     unittest.main()
