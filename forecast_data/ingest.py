@@ -353,7 +353,13 @@ class IngestService:
     def _fetch_existing_live(
         self, source_id: str, start_utc: int, end_utc: int
     ) -> list[tuple[int, str, float | None, bool]]:
-        with self._store.open_query_connection() as con:
+        with self._store.open_query_connection(
+            source=source_id,
+            start_utc=start_utc,
+            end_utc=end_utc,
+            include_covariates=False,
+            include_dimensions=False,
+        ) as con:
             rows = con.execute(
                 "SELECT timestamp_utc, entity_id, load_kw, is_missing FROM v_observations "
                 "WHERE source = ? AND quality = 'live' AND timestamp_utc >= ? AND timestamp_utc < ?",
