@@ -100,6 +100,41 @@ class ForecasterScheduleStoreContractTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     store.list_entries()
 
+    def test_multi_horizon_isolation_and_v1_compat(self) -> None:
+        from forecasting.canonical import HORIZON_1H_SECONDS, HORIZON_1W_SECONDS
+        from forecasting.tests.test_sqlite_schema import _create_v1_db
+
+        for store in (InMemoryForecasterScheduleStore(),):
+            e_1h = ActiveForecasterEntry(_SAT1, "persistence@1", "persistence", "1", horizon_seconds=HORIZON_1H_SECONDS)
+            e_1w = ActiveForecasterEntry(_SAT1, "seasonal_quantile@1", "seasonal_quantile", "1", horizon_seconds=HORIZON_1W_SECONDS)
+            store.append(e_1h)
+            store.append(e_1w)
+            self.assertEqual(store.latest(horizon_seconds=HORIZON_1H_SECONDS), e_1h)
+            self.assertEqual(store.latest(horizon_seconds=HORIZON_1W_SECONDS), e_1w)
+            self.assertEqual(store.active_at(_SAT1, horizon_seconds=HORIZON_1W_SECONDS), e_1w)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / "v2.sqlite"
+            with SqliteForecasterScheduleStore(db_path) as store:
+                self.assertEqual(store.schema_version, 2)
+                e_1h = ActiveForecasterEntry(_SAT1, "persistence@1", "persistence", "1", horizon_seconds=HORIZON_1H_SECONDS)
+                e_1w = ActiveForecasterEntry(_SAT1, "seasonal_quantile@1", "seasonal_quantile", "1", horizon_seconds=HORIZON_1W_SECONDS)
+                store.append(e_1h)
+                store.append(e_1w)
+                self.assertEqual(store.list_entries(horizon_seconds=HORIZON_1H_SECONDS), (e_1h,))
+                self.assertEqual(store.list_entries(horizon_seconds=HORIZON_1W_SECONDS), (e_1w,))
+
+            v1_path = pathlib.Path(tmp) / "v1.sqlite"
+            _create_v1_db(v1_path)
+            with SqliteForecasterScheduleStore(v1_path) as v1_store:
+                self.assertEqual(v1_store.schema_version, 1)
+                self.assertEqual(len(v1_store.list_entries(horizon_seconds=HORIZON_1H_SECONDS)), 1)
+                self.assertEqual(v1_store.list_entries(horizon_seconds=HORIZON_1W_SECONDS), ())
+                self.assertIsNone(v1_store.latest(horizon_seconds=HORIZON_1W_SECONDS))
+                self.assertIsNone(v1_store.active_at(_SAT1, horizon_seconds=HORIZON_1W_SECONDS))
+                with self.assertRaises(ForecastingSchemaError):
+                    v1_store.append(ActiveForecasterEntry(_SAT2, "persistence@1", "persistence", "1", horizon_seconds=HORIZON_1W_SECONDS))
+
 
 if __name__ == "__main__":
     unittest.main()

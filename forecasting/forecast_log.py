@@ -97,9 +97,17 @@ class InMemoryForecastLogStore(ForecastLogStore):
         matched.sort(key=attrgetter("target_utc"))
         return tuple(matched)
 
-    def latest_origin_utc(self, series_id: str | None = None) -> int | None:
+    def latest_origin_utc(
+        self, series_id: str | None = None, *, horizon_seconds: int | None = None
+    ) -> int | None:
         sid = None if series_id is None else require_non_empty_str(series_id, "series_id", trimmed=True)
-        origins = [r.origin_utc for r in self._records.values() if sid is None or r.series_id == sid]
+        horizon = (
+            None if horizon_seconds is None else require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False)
+        )
+        origins = [
+            r.origin_utc for r in self._records.values()
+            if (sid is None or r.series_id == sid) and (horizon is None or r.horizon_seconds == horizon)
+        ]
         return max(origins) if origins else None
 
 
@@ -172,12 +180,17 @@ class SqliteForecastLogStore(ForecastLogStore):
         ).fetchall()
         return tuple(_row_to_record(r) for r in rows)
 
-    def latest_origin_utc(self, series_id: str | None = None) -> int | None:
-        if series_id is None:
-            row = self._con.execute("SELECT MAX(origin_utc) FROM issued_forecasts").fetchone()
-        else:
-            sid = require_non_empty_str(series_id, "series_id", trimmed=True)
-            row = self._con.execute(
-                "SELECT MAX(origin_utc) FROM issued_forecasts WHERE series_id = ?", (sid,)
-            ).fetchone()
+    def latest_origin_utc(
+        self, series_id: str | None = None, *, horizon_seconds: int | None = None
+    ) -> int | None:
+        clauses: list[str] = []
+        params: list[object] = []
+        if series_id is not None:
+            clauses.append("series_id = ?")
+            params.append(require_non_empty_str(series_id, "series_id", trimmed=True))
+        if horizon_seconds is not None:
+            clauses.append("horizon_seconds = ?")
+            params.append(require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False))
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        row = self._con.execute(f"SELECT MAX(origin_utc) FROM issued_forecasts{where}", params).fetchone()
         return None if row is None or row[0] is None else int(row[0])

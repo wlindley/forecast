@@ -75,6 +75,10 @@ class ForecastLogStoreContractTest(unittest.TestCase):
 
         self.assertEqual(store.latest_origin_utc(), _T0 + 3 * INTERVAL_SECONDS)
         self.assertEqual(store.latest_origin_utc(_HP), _T0 + 2 * INTERVAL_SECONDS)
+        self.assertEqual(store.latest_origin_utc(_HP, horizon_seconds=3600), _T0 + 2 * INTERVAL_SECONDS)
+        self.assertEqual(store.latest_origin_utc(_HP, horizon_seconds=1800), _T0)
+        self.assertEqual(store.latest_origin_utc(horizon_seconds=1800), _T0)
+        self.assertIsNone(store.latest_origin_utc(horizon_seconds=604800))
         self.assertEqual(store.latest_origin_utc(_NZ), _T0 + 3 * INTERVAL_SECONDS)
         self.assertIsNone(store.latest_origin_utc("unknown/series"))
 
@@ -84,6 +88,8 @@ class ForecastLogStoreContractTest(unittest.TestCase):
             store.read_by_target_range(_HP, _T0 + 300, _T0)
         with self.assertRaises(ValueError):
             store.latest_origin_utc("  ")
+        with self.assertRaises(ValueError):
+            store.latest_origin_utc(horizon_seconds=0)
 
     def test_in_memory_and_sqlite_stores_pass_shared_contract(self) -> None:
         self._assert_contract(InMemoryForecastLogStore())
