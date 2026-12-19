@@ -17,6 +17,7 @@ from forecasting.base import (
     DirectForecasterRegistration,
     Forecaster,
     ForecasterCodec,
+    validate_can_predict_args,
     validate_predict_inputs,
 )
 from forecasting.baselines._tail_math import (
@@ -415,6 +416,27 @@ class DiurnalRatioForecaster(Forecaster):
     @property
     def config(self) -> DiurnalRatioConfig:
         return self._config
+
+    def can_predict(
+        self, horizon_seconds: int, *, available_history_seconds: int | None = None
+    ) -> tuple[bool, str | None]:
+        horizon, available = validate_can_predict_args(
+            horizon_seconds, available_history_seconds=available_history_seconds
+        )
+        effective_lb = (
+            self._config.lookback_seconds if available is None else min(self._config.lookback_seconds, available)
+        )
+        min_cal_span = max(
+            7 * _SECONDS_PER_DAY,
+            _SECONDS_PER_DAY + (self._config.min_calibration_samples - 1) * self._config.calibration_stride_seconds,
+        )
+        remaining = effective_lb - horizon
+        if remaining < min_cal_span:
+            return (
+                False,
+                f"lookback ({effective_lb}s) minus horizon ({horizon}s) leaves {remaining}s (< {min_cal_span}s)",
+            )
+        return (True, None)
 
     def _prepare_history(
         self, context: ForecastContext, request: ForecastRequest
