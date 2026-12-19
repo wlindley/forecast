@@ -316,6 +316,30 @@ class IngestServiceTest(unittest.TestCase):
         self.assertEqual(acquired_during_fetch, [True])
         self.assertTrue(lock_path.is_file())
 
+    def test_reconcile_scopes_existing_live_query_to_source_and_unit_window(self) -> None:
+        from forecast_data.storage.duckdb_store import ScopedDuckDbConnection
+
+        recorded: list[tuple[str | None, int | None, int | None, bool, bool]] = []
+
+        class _ScopedStore(DuckDbParquetStore):
+            def open_query_connection(
+                self, *, source: str | None = None, start_utc: int | None = None,
+                end_utc: int | None = None, include_covariates: bool = True, include_dimensions: bool = True,
+            ) -> ScopedDuckDbConnection:
+                recorded.append((source, start_utc, end_utc, include_covariates, include_dimensions))
+                return super().open_query_connection(
+                    source=source, start_utc=start_utc, end_utc=end_utc,
+                    include_covariates=include_covariates, include_dimensions=include_dimensions,
+                )
+
+        store = _ScopedStore(self.data_dir)
+        src = FakeDataSource(source_id="grid_sim")
+        unit = src.plan_reconcile(self.clock.now_utc(), 1)[0]
+        svc = IngestService(self.state, store, self.clock, {"grid_sim": src})
+        res = svc.reconcile(days_back=1, refresh_catalogs=False)
+        self.assertEqual((res.reconciled_days, res.failed_days), (1, 0))
+        self.assertEqual(recorded, [("grid_sim", unit.start_utc, unit.end_utc, False, False)])
+
 
 if __name__ == "__main__":
     unittest.main()
