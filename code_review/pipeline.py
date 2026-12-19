@@ -13,14 +13,14 @@ from code_review.context_extractor import ReviewUnitContext, discover_review_uni
 from code_review.evaluator import RunLedger, check_caps, compare_audit, evaluate_unit
 from code_review.models import (
     DEFAULT_AUDIT_UNITS, DEFAULT_MAX_CLAUDE_QUOTA_PCT, DEFAULT_MAX_UNITS, DEFAULT_MIN_MODULE_SLOC,
-    DEFAULT_MODEL_CHAIN, DEFAULT_MONTHLY_BUDGET_USD, CacheKey, ModuleProxies, ModuleReview,
+    DEFAULT_MODEL_CHAIN, CacheKey, ModuleProxies, ModuleReview,
 )
 from code_review.prompts import compute_prompt_hash
 from code_review.proxy_builder import build_module_proxies
 from code_review.rubrics import Rubric, load_default_rubric
 from code_review.snapshot_builder import build_code_review_snapshot, make_judge_health
 from code_review.telemetry import AuditRecord
-from forecast_common.clock import Clock, SystemClock
+from forecast_common.clock import Clock, SystemClock, format_iso_utc
 from quality import default_contract_paths, discover_repo, load_layer_contract, run_quality_analysis
 from status_page import (
     FileSystemHistoryStore, GitHistoryReader, GitMetadata, GitReader, HistoryPoint, HotspotEntry,
@@ -40,7 +40,6 @@ class ReviewConfig:
     max_units: int = DEFAULT_MAX_UNITS
     audit_units: int = DEFAULT_AUDIT_UNITS
     max_claude_quota_pct: float = DEFAULT_MAX_CLAUDE_QUOTA_PCT
-    monthly_budget_usd: float = DEFAULT_MONTHLY_BUDGET_USD
     write_history: bool = True
 
 @dataclass(frozen=True)
@@ -52,7 +51,9 @@ class ReviewRunSummary:
     cache_hits: int
     cache_misses: int
     quota_capped: bool
-    budget_capped: bool
+    quota_unavailable: bool
+    attempted_now: int
+    failed_now: int
 
 def _load_branch_coverage(history_dir: Path) -> dict[str, float]:
     cq_path = Path(history_dir) / "snapshots" / "code_quality" / "latest.json"
@@ -103,13 +104,16 @@ def _score_misses(
 ) -> int:
     evaluated = 0
     for unit in misses[: max(0, config.max_units)]:
-        if check_caps(config.max_claude_quota_pct, config.monthly_budget_usd, quota_reader, ledger, now_utc):
+        if check_caps(config.max_claude_quota_pct, quota_reader, ledger):
             break
+        ledger.attempted_now += 1
         rev = evaluate_unit(unit, rubric, judge, git, now_utc, hotspots.get(unit.file.rel_path), proxies[unit.file.rel_path], ledger)
         if rev is not None:
             ledger.entries[unit.file.rel_path] = CachedEvaluation(CacheKey(unit.unit_hash, unit.callers_hash, rubric.version, prompt_hash, rev.model_id), rev)
             published[unit.file.rel_path] = rev
             evaluated += 1
+        else:
+            ledger.failed_now += 1
     return evaluated
 
 def _run_audits(
@@ -118,11 +122,11 @@ def _run_audits(
     hotspots: Mapping[str, HotspotEntry], proxies: Mapping[str, ModuleProxies],
     ledger: RunLedger, published: Mapping[str, ModuleReview], rng: random.Random | None,
 ) -> int:
-    if ledger.quota_capped or ledger.budget_capped or not hits or config.audit_units <= 0:
+    if ledger.quota_capped or not hits or config.audit_units <= 0:
         return 0
     audited_count = 0
     for unit in (rng or random.Random()).sample(list(hits), k=min(config.audit_units, len(hits))):
-        if check_caps(config.max_claude_quota_pct, config.monthly_budget_usd, quota_reader, ledger, now_utc):
+        if check_caps(config.max_claude_quota_pct, quota_reader, ledger):
             break
         audited = evaluate_unit(unit, rubric, judge, git, now_utc, hotspots.get(unit.file.rel_path), proxies[unit.file.rel_path], ledger)
         if audited is not None:
@@ -139,13 +143,15 @@ def _finalize_snapshot(
 ) -> tuple[SectionSnapshot, HistoryPoint]:
     final_cache, store = ledger.to_cache_state(now_utc), FileSystemHistoryStore(config.history_dir)
     flip_pct, audits_30d = final_cache.flip_rate_30d(now_utc)
+    last_eval = max((r.evaluated_at for r in published.values()), default=None)
     health = make_judge_health(
         active_model_id=config.model_chain[0], rubric=rubric,
         grounded_citations=final_cache.grounded_citations, total_citations=final_cache.total_citations,
         flip_rate_30d_pct=flip_pct, audit_comparisons_30d=audits_30d, cache_hits=hits_n, cache_misses=misses_n,
         quota=ledger.last_quota, max_claude_quota_pct=config.max_claude_quota_pct, quota_capped=ledger.quota_capped,
-        monthly_spend_usd=final_cache.monthly_spend_usd(now_utc), monthly_budget_usd=config.monthly_budget_usd,
-        budget_capped=ledger.budget_capped,
+        monthly_spend_usd=final_cache.monthly_spend_usd(now_utc), quota_unavailable=ledger.quota_unavailable,
+        attempted_now=ledger.attempted_now, failed_now=ledger.failed_now,
+        last_evaluated_at=format_iso_utc(last_eval) if last_eval is not None else None,
     )
     snap, point = build_code_review_snapshot(
         repository=config.repository, git=git, generated_at=now_utc, rubric=rubric,
@@ -176,7 +182,14 @@ def run_review_pipeline(
     published, hits, misses = _partition_cache(units, cache, hotspots, proxies, rubric.version, prompt_hash, config.model_chain[0])
     evaluated = _score_misses(misses, config, rubric, prompt_hash, active_judge, active_quota, git, now_utc, hotspots, proxies, ledger, published)
     audited = _run_audits(hits, config, rubric, active_judge, active_quota, git, now_utc, hotspots, proxies, ledger, published, rng)
-    if ledger.last_quota is None:
-        ledger.last_quota = active_quota.read_quota()
+    if ledger.last_quota is None and not ledger.quota_unavailable:
+        quota = active_quota.read_quota()
+        if quota is None or quota.claude_max_used_pct is None:
+            ledger.quota_unavailable = True
+        else:
+            ledger.last_quota = quota
     snap, point = _finalize_snapshot(config, git, now_utc, rubric, len(units), published, len(hits), len(misses), ledger, cache_path)
-    return ReviewRunSummary(snap, point, evaluated, audited, len(hits), len(misses), ledger.quota_capped, ledger.budget_capped)
+    return ReviewRunSummary(
+        snap, point, evaluated, audited, len(hits), len(misses),
+        ledger.quota_capped, ledger.quota_unavailable, ledger.attempted_now, ledger.failed_now,
+    )

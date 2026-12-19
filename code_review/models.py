@@ -21,7 +21,6 @@ DEFAULT_MODEL_CHAIN: tuple[str, ...] = (
     "claude-opus-5-5-medium", "claude-sonnet-5-5-medium", "gemini-4-neon-medium",
 )
 DEFAULT_MAX_CLAUDE_QUOTA_PCT: float = 75.0
-DEFAULT_MONTHLY_BUDGET_USD: float = 25.0
 DEFAULT_MIN_MODULE_SLOC: int = 50
 DEFAULT_MAX_UNITS: int = 8
 DEFAULT_AUDIT_UNITS: int = 1
@@ -165,7 +164,7 @@ class ModuleReview:
 __all__ = [
     "AuditRecord", "CacheKey", "D1Proxy", "D2Proxy", "D3Proxy", "D4Proxy", "DEFAULT_AUDIT_UNITS",
     "DEFAULT_MAX_CLAUDE_QUOTA_PCT", "DEFAULT_MAX_UNITS", "DEFAULT_MIN_MODULE_SLOC", "DEFAULT_MODEL_CHAIN",
-    "DEFAULT_MONTHLY_BUDGET_USD", "DIMENSION_IDS", "DimensionScore", "Finding", "MAX_FINDINGS_PER_DIMENSION",
+    "DIMENSION_IDS", "DimensionScore", "Finding", "MAX_FINDINGS_PER_DIMENSION",
     "ModuleProxies", "ModuleReview", "Polarity", "QuotaUsage", "STRUCTURE_DIMENSIONS", "SpendEntry",
     "TEST_DIMENSIONS", "TokenUsage",
 ]

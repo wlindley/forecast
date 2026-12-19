@@ -39,13 +39,9 @@ class RunLedger:
     total_citations: int
     last_quota: QuotaUsage | None = None
     quota_capped: bool = False
-    budget_capped: bool = False
-
-    def monthly_spend(self, now_utc: datetime) -> float:
-        return round(
-            sum(s.estimated_usd for s in self.spend if s.timestamp.year == now_utc.year and s.timestamp.month == now_utc.month),
-            4,
-        )
+    quota_unavailable: bool = False
+    attempted_now: int = 0
+    failed_now: int = 0
 
     def to_cache_state(self, now_utc: datetime) -> ReviewCacheState:
         return ReviewCacheState(
@@ -56,19 +52,17 @@ class RunLedger:
 
 def check_caps(
     max_claude_quota_pct: float,
-    monthly_budget_usd: float,
     quota_reader: QuotaReader,
     ledger: RunLedger,
-    now_utc: datetime,
 ) -> bool:
     quota = quota_reader.read_quota()
-    if quota is not None:
-        ledger.last_quota = quota
-        if quota.exceeds_claude_limit(max_claude_quota_pct):
-            ledger.quota_capped = True
-            return True
-    if monthly_budget_usd > 0 and ledger.monthly_spend(now_utc) >= monthly_budget_usd:
-        ledger.budget_capped = True
+    if quota is None or quota.claude_max_used_pct is None:
+        ledger.quota_unavailable = True
+        ledger.quota_capped = True
+        return True
+    ledger.last_quota = quota
+    if quota.exceeds_claude_limit(max_claude_quota_pct):
+        ledger.quota_capped = True
         return True
     return False
 

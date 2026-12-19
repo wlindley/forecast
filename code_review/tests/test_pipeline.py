@@ -116,7 +116,7 @@ class PipelineAndCliTest(unittest.TestCase):
             self.assertIsNotNone(d1_meta["distributionDelta30d"])
             self.assertIsNotNone(FileSystemHistoryStore(hist).load_latest("code_review"))
 
-    def test_claude_quota_cap_budget_cap_and_cli_commands(self) -> None:
+    def test_claude_quota_cap_unavailable_and_cli_commands(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root, hist = Path(tmp) / "repo", Path(tmp) / "history"
             _make_repo(root)
@@ -131,8 +131,20 @@ class PipelineAndCliTest(unittest.TestCase):
                 clock=FakeClock(now), git_reader=FakeGitReader(git), git_history_reader=git_hist,
             )
             self.assertTrue(capped.quota_capped)
+            self.assertFalse(capped.quota_unavailable)
             self.assertEqual(capped.evaluated_now, 0)
+            self.assertEqual(capped.snapshot.status.value, "error")
             self.assertEqual(len(judge.calls), 0)
+
+            unavail = run_review_pipeline(
+                ReviewConfig(root, hist, max_claude_quota_pct=75.0),
+                judge=judge, quota_reader=FakeQuotaReader([QuotaUsage(None, None, 10.0, 5.0)]),
+                clock=FakeClock(now), git_reader=FakeGitReader(git), git_history_reader=git_hist,
+            )
+            self.assertTrue(unavail.quota_capped)
+            self.assertTrue(unavail.quota_unavailable)
+            self.assertEqual(unavail.snapshot.status.value, "error")
+            self.assertIn("quota telemetry unavailable", unavail.snapshot.summary)
 
             buf = io.StringIO()
             self.assertEqual(cli_main(["rubric-info"], stream=buf), 0)
@@ -140,14 +152,73 @@ class PipelineAndCliTest(unittest.TestCase):
 
             run_buf = io.StringIO()
             rc = cli_main(
-                ["run", "--repo-dir", str(root), "--history-dir", str(hist), "--monthly-budget-usd", "0.01", "--max-units", "5"],
+                ["run", "--repo-dir", str(root), "--history-dir", str(hist), "--max-units", "1"],
                 stream=run_buf, judge=judge, quota_reader=FakeQuotaReader([QuotaUsage(10.0, 5.0)]),
                 clock=FakeClock(now), git_reader=FakeGitReader(git), git_history_reader=git_hist,
             )
             self.assertEqual(rc, 0)
             out_json = json.loads(run_buf.getvalue())
+            self.assertEqual(out_json["status"], "ok")
             self.assertEqual(out_json["evaluatedNow"], 1)
-            self.assertTrue(out_json["budgetCapped"])
+            self.assertFalse(out_json["quotaCapped"])
+            self.assertFalse(out_json["quotaUnavailable"])
+
+    def test_staleness_and_judge_failure_status_escalation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, hist = Path(tmp) / "repo", Path(tmp) / "history"
+            _make_repo(root)
+            t1 = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+            git = GitMetadata("4444444444444444444444444444444444444444", "4444444", t1)
+            git_hist = FakeGitHistoryReader(GitHistorySnapshot(False, t1 - timedelta(days=5), (), None))
+            ok_judge = FakeJudgeRunner(handler=_scripted_handler({"d1": 4, "d2": 4, "d3": 4, "d4": 4}))
+
+            seed = run_review_pipeline(
+                ReviewConfig(root, hist, max_units=1, audit_units=0),
+                judge=ok_judge, quota_reader=FakeQuotaReader([QuotaUsage(10.0, 5.0)]),
+                clock=FakeClock(t1), git_reader=FakeGitReader(git), git_history_reader=git_hist,
+            )
+            self.assertEqual(seed.snapshot.status.value, "ok")
+
+            stale_res = run_review_pipeline(
+                ReviewConfig(root, hist, max_units=1, audit_units=0),
+                judge=ok_judge, quota_reader=FakeQuotaReader([QuotaUsage(80.0, 5.0)]),
+                clock=FakeClock(t1 + timedelta(hours=80)), git_reader=FakeGitReader(git), git_history_reader=git_hist,
+            )
+            self.assertEqual(stale_res.snapshot.status.value, "stale")
+            self.assertIn("stale (80.0h", stale_res.snapshot.summary)
+
+            old_err = run_review_pipeline(
+                ReviewConfig(root, hist, max_units=1, audit_units=0),
+                judge=ok_judge, quota_reader=FakeQuotaReader([QuotaUsage(80.0, 5.0)]),
+                clock=FakeClock(t1 + timedelta(days=8)), git_reader=FakeGitReader(git), git_history_reader=git_hist,
+            )
+            self.assertEqual(old_err.snapshot.status.value, "error")
+            self.assertIn("stale for 8.0d", old_err.snapshot.summary)
+
+            fail_judge = FakeJudgeRunner(handler=lambda _p, _s, _m: JudgeResult(False, "claude-opus-5-5-medium", error="boom"))
+            fail_res = run_review_pipeline(
+                ReviewConfig(root, hist, max_units=1, audit_units=0),
+                judge=fail_judge, quota_reader=FakeQuotaReader([QuotaUsage(10.0, 5.0)]),
+                clock=FakeClock(t1 + timedelta(hours=24)), git_reader=FakeGitReader(git), git_history_reader=git_hist,
+            )
+            self.assertEqual(fail_res.snapshot.status.value, "error")
+            self.assertEqual(fail_res.failed_now, 1)
+            self.assertIn("judge failed all attempts", fail_res.snapshot.summary)
+
+            finish = run_review_pipeline(
+                ReviewConfig(root, hist, max_units=2, audit_units=0),
+                judge=ok_judge, quota_reader=FakeQuotaReader([QuotaUsage(10.0, 5.0)]),
+                clock=FakeClock(t1 + timedelta(hours=24)), git_reader=FakeGitReader(git), git_history_reader=git_hist,
+            )
+            self.assertEqual(finish.snapshot.status.value, "ok")
+
+            idle = run_review_pipeline(
+                ReviewConfig(root, hist, max_units=2, audit_units=0),
+                judge=ok_judge, quota_reader=FakeQuotaReader([QuotaUsage(10.0, 5.0)]),
+                clock=FakeClock(t1 + timedelta(days=10)), git_reader=FakeGitReader(git), git_history_reader=git_hist,
+            )
+            self.assertEqual(idle.cache_misses, 0)
+            self.assertEqual(idle.snapshot.status.value, "ok")
 
 
 if __name__ == "__main__":
