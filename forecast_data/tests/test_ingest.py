@@ -339,6 +339,8 @@ class IngestServiceTest(unittest.TestCase):
         res = svc.reconcile(days_back=1, refresh_catalogs=False)
         self.assertEqual((res.reconciled_days, res.failed_days), (1, 0))
         self.assertEqual(recorded, [("grid_sim", unit.start_utc, unit.end_utc, False, False)])
+        self.assertEqual(self.state.fetch_live_observations("grid_sim", unit.start_utc, unit.end_utc), ())
+        self.assertTrue(self.store.partition_path("observations", "grid_sim", 2026, 12).is_file())
 
 
 if __name__ == "__main__":
