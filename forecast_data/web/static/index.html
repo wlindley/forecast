@@ -7,13 +7,21 @@
   <link rel="stylesheet" href="/static/styles.css">
   <script defer src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
   <script defer src="/static/charts.js"></script>
+  <script defer src="/static/compare_table.js"></script>
+  <script defer src="/static/compare.js"></script>
   <script defer src="/static/app.js"></script>
 </head>
 <body>
   <header class="topbar">
-    <div>
-      <h1>Electrical Load Explorer</h1>
-      <p class="subtitle">5-minute UTC unified DuckDB/Parquet + SQLite WAL explorer</p>
+    <div class="brand-group">
+      <div>
+        <h1>Electrical Load Explorer</h1>
+        <p class="subtitle">5-minute UTC unified DuckDB/Parquet + SQLite WAL explorer</p>
+      </div>
+      <div class="mode-switch" role="tablist" aria-label="Explorer mode">
+        <button id="mode-explore-btn" type="button" role="tab" aria-selected="true" class="active">Explore</button>
+        <button id="mode-compare-btn" type="button" role="tab" aria-selected="false">Compare</button>
+      </div>
     </div>
     <div id="freshness-bar" class="freshness-bar" aria-live="polite">
       <span class="pill">Loading data freshness…</span>
@@ -21,6 +29,7 @@
   </header>
 
   <main class="container">
+    <div id="explore-view" class="view-stack">
     <section class="card controls" aria-label="Query controls">
       <div class="control-row">
         <label>Source
@@ -132,6 +141,93 @@
         <div id="dist-chart" class="chart-med"></div>
       </div>
     </section>
+    </div>
+
+    <div id="compare-view" class="view-stack hidden">
+      <section class="card controls" aria-label="Comparison controls">
+        <div class="control-row">
+          <label>Reference Source <select id="cmp-ref-source"></select></label>
+          <label>Reference Level <select id="cmp-ref-level"></select></label>
+          <label id="cmp-ref-key-wrap" class="hidden">Reference Key <select id="cmp-ref-key"></select></label>
+          <label>Target Source <select id="cmp-tgt-source"></select></label>
+          <label>Target Granularity <select id="cmp-tgt-level"></select></label>
+          <label id="cmp-tgt-key-wrap" class="hidden grow">Target Node
+            <div class="inline-pair">
+              <input id="cmp-tgt-filter" type="search" placeholder="Filter node…">
+              <select id="cmp-tgt-key"></select>
+            </div>
+          </label>
+        </div>
+        <div class="control-row">
+          <div class="preset-group" id="cmp-presets" role="group" aria-label="Compare range presets">
+            <button type="button" data-range="24h">24h</button>
+            <button type="button" data-range="7d" class="active">7d</button>
+            <button type="button" data-range="30d">30d</button>
+            <button type="button" data-range="90d">90d</button>
+          </div>
+          <label>Start (UTC ISO) <input id="cmp-start" type="text" placeholder="YYYY-MM-DDTHH:MMZ"></label>
+          <label>End (UTC ISO) <input id="cmp-end" type="text" placeholder="YYYY-MM-DDTHH:MMZ"></label>
+          <button id="cmp-apply-btn" type="button" class="primary">Apply</button>
+          <label>Scale
+            <select id="cmp-scale">
+              <option value="p50">Normalized (÷ p50)</option>
+              <option value="zscore">Z-score</option>
+              <option value="raw">Raw kW (dual axis)</option>
+            </select>
+          </label>
+          <label>Alignment
+            <select id="cmp-align">
+              <option value="utc">UTC</option>
+              <option value="local">Local Time of Day</option>
+            </select>
+          </label>
+        </div>
+        <div id="cmp-status" class="status-banner hidden" role="status"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Normalized Comparison</h2>
+          <span id="cmp-chart-meta" class="meta"></span>
+        </div>
+        <div id="cmp-chart" class="chart-tall"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Metrics by Granularity</h2>
+          <div class="card-actions">
+            <span class="meta">Native 5m slots · Multi-key rows show median (p10–p90) across eligible keys (≥80% complete, p50 &gt; 0, grid-exit).</span>
+            <button id="cmp-load-entities-btn" type="button">Load Entity / GXP Summary</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table id="cmp-overview-table">
+            <thead id="cmp-overview-head"></thead>
+            <tbody id="cmp-overview-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="cmp-drill-card" class="card hidden">
+        <div class="card-head">
+          <h2 id="cmp-drill-title">Granularity Breakdown</h2>
+          <div class="card-actions">
+            <input id="cmp-drill-search" type="search" placeholder="Search key or label…">
+            <label class="inline">Min p50 (kW) <input id="cmp-drill-min-p50" type="number" step="any" class="num-input" placeholder="0"></label>
+            <label class="inline">Min Complete % <input id="cmp-drill-min-comp" type="number" min="0" max="100" step="5" value="0" class="num-input"></label>
+            <label class="inline"><input id="cmp-drill-hide-emb" type="checkbox" checked> Hide embedded</label>
+            <label class="inline"><input id="cmp-drill-hide-neg" type="checkbox"> Hide negative min</label>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table id="cmp-drill-table">
+            <thead id="cmp-drill-head"></thead>
+            <tbody id="cmp-drill-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
   </main>
 
   <footer class="footer">
