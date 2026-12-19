@@ -340,6 +340,28 @@ class WebAppTest(unittest.TestCase):
         self.assertEqual(r_bad_state.json()["status"], "error")
         self.assertFalse(r_bad_state.json()["databases"]["state"]["ok"])
 
+    def test_level_summary_endpoint(self) -> None:
+        common = {"source": "nz_emi", "start": str(T0), "end": str(T0 + 600)}
+        r_ok = requests.get(f"{self.base_url}/api/level-summary", params={**common, "levels": "total,island,entity"}, timeout=5)
+        self.assertEqual(r_ok.status_code, 200)
+        body = r_ok.json()
+        self.assertEqual([lvl["level"] for lvl in body["levels"]], ["total", "island", "entity"])
+        self.assertTrue(body["levels"][0]["guarded"])
+        self.assertFalse(body["levels"][2]["guarded"])
+        self.assertEqual({r["key"] for r in body["levels"][2]["rows"]}, {"OTA2201", "ISL0661"})
+
+        r_def = requests.get(f"{self.base_url}/api/level-summary", params={"source": "caiso_sim", "range": "24h"}, timeout=5)
+        self.assertEqual(r_def.status_code, 200)
+        self.assertEqual([lvl["level"] for lvl in r_def.json()["levels"]], ["total"])
+
+        for bad_params in (
+            {**common, "levels": "bogus"},
+            {"source": "nz_emi", "levels": "entity", "start": str(T0), "end": str(T0 + 31 * 86400)},
+            {"source": "heatpump", "levels": "fixed_cohort", "start": str(T0), "end": str(T0 + 600)},
+        ):
+            resp = requests.get(f"{self.base_url}/api/level-summary", params=bad_params, timeout=5)
+            self.assertEqual(resp.status_code, 400, f"expected 400 for {bad_params}: {resp.text}")
+
 
 if __name__ == "__main__":
     unittest.main()

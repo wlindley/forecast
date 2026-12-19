@@ -1549,6 +1549,42 @@ class DuckDbParquetStore:
             entries.append((str(path), st.st_mtime_ns, st.st_size))
         return tuple(entries)
 
+    def _stat_window_parquets(self, source: str, start_utc: int, end_utc: int) -> tuple[tuple[str, int, int], ...]:
+        pq_files = _filter_parquet_files(
+            self._glob_partitions(self.observations_dir, source), source=source, start_utc=start_utc, end_utc=end_utc
+        )
+        out: list[tuple[str, int, int]] = []
+        for path in pq_files:
+            try:
+                st = path.stat()
+            except FileNotFoundError:
+                continue
+            out.append((str(path), st.st_mtime_ns, st.st_size))
+        return tuple(out)
+
+    def fingerprint_window(self, source: str, start_utc: int, end_utc: int) -> tuple[object, ...]:
+        src = validate_source_id(source)
+        pq_sigs = self._stat_window_parquets(src, start_utc, end_utc)
+        if not self.state_db_path.is_file():
+            return (pq_sigs, None, None)
+        with self._readable_sqlite_path() as sqlite_path, _open_sqlite(sqlite_path) as con:
+            _verify_sqlite_v2_con(con, sqlite_path)
+            live = con.execute(
+                "SELECT COUNT(*), COALESCE(MIN(timestamp_utc), -1), COALESCE(MAX(timestamp_utc), -1), "
+                "COALESCE(SUM(CASE WHEN quality = 'reconciled' THEN 1 ELSE 0 END), 0), "
+                "ROUND(COALESCE(SUM(COALESCE(load_kw, 0.0)), 0.0), 3) "
+                "FROM live_observations WHERE source = ? AND timestamp_utc >= ? AND timestamp_utc < ?",
+                (src, start_utc, end_utc),
+            ).fetchone()
+            meta = con.execute(
+                "SELECT (SELECT COUNT(*) FROM entities WHERE source = ?), "
+                "(SELECT COALESCE(MAX(last_seen_utc), -1) FROM entities WHERE source = ?), "
+                "(SELECT COUNT(*) FROM entity_hierarchy WHERE source = ?), "
+                "(SELECT COALESCE(MAX(start_date), '') FROM entity_hierarchy WHERE source = ?)",
+                (src, src, src, src),
+            ).fetchone()
+        return (pq_sigs, tuple(live) if live else None, tuple(meta) if meta else None)
+
     def read_entities(self, source: str) -> tuple[Entity, ...]:
         src = validate_source_id(source)
         if not self.state_db_path.is_file():

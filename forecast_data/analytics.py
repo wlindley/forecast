@@ -4,7 +4,7 @@ import contextlib
 import pathlib
 import sqlite3
 import threading
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -37,8 +37,11 @@ from forecast_data.storage.query_helpers import (
     resolve_hierarchy_intervals,
     sql_quote,
 )
+from forecast_data.volatility import compute_level_summaries
+from forecast_data.volatility_models import LevelSummaryQuery, LevelSummaryResult
 
 _QueryCon = duckdb.DuckDBPyConnection | ScopedDuckDbConnection
+_SUMMARY_CACHE_MAX = 64
 
 RESOLUTION_SECONDS: dict[str, int] = {"5m": 300, "1h": 3600, "1d": 86400}
 AUTO_5M_MAX_SPAN = 14 * 86400
@@ -590,6 +593,8 @@ class AnalyticsService:
         self._freshness_cache: tuple[tuple[tuple[str, int, int], ...], dict[str, SourceFreshnessStats]] | None = None
         self._readiness_lock = threading.Lock()
         self._readiness_cache: dict[str, tuple[tuple[int, int, int, int, int], DbCheckStatus]] = {}
+        self._summary_lock = threading.Lock()
+        self._summary_cache: OrderedDict[tuple[object, ...], LevelSummaryResult] = OrderedDict()
         self._specs: dict[str, SourceSpec] = {}
         for spec in specs:
             if spec.source_id in self._specs:
@@ -822,6 +827,48 @@ class AnalyticsService:
             query.source, series_key, query.start_utc, query.end_utc, tz,
             weekday, weekend, duration, histogram,
         )
+
+    def _put_summary_cache(self, key: tuple[object, ...], result: LevelSummaryResult) -> None:
+        self._summary_cache[key] = result
+        self._summary_cache.move_to_end(key)
+        while len(self._summary_cache) > _SUMMARY_CACHE_MAX:
+            self._summary_cache.popitem(last=False)
+
+    def _level_cache_keys(
+        self, spec: SourceSpec, query: LevelSummaryQuery
+    ) -> dict[str, tuple[object, ...]]:
+        fp_by_pad: dict[int, tuple[object, ...]] = {}
+        keys: dict[str, tuple[object, ...]] = {}
+        for lvl in query.levels:
+            pad = spec.hygiene.series_scan_padding_seconds(lvl)
+            if pad not in fp_by_pad:
+                fp_by_pad[pad] = self._store.fingerprint_window(query.source, max(0, query.start_utc - pad), query.end_utc)
+            keys[lvl] = (query.source, lvl, query.start_utc, query.end_utc, query.cohort_before_utc, fp_by_pad[pad])
+        return keys
+
+    def get_level_summaries(self, query: LevelSummaryQuery) -> tuple[LevelSummaryResult, ...]:
+        spec = self.get_spec(query.source)
+        for lvl in query.levels:
+            if lvl not in spec.valid_levels:
+                raise ValueError(f"Unsupported level {lvl!r} for source {spec.source_id!r}")
+            if lvl == "fixed_cohort" and query.cohort_before_utc is None:
+                raise ValueError("cohort_before_utc is required for fixed_cohort level")
+        cache_keys = self._level_cache_keys(spec, query)
+        found: dict[str, LevelSummaryResult] = {}
+        with self._summary_lock:
+            for lvl, ck in cache_keys.items():
+                if (hit := self._summary_cache.get(ck)) is not None:
+                    self._summary_cache.move_to_end(ck)
+                    found[lvl] = hit
+            missed = tuple(lvl for lvl in query.levels if lvl not in found)
+            if missed:
+                sub = LevelSummaryQuery(query.source, missed, query.start_utc, query.end_utc, query.cohort_before_utc)
+                with self._query_slot():
+                    computed = compute_level_summaries(self._store, spec, sub)
+                for res in computed:
+                    self._put_summary_cache(cache_keys[res.level], res)
+                    found[res.level] = res
+        return tuple(found[lvl] for lvl in query.levels)
 
 
 def _build_stats_union_sql(windows: list[tuple[str, int, int]]) -> tuple[str, list[object]]:
