@@ -14,6 +14,7 @@ from forecasting.base import (
     TrainableForecaster,
     TrainableForecasterRegistration,
     history_window_bounds,
+    validate_can_predict_args,
     validate_fit_inputs,
     validate_param_keys,
     validate_predict_inputs,
@@ -59,6 +60,19 @@ class BaseAbcsAndGuardsTest(unittest.TestCase):
         self.assertNotIsInstance(fc, TrainableForecaster)
         self.assertIsInstance(tr, TrainableForecaster)
         self.assertNotIsInstance(tr, Forecaster)
+        self.assertEqual(fc.can_predict(3600), (True, None))
+        self.assertEqual(fc.can_predict(604800, available_history_seconds=0), (True, None))
+        self.assertEqual(tr.can_predict(2592000, available_history_seconds=86400), (True, None))
+        self.assertEqual(validate_can_predict_args(3600), (3600, None))
+        self.assertEqual(validate_can_predict_args(3600, available_history_seconds=0), (3600, 0))
+        for bad_h in (0, -300, 150):
+            with self.assertRaises(ValueError):
+                fc.can_predict(bad_h)
+            with self.assertRaises(ValueError):
+                tr.can_predict(bad_h)
+        for bad_hist in (-300, 150):
+            with self.assertRaises(ValueError):
+                fc.can_predict(3600, available_history_seconds=bad_hist)
         self.assertNotIsInstance(_DuckTypedNotForecaster(), Forecaster)
         with self.assertRaises(TypeError):
             _IncompleteForecaster()  # type: ignore[abstract]

@@ -15,6 +15,7 @@ from forecasting.models import (
     HistoryPoint,
     HistorySpec,
     SeriesRef,
+    require_aligned_span,
 )
 
 
@@ -23,6 +24,12 @@ class Forecaster(ABC):
     @property
     @abstractmethod
     def spec(self) -> ForecasterSpec: ...
+
+    def can_predict(
+        self, horizon_seconds: int, *, available_history_seconds: int | None = None
+    ) -> tuple[bool, str | None]:
+        validate_can_predict_args(horizon_seconds, available_history_seconds=available_history_seconds)
+        return (True, None)
 
     @abstractmethod
     def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None: ...
@@ -37,6 +44,12 @@ class TrainableForecaster(ABC):
     @property
     @abstractmethod
     def train_history(self) -> HistorySpec: ...
+
+    def can_predict(
+        self, horizon_seconds: int, *, available_history_seconds: int | None = None
+    ) -> tuple[bool, str | None]:
+        validate_can_predict_args(horizon_seconds, available_history_seconds=available_history_seconds)
+        return (True, None)
 
     @abstractmethod
     def fit(
@@ -133,6 +146,16 @@ def history_window_bounds(as_of_utc: int, lookback_seconds: int) -> tuple[int, i
     if lookback_seconds == 0:
         return (end_utc, end_utc)
     return (max(0, end_utc - lookback_seconds), end_utc)
+
+
+def validate_can_predict_args(
+    horizon_seconds: int, *, available_history_seconds: int | None = None
+) -> tuple[int, int | None]:
+    horizon = require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False)
+    if available_history_seconds is None:
+        return (horizon, None)
+    history = require_aligned_span(available_history_seconds, "available_history_seconds", allow_zero=True)
+    return (horizon, history)
 
 
 def validate_predict_inputs(context: ForecastContext, request: ForecastRequest) -> None:
