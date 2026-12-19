@@ -89,7 +89,9 @@ class ForecasterScheduleStoreContractTest(unittest.TestCase):
                 pass
             con = sqlite3.connect(db_path)
             con.execute(
-                "INSERT INTO active_forecaster_schedule VALUES (?, 'persistence@1', 'persistence', '1', '[]', NULL, 0, '')",
+                "INSERT INTO active_forecaster_schedule "
+                "(effective_from_utc, forecaster_id, model_name, model_version, params_json, artifact_id, recorded_at_utc, reason) "
+                "VALUES (?, 'persistence@1', 'persistence', '1', '[]', NULL, 0, '')",
                 (_SAT1,),
             )
             con.commit()
