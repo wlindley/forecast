@@ -361,11 +361,12 @@ describe("PageRegistry and pages", () => {
     expect(staleHtml).toContain("Qualitative Code Review Warning");
     expect(staleHtml).toContain("stale (80.0h since last review)");
 
+    const basePayload = makeSampleCodeReviewPayload();
     const errPayload = {
-      ...makeSampleCodeReviewPayload(),
+      ...basePayload,
       coverage: { eligibleModuleCount: 68, evaluatedModuleCount: 0, pendingModuleCount: 68 },
       modules: [],
-      judgeHealth: { ...makeSampleCodeReviewPayload().judgeHealth, quotaUnavailable: true, quotaCapped: true },
+      judgeHealth: { ...(basePayload.judgeHealth as Record<string, unknown>), quotaUnavailable: true, quotaCapped: true },
     };
     const errHtml = renderToStaticMarkup(
       <CodeReviewPage
