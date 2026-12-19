@@ -108,6 +108,7 @@ class SystemdUnitsTest(unittest.TestCase):
         self.assertEqual(fc["Service"]["MemoryMax"], "1536M")
         rec = parse_unit(os.path.join(SYSTEMD_DIR, "forecast-data-reconcile.service"))
         self.assertIn("--nz-days-back 14", rec["Service"]["ExecStart"])
+        self.assertEqual(rec["Service"]["MemoryMax"], "1536M")
 
     def test_promote_service_and_timer_enforce_sunday_pacific_schedule_and_limits(self):
         svc = parse_unit(os.path.join(SYSTEMD_DIR, "forecast-data-promote.service"))

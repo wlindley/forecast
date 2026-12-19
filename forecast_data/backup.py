@@ -384,14 +384,13 @@ class BackupService:
     def _prepare_and_stage_backup(
         self, snapshot_id: str, created_utc: int, stage_dir: pathlib.Path, *, compact: bool, buffer_hours: int
     ) -> tuple[CompactionSummary, BackupManifest, str]:
-        with advisory_file_lock(self._lock_path()):
-            try:
-                comp = self._compact_if_requested(compact, buffer_hours)
-                with StateDb(self._store.state_db_path):
-                    pass
-            except sqlite3.DatabaseError as exc:
-                raise BackupVerificationError(f"Unreadable SQLite database before backup: {exc}") from exc
-            manifest, manifest_sha = self._stage_snapshot(snapshot_id, created_utc, stage_dir)
+        try:
+            comp = self._compact_if_requested(compact, buffer_hours)
+            with StateDb(self._store.state_db_path):
+                pass
+        except sqlite3.DatabaseError as exc:
+            raise BackupVerificationError(f"Unreadable SQLite database before backup: {exc}") from exc
+        manifest, manifest_sha = self._stage_snapshot(snapshot_id, created_utc, stage_dir)
         return comp, manifest, manifest_sha
 
     def backup(self, bucket_uri: str, *, compact: bool = True, buffer_hours: int = 48) -> BackupResult:
@@ -400,17 +399,18 @@ class BackupService:
         now = self._clock.now_utc()
         snapshot_id, created_utc = now.strftime("%Y%m%dT%H%M%SZ"), to_epoch_utc(now)
         stage_dir = self._store.data_dir / f".backup-stage-{uuid.uuid4().hex}"
-        try:
-            comp, manifest, manifest_sha = self._prepare_and_stage_backup(
-                snapshot_id, created_utc, stage_dir, compact=compact, buffer_hours=buffer_hours
-            )
-            self._upload_snapshot(
-                base_uri, snapshot_id, stage_dir, bool(manifest.parquet_paths), manifest.has_forecasting_db
-            )
-        finally:
-            shutil.rmtree(stage_dir, ignore_errors=True)
-        with advisory_file_lock(self._lock_path()), StateDb(self._store.state_db_path) as db:
-            db.record_backup(BackupRecord(snapshot_id, created_utc, base_uri, manifest.file_count, manifest.total_bytes, manifest_sha))
+        with advisory_file_lock(self._lock_path()):
+            try:
+                comp, manifest, manifest_sha = self._prepare_and_stage_backup(
+                    snapshot_id, created_utc, stage_dir, compact=compact, buffer_hours=buffer_hours
+                )
+                self._upload_snapshot(
+                    base_uri, snapshot_id, stage_dir, bool(manifest.parquet_paths), manifest.has_forecasting_db
+                )
+            finally:
+                shutil.rmtree(stage_dir, ignore_errors=True)
+            with StateDb(self._store.state_db_path) as db:
+                db.record_backup(BackupRecord(snapshot_id, created_utc, base_uri, manifest.file_count, manifest.total_bytes, manifest_sha))
         return BackupResult(
             snapshot_id, created_utc, base_uri, manifest.file_count, manifest.total_bytes,
             manifest_sha, comp.observations_compacted, comp.covariates_compacted,

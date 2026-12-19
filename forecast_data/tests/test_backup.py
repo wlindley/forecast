@@ -282,6 +282,34 @@ class BackupServiceTest(unittest.TestCase):
         self.assertEqual(set(self.obj.objects), keys_before)
         self.assertEqual(json.loads(self.obj.objects[f"{_BUCKET}/latest.json"])["snapshot_id"], good.snapshot_id)
 
+    def test_backup_holds_pipeline_lock_during_upload(self) -> None:
+        import fcntl
+        import os
+        from forecast_data.models import PIPELINE_LOCK_FILENAME
+
+        _seed_store(self.src_dir, load_kw=45.0)
+        lock_path = self.src_dir / PIPELINE_LOCK_FILENAME
+        locked_during_upload: list[bool] = []
+
+        class _LockProbeStore(FakeObjectStore):
+            def cp(self, src: pathlib.Path | str, dst: pathlib.Path | str) -> None:
+                fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o640)
+                try:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        locked_during_upload.append(False)
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    except BlockingIOError:
+                        locked_during_upload.append(True)
+                finally:
+                    os.close(fd)
+                super().cp(src, dst)
+
+        svc = BackupService(DuckDbParquetStore(self.src_dir), _LockProbeStore(), self.clock)
+        svc.backup(_BUCKET, compact=False)
+        self.assertTrue(locked_during_upload)
+        self.assertTrue(all(locked_during_upload))
+
 
 if __name__ == "__main__":
     unittest.main()
