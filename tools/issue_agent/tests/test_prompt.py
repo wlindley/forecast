@@ -115,6 +115,15 @@ class WorkerPromptTest(unittest.TestCase):
         self.assertIn(MANUAL_STEP_MARKER, text)
         self.assertIn("## Verification", text)
 
+    def test_includes_design_and_planning_process_guidance(self):
+        t = make_thread(entry(OWNER, "add feature", 0))
+        text = worker_prompt(t, TRUST)
+        self.assertIn("Design & Planning Process", text)
+        self.assertIn("AGENTS.md", text)
+        self.assertIn("500", text)
+        self.assertIn("1000", text)
+        self.assertIn("nested `agy`", text)
+
     def test_manual_step_thread_includes_help_guidance_and_normal_threads_omit_it(self):
         normal_issue = worker_prompt(make_thread(entry(OWNER, "add feature", 0)), TRUST)
         normal_pr = worker_prompt(make_thread(entry(OWNER, "fix nit", 0), kind=Kind.PULL_REQUEST), TRUST)
