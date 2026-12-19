@@ -16,4 +16,5 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/var/lib/forecast-data
+MemoryMax=1536M
 UMask=0027
