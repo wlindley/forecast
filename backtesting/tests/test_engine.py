@@ -23,8 +23,10 @@ from backtesting.engine import (
     FoldUnitRecord,
     SavedArtifactRecord,
     SeriesModelResult,
+    SkippedModelRecord,
     TrialUnitRecord,
     build_artifact_id,
+    check_candidate_horizon_compatibility,
     fit_and_save_final_model,
     merge_evaluation_summaries,
     run_monte_carlo_candidate,
@@ -81,8 +83,17 @@ class ResultModelsAndMergeTest(unittest.TestCase):
             "demo", RunMode.VERIFY, (ModelCandidateSpec("p", "persistence", ModelKind.DIRECT),),
             (SERIES,), HistorySubset(T0, T0 + 14400), WalkForwardPolicy("expanding", 3600),
         )
-        run = BacktestRunResult("run-1", spec, "a" * 64, T0, T0 + 10, (res,), "/tmp/predictions.csv")
+        skip = SkippedModelRecord("cap", "persistence", ModelKind.DIRECT, 604800, "horizon exceeds cap")
+        self.assertEqual(SkippedModelRecord.from_dict(skip.to_dict()), skip)
+        run = BacktestRunResult("run-1", spec, "a" * 64, T0, T0 + 10, (res,), "/tmp/predictions.csv", (skip,))
         self.assertEqual(BacktestRunResult.from_dict(json.loads(json.dumps(run.to_dict()))), run)
+        legacy_dict = run.to_dict()
+        del legacy_dict["skipped_models"]
+        self.assertEqual(BacktestRunResult.from_dict(legacy_dict).skipped_models, ())
+        self.assertEqual(
+            check_candidate_horizon_compatibility(ModelCandidateSpec("p", "persistence", ModelKind.DIRECT), 3600, forecaster_registry=build_test_registry()),
+            (True, None),
+        )
         fold_unit = FoldUnitRecord(fold, "1", 2, 2)
         self.assertEqual(FoldUnitRecord.from_dict(fold_unit.to_dict()), fold_unit)
         trial_unit = TrialUnitRecord(0, summary, "1", 2, 2)

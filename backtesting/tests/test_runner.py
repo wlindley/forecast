@@ -376,5 +376,48 @@ class CheckpointResumeAndMonteCarloRunnerTest(unittest.TestCase):
         self.assertEqual(resumed.results[0].monte_carlo.trial_count, 2)
 
 
+    def test_runner_skips_incompatible_horizon_models_and_records_reasons(self) -> None:
+        from forecasting import Forecast, ForecastContext, Forecaster, ForecasterSpec, HistorySpec
+
+        class _CappedForecaster(Forecaster):
+            def __init__(self) -> None:
+                self._spec = ForecasterSpec("capped_h1", "1", HistorySpec(3600))
+
+            @property
+            def spec(self) -> ForecasterSpec:
+                return self._spec
+
+            def can_predict(self, horizon_seconds: int, *, available_history_seconds: int | None = None) -> tuple[bool, str | None]:
+                if horizon_seconds > 3600:
+                    return (False, "exceeds 1h cap")
+                return (True, None)
+
+            def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+                latest = context.target.latest_valid
+                if latest is None or latest.load_kw is None:
+                    return None
+                return Forecast(context.series, request.origin_utc, request.horizon_seconds, request.target_quantile, latest.load_kw, "capped_h1", "1")
+
+        loader = make_diurnal_loader(T0, steps=144)
+        reg = build_test_registry()
+        reg.register(_CappedForecaster().spec, lambda _p: _CappedForecaster())
+        spec = ExperimentSpec(
+            "cap-exp", RunMode.VERIFY,
+            (
+                ModelCandidateSpec("persist", "persistence", ModelKind.DIRECT),
+                ModelCandidateSpec("capped_h1", "capped_h1", ModelKind.DIRECT),
+            ),
+            (SERIES,), HistorySubset(T0, T0 + 12 * 3600),
+            WalkForwardPolicy("expanding", initial_train_seconds=3 * 3600, origin_stride_seconds=1800),
+            horizons_seconds=(3600, 7200),
+        )
+        res = BacktestRunner(loader, forecaster_registry=reg).run(spec, run_id="cap-run")
+        self.assertEqual([(r.model_alias, r.horizon_seconds) for r in res.results], [("persist", 3600), ("persist", 7200), ("capped_h1", 3600)])
+        self.assertEqual(len(res.skipped_models), 1)
+        self.assertEqual(res.skipped_models[0].model_alias, "capped_h1")
+        self.assertEqual(res.skipped_models[0].horizon_seconds, 7200)
+        self.assertEqual(res.skipped_models[0].reason, "exceeds 1h cap")
+
+
 if __name__ == "__main__":
     unittest.main()
