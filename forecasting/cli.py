@@ -106,6 +106,16 @@ def _add_switch_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParse
     sw.add_argument("--reason", default="", help="Optional transition note")
 
 
+def _add_run_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    rn = sub.add_parser("run", help="Bootstrap/backfill if needed, issue due forecasts, and write snapshot")
+    _add_data_dir_arg(rn)
+    _add_horizon_arg(rn, default=None, help_text="Horizon (1h, 1w, 1m, seconds, or 'all')")
+    rn.add_argument("--bootstrap-days", type=int, default=30)
+    rn.add_argument("--lookback-minutes", type=int, default=60)
+    rn.add_argument("--snapshot-out", type=pathlib.Path, default=None)
+    rn.add_argument("--result-out", type=pathlib.Path, default=None, help=argparse.SUPPRESS)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="forecasting", description="Active forecaster timeline, runner, and snapshots")
     parser.add_argument("--data-dir", default=None, help="Data directory (default: $FORECAST_DATA_DIR)")
@@ -120,12 +130,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_horizon_arg(bf, default="1h", help_text="Target horizon (1h, 1w, 1m, or seconds; default: 1h)")
     bf.add_argument("--days", type=int, default=30)
     bf.add_argument("--bootstrap", action="store_true")
-    rn = sub.add_parser("run", help="Bootstrap/backfill if needed, issue due forecasts, and write snapshot")
-    _add_data_dir_arg(rn)
-    _add_horizon_arg(rn, default=None, help_text="Horizon (1h, 1w, 1m, seconds, or 'all')")
-    rn.add_argument("--bootstrap-days", type=int, default=30)
-    rn.add_argument("--lookback-minutes", type=int, default=60)
-    rn.add_argument("--snapshot-out", type=pathlib.Path, default=None)
+    _add_run_subparser(sub)
     sn = sub.add_parser("snapshot", help="Build active_model status snapshot JSON")
     _add_data_dir_arg(sn)
     _add_horizon_arg(sn, default="1h", help_text="Target horizon (1h, 1w, 1m, or seconds; default: 1h)")
@@ -368,7 +373,10 @@ def _dispatch(
         args, selected, data_dir=deps.data_dir, sched=sched, flog=flog,
         loader=active_loader, registry=deps.registry, artifact_store=deps.artifact_store, clock=deps.clock,
     )
-    deps.out.write(json.dumps(res_one, indent=2) + "\n")
+    rendered = json.dumps(res_one, indent=2) + "\n"
+    if getattr(args, "result_out", None) is not None:
+        atomic_write_text(args.result_out, rendered)
+    deps.out.write(rendered)
     return 0
 
 
