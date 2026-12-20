@@ -4,7 +4,8 @@
   const $ = (id) => document.getElementById(id);
   const ENTITY_MAX_SPAN = 30 * 86400;
   const st = {
-    deps: null, initialized: false, range: "7d", customWin: false, catalogs: {},
+    deps: null, initialized: false, wired: false, initPromise: null,
+    range: "7d", customWin: false, catalogs: {},
     refSeries: null, tgtSeries: null, refSummary: null, tgtSummaries: {},
     tgtNodeOpts: [], sort: { key: "ramp_1h_up_p99_pct", dir: "desc" },
     ctrl: null, seriesCtrl: null, entityCtrl: null, seq: 0,
@@ -155,10 +156,11 @@
 
   function wireEvents() {
     const C = global.ForecastCompareControls;
-    $("cmp-ref-source").addEventListener("change", () => C.loadRoleCatalog(st, "ref").then(refreshCompare));
+    const onErr = (e) => setStatus((e && e.message) || String(e), true);
+    $("cmp-ref-source").addEventListener("change", () => C.loadRoleCatalog(st, "ref").then(refreshCompare).catch(onErr));
     $("cmp-ref-level").addEventListener("change", () => { C.syncRoleControls(st, "ref"); refreshCompare(); });
     $("cmp-ref-key").addEventListener("change", () => refreshSeriesOnly(true));
-    $("cmp-tgt-source").addEventListener("change", () => C.loadRoleCatalog(st, "tgt").then(refreshCompare));
+    $("cmp-tgt-source").addEventListener("change", () => C.loadRoleCatalog(st, "tgt").then(refreshCompare).catch(onErr));
     $("cmp-tgt-level").addEventListener("change", () => selectGranularity($("cmp-tgt-level").value));
     $("cmp-tgt-filter").addEventListener("input", () => C.renderTgtKeyOptions(st, true));
     $("cmp-tgt-key").addEventListener("change", () => { renderDrilldown(); refreshSeriesOnly(false); });
@@ -174,12 +176,15 @@
     ["cmp-drill-hide-emb", "cmp-drill-hide-neg"].forEach((id) => $(id).addEventListener("change", renderDrilldown));
   }
 
-  async function init(deps) {
-    st.deps = deps;
-    if (st.initialized) return;
-    st.initialized = true;
+  async function doInit() {
     const C = global.ForecastCompareControls;
-    const sources = deps.sources || [];
+    let sources = (st.deps && st.deps.sources) || [];
+    if (!sources.length) {
+      const resp = await st.deps.apiGet("/api/sources");
+      sources = (resp && resp.sources) || [];
+      st.deps.sources = sources;
+    }
+    if (!sources.length) throw new Error("No data sources available");
     const opts = sources.map((s) => [s.source_id, s.display_name]);
     C.fillSelect($("cmp-ref-source"), opts);
     C.fillSelect($("cmp-tgt-source"), opts);
@@ -187,13 +192,25 @@
     const tgtDef = sources.find((s) => !s.supports_fleet_modes && s.source_id !== (refDef && refDef.source_id)) || sources[1] || sources[0];
     if (refDef) $("cmp-ref-source").value = refDef.source_id;
     if (tgtDef) $("cmp-tgt-source").value = tgtDef.source_id;
-    wireEvents();
+    if (!st.wired) { wireEvents(); st.wired = true; }
     await Promise.all([C.loadRoleCatalog(st, "ref"), C.loadRoleCatalog(st, "tgt")]);
     C.syncWindowInputs(st);
+    st.initialized = true;
+  }
+
+  function init(deps) {
+    const prevSources = (st.deps && st.deps.sources) || [];
+    const nextSources = (deps && deps.sources && deps.sources.length) ? deps.sources : prevSources;
+    st.deps = { ...(st.deps || {}), ...deps, sources: nextSources };
+    if (st.initialized) return Promise.resolve();
+    if (!st.initPromise) {
+      st.initPromise = doInit().catch((err) => { st.initPromise = null; throw err; });
+    }
+    return st.initPromise;
   }
 
   global.ForecastCompare = {
-    onActivate: (deps) => init(deps).then(refreshCompare).catch((e) => setStatus(e.message || String(e), true)),
+    onActivate: (deps) => init(deps).then(refreshCompare).catch((e) => setStatus((e && e.message) || String(e), true)),
     updateHealth: (h) => { if (st.deps) st.deps.health = h; },
   };
 })(window);
