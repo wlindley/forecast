@@ -2,10 +2,11 @@ import type { ReactElement } from "react";
 import { formatLocalDateTime, formatUtcIso, normalizeTimeZone } from "../data/timeFormat";
 import type {
   ActiveForecasterTimelineEntry,
+  ActiveModelBlendedWindow,
+  ActiveModelHorizonSummary,
   ActiveModelPayload,
   ActiveModelSeriesPayload,
   ActiveModelWindowKey,
-  ActiveModelWindowSummary,
   SectionStatus,
 } from "../data/types";
 import { StatusBadge } from "./StatusBadge";
@@ -37,20 +38,61 @@ function fmtNum(v: number | null, digits: number, suffix = ""): string {
   return `${v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}${suffix}`;
 }
 
+export function formatHorizonSlugLabel(sec: number, slug?: string): string {
+  if (slug) return slug;
+  if (sec === 2_592_000) return "1m";
+  if (sec === 604_800) return "1w";
+  if (sec % 3600 === 0) return `${sec / 3600}h`;
+  return `${Math.round(sec / 60)}m`;
+}
+
+export function ActiveHorizonSelector({
+  horizons, selectedSlug, onSelect,
+}: {
+  readonly horizons: readonly ActiveModelHorizonSummary[];
+  readonly selectedSlug: string;
+  readonly onSelect: (h: ActiveModelHorizonSummary) => void;
+}): ReactElement | null {
+  if (horizons.length === 0) return null;
+  return (
+    <div className="horizon-grid horizon-grid--3" role="group" aria-label="Forecast horizon selector">
+      {horizons.map((h) => {
+        const active = h.slug === selectedSlug;
+        return (
+          <button
+            key={h.slug} type="button"
+            className={`horizon-card ${active ? "horizon-card--active" : ""}`}
+            aria-pressed={active} data-horizon-card={h.slug}
+            onClick={() => onSelect(h)}
+          >
+            <div className="horizon-card-top">
+              <span className="horizon-card-title">{h.label}</span>
+              <span className="pill pill--accent mono">{h.slug}</span>
+              <StatusBadge status={h.status} />
+            </div>
+            <div className="horizon-card-model mono">{h.activeForecasterId ?? "Pending"}</div>
+            <div className="horizon-card-metrics meta">
+              <span>30d cov <strong className="mono">{fmtNum(h.coverage30dPct, 2, "%")}</strong></span>
+              <span>wQL <strong className="mono">{fmtNum(h.normalizedPinball30dPct, 3, "%")}</strong></span>
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function ActiveForecasterHeaderCard({
-  title, status, data, active, timeZone, seriesSwitcher,
+  title, status, data, active, timeZone,
 }: {
   readonly title: string;
   readonly status: SectionStatus;
   readonly data: ActiveModelPayload;
   readonly active: ActiveForecasterTimelineEntry;
   readonly timeZone?: string;
-  readonly seriesSwitcher?: ReactElement;
 }): ReactElement {
   const tz = normalizeTimeZone(timeZone);
-  const horizonLabel = data.horizonSeconds % 3600 === 0
-    ? `${data.horizonSeconds / 3600}h`
-    : `${Math.round(data.horizonSeconds / 60)}m`;
+  const horizonLabel = formatHorizonSlugLabel(data.horizonSeconds, data.horizonSlug);
   return (
     <section className="card card--compact">
       <div className="run-header-bar">
@@ -68,28 +110,59 @@ export function ActiveForecasterHeaderCard({
             As of <span title={formatUtcIso(data.asOfUtc)}>{formatLocalDateTime(data.asOfUtc, tz)}</span> · Timezone: {tz} · Switches: Sat/Sun (Pacific) · Pinball τ={data.objective.quantile} · {data.objective.ratioLabel} shortfall:excess
           </p>
         </div>
-        {seriesSwitcher}
       </div>
     </section>
   );
 }
 
-function WindowKpiCard({ summary }: { readonly summary: ActiveModelWindowSummary }): ReactElement {
+function meanOpt(vals: readonly (number | null)[]): number | null {
+  const valid = vals.filter((v): v is number => v !== null);
+  return valid.length > 0 ? valid.reduce((a, b) => a + b, 0) / valid.length : null;
+}
+
+function computeBlendedWindow(
+  seriesList: readonly ActiveModelSeriesPayload[],
+  key: ActiveModelWindowKey,
+  precomputed?: Readonly<Record<ActiveModelWindowKey, ActiveModelBlendedWindow>>,
+): ActiveModelBlendedWindow {
+  const existing = precomputed?.[key];
+  if (existing) return existing;
+  const wins = seriesList.map((s) => s.windows[key]);
+  const maxSfs = wins.map((w) => w.maxShortfallKw).filter((v): v is number => v !== null);
+  return {
+    windowKey: key, seriesCount: wins.length,
+    coveragePct: meanOpt(wins.map((w) => w.coveragePct)),
+    normalizedPinballPct: meanOpt(wins.map((w) => w.normalizedPinballPct)),
+    meanPinballKw: meanOpt(wins.map((w) => w.meanPinballKw)),
+    abstentionRatePct: meanOpt(wins.map((w) => w.abstentionRatePct)),
+    exceedanceCount: wins.reduce((acc, w) => acc + w.exceedanceCount, 0),
+    evaluatedSlots: wins.reduce((acc, w) => acc + w.evaluatedSlots, 0),
+    scoredSlots: wins.reduce((acc, w) => acc + w.scoredSlots, 0),
+    maxShortfallKw: maxSfs.length > 0 ? Math.max(...maxSfs) : null,
+  };
+}
+
+function BlendedWindowKpiCard({
+  summary, seriesList,
+}: {
+  readonly summary: ActiveModelBlendedWindow;
+  readonly seriesList: readonly ActiveModelSeriesPayload[];
+}): ReactElement {
+  const meeting = seriesList.filter((s) => {
+    const c = s.windows[summary.windowKey].coveragePct;
+    return c !== null && c >= 99.9;
+  }).length;
   return (
     <div className="window-card">
       <div className="kpi-label" style={{ marginBottom: "0.2rem" }}>{WINDOW_TITLES[summary.windowKey]}</div>
       <div className={heroCoverageClass(summary.coveragePct)}>{fmtNum(summary.coveragePct, 2, "%")}</div>
       <div className="meta" style={{ marginBottom: "0.55rem" }}>
-        {summary.coveredSlots.toLocaleString("en-US")} / {summary.scoredSlots.toLocaleString("en-US")} slots covered
+        {meeting}/{seriesList.length} series ≥ 99.9% · {summary.scoredSlots.toLocaleString("en-US")} slots
       </div>
       <div className="diag-list">
         <div className="diag-row">
-          <span className="meta">Pinball</span>
-          <span className="mono num" style={{ whiteSpace: "nowrap" }}>{fmtNum(summary.meanPinballKw, 3, " kW")} ({fmtNum(summary.normalizedPinballPct, 3, "%")})</span>
-        </div>
-        <div className="diag-row">
-          <span className="meta">Mean Excess</span>
-          <span className="mono num" style={{ whiteSpace: "nowrap" }}>{fmtNum(summary.meanExcessKw, 1, " kW")} ({fmtNum(summary.meanExcessPct, 2, "%")})</span>
+          <span className="meta">Blended wQL</span>
+          <span className="mono num" style={{ whiteSpace: "nowrap" }}>{fmtNum(summary.normalizedPinballPct, 3, "%")} ({fmtNum(summary.meanPinballKw, 3, " kW")})</span>
         </div>
         <div className="diag-row">
           <span className="meta">Exceed. / Max</span>
@@ -104,31 +177,70 @@ function WindowKpiCard({ summary }: { readonly summary: ActiveModelWindowSummary
   );
 }
 
-export function TrailingWindowsCard({ series }: { readonly series: ActiveModelSeriesPayload }): ReactElement {
+export function TrailingWindowsCard({
+  seriesList, blendedWindows,
+}: {
+  readonly seriesList: readonly ActiveModelSeriesPayload[];
+  readonly blendedWindows?: Readonly<Record<ActiveModelWindowKey, ActiveModelBlendedWindow>>;
+}): ReactElement {
   return (
-    <section className="card">
+    <section className="card" data-blended-rollup="1">
       <div className="card-head">
-        <h2>Trailing Objective &amp; Coverage Summary — {series.shortLabel}</h2>
-        <span className="meta">Exact 5-minute scoring · 30d ref mean load: {fmtNum(series.referenceMeanActualKw, 1, " kW")}</span>
+        <h2>Trailing Objective &amp; Coverage Summary — All Series Blend</h2>
+        <span className="meta">Equal-weighted across {seriesList.length} canonical series · Exact 5-minute scoring</span>
       </div>
       <div className="window-grid">
         {WINDOW_ORDER.map((key) => (
-          <WindowKpiCard key={key} summary={series.windows[key]} />
+          <BlendedWindowKpiCard key={key} summary={computeBlendedWindow(seriesList, key, blendedWindows)} seriesList={seriesList} />
         ))}
       </div>
+      <details className="breakdown-details">
+        <summary className="meta">Per-series trailing breakdown ({seriesList.length} series)</summary>
+        <div className="table-wrap" style={{ marginTop: "0.55rem" }}>
+          <table>
+            <thead>
+              <tr>
+                <th>Series</th><th className="num">30d Cov</th><th className="num">30d Pinball</th>
+                <th className="num">30d wQL</th><th className="num">24h Cov</th><th className="num">1h Cov</th>
+                <th className="num">30d Misses / Max</th>
+              </tr>
+            </thead>
+            <tbody>
+              {seriesList.map((s) => (
+                <tr key={s.seriesId}>
+                  <td>{s.label}</td>
+                  <td className="mono num">{fmtNum(s.windows["30d"].coveragePct, 2, "%")}</td>
+                  <td className="mono num">{fmtNum(s.windows["30d"].meanPinballKw, 3, " kW")}</td>
+                  <td className="mono num">{fmtNum(s.windows["30d"].normalizedPinballPct, 3, "%")}</td>
+                  <td className="mono num">{fmtNum(s.windows["24h"].coveragePct, 2, "%")}</td>
+                  <td className="mono num">{fmtNum(s.windows["1h"].coveragePct, 2, "%")}</td>
+                  <td className="mono num">{s.windows["30d"].exceedanceCount} · {fmtNum(s.windows["30d"].maxShortfallKw, 1, " kW")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </section>
   );
 }
 
 export function TimelineAndExceedancesCards({
-  timeline, series, timeZone,
+  timeline, selectedSeries, timeZone,
 }: {
   readonly timeline: readonly ActiveForecasterTimelineEntry[];
-  readonly series: ActiveModelSeriesPayload;
+  readonly selectedSeries: readonly ActiveModelSeriesPayload[];
   readonly timeZone?: string;
 }): ReactElement {
   const orderedTimeline = [...timeline].reverse();
-  const worst = [...series.exceedances30d].sort((a, b) => b.shortfallKw - a.shortfallKw || b.tsUtc - a.tsUtc).slice(0, 10);
+  const multi = selectedSeries.length > 1;
+  const worst = selectedSeries
+    .flatMap((s) => s.exceedances30d.map((e) => ({ ...e, seriesLabel: s.shortLabel })))
+    .sort((a, b) => b.shortfallKw - a.shortfallKw || b.tsUtc - a.tsUtc)
+    .slice(0, 10);
+  const excTitle = multi
+    ? `Worst 30d Exceedances — ${selectedSeries.length} Selected Series`
+    : `Worst 30d Exceedances — ${selectedSeries[0]?.shortLabel ?? "Series"}`;
   return (
     <div className="stack">
       <section className="card">
@@ -155,7 +267,7 @@ export function TimelineAndExceedancesCards({
       </section>
       <section className="card">
         <div className="card-head">
-          <h2>Worst 30d Exceedances — {series.shortLabel}</h2>
+          <h2>{excTitle}</h2>
           <span className="meta">Top {worst.length} by shortfall</span>
         </div>
         {worst.length === 0 ? (
@@ -163,11 +275,17 @@ export function TimelineAndExceedancesCards({
         ) : (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Time</th><th className="num">Actual</th><th className="num">Forecast</th><th className="num">Shortfall</th><th>Active Forecaster</th></tr></thead>
+              <thead>
+                <tr>
+                  <th>Time</th>{multi && <th>Series</th>}<th className="num">Actual</th>
+                  <th className="num">Forecast</th><th className="num">Shortfall</th><th>Active Forecaster</th>
+                </tr>
+              </thead>
               <tbody>
                 {worst.map((e) => (
-                  <tr key={`${e.tsUtc}-${e.shortfallKw}`}>
+                  <tr key={`${e.seriesLabel}-${e.tsUtc}-${e.shortfallKw}`}>
                     <td className="mono" title={formatUtcIso(e.tsUtc)}>{formatLocalDateTime(e.tsUtc, timeZone)}</td>
+                    {multi && <td>{e.seriesLabel}</td>}
                     <td className="mono num">{fmtNum(e.actualKw, 1, " kW")}</td>
                     <td className="mono num">{fmtNum(e.forecastKw, 1, " kW")}</td>
                     <td className="mono num">{fmtNum(e.shortfallKw, 1, " kW")}</td>

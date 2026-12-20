@@ -285,12 +285,53 @@ tbody tr:last-child td { border-bottom: 0; }
 .series-chip:hover { border-color: var(--accent); background: var(--accent-bg); }
 .series-chip--muted { opacity: 0.42; }
 
+.horizon-grid { display: grid; gap: 0.65rem; }
+.horizon-grid--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.horizon-grid--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.horizon-card {
+  display: flex; flex-direction: column; gap: 0.3rem; text-align: left;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  padding: 0.7rem 0.85rem; cursor: pointer; color: var(--text); font: inherit;
+}
+.horizon-card:hover { border-color: var(--accent); background: var(--panel-alt); }
+.horizon-card--active { border-color: var(--accent); background: var(--accent-bg); box-shadow: inset 0 0 0 1px var(--accent); }
+.horizon-card-top { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+.horizon-card-title { font-weight: 600; font-size: 0.9rem; }
+.horizon-card-model { font-size: 0.8rem; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.horizon-card-metrics { display: flex; flex-wrap: wrap; gap: 0.6rem; font-size: 0.78rem; }
+
+.chart-head-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; }
+.chart-with-series-panel { display: grid; grid-template-columns: minmax(0, 1fr) 230px; gap: 0.85rem; align-items: start; }
+.chart-main-col { min-width: 0; }
+.series-toggle-panel {
+  background: var(--panel-alt); border: 1px solid var(--border-soft); border-radius: 6px;
+  padding: 0.65rem 0.75rem; display: flex; flex-direction: column; gap: 0.45rem;
+}
+.series-panel-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.84rem; }
+.series-mode-note { font-size: 0.76rem; }
+.series-toggle-list { display: flex; flex-direction: column; gap: 0.4rem; }
+.series-toggle-item {
+  border: 1px solid var(--border-soft); border-radius: 6px; padding: 0.4rem 0.5rem;
+  background: var(--panel); display: flex; flex-direction: column; gap: 0.2rem;
+}
+.series-toggle-item--active { border-color: var(--accent); background: var(--accent-bg); }
+.series-toggle-label { display: flex; align-items: center; gap: 0.4rem; font-size: 0.82rem; font-weight: 500; cursor: pointer; }
+.series-toggle-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.series-toggle-meta { display: flex; justify-content: space-between; align-items: center; font-size: 0.75rem; padding-left: 1.35rem; }
+.series-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
+.btn-link { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; font-size: 0.76rem; cursor: pointer; }
+.btn-link:disabled { color: var(--muted); cursor: default; }
+.legend-line--outlook { border-top: 2px dotted var(--accent); }
+.breakdown-details { margin-top: 0.65rem; padding-top: 0.5rem; border-top: 1px solid var(--border-soft); }
+.breakdown-details > summary { cursor: pointer; font-weight: 500; }
+
 @media (min-width: 600px) and (max-width: 1024px) {
-  .kpi-grid, .pincer-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpi-grid, .pincer-grid, .horizon-grid--4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 900px) {
   .workspace { grid-template-columns: 1fr; margin: 0.75rem auto; padding: 0 0.75rem; gap: 0.85rem; }
+  .chart-with-series-panel { grid-template-columns: 1fr; }
   .sidebar {
     position: sticky; top: 0; z-index: 20; flex-direction: row; flex-wrap: nowrap;
     align-items: center; gap: 0.35rem; overflow-x: auto; -webkit-overflow-scrolling: touch;
@@ -314,7 +355,7 @@ tbody tr:last-child td { border-bottom: 0; }
 }
 
 @media (max-width: 720px) {
-  .grid-2x2 { grid-template-columns: 1fr; }
+  .grid-2x2, .horizon-grid--3, .horizon-grid--4 { grid-template-columns: 1fr; }
   .bar-list { display: flex; flex-direction: column; align-items: stretch; gap: 0.55rem; }
   .bar-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; width: 100%; gap: 0.25rem 0.5rem; }
   .bar-track, .bar-detail { grid-column: 1 / -1; text-align: left; white-space: normal; }
