@@ -245,4 +245,21 @@ describe("pinballDiagnostics", () => {
     expect(mixed.bars).toHaveLength(2);
     expect(mixed.summary.meanExcessWqlPct).toBeCloseTo((0.1 + 0.2) / 2, 5);
   });
+
+  it("uses exact hourly shortfallSumKw and excessSumKw when present without marking estimated", () => {
+    const startUtc = 1797100800;
+    const model = buildHourlyPinballModel(
+      [
+        {
+          bucketStartUtc: startUtc, actualMeanKw: -100, actualMaxKw: -80,
+          forecastAtMaxActualKw: -70, forecastMeanKw: -90, exceedanceCount: 1, slotCount: 12,
+          evaluatedSlots: 12, shortfallSumKw: 12, excessSumKw: 120,
+        },
+      ],
+      [], 0.999, startUtc, startUtc + 3600, "step", [], "UTC",
+    );
+    expect(model.summary.isEstimated).toBe(false);
+    expect(model.summary.meanShortfallPinballKw).toBeCloseTo(0.999, 6);
+    expect(model.summary.meanExcessPinballKw).toBeCloseTo(0.01, 6);
+  });
 });
