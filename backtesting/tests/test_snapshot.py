@@ -652,5 +652,27 @@ class ModelsSnapshotMergeAndMarkdownTest(unittest.TestCase):
             format_run_markdown("bad")  # type: ignore[arg-type]
 
 
+    def test_snapshot_and_markdown_serialize_skipped_incompatible_models(self) -> None:
+        from backtesting.engine import SkippedModelRecord
+
+        spec = ExperimentSpec(
+            name="skip_spec", mode=RunMode.VERIFY,
+            models=(ModelCandidateSpec("persistence", "persistence", ModelKind.DIRECT),),
+            series=(SERIES,), subset=_base_subset(96), walk_forward=_base_wf(), horizons_seconds=(604800,),
+        )
+        skip = SkippedModelRecord("flowstate_r1", "flowstate_r1", ModelKind.DIRECT, 604800, "exceeds cap")
+        run = BacktestRunResult(
+            "run-skip", spec, compute_spec_sha256(spec), T0, T0 + 60,
+            (SeriesModelResult("persistence", "persistence", "1", ModelKind.DIRECT, SERIES, 604800, 0.999, _make_summary(0.3)),),
+            skipped_models=(skip,),
+        )
+        snap = build_models_snapshot(run, FakeClock(_NOW))
+        expected = [{"modelAlias": "flowstate_r1", "modelName": "flowstate_r1", "modelKind": "direct", "horizonSeconds": 604800, "reason": "exceeds cap"}]
+        self.assertEqual(snap["payload"]["skippedModels"], expected)
+        self.assertEqual(snap["payload"]["latestRun"]["skippedModels"], expected)
+        md = format_run_markdown(run)
+        self.assertIn("Skipped (incompatible): `flowstate_r1` (604800s: exceeds cap)", md)
+
+
 if __name__ == "__main__":
     unittest.main()

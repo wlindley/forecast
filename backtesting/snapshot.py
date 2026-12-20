@@ -15,7 +15,7 @@ from forecast_common.files import atomic_write_text
 from forecast_data import INTERVAL_SECONDS
 from forecasting import CANONICAL_TIMEZONE, format_pacific_iso
 
-from backtesting.engine import BacktestRunResult, SavedArtifactRecord, SeriesModelResult
+from backtesting.engine import BacktestRunResult, SavedArtifactRecord, SeriesModelResult, SkippedModelRecord
 from backtesting.metrics import MetricQuantiles, TrialDistributionSummary
 from backtesting.runner import PREDICTION_CSV_COLUMNS
 from backtesting.specs import RunMode
@@ -168,6 +168,14 @@ def _series_ids_for_run(run_result: BacktestRunResult) -> list[str]:
     return [s.canonical_id for s in run_result.spec.series]
 
 
+def _serialize_skipped_model(rec: SkippedModelRecord) -> dict[str, Any]:
+    return {
+        "modelAlias": rec.model_alias, "modelName": rec.model_name,
+        "modelKind": rec.model_kind.value, "horizonSeconds": rec.horizon_seconds,
+        "reason": rec.reason,
+    }
+
+
 def _serialize_latest_run(
     run_result: BacktestRunResult, series_ids: Sequence[str], *, failed_models: Sequence[str] = (),
 ) -> dict[str, Any]:
@@ -182,6 +190,7 @@ def _serialize_latest_run(
         "targetQuantiles": list(spec.target_quantiles),
         "includePersistenceBaseline": spec.include_persistence_baseline,
         "failedModels": list(failed_models),
+        "skippedModels": [_serialize_skipped_model(s) for s in run_result.skipped_models],
     }
 
 
@@ -638,6 +647,7 @@ def _build_snapshot_payload(
         "schemaVersion": MODELS_SCHEMA_VERSION, "timezone": CANONICAL_TIMEZONE,
         "latestRun": _serialize_latest_run(run_result, series_ids, failed_models=failed_models),
         "leaderboard": leaderboard, "traces": traces,
+        "skippedModels": [_serialize_skipped_model(s) for s in run_result.skipped_models],
         "monteCarloDistributions": [_serialize_mc_distribution(r) for r in sorted_results if r.monte_carlo is not None],
         "recentRuns": _merge_recent_runs(recent_entry, previous_snapshot),
     }
@@ -695,6 +705,29 @@ def _partial_run_line(failed_shards: Sequence[str], missing_models: Sequence[str
     return f"⚠️ **Partial run:** failed shards {shards_s}; carried-forward/stale models: {models_s}"
 
 
+def _markdown_notes(
+    run_result: BacktestRunResult,
+    selected_reasons: Mapping[str, Sequence[str]] | None,
+    skipped_models: Sequence[str],
+    failed_shards: Sequence[str],
+    missing_models: Sequence[str],
+) -> list[str]:
+    notes: list[str] = []
+    partial_line = _partial_run_line(failed_shards, missing_models)
+    if partial_line is not None:
+        notes.append(partial_line)
+    if selected_reasons:
+        notes.append("Selected (incremental): " + ", ".join(f"`{k}` ({'+'.join(v)})" for k, v in selected_reasons.items()))
+    if skipped_models:
+        notes.append("Skipped (up-to-date): " + ", ".join(f"`{m}`" for m in skipped_models))
+    if run_result.skipped_models:
+        notes.append(
+            "Skipped (incompatible): "
+            + ", ".join(f"`{s.model_alias}` ({s.horizon_seconds}s: {s.reason})" for s in run_result.skipped_models)
+        )
+    return notes
+
+
 def format_run_markdown(
     run_result: BacktestRunResult, *,
     selected_reasons: Mapping[str, Sequence[str]] | None = None,
@@ -709,20 +742,12 @@ def format_run_markdown(
     lines = [
         f"### Backtest Summary — `{run_result.run_id}` (`{run_result.spec.mode.value}`)", "",
         f"Window: `{start_iso}` → `{end_iso}` · Spec: `{run_result.spec.name}`",
-    ]
-    partial_line = _partial_run_line(failed_shards, missing_models)
-    if partial_line is not None:
-        lines.append(partial_line)
-    if selected_reasons:
-        lines.append("Selected (incremental): " + ", ".join(f"`{k}` ({'+'.join(v)})" for k, v in selected_reasons.items()))
-    if skipped_models:
-        lines.append("Skipped (up-to-date): " + ", ".join(f"`{m}`" for m in skipped_models))
-    lines.extend([
+        *_markdown_notes(run_result, selected_reasons, skipped_models, failed_shards, missing_models),
         "",
         "| Model | Series | Horizon | Quantile | Mean Pinball (kW) | Norm Pinball (%) | Skill vs Persistence | Coverage (%) | Max Shortfall (kW) | Abstention (%) | Predict (s) |",
         "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         *(_format_markdown_row(res) for res in sorted(run_result.results, key=_leaderboard_sort_key)),
-    ])
+    ]
     return "\n".join(lines) + "\n"
 
 

@@ -5,6 +5,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -17,12 +18,16 @@ from forecast_common.validation import require_pos_int
 from forecast_data import INTERVAL_SECONDS, GcsCliObjectStore, ObjectStore
 from forecasting import (
     CANONICAL_HORIZON_SECONDS,
+    CANONICAL_HORIZON_SECONDS_TUPLE,
     CANONICAL_TARGET_QUANTILE,
+    HORIZON_1H_SECONDS,
+    HORIZON_1W_SECONDS,
     ForecasterRegistry,
     GcsCandidateRegistryStore,
     LocalForecasterStore,
     SeriesRef,
     default_registry,
+    parse_horizon_seconds,
 )
 
 from backtesting._sharded_cli import (
@@ -94,7 +99,7 @@ def _add_run_spec_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--series", default=None, help="Comma-separated source/level[/key] or source:level[:key].")
     p.add_argument("--start-date", default=None, help="UTC start date (YYYY-MM-DD).")
     p.add_argument("--end-date", default=None, help="UTC end date (YYYY-MM-DD).")
-    p.add_argument("--horizon-seconds", type=int, default=None, help="Forecast horizon in seconds.")
+    p.add_argument("--horizon-seconds", default=None, help="Forecast horizon(s) in seconds, slugs (1h,1w,1m), or 'all'.")
     p.add_argument("--target-quantile", type=float, default=None, help="Target upper quantile in (0, 1).")
     p.add_argument("--mc-trials", type=int, default=None, help="Monte Carlo trials (monte_carlo mode).")
     p.add_argument("--initial-train-days", type=int, default=None, help="Initial walk-forward train days.")
@@ -307,15 +312,52 @@ def _is_changed_models(raw_models: str | None) -> bool:
     return True
 
 
+def _parse_horizons_arg(raw: str | int | None) -> tuple[int, ...]:
+    if raw is None:
+        return (CANONICAL_HORIZON_SECONDS,)
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return (parse_horizon_seconds(raw),)
+    text = str(raw).strip().lower()
+    if not text:
+        return (CANONICAL_HORIZON_SECONDS,)
+    if text == "all":
+        return CANONICAL_HORIZON_SECONDS_TUPLE
+    horizons: list[int] = []
+    for tok in text.split(","):
+        item = tok.strip()
+        if not item:
+            raise ValueError(f"Empty horizon entry in --horizon-seconds: {raw!r}")
+        span = parse_horizon_seconds(item)
+        if span in horizons:
+            raise ValueError(f"Duplicate horizon in --horizon-seconds: {span}")
+        horizons.append(span)
+    return tuple(horizons)
+
+
+def _default_train_days(max_horizon_seconds: int) -> int:
+    return 14 if max_horizon_seconds > HORIZON_1W_SECONDS else 7
+
+
+def _default_window_days(max_horizon_seconds: int, train_days: int) -> int:
+    if max_horizon_seconds <= HORIZON_1H_SECONDS:
+        return max(30, train_days + 7)
+    h_days = math.ceil(max_horizon_seconds / 86400)
+    if max_horizon_seconds <= HORIZON_1W_SECONDS:
+        return max(90, train_days + 2 * h_days + 62)
+    return max(270, train_days + 2 * h_days + 185)
+
+
 def _resolve_adhoc_window(
-    args: argparse.Namespace, clock: Clock, train_days: int, pinned: tuple[int, int] | None,
+    args: argparse.Namespace, clock: Clock, train_days: int, pinned: tuple[int, int] | None, *,
+    max_horizon_seconds: int = CANONICAL_HORIZON_SECONDS,
 ) -> tuple[int, int]:
     if args.start_date is None and args.end_date is None and pinned is not None:
         return pinned
     now_day = clock.now_utc().date()
     default_end = int(datetime(now_day.year, now_day.month, now_day.day, tzinfo=timezone.utc).timestamp())
     end_utc = _parse_utc_date(args.end_date, "--end-date") if args.end_date else default_end
-    start_utc = _parse_utc_date(args.start_date, "--start-date") if args.start_date else end_utc - max(30, train_days + 7) * 86400
+    span_days = _default_window_days(max_horizon_seconds, train_days)
+    start_utc = _parse_utc_date(args.start_date, "--start-date") if args.start_date else end_utc - span_days * 86400
     return start_utc, end_utc
 
 
@@ -330,14 +372,16 @@ def _plan_if_incremental(
         raise ValueError("Ad-hoc run requires --models and --series (or pass --spec)")
     mode = RunMode(args.mode or "verify")
     series = tuple(_parse_series_token(t) for t in args.series.split(","))
-    horizon = CANONICAL_HORIZON_SECONDS if args.horizon_seconds is None else args.horizon_seconds
+    horizons = _parse_horizons_arg(args.horizon_seconds)
+    if len(horizons) != 1:
+        raise ValueError("--models changed requires a single --horizon-seconds value")
     quantile = CANONICAL_TARGET_QUANTILE if args.target_quantile is None else args.target_quantile
     cand_reg = GcsCandidateRegistryStore(obj_store, artifact_bucket).load() if artifact_bucket and obj_store else None
     repo_root = Path(__file__).resolve().parents[1] if args.repo_root is None else args.repo_root
     changed = collect_changed_files(repo_root, args.changed_since, run_cmd=deps.run_cmd) if args.changed_since else frozenset()
     return plan_incremental_run(
         mode, deps.forecaster_registry, cand_reg, series_ids=[s.canonical_id for s in series],
-        horizon_seconds=horizon, target_quantile=quantile, changed_files=changed, repo_root=repo_root,
+        horizon_seconds=horizons[0], target_quantile=quantile, changed_files=changed, repo_root=repo_root,
     )
 
 
@@ -348,18 +392,22 @@ def _build_adhoc_spec(
     if not args.models or not args.series:
         raise ValueError("Ad-hoc run requires --models and --series (or pass --spec)")
     mode = RunMode(args.mode or "verify")
-    train_days = require_pos_int(7 if args.initial_train_days is None else args.initial_train_days, "--initial-train-days")
-    start_utc, end_utc = _resolve_adhoc_window(args, clock, train_days, None if plan is None else plan.pinned_window)
+    horizons = _parse_horizons_arg(args.horizon_seconds)
+    max_h = max(horizons)
+    default_train = _default_train_days(max_h)
+    train_days = require_pos_int(default_train if args.initial_train_days is None else args.initial_train_days, "--initial-train-days")
+    start_utc, end_utc = _resolve_adhoc_window(
+        args, clock, train_days, None if plan is None else plan.pinned_window, max_horizon_seconds=max_h,
+    )
     models = plan.model_specs if plan is not None else _parse_model_tokens(args.models, mode, reg, store)
     series = tuple(_parse_series_token(t) for t in args.series.split(","))
-    horizon = CANONICAL_HORIZON_SECONDS if args.horizon_seconds is None else args.horizon_seconds
     quantile = CANONICAL_TARGET_QUANTILE if args.target_quantile is None else args.target_quantile
     stride = INTERVAL_SECONDS if args.stride_seconds is None else args.stride_seconds
     return ExperimentSpec(
         name=f"adhoc_{mode.value}", mode=mode, models=models, series=series,
         subset=HistorySubset(start_utc, end_utc),
         walk_forward=WalkForwardPolicy("expanding", train_days * 86400, origin_stride_seconds=stride),
-        horizons_seconds=(horizon,), target_quantiles=(quantile,),
+        horizons_seconds=horizons, target_quantiles=(quantile,),
         monte_carlo=_build_adhoc_mc(mode, args.mc_trials, start_utc, end_utc),
         save_artifact_prefix=args.save_artifact_prefix,
     )
@@ -573,6 +621,7 @@ def _sharded_helpers() -> dict[str, Any]:
         "load_file_spec": _load_file_spec,
         "plan_if_incremental": _plan_if_incremental,
         "build_adhoc_spec": _build_adhoc_spec,
+        "parse_horizons_arg": _parse_horizons_arg,
     }
 
 

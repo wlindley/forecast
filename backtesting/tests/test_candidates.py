@@ -371,5 +371,28 @@ class PublishCandidatesTest(unittest.TestCase):
             extract_canonical_candidates(run, target_quantile=1.0)
 
 
+    def test_publish_extracts_all_canonical_horizons_present_in_run(self) -> None:
+        from forecasting import HORIZON_1M_SECONDS, HORIZON_1W_SECONDS
+
+        cand = ModelCandidateSpec("persist", "persistence", ModelKind.DIRECT)
+        run = _make_run(
+            (cand,),
+            (
+                _make_slice("persist", "persistence", ModelKind.DIRECT, SERIES_HP, horizon=HORIZON_1W_SECONDS),
+                _make_slice("persist", "persistence", ModelKind.DIRECT, SERIES_NZ, horizon=HORIZON_1W_SECONDS),
+                _make_slice("persist", "persistence", ModelKind.DIRECT, SERIES_HP, horizon=HORIZON_1M_SECONDS),
+                _make_slice("persist", "persistence", ModelKind.DIRECT, SERIES_NZ, horizon=HORIZON_1M_SECONDS),
+            ),
+            horizons=(HORIZON_1W_SECONDS, HORIZON_1M_SECONDS),
+        )
+        mem = InMemoryCandidateRegistryStore()
+        summary = publish_candidates(run, mem, FakeClock(NOW))
+        self.assertFalse(summary.skipped)
+        self.assertEqual(summary.published_count, 2)
+        loaded = mem.load()
+        assert loaded is not None
+        self.assertEqual({c.horizon_seconds for c in loaded.candidates}, {HORIZON_1W_SECONDS, HORIZON_1M_SECONDS})
+
+
 if __name__ == "__main__":
     unittest.main()

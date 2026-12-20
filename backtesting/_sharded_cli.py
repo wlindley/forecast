@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 import json
 from pathlib import Path
 import shutil
@@ -16,6 +17,7 @@ from forecasting import (
     ForecasterRegistry,
     LocalForecasterStore,
     default_registry,
+    format_horizon_slug,
 )
 
 from backtesting.candidates import CandidatePublishSummary, publish_candidates
@@ -30,6 +32,7 @@ from backtesting.sharding import (
     ShardMergeResult,
     ShardedRunPlan,
     merge_pass_results,
+    partition_compatible_models,
     plan_shards,
 )
 from backtesting.slice_bundle import bundle_artifacts_dir, export_slice_bundle, load_slice_bundle
@@ -108,6 +111,20 @@ def _make_pass_args(args: argparse.Namespace, mode_name: str) -> argparse.Namesp
     return ns
 
 
+def _build_pass_for_spec(
+    pass_name: str, pass_run_id: str, spec: ExperimentSpec, *,
+    merge_leaderboard: bool, inc: IncrementalPlan | None, deps: Any, forecaster_store: LocalForecasterStore | None,
+) -> PassPlan | None:
+    compat, skipped = partition_compatible_models(
+        spec.models, spec.horizons_seconds, deps.forecaster_registry, forecaster_store=forecaster_store,
+    )
+    if not compat:
+        return None
+    filtered_spec = replace(spec, models=compat)
+    shards = plan_shards(filtered_spec, deps.forecaster_registry, pass_name=pass_name, forecaster_store=forecaster_store)
+    return PassPlan(pass_name, pass_run_id, filtered_spec, merge_leaderboard, inc, shards, skipped)
+
+
 def _build_push_passes(
     args: argparse.Namespace, run_id: str, deps: Any, helpers: Mapping[str, Any],
     artifact_bucket: str | None, obj_store: ObjectStore | None, forecaster_store: LocalForecasterStore | None,
@@ -122,26 +139,58 @@ def _build_push_passes(
         spec: ExperimentSpec = helpers["build_adhoc_spec"](
             p_args, deps.clock, deps.forecaster_registry, forecaster_store, plan=inc
         )
-        shards = plan_shards(spec, deps.forecaster_registry, pass_name=pass_mode, forecaster_store=forecaster_store)
-        passes.append(PassPlan(pass_mode, f"{run_id}-{pass_mode}", spec, True, inc, shards))
+        plan = _build_pass_for_spec(
+            pass_mode, f"{run_id}-{pass_mode}", spec,
+            merge_leaderboard=True, inc=inc, deps=deps, forecaster_store=forecaster_store,
+        )
+        if plan is not None:
+            passes.append(plan)
     return tuple(passes)
 
 
-def _build_single_pass(
+def _build_adhoc_pass(
+    args: argparse.Namespace, pass_name: str, pass_run_id: str, deps: Any, helpers: Mapping[str, Any],
+    artifact_bucket: str | None, obj_store: ObjectStore | None, forecaster_store: LocalForecasterStore | None,
+) -> PassPlan | None:
+    inc: IncrementalPlan | None = helpers["plan_if_incremental"](args, deps, artifact_bucket, obj_store)
+    if inc is not None and inc.is_empty:
+        _append_md(args.summary_md, format_incremental_skip_markdown(inc))
+        return None
+    spec: ExperimentSpec = helpers["build_adhoc_spec"](
+        args, deps.clock, deps.forecaster_registry, forecaster_store, plan=inc
+    )
+    return _build_pass_for_spec(
+        pass_name, pass_run_id, spec,
+        merge_leaderboard=bool(args.merge_leaderboard), inc=inc, deps=deps, forecaster_store=forecaster_store,
+    )
+
+
+def _build_non_push_passes(
     args: argparse.Namespace, run_id: str, deps: Any, helpers: Mapping[str, Any],
     artifact_bucket: str | None, obj_store: ObjectStore | None, forecaster_store: LocalForecasterStore | None,
 ) -> tuple[PassPlan, ...]:
-    inc: IncrementalPlan | None = None
     if args.spec is not None:
         spec: ExperimentSpec = helpers["load_file_spec"](args)
-    else:
-        inc = helpers["plan_if_incremental"](args, deps, artifact_bucket, obj_store)
-        if inc is not None and inc.is_empty:
-            _append_md(args.summary_md, format_incremental_skip_markdown(inc))
-            return ()
-        spec = helpers["build_adhoc_spec"](args, deps.clock, deps.forecaster_registry, forecaster_store, plan=inc)
-    shards = plan_shards(spec, deps.forecaster_registry, pass_name="main", forecaster_store=forecaster_store)
-    return (PassPlan("main", run_id, spec, bool(args.merge_leaderboard), inc, shards),)
+        plan = _build_pass_for_spec(
+            "main", run_id, spec,
+            merge_leaderboard=bool(args.merge_leaderboard), inc=None, deps=deps, forecaster_store=forecaster_store,
+        )
+        return () if plan is None else (plan,)
+    horizons: tuple[int, ...] = helpers["parse_horizons_arg"](args.horizon_seconds)
+    if len(horizons) == 1:
+        plan = _build_adhoc_pass(args, "main", run_id, deps, helpers, artifact_bucket, obj_store, forecaster_store)
+        return () if plan is None else (plan,)
+    passes: list[PassPlan] = []
+    for h in horizons:
+        h_args = argparse.Namespace(**vars(args))
+        h_args.horizon_seconds = str(h)
+        pass_name = f"h{format_horizon_slug(h)}"
+        plan = _build_adhoc_pass(
+            h_args, pass_name, f"{run_id}-{pass_name}", deps, helpers, artifact_bucket, obj_store, forecaster_store,
+        )
+        if plan is not None:
+            passes.append(plan)
+    return tuple(passes)
 
 
 def run_prepare_shards(args: argparse.Namespace, deps: Any, helpers: Mapping[str, Any]) -> int:
@@ -154,7 +203,7 @@ def run_prepare_shards(args: argparse.Namespace, deps: Any, helpers: Mapping[str
     passes = (
         _build_push_passes(args, run_id, deps, helpers, artifact_bucket, obj_store, forecaster_store)
         if args.event_name == "push"
-        else _build_single_pass(args, run_id, deps, helpers, artifact_bucket, obj_store, forecaster_store)
+        else _build_non_push_passes(args, run_id, deps, helpers, artifact_bucket, obj_store, forecaster_store)
     )
     run_plan = ShardedRunPlan(SHARD_PLAN_SCHEMA_VERSION, run_id, args.event_name, passes)
     args.bundle_dir.mkdir(parents=True, exist_ok=True)
@@ -254,11 +303,12 @@ def _publish_merged_candidates(
 def _finalize_merged_pass(
     args: argparse.Namespace, deps: Any, pass_plan: PassPlan, merge_res: ShardMergeResult,
     pass_out: Path, prev_snap: Mapping[str, Any] | None, *,
+    write_legacy_snapshot: bool,
     artifact_bucket: str | None, forecaster_store: LocalForecasterStore | None, obj_store: ObjectStore | None,
 ) -> tuple[Mapping[str, Any] | None, CandidatePublishSummary | None]:
     _sync_trained_artifacts_to_store(pass_out, merge_res.trained_artifact_ids, forecaster_store)
     next_prev = prev_snap
-    if args.snapshot_out is not None:
+    if args.snapshot_out is not None and write_legacy_snapshot:
         snap = build_models_snapshot(
             merge_res.run_result, deps.clock, previous_snapshot=prev_snap,
             merge_leaderboard=pass_plan.merge_leaderboard or bool(args.merge_leaderboard),
@@ -280,6 +330,7 @@ def _finalize_merged_pass(
 
 def _merge_single_pass(
     args: argparse.Namespace, deps: Any, pass_plan: PassPlan, prev_snap: Mapping[str, Any] | None, *,
+    write_legacy_snapshot: bool,
     artifact_bucket: str | None, forecaster_store: LocalForecasterStore | None, obj_store: ObjectStore | None,
 ) -> tuple[dict[str, Any] | None, Mapping[str, Any] | None]:
     pass_out = args.out_dir if pass_plan.pass_name == "main" else args.out_dir / pass_plan.pass_name
@@ -289,6 +340,7 @@ def _merge_single_pass(
     merge_res = merge_pass_results(pass_plan, found, pass_out, allow_partial=bool(args.allow_partial))
     next_prev, pub = _finalize_merged_pass(
         args, deps, pass_plan, merge_res, pass_out, prev_snap,
+        write_legacy_snapshot=write_legacy_snapshot,
         artifact_bucket=artifact_bucket, forecaster_store=forecaster_store, obj_store=obj_store,
     )
     summary = {
@@ -311,9 +363,11 @@ def run_merge_shards(args: argparse.Namespace, deps: Any, helpers: Mapping[str, 
     obj_store = (deps.object_store or GcsCliObjectStore()) if artifact_bucket is not None else None
     prev_snap = helpers["load_previous_snapshot"](args.previous_snapshot, args.snapshot_out)
     summaries: list[dict[str, Any]] = []
+    single_pass = len(run_plan.passes) == 1
     for pass_plan in run_plan.passes:
+        write_legacy = single_pass or CANONICAL_HORIZON_SECONDS in pass_plan.spec.horizons_seconds
         item, prev_snap = _merge_single_pass(
-            args, deps, pass_plan, prev_snap,
+            args, deps, pass_plan, prev_snap, write_legacy_snapshot=write_legacy,
             artifact_bucket=artifact_bucket, forecaster_store=forecaster_store, obj_store=obj_store,
         )
         if item is not None:

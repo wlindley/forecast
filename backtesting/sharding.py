@@ -14,7 +14,12 @@ from forecast_common.files import atomic_write_text
 from forecast_common.validation import require_non_empty_str, validate_path_id
 from forecasting import ComputeTier, ForecasterRegistry, ForecasterStore, default_registry
 
-from backtesting.engine import BacktestRunResult, SeriesModelResult
+from backtesting.engine import (
+    BacktestRunResult,
+    SeriesModelResult,
+    SkippedModelRecord,
+    check_candidate_horizon_compatibility,
+)
 from backtesting.incremental import IncrementalPlan
 from backtesting.runner import PREDICTION_CSV_COLUMNS, compute_spec_sha256
 from backtesting.specs import ExperimentSpec, ModelCandidateSpec, ModelKind
@@ -23,7 +28,8 @@ SHARD_PLAN_SCHEMA_VERSION: Final[int] = 1
 FAST_SHARD_BASE_ID: Final[str] = "fast-baselines"
 
 _SHARD_KEYS = frozenset({"shard_id", "pass_name", "spec", "compute_tier"})
-_PASS_KEYS = frozenset({"pass_name", "run_id", "spec", "merge_leaderboard", "incremental_plan", "shards"})
+_PASS_REQ_KEYS = frozenset({"pass_name", "run_id", "spec", "merge_leaderboard", "incremental_plan", "shards"})
+_PASS_ALL_KEYS = _PASS_REQ_KEYS | frozenset({"skipped_models"})
 _RUN_PLAN_KEYS = frozenset({"schema_version", "run_id", "event_name", "passes"})
 
 __all__ = [
@@ -34,16 +40,20 @@ __all__ = [
     "ShardSpec",
     "ShardedRunPlan",
     "merge_pass_results",
+    "partition_compatible_models",
     "plan_shards",
     "resolve_candidate_compute_tier",
 ]
 
 
-def _validate_keys(data: object, expected: frozenset[str], context: str) -> Mapping[str, Any]:
+def _validate_keys(
+    data: object, expected: frozenset[str], context: str, *, required: frozenset[str] | None = None,
+) -> Mapping[str, Any]:
     if not isinstance(data, Mapping):
         raise ValueError(f"{context} must be a mapping, got {type(data).__name__}")
+    req = expected if required is None else required
     keys = set(data.keys())
-    unknown, missing = sorted(str(k) for k in keys - expected), sorted(expected - keys)
+    unknown, missing = sorted(str(k) for k in keys - expected), sorted(req - keys)
     if unknown or missing:
         raise ValueError(f"Invalid keys in {context}: unknown={unknown}, missing={missing}")
     return data
@@ -101,6 +111,7 @@ class PassPlan:
     merge_leaderboard: bool = False
     incremental_plan: IncrementalPlan | None = None
     shards: tuple[ShardSpec, ...] = ()
+    skipped_models: tuple[SkippedModelRecord, ...] = ()
 
     def __post_init__(self) -> None:
         validate_path_id(self.pass_name, "pass_name", max_len=64)
@@ -113,6 +124,8 @@ class PassPlan:
             raise TypeError("incremental_plan must be IncrementalPlan or None")
         if not isinstance(self.shards, tuple) or not self.shards:
             raise ValueError("shards must be a non-empty tuple of ShardSpec")
+        if not isinstance(self.skipped_models, tuple) or any(not isinstance(s, SkippedModelRecord) for s in self.skipped_models):
+            raise ValueError("skipped_models must be a tuple of SkippedModelRecord")
         seen: set[str] = set()
         for shard in self.shards:
             if not isinstance(shard, ShardSpec):
@@ -129,14 +142,16 @@ class PassPlan:
             "merge_leaderboard": self.merge_leaderboard,
             "incremental_plan": None if self.incremental_plan is None else self.incremental_plan.to_dict(),
             "shards": [s.to_dict() for s in self.shards],
+            "skipped_models": [s.to_dict() for s in self.skipped_models],
         }
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> PassPlan:
-        m = _validate_keys(data, _PASS_KEYS, "PassPlan")
+        m = _validate_keys(data, _PASS_ALL_KEYS, "PassPlan", required=_PASS_REQ_KEYS)
         raw_inc, raw_shards = m["incremental_plan"], m["shards"]
-        if not isinstance(raw_shards, list):
-            raise ValueError("shards must be a JSON list")
+        raw_skipped = m.get("skipped_models", ())
+        if not isinstance(raw_shards, list) or not isinstance(raw_skipped, (list, tuple)):
+            raise ValueError("shards and skipped_models must be JSON lists")
         return cls(
             pass_name=m["pass_name"],
             run_id=m["run_id"],
@@ -144,6 +159,7 @@ class PassPlan:
             merge_leaderboard=m["merge_leaderboard"],
             incremental_plan=None if raw_inc is None else IncrementalPlan.from_dict(raw_inc),
             shards=tuple(ShardSpec.from_dict(item) for item in raw_shards),
+            skipped_models=tuple(SkippedModelRecord.from_dict(item) for item in raw_skipped),
         )
 
 
@@ -244,6 +260,33 @@ def resolve_candidate_compute_tier(
 
 def _shard_id_for(pass_name: str, base: str) -> str:
     return base if pass_name == "main" else f"{pass_name}-{base}"
+
+
+def partition_compatible_models(
+    models: tuple[ModelCandidateSpec, ...],
+    horizons_seconds: tuple[int, ...],
+    forecaster_registry: ForecasterRegistry | None = None,
+    *,
+    forecaster_store: ForecasterStore | None = None,
+) -> tuple[tuple[ModelCandidateSpec, ...], tuple[SkippedModelRecord, ...]]:
+    reg = forecaster_registry if forecaster_registry is not None else default_registry()
+    compatible: list[ModelCandidateSpec] = []
+    skipped: list[SkippedModelRecord] = []
+    for cand in models:
+        any_ok = False
+        for horizon in horizons_seconds:
+            ok, reason = check_candidate_horizon_compatibility(
+                cand, horizon, forecaster_registry=reg, forecaster_store=forecaster_store,
+            )
+            if ok:
+                any_ok = True
+            else:
+                skipped.append(
+                    SkippedModelRecord(cand.alias, cand.name, cand.kind, horizon, reason or "incompatible horizon")
+                )
+        if any_ok:
+            compatible.append(cand)
+    return tuple(compatible), tuple(skipped)
 
 
 def plan_shards(
@@ -391,6 +434,18 @@ def _order_merged_results(spec: ExperimentSpec, results: list[SeriesModelResult]
     )
 
 
+def _merge_skipped_models(
+    pass_plan: PassPlan, loaded: list[tuple[BacktestRunResult, Path]],
+) -> tuple[SkippedModelRecord, ...]:
+    merged: dict[tuple[str, int], SkippedModelRecord] = {}
+    for rec in pass_plan.skipped_models:
+        merged[(rec.model_alias, rec.horizon_seconds)] = rec
+    for res, _ in loaded:
+        for rec in res.skipped_models:
+            merged[(rec.model_alias, rec.horizon_seconds)] = rec
+    return tuple(merged.values())
+
+
 def _write_merged_result(
     pass_plan: PassPlan, loaded: list[tuple[BacktestRunResult, Path]], out_path: Path,
 ) -> tuple[BacktestRunResult, tuple[str, ...]]:
@@ -408,6 +463,7 @@ def _write_merged_result(
         completed_utc=max(res.completed_utc for res, _ in loaded),
         results=ordered_rows,
         predictions_path=None if pred_path is None else str(pred_path),
+        skipped_models=_merge_skipped_models(pass_plan, loaded),
     )
     atomic_write_text(out_path / "run_result.json", json.dumps(merged.to_dict(), indent=2, sort_keys=True) + "\n")
     return merged, trained_ids

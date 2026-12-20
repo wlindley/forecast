@@ -22,8 +22,8 @@ from forecasting import (
 
 from backtesting.checkpoint import CheckpointStore, CompletedWorkUnit, RunLock, WorkUnitKey
 from backtesting.engine import (
-    BacktestRunResult, FoldUnitRecord, SeriesModelResult, TrialUnitRecord,
-    fit_and_save_final_model, fit_calibration_distribution,
+    BacktestRunResult, FoldUnitRecord, SeriesModelResult, SkippedModelRecord, TrialUnitRecord,
+    check_candidate_horizon_compatibility, fit_and_save_final_model, fit_calibration_distribution,
     run_monte_carlo_candidate, run_walk_forward_candidate, run_walk_forward_joint_trainable,
 )
 from backtesting.metrics import MetricRegistry, default_metric_registry
@@ -320,20 +320,39 @@ class BacktestRunner:
             cached_trials=cached, on_trial_complete=recorder.on_trial,
         )
 
+    def _compatible_horizons(
+        self, cand: ModelCandidateSpec, horizons: tuple[int, ...], skipped: list[SkippedModelRecord],
+    ) -> tuple[int, ...]:
+        allowed: list[int] = []
+        for horizon in horizons:
+            ok, reason = check_candidate_horizon_compatibility(
+                cand, horizon, forecaster_registry=self._forecaster_registry, forecaster_store=self._forecaster_store,
+            )
+            if ok:
+                allowed.append(horizon)
+            else:
+                skipped.append(
+                    SkippedModelRecord(cand.alias, cand.name, cand.kind, horizon, reason or "incompatible horizon")
+                )
+        return tuple(allowed)
+
     def _run_candidate_slices(
         self, session: _RunSession, spec: ExperimentSpec, run_id: str,
-        cand: ModelCandidateSpec, resolved_series: tuple[SeriesRef, ...],
+        cand: ModelCandidateSpec, resolved_series: tuple[SeriesRef, ...], skipped: list[SkippedModelRecord],
     ) -> list[SeriesModelResult]:
+        horizons = self._compatible_horizons(cand, spec.horizons_seconds, skipped)
+        if not horizons:
+            return []
         if spec.mode is RunMode.TRAIN_AND_VERIFY and cand.kind is ModelKind.TRAINABLE:
             by_key: dict[tuple[SeriesRef, int, float], SeriesModelResult] = {}
-            for horizon in spec.horizons_seconds:
+            for horizon in horizons:
                 for quantile in spec.target_quantiles:
                     for res in self._run_joint_trainable_group(session, spec, run_id, cand, resolved_series, horizon, quantile):
                         by_key[(res.series, horizon, quantile)] = res
-            return [by_key[(ref, h, q)] for ref in resolved_series for h in spec.horizons_seconds for q in spec.target_quantiles]
+            return [by_key[(ref, h, q)] for ref in resolved_series for h in horizons for q in spec.target_quantiles]
         out: list[SeriesModelResult] = []
         for resolved in resolved_series:
-            for horizon in spec.horizons_seconds:
+            for horizon in horizons:
                 for quantile in spec.target_quantiles:
                     if spec.mode is RunMode.MONTE_CARLO:
                         out.append(self._run_monte_carlo_slice(session, spec, run_id, cand, resolved, horizon, quantile))
@@ -341,12 +360,15 @@ class BacktestRunner:
                         out.append(self._run_walk_forward_slice(session, spec, run_id, cand, resolved, horizon, quantile))
         return out
 
-    def _execute_spec(self, session: _RunSession, spec: ExperimentSpec, run_id: str) -> tuple[SeriesModelResult, ...]:
+    def _execute_spec(
+        self, session: _RunSession, spec: ExperimentSpec, run_id: str,
+    ) -> tuple[tuple[SeriesModelResult, ...], tuple[SkippedModelRecord, ...]]:
         resolved_series = tuple(self._resolve_series(session, ref) for ref in spec.series)
         results: list[SeriesModelResult] = []
+        skipped: list[SkippedModelRecord] = []
         for cand in spec.models:
-            results.extend(self._run_candidate_slices(session, spec, run_id, cand, resolved_series))
-        return tuple(results)
+            results.extend(self._run_candidate_slices(session, spec, run_id, cand, resolved_series, skipped))
+        return tuple(results), tuple(skipped)
 
     def run(
         self, spec: ExperimentSpec, *, run_id: str, out_dir: Path | str | None = None,
@@ -367,9 +389,11 @@ class BacktestRunner:
                 stack.enter_context(_PredictionCsvStream(out_path / "predictions.csv", resume=resume))
                 if out_path is not None else None
             )
-            results = self._execute_spec(_RunSession(completed, csv_stream), spec, rid)
+            results, skipped = self._execute_spec(_RunSession(completed, csv_stream), spec, rid)
             completed_utc = max(started_utc, int(self._clock.now_utc().timestamp()))
-            run_result = BacktestRunResult(rid, spec, spec_sha256, started_utc, completed_utc, results, predictions_path)
+            run_result = BacktestRunResult(
+                rid, spec, spec_sha256, started_utc, completed_utc, results, predictions_path, skipped,
+            )
             if out_path is not None:
                 atomic_write_text(
                     out_path / "run_result.json",

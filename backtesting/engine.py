@@ -52,7 +52,8 @@ _SERIES_MODEL_REQ = frozenset(
 )
 _SERIES_MODEL_ALL = _SERIES_MODEL_REQ | frozenset({"folds", "monte_carlo", "saved_artifact"})
 _RUN_RESULT_REQ = frozenset({"run_id", "spec", "spec_sha256", "started_utc", "completed_utc", "results"})
-_RUN_RESULT_ALL = _RUN_RESULT_REQ | frozenset({"predictions_path"})
+_RUN_RESULT_ALL = _RUN_RESULT_REQ | frozenset({"predictions_path", "skipped_models"})
+_SKIPPED_MODEL_KEYS = frozenset({"model_alias", "model_name", "model_kind", "horizon_seconds", "reason"})
 _SERIES_REF_KEYS = frozenset({"source", "level", "key", "cohort_before_utc"})
 _SERIES_REF_REQ = frozenset({"source", "level"})
 _FOLD_UNIT_KEYS = frozenset({"kind", "model_version", "fold", "baseline_valid_slots", "fallback_valid_slots"})
@@ -266,6 +267,40 @@ class SeriesModelResult:
 
 
 @dataclass(frozen=True)
+class SkippedModelRecord:
+
+    model_alias: str
+    model_name: str
+    model_kind: ModelKind
+    horizon_seconds: int
+    reason: str
+
+    def __post_init__(self) -> None:
+        validate_path_id(self.model_alias, "model_alias")
+        validate_identifier(self.model_name, "model_name")
+        if not isinstance(self.model_kind, ModelKind):
+            raise ValueError(f"model_kind must be ModelKind, got {self.model_kind!r}")
+        require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
+        require_non_empty_str(self.reason, "reason", trimmed=True)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "model_alias": self.model_alias, "model_name": self.model_name,
+            "model_kind": self.model_kind.value, "horizon_seconds": self.horizon_seconds,
+            "reason": self.reason,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SkippedModelRecord:
+        m = _validate_keys(data, allowed=_SKIPPED_MODEL_KEYS, required=_SKIPPED_MODEL_KEYS, context="SkippedModelRecord")
+        return cls(
+            model_alias=m["model_alias"], model_name=m["model_name"],
+            model_kind=_parse_model_kind(m["model_kind"]),
+            horizon_seconds=m["horizon_seconds"], reason=m["reason"],
+        )
+
+
+@dataclass(frozen=True)
 class BacktestRunResult:
 
     run_id: str
@@ -275,6 +310,7 @@ class BacktestRunResult:
     completed_utc: int
     results: tuple[SeriesModelResult, ...]
     predictions_path: str | None = None
+    skipped_models: tuple[SkippedModelRecord, ...] = ()
 
     def __post_init__(self) -> None:
         validate_path_id(self.run_id, "run_id", max_len=128)
@@ -289,12 +325,15 @@ class BacktestRunResult:
             raise ValueError("results must be a tuple of SeriesModelResult")
         if self.predictions_path is not None:
             require_non_empty_str(self.predictions_path, "predictions_path", trimmed=True)
+        if not isinstance(self.skipped_models, tuple) or any(not isinstance(s, SkippedModelRecord) for s in self.skipped_models):
+            raise ValueError("skipped_models must be a tuple of SkippedModelRecord")
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "run_id": self.run_id, "spec": self.spec.to_dict(), "spec_sha256": self.spec_sha256,
             "started_utc": self.started_utc, "completed_utc": self.completed_utc,
             "results": [r.to_dict() for r in self.results], "predictions_path": self.predictions_path,
+            "skipped_models": [s.to_dict() for s in self.skipped_models],
         }
 
     @classmethod
@@ -303,11 +342,15 @@ class BacktestRunResult:
         raw_results = m["results"]
         if not isinstance(raw_results, (list, tuple)):
             raise ValueError(f"results must be a list or tuple, got {raw_results!r}")
+        raw_skipped = m.get("skipped_models", ())
+        if not isinstance(raw_skipped, (list, tuple)):
+            raise ValueError(f"skipped_models must be a list or tuple, got {raw_skipped!r}")
         return cls(
             run_id=m["run_id"], spec=ExperimentSpec.from_dict(m["spec"]), spec_sha256=m["spec_sha256"],
             started_utc=m["started_utc"], completed_utc=m["completed_utc"],
             results=tuple(SeriesModelResult.from_dict(item) for item in raw_results),
             predictions_path=m.get("predictions_path"),
+            skipped_models=tuple(SkippedModelRecord.from_dict(item) for item in raw_skipped),
         )
 
 
@@ -547,6 +590,31 @@ def _prepare_static_candidate(
             )
         return loaded.forecaster, loaded.manifest, loaded.manifest.model_version
     return None, None, registry.get_trainable_spec(candidate.name).version
+
+
+def check_candidate_horizon_compatibility(
+    candidate: ModelCandidateSpec,
+    horizon_seconds: int,
+    *,
+    forecaster_registry: ForecasterRegistry | None = None,
+    forecaster_store: ForecasterStore | None = None,
+    available_history_seconds: int | None = None,
+) -> tuple[bool, str | None]:
+    require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False)
+    reg = forecaster_registry if forecaster_registry is not None else default_registry()
+    if candidate.kind is ModelKind.DIRECT:
+        fc = reg.create(candidate.name, candidate.params_dict)
+        return fc.can_predict(horizon_seconds, available_history_seconds=available_history_seconds)
+    if candidate.kind is ModelKind.TRAINABLE:
+        tr = reg.create_trainable(candidate.name, candidate.params_dict)
+        return tr.can_predict(horizon_seconds, available_history_seconds=available_history_seconds)
+    if forecaster_store is not None and candidate.artifact_id is not None:
+        loaded = forecaster_store.load(candidate.artifact_id)
+        return loaded.forecaster.can_predict(horizon_seconds, available_history_seconds=available_history_seconds)
+    if candidate.name in reg.names:
+        fc = reg.create(candidate.name, candidate.params_dict)
+        return fc.can_predict(horizon_seconds, available_history_seconds=available_history_seconds)
+    return (True, None)
 
 
 @dataclass(frozen=True)

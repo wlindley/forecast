@@ -204,7 +204,6 @@ class LiveBacktestWorkflowTest(unittest.TestCase):
                 self.assertRegex(line, r"^\s+BT_[A-Z_]+:\s+\$\{\{\s*(inputs|github\.event)\.")
 
     def test_workflow_script_preserves_backtest_flags_fallbacks_and_lint(self) -> None:
-        assert_bash_syntax_and_shellcheck(self, [WORKFLOW_SH], script_dir=WORKFLOW_SH.parent)
         script = WORKFLOW_SH.read_text(encoding="utf-8")
         for expected in (
             "snapshots/models/latest.json", "push_status_data",
@@ -215,9 +214,11 @@ class LiveBacktestWorkflowTest(unittest.TestCase):
             "status_page import-external",
             '${BT_MODE:-verify}', '${BT_MODELS:-all}',
             '${BT_SERIES:-heatpump/fleet_total,nz_emi/total/NZ}',
-            '${BT_HORIZON_SECONDS:-3600}', '${BT_MC_TRIALS:-0}',
+            'default_horizon="3600"', 'default_horizon="all"',
+            '${BT_HORIZON_SECONDS:-${default_horizon}}', '${BT_MC_TRIALS:-0}',
         ):
             self.assertIn(expected, script)
+        assert_bash_syntax_and_shellcheck(self, [WORKFLOW_SH], script_dir=WORKFLOW_SH.parent)
 
 
 if __name__ == "__main__":

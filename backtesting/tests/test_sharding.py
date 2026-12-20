@@ -304,5 +304,36 @@ class ShardMergeTest(unittest.TestCase):
             self.assertEqual(merged_store.load(out.trained_artifact_ids[0]).manifest.model_name, "quantile_margin")
 
 
+    def test_partition_compatible_models_and_merge_preserves_skipped_models(self) -> None:
+        from forecasting import HORIZON_1M_SECONDS, default_registry
+        from backtesting.sharding import partition_compatible_models
+
+        reg = default_registry()
+        models = (
+            ModelCandidateSpec("persistence", "persistence", ModelKind.DIRECT),
+            ModelCandidateSpec("flowstate_r1", "flowstate_r1", ModelKind.DIRECT),
+            ModelCandidateSpec("diurnal_ratio", "diurnal_ratio", ModelKind.DIRECT),
+        )
+        compat, skipped = partition_compatible_models(models, (HORIZON_1M_SECONDS,), reg)
+        self.assertEqual([m.alias for m in compat], ["persistence"])
+        self.assertEqual({s.model_alias for s in skipped}, {"flowstate_r1", "diurnal_ratio"})
+        spec = ExperimentSpec(
+            "m1", RunMode.VERIFY, compat, (SERIES_HP,),
+            HistorySubset(T0 + 86400, T0 + 3 * 86400),
+            WalkForwardPolicy("expanding", 86400, origin_stride_seconds=3600),
+        )
+        shards = plan_shards(spec, reg, pass_name="h1m")
+        pass_plan = PassPlan("h1m", "gha-1m", spec, False, None, shards, skipped)
+        self.assertEqual(PassPlan.from_dict(pass_plan.to_dict()), pass_plan)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sdir = root / shards[0].shard_id
+            loader = _make_loader(T0, 4 * 288)
+            clock = FakeClock(datetime(2026, 1, 10, tzinfo=timezone.utc))
+            BacktestRunner(loader, forecaster_registry=reg, clock=clock).run(shards[0].spec, run_id="gha-1m-s", out_dir=sdir)
+            merged = merge_pass_results(pass_plan, {shards[0].shard_id: sdir}, root / "merged")
+            self.assertEqual({s.model_alias for s in merged.run_result.skipped_models}, {"flowstate_r1", "diurnal_ratio"})
+
+
 if __name__ == "__main__":
     unittest.main()

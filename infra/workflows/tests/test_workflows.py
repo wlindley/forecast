@@ -270,6 +270,39 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertIn("has_shards=true", gh_out.read_text(encoding="utf-8"))
 
+    def test_backtest_prepare_defaults_schedule_to_all_horizons(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bt_dir = root / "bt"
+            (bt_dir / "venv" / "bin").mkdir(parents=True)
+            args_log = root / "args.log"
+            fake_py = bt_dir / "venv" / "bin" / "python"
+            fake_py.write_text(
+                '#!/usr/bin/env bash\n'
+                f'printf "%s\\n" "$*" > "{args_log}"\n'
+                'while [[ $# -gt 0 ]]; do\n'
+                '  if [[ $1 == "--bundle-dir" ]]; then mkdir -p "$2" && printf \'{"include":[]}\' > "$2/matrix.json"; fi\n'
+                '  shift\n'
+                'done\n',
+                encoding="utf-8",
+            )
+            fake_py.chmod(0o755)
+            res = _source_run(
+                BACKTEST_SH,
+                "prepare_venv() { :; }; cmd_prepare",
+                env={
+                    "FORECAST_BACKTEST_DIR": str(bt_dir),
+                    "FORECAST_DATA_DIR": str(root / "data"),
+                    "RUNNER_TEMP": str(root / "tmp"),
+                    "GITHUB_RUN_ID": "789",
+                    "GITHUB_OUTPUT": str(root / "gh_out.txt"),
+                    "GITHUB_STEP_SUMMARY": str(root / "gh_sum.md"),
+                    "BT_EVENT_NAME": "schedule",
+                },
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("--horizon-seconds all", args_log.read_text(encoding="utf-8"))
+
     def _run_agents_vm_snapshots(
         self, tmp: Path, *, fail_sections: tuple[str, ...] = (), readiness_ok: bool = True
     ) -> tuple[subprocess.CompletedProcess[str], list[str]]:

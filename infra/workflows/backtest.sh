@@ -25,11 +25,13 @@ append_non_push_spec_args() {
     _dst+=(--spec "${BT_SPEC_PATH}")
     return
   fi
+  local default_horizon="3600"
+  [[ ${BT_EVENT_NAME:-} == "schedule" ]] && default_horizon="all"
   _dst+=(
     --mode "${BT_MODE:-verify}"
     --models "${BT_MODELS:-all}"
     --series "${BT_SERIES:-heatpump/fleet_total,nz_emi/total/NZ}"
-    --horizon-seconds "${BT_HORIZON_SECONDS:-3600}"
+    --horizon-seconds "${BT_HORIZON_SECONDS:-${default_horizon}}"
     --mc-trials "${BT_MC_TRIALS:-0}"
   )
   if [[ -n ${BT_START_DATE:-} ]]; then _dst+=(--start-date "${BT_START_DATE}"); fi
