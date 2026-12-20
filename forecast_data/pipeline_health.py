@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any, Final
@@ -8,10 +9,9 @@ from forecast_common.clock import Clock, format_iso_utc, require_utc
 from forecast_common.validation import require_pos_int
 from forecast_data.analytics import (
     AnalyticsService,
+    CompletenessWindowRow,
     DailyCompletenessRow,
-    SeriesQuery,
     SourceFreshness,
-    StatsRow,
 )
 from forecast_data.models import (
     INTERVAL_SECONDS,
@@ -37,6 +37,11 @@ BACKUP_WARN_AFTER_SECONDS: Final[int] = 30 * 3600
 BACKUP_STALE_AFTER_SECONDS: Final[int] = 48 * 3600
 
 COMPLETENESS_WINDOWS: Final[tuple[str, ...]] = ("24h", "7d", "30d")
+_COMPLETENESS_WINDOW_SPANS: Final[tuple[tuple[str, int], ...]] = (
+    ("24h", 86400),
+    ("7d", 7 * 86400),
+    ("30d", 30 * 86400),
+)
 RECENT_AUDITS_LIMIT: Final[int] = 20
 RECENT_RUNS_LIMIT: Final[int] = 25
 RECENT_BACKUPS_LIMIT: Final[int] = 10
@@ -57,7 +62,7 @@ def _round_opt(value: float | None, digits: int = 2) -> float | None:
     return None if value is None else round(value, digits)
 
 
-def _serialize_completeness_row(row: StatsRow) -> dict[str, Any]:
+def _serialize_completeness_row(row: CompletenessWindowRow) -> dict[str, Any]:
     return {
         "expectedSlots": row.expected_slots,
         "validSlots": row.valid_slots,
@@ -79,16 +84,26 @@ def _empty_completeness_window(span_seconds: int) -> dict[str, Any]:
     }
 
 
-def _query_source_completeness(
-    analytics: AnalyticsService, source_id: str, anchor_utc: int
-) -> dict[str, dict[str, Any]]:
-    spans = {"24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
+def _daily_start_utc(anchor_utc: int, history_days: int) -> int:
+    start_utc = max(0, ((anchor_utc // 86400) - (history_days - 1)) * 86400)
+    return max(0, anchor_utc - INTERVAL_SECONDS) if start_utc >= anchor_utc else start_utc
+
+
+def _query_source_completeness_and_daily(
+    analytics: AnalyticsService, source_id: str, anchor_utc: int, history_days: int
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
     if anchor_utc < INTERVAL_SECONDS:
-        return {w: _empty_completeness_window(spans[w]) for w in COMPLETENESS_WINDOWS}
-    query = SeriesQuery(source=source_id, start_utc=max(0, anchor_utc - 86400), end_utc=anchor_utc)
-    resp = analytics.get_stats(query, anchor_utc=anchor_utc, windows=",".join(COMPLETENESS_WINDOWS))
-    by_win = {row.window: _serialize_completeness_row(row) for row in resp.rows}
-    return {w: by_win.get(w, _empty_completeness_window(spans[w])) for w in COMPLETENESS_WINDOWS}
+        empty = {lbl: _empty_completeness_window(span) for lbl, span in _COMPLETENESS_WINDOW_SPANS}
+        return empty, []
+    result = analytics.get_pipeline_completeness(
+        source_id,
+        anchor_utc,
+        windows=_COMPLETENESS_WINDOW_SPANS,
+        daily_start_utc=_daily_start_utc(anchor_utc, history_days),
+    )
+    by_win = {row.window: _serialize_completeness_row(row) for row in result.windows}
+    completeness = {lbl: by_win.get(lbl, _empty_completeness_window(span)) for lbl, span in _COMPLETENESS_WINDOW_SPANS}
+    return completeness, _serialize_daily_rows(result.daily)
 
 
 def _serialize_source_health(
@@ -128,22 +143,6 @@ def _serialize_daily_rows(rows: Sequence[DailyCompletenessRow]) -> list[dict[str
         }
         for r in rows
     ]
-
-
-def _build_daily_completeness(
-    analytics: AnalyticsService, anchor_utc: int, history_days: int
-) -> list[dict[str, Any]]:
-    end_utc = anchor_utc
-    if end_utc < INTERVAL_SECONDS:
-        return [{"sourceId": s.source_id, "displayName": s.display_name, "days": []} for s in analytics.source_specs]
-    start_utc = max(0, ((end_utc // 86400) - (history_days - 1)) * 86400)
-    if start_utc >= end_utc:
-        start_utc = max(0, end_utc - INTERVAL_SECONDS)
-    out: list[dict[str, Any]] = []
-    for spec in analytics.source_specs:
-        rows = analytics.get_daily_completeness(spec.source_id, start_utc, end_utc)
-        out.append({"sourceId": spec.source_id, "displayName": spec.display_name, "days": _serialize_daily_rows(rows)})
-    return out
 
 
 def _serialize_audit(audit: ReconciliationAudit) -> dict[str, Any]:
@@ -310,21 +309,21 @@ def _sla_config_dict() -> dict[str, int]:
     }
 
 
-def _collect_sources_health(
+def _collect_sources_and_daily(
     analytics: AnalyticsService,
     anchor_utc: int,
     live_enabled_sources: frozenset[str] | None,
-) -> list[dict[str, Any]]:
+    history_days: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     health = analytics.get_health()
-    return [
-        _serialize_source_health(
-            spec,
-            health.sources.get(spec.source_id),
-            is_live=(spec.supports_live if live_enabled_sources is None else spec.source_id in live_enabled_sources),
-            completeness=_query_source_completeness(analytics, spec.source_id, anchor_utc),
-        )
-        for spec in analytics.source_specs
-    ]
+    sources: list[dict[str, Any]] = []
+    daily: list[dict[str, Any]] = []
+    for spec in analytics.source_specs:
+        completeness, day_rows = _query_source_completeness_and_daily(analytics, spec.source_id, anchor_utc, history_days)
+        is_live = spec.supports_live if live_enabled_sources is None else spec.source_id in live_enabled_sources
+        sources.append(_serialize_source_health(spec, health.sources.get(spec.source_id), is_live=is_live, completeness=completeness))
+        daily.append({"sourceId": spec.source_id, "displayName": spec.display_name, "days": day_rows})
+    return sources, daily
 
 
 def _assemble_snapshot(
@@ -359,9 +358,39 @@ def build_pipeline_health_snapshot(
     now_dt = require_utc(active_clock.now_utc(), "clock.now_utc()")
     now_utc = to_epoch_utc(now_dt)
     anchor_utc = align_5m_floor(now_utc)
-    sources = _collect_sources_health(analytics, anchor_utc, live_enabled_sources)
+    sources, daily = _collect_sources_and_daily(analytics, anchor_utc, live_enabled_sources, days)
     reconciliation = _build_reconciliation_payload(analytics.store.read_reconciliation_audits(limit=200), now_utc)
     ingest_runs = _build_ingest_runs_payload(analytics.store.read_ingest_runs(limit=500), now_utc)
     backups = _build_backups_payload(analytics.store.read_backups(limit=100), now_utc)
-    daily = _build_daily_completeness(analytics, anchor_utc, days)
     return _assemble_snapshot(now_dt, now_utc, sources, daily, reconciliation, ingest_runs, backups)
+
+
+class PipelineHealthCache:
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entry: tuple[tuple[object, ...], dict[str, Any]] | None = None
+
+    def get_or_build(
+        self,
+        analytics: AnalyticsService,
+        clock: Clock | None = None,
+        *,
+        live_enabled_sources: frozenset[str] | None = None,
+        history_days: int = 30,
+    ) -> dict[str, Any]:
+        days = require_pos_int(history_days, "history_days")
+        active_clock = analytics.clock if clock is None else clock
+        now_dt = require_utc(active_clock.now_utc(), "clock.now_utc()")
+        anchor_utc = align_5m_floor(to_epoch_utc(now_dt))
+        live_key = None if live_enabled_sources is None else tuple(sorted(live_enabled_sources))
+        with self._lock:
+            fp = analytics.store.fingerprint_observation_store()
+            key: tuple[object, ...] = (anchor_utc, days, live_key, fp)
+            if self._entry is not None and self._entry[0] == key:
+                return self._entry[1]
+            snap = build_pipeline_health_snapshot(
+                analytics, active_clock, live_enabled_sources=live_enabled_sources, history_days=days,
+            )
+            self._entry = (key, snap)
+            return snap

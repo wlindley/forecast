@@ -15,7 +15,11 @@ from urllib.parse import parse_qs, unquote, urlparse
 from forecast_data.analytics import EXTENDED_STATS_WINDOWS, AnalyticsService, SeriesQuery, StatsResponse
 from forecast_data.granularity_snapshot import GRANULARITY_SECTION_ID, build_granularity_snapshot
 from forecast_data.models import INTERVAL_SECONDS, align_5m_ceil, align_5m_floor, to_epoch_utc
-from forecast_data.pipeline_health import PIPELINE_HEALTH_SECTION_ID, build_pipeline_health_snapshot
+from forecast_data.pipeline_health import (
+    PIPELINE_HEALTH_SECTION_ID,
+    PipelineHealthCache,
+    build_pipeline_health_snapshot,
+)
 from forecast_data.volatility_models import LevelSummaryQuery
 
 DEFAULT_STATIC_DIR = pathlib.Path(__file__).resolve().parent / "static"
@@ -172,12 +176,15 @@ def _resolve_snapshot_api(
     analytics: AnalyticsService,
     snapshots_dir: pathlib.Path | None,
     live_enabled_sources: frozenset[str] | None,
+    pipeline_health_cache: PipelineHealthCache | None = None,
 ) -> dict[str, object] | None:
     static_payload = _load_snapshot_payload(snapshots_dir, raw_slug)
     if static_payload is not None:
         return static_payload
     slug = unquote(raw_slug)
     if slug == PIPELINE_HEALTH_SECTION_ID:
+        if pipeline_health_cache is not None:
+            return pipeline_health_cache.get_or_build(analytics, live_enabled_sources=live_enabled_sources)
         return build_pipeline_health_snapshot(analytics, live_enabled_sources=live_enabled_sources)
     if slug == GRANULARITY_SECTION_ID:
         return build_granularity_snapshot(analytics)
@@ -196,14 +203,12 @@ def _dispatch_health(params: dict[str, list[str]], analytics: AnalyticsService) 
 
 
 def _dispatch_api(
-    path: str,
-    params: dict[str, list[str]],
-    analytics: AnalyticsService,
-    snapshots_dir: pathlib.Path | None = None,
-    live_enabled_sources: frozenset[str] | None = None,
+    path: str, params: dict[str, list[str]], analytics: AnalyticsService,
+    snapshots_dir: pathlib.Path | None = None, live_enabled_sources: frozenset[str] | None = None,
+    pipeline_health_cache: PipelineHealthCache | None = None,
 ) -> dict[str, object] | None:
     if path.startswith(_SNAPSHOT_PREFIX):
-        return _resolve_snapshot_api(path[len(_SNAPSHOT_PREFIX):], analytics, snapshots_dir, live_enabled_sources)
+        return _resolve_snapshot_api(path[len(_SNAPSHOT_PREFIX):], analytics, snapshots_dir, live_enabled_sources, pipeline_health_cache)
     if path == "/api/sources":
         return {"sources": [asdict(s) for s in analytics.list_sources()]}
     if path == "/api/health":
@@ -242,6 +247,7 @@ class ForecastHttpServer(ThreadingHTTPServer):
         self.static_dir = static_dir.resolve()
         self.snapshots_dir = snapshots_dir.resolve() if snapshots_dir is not None else None
         self.live_enabled_sources = live_enabled_sources
+        self.pipeline_health_cache = PipelineHealthCache()
         self.quiet = quiet
         super().__init__(server_address, ForecastRequestHandler)
 
@@ -287,6 +293,7 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
                 self.server.analytics,
                 self.server.snapshots_dir,
                 self.server.live_enabled_sources,
+                self.server.pipeline_health_cache,
             )
             if payload is None:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
