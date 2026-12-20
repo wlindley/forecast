@@ -499,6 +499,30 @@ describe("PageRegistry and pages", () => {
     expect(liveHtml).toContain("Worst 30d Exceedances");
     expect(liveHtml).toContain("12.4 kW");
     expect(liveHtml).toContain('data-switch-marker="quantile-v2@2"');
+    expect(liveHtml).toContain('data-blended-rollup="1"');
+    expect(liveHtml).toContain("All Series Blend");
+    expect(liveHtml).toContain("Series on Graph");
+
+    const multiHorizonSnap = makeSectionSnapshot({
+      sectionId: "active_model", category: "forecasting", title: "Active Forecaster",
+      status: "ok",
+      payload: makeSampleActiveModelPayload({
+        horizonSlug: "1h",
+        horizons: [
+          { slug: "1h", horizonSeconds: 3600, label: "1 Hour", sectionId: "active_model_1h", dataPath: "data/sections/active_model_1h.json", status: "ok", generatedAt: "2026-11-14T16:00:00Z", summary: "ok", activeForecasterId: "quantile-v2@2", coverage30dPct: 99.69, normalizedPinball30dPct: 0.05, exceedances30d: 24 },
+          { slug: "1w", horizonSeconds: 604800, label: "1 Week", sectionId: "active_model_1w", dataPath: "data/sections/active_model_1w.json", status: "ok", generatedAt: "2026-11-14T16:00:00Z", summary: "ok", activeForecasterId: "dshw@1", coverage30dPct: 99.4, normalizedPinball30dPct: 0.12, exceedances30d: 30 },
+          { slug: "1m", horizonSeconds: 2592000, label: "1 Month", sectionId: "active_model_1m", dataPath: "data/sections/active_model_1m.json", status: "pending", generatedAt: "2026-11-14T16:00:00Z", summary: "pending", activeForecasterId: null, coverage30dPct: null, normalizedPinball30dPct: null, exceedances30d: null },
+        ],
+      }),
+      history: [],
+    });
+    const mhHtml = renderToStaticMarkup(
+      <ActiveModelPage manifest={MANIFEST} entry={{ ...amEntry, status: "ok" }} snapshot={multiHorizonSnap} onNavigate={() => {}} />,
+    );
+    expect(mhHtml).toContain('data-horizon-card="1h"');
+    expect(mhHtml).toContain('data-horizon-card="1w"');
+    expect(mhHtml).toContain('data-horizon-card="1m"');
+    expect(mhHtml).toContain("dshw@1");
   });
 
   it("renders ModelsPage pending state, train_and_verify leaderboard/trace, and Monte Carlo distributions", () => {
@@ -549,6 +573,35 @@ describe("PageRegistry and pages", () => {
     expect(trainHtml).toContain("Recent Runs History");
     expect(trainHtml).toContain("run-verify-20261210");
     expect(trainHtml).not.toContain("Monte Carlo Trial Distributions");
+
+    const mhModelsSnap = makeSectionSnapshot({
+      sectionId: "models", category: "forecasting", title: "Model Performance",
+      status: "ok",
+      payload: {
+        ...makeSampleModelsPayload(),
+        horizonSeconds: 3600,
+        horizonSlug: "1h",
+        skippedModels: [
+          { modelAlias: "chronos", modelName: "chronos", modelKind: "direct", horizonSeconds: 604800, reason: "horizon exceeds max" },
+        ],
+        horizons: [
+          { slug: "1h", horizonSeconds: 3600, label: "1 Hour", sectionId: "models_1h", dataPath: "data/sections/models_1h.json", status: "ok", generatedAt: "2026-12-11T20:00:00Z", summary: "ok", modelCount: 2, skippedCount: 0, bestModelAlias: "margin_v2" },
+          { slug: "1w", horizonSeconds: 604800, label: "1 Week", sectionId: "models_1w", dataPath: "data/sections/models_1w.json", status: "ok", generatedAt: "2026-12-11T20:00:00Z", summary: "ok", modelCount: 1, skippedCount: 1, bestModelAlias: "dshw" },
+          { slug: "1m", horizonSeconds: 2592000, label: "1 Month", sectionId: "models_1m", dataPath: "data/sections/models_1m.json", status: "pending", generatedAt: "2026-12-11T20:00:00Z", summary: "pending", modelCount: 0, skippedCount: 0, bestModelAlias: null },
+        ],
+      } as unknown as Readonly<Record<string, unknown>>,
+      history: [],
+    });
+    const mhModelsHtml = renderToStaticMarkup(
+      <ModelsPage manifest={MANIFEST} entry={{ ...MODELS_ENTRY, status: "ok" }} snapshot={mhModelsSnap} onNavigate={() => {}} />,
+    );
+    expect(mhModelsHtml).toContain('data-horizon-card="1h"');
+    expect(mhModelsHtml).toContain('data-horizon-card="1w"');
+    expect(mhModelsHtml).toContain('data-horizon-card="1m"');
+    expect(mhModelsHtml).toContain('data-horizon-card="compare"');
+    expect(mhModelsHtml).toContain('data-skipped-models="1"');
+    expect(mhModelsHtml).toContain("horizon exceeds max");
+    expect(mhModelsHtml).toContain("Forecast vs. Actual — margin_v2");
 
     const mcSnap = makeSectionSnapshot({
       sectionId: "models", category: "forecasting", title: "Model Performance",

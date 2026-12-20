@@ -12,6 +12,7 @@ import {
   sortLeaderboard,
 } from "./modelsLeaderboard";
 import { buildOverlayTraceChartModel, computePeakAbsActual } from "./modelsTraceModel";
+import { ModelsCompareMatrixCard, ModelsHorizonSelector, SkippedModelsCard } from "./ModelsHorizonViews";
 import { ModelsLeaderboardCard, ModelsTracePanel, RecentRunsCard } from "./ModelsViews";
 
 describe("modelsLeaderboard helpers", () => {
@@ -366,5 +367,37 @@ describe("ModelsViews components", () => {
     expect(html).not.toContain('data-stale-badge="margin_v2"');
     expect(html).toContain('data-stale-warning="1"');
     expect(html).toContain("Failed in latest run: persistence");
+  });
+
+  it("renders 4-card horizon selector, skippedModels disclosure, and cross-horizon compare matrix", () => {
+    expect(formatHorizonLabel(604_800)).toBe("1w");
+    expect(formatHorizonLabel(2_592_000)).toBe("1m");
+    const horizons = [
+      { slug: "1h", horizonSeconds: 3600, label: "1 Hour", sectionId: "models_1h", dataPath: "data/sections/models_1h.json", status: "ok" as const, generatedAt: "2026-12-11T20:00:00Z", summary: "ok", modelCount: 2, skippedCount: 0, bestModelAlias: "margin_v2" },
+      { slug: "1w", horizonSeconds: 604800, label: "1 Week", sectionId: "models_1w", dataPath: "data/sections/models_1w.json", status: "ok" as const, generatedAt: "2026-12-11T20:00:00Z", summary: "ok", modelCount: 1, skippedCount: 1, bestModelAlias: "persistence" },
+    ];
+    const selHtml = renderToStaticMarkup(
+      <ModelsHorizonSelector horizons={horizons} selectedView="1h" onSelectHorizon={() => {}} onSelectCompare={() => {}} />,
+    );
+    expect(selHtml).toContain('data-horizon-card="1h"');
+    expect(selHtml).toContain('data-horizon-card="1w"');
+    expect(selHtml).toContain('data-horizon-card="compare"');
+    expect(selHtml).toContain("Leader: margin_v2");
+
+    const skipped = [{ modelAlias: "chronos", modelName: "chronos", modelKind: "direct" as const, horizonSeconds: 604800, reason: "exceeds max" }];
+    const skipHtml = renderToStaticMarkup(<SkippedModelsCard skippedModels={skipped} />);
+    expect(skipHtml).toContain('data-skipped-models="1"');
+    expect(skipHtml).toContain("chronos");
+    expect(skipHtml).toContain("exceeds max");
+
+    const w1Payload = { ...payload, skippedModels: skipped };
+    const matrixHtml = renderToStaticMarkup(
+      <ModelsCompareMatrixCard horizons={horizons} payloadsBySlug={{ "1h": payload, "1w": w1Payload }} />,
+    );
+    expect(matrixHtml).toContain('data-compare-matrix="1"');
+    expect(matrixHtml).toContain("margin_v2");
+    expect(matrixHtml).toContain("chronos");
+    expect(matrixHtml).toContain("skipped");
+    expect(matrixHtml).toContain("best");
   });
 });

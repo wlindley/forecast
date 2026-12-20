@@ -11,6 +11,12 @@ import {
   type ModelsFilter,
   type SortDirection,
 } from "../components/modelsLeaderboard";
+import {
+  COMPARE_HORIZON_VIEW,
+  ModelsCompareMatrixCard,
+  ModelsHorizonSelector,
+  SkippedModelsCard,
+} from "../components/ModelsHorizonViews";
 import type { TraceViewMode } from "../components/modelsTraceModel";
 import {
   LatestRunSummaryCard,
@@ -20,7 +26,7 @@ import {
 } from "../components/ModelsViews";
 import { MonteCarloChart } from "../components/MonteCarloChart";
 import { StatusBadge } from "../components/StatusBadge";
-import type { ModelsPayload } from "../data/types";
+import type { ModelsHorizonSummary, ModelsPayload } from "../data/types";
 import { parseModelsPayload } from "../data/validators";
 import type { PageProps } from "./pageProps";
 
@@ -33,11 +39,14 @@ function safeModelsPayload(raw: Readonly<Record<string, unknown>> | undefined): 
   }
 }
 
-export function ModelsPage({ entry, snapshot, timeZone }: PageProps): ReactElement {
-  const data = safeModelsPayload(snapshot?.payload);
-  const [filter, setFilter] = useState<ModelsFilter>({
-    horizonSeconds: null, targetQuantile: null,
-  });
+export function ModelsPage({
+  entry, snapshot, timeZone, sections, onLoadCompanion,
+}: PageProps): ReactElement {
+  const primaryData = safeModelsPayload(snapshot?.payload);
+  const horizons = primaryData?.horizons ?? [];
+  const primarySlug = primaryData?.horizonSlug ?? horizons[0]?.slug ?? "1h";
+  const [selectedView, setSelectedView] = useState<string | null>(null);
+  const [filter, setFilter] = useState<ModelsFilter>({ horizonSeconds: null, targetQuantile: null });
   const [sortKey, setSortKey] = useState<LeaderboardSortKey>("normalizedPinballPct");
   const [sortDir, setSortDir] = useState<SortDirection>("asc");
   const [selectedModelAlias, setSelectedModelAlias] = useState<string | null>(null);
@@ -45,7 +54,7 @@ export function ModelsPage({ entry, snapshot, timeZone }: PageProps): ReactEleme
   const [selectedMcSeriesId, setSelectedMcSeriesId] = useState<string | null>(null);
   const [traceViewMode, setTraceViewMode] = useState<TraceViewMode | null>(null);
 
-  if (!snapshot || !data || (data.leaderboard.length === 0 && data.recentRuns.length === 0)) {
+  if (!snapshot || !primaryData || (primaryData.leaderboard.length === 0 && primaryData.recentRuns.length === 0)) {
     return (
       <section className="card">
         <div className="card-head">
@@ -60,6 +69,64 @@ export function ModelsPage({ entry, snapshot, timeZone }: PageProps): ReactEleme
           <span className="mono">python3 -m status_page import-external --section models --file &lt;models.json&gt;</span>.
         </p>
       </section>
+    );
+  }
+
+  const activeView = selectedView ?? primarySlug;
+  const activeHorizonMeta = horizons.find((h) => h.slug === activeView) ?? null;
+  const handleSelectHorizon = (h: ModelsHorizonSummary): void => {
+    setSelectedView(h.slug);
+    if (h.slug !== primarySlug) onLoadCompanion?.(h.sectionId, h.dataPath);
+  };
+  const handleSelectCompare = (): void => {
+    setSelectedView(COMPARE_HORIZON_VIEW);
+    for (const h of horizons) {
+      if (h.slug !== primarySlug) onLoadCompanion?.(h.sectionId, h.dataPath);
+    }
+  };
+
+  if (activeView === COMPARE_HORIZON_VIEW && horizons.length > 0) {
+    const payloadsBySlug: Record<string, ModelsPayload | null> = {};
+    for (const h of horizons) {
+      payloadsBySlug[h.slug] = h.slug === primarySlug
+        ? primaryData
+        : safeModelsPayload(sections?.[h.sectionId]?.payload);
+    }
+    return (
+      <div className="stack">
+        <ModelsHorizonSelector
+          horizons={horizons} selectedView={activeView}
+          onSelectHorizon={handleSelectHorizon} onSelectCompare={handleSelectCompare}
+        />
+        <ModelsCompareMatrixCard horizons={horizons} payloadsBySlug={payloadsBySlug} />
+      </div>
+    );
+  }
+
+  const activeSnap = activeHorizonMeta && activeView !== primarySlug
+    ? (sections?.[activeHorizonMeta.sectionId] ?? null)
+    : snapshot;
+  const data = safeModelsPayload(activeSnap?.payload) ?? (activeView === primarySlug ? primaryData : null);
+
+  if (!data) {
+    return (
+      <div className="stack">
+        <ModelsHorizonSelector
+          horizons={horizons} selectedView={activeView}
+          onSelectHorizon={handleSelectHorizon} onSelectCompare={handleSelectCompare}
+        />
+        <section className="card">
+          <div className="card-head">
+            <h2>{entry.title} ({activeView})</h2>
+            <StatusBadge status={activeHorizonMeta?.status ?? entry.status} />
+          </div>
+          <p className="meta">
+            {activeHorizonMeta && !activeSnap
+              ? `Loading ${activeHorizonMeta.label} model snapshot…`
+              : (activeHorizonMeta?.summary || "Awaiting backtest snapshot for this horizon.")}
+          </p>
+        </section>
+      </div>
     );
   }
 
@@ -87,12 +154,17 @@ export function ModelsPage({ entry, snapshot, timeZone }: PageProps): ReactEleme
   const resolvedViewMode: TraceViewMode =
     traceViewMode ?? (modelTraces.some((t) => t.detailTail.length > 0) ? "detail" : "hourly");
   const filteredDistributions = filterDistributions(data.monteCarloDistributions, filter);
+  const skippedModels = data.skippedModels ?? data.latestRun.skippedModels ?? [];
 
   return (
     <div className="stack">
+      <ModelsHorizonSelector
+        horizons={horizons} selectedView={activeView}
+        onSelectHorizon={handleSelectHorizon} onSelectCompare={handleSelectCompare}
+      />
       <LatestRunSummaryCard
         title={entry.title}
-        status={snapshot.status}
+        status={activeSnap?.status ?? snapshot.status}
         timeZone={timeZone}
         run={data.latestRun}
         filter={filter}
@@ -108,6 +180,7 @@ export function ModelsPage({ entry, snapshot, timeZone }: PageProps): ReactEleme
         onSelectModel={setSelectedModelAlias}
         failedModels={data.latestRun.failedModels}
       />
+      <SkippedModelsCard skippedModels={skippedModels} />
       <ModelsTracePanel
         traces={modelTraces}
         selectedSeriesId={validTraceSeries}

@@ -104,4 +104,47 @@ describe("ForecastVsActualChart", () => {
     expect(htmlEmpty).toContain("No forecast or actual points");
     expect(htmlEmpty).not.toContain('data-aligned-scroll="1"');
   });
+
+  it("renders Forward Outlook zone and multi-series % peak overlay with side toggle panel", () => {
+    const withOutlook = {
+      ...series,
+      forwardOutlook: {
+        startUtc: payload.asOfUtc + 300, endUtc: payload.asOfUtc + 3600, resolutionSeconds: 300,
+        slotCount: 2, latestOriginUtc: payload.asOfUtc, maxForecastKw: 865, maxForecastUtc: payload.asOfUtc + 3600, meanForecastKw: 855,
+        points: [
+          { tsUtc: payload.asOfUtc + 300, forecastKw: 845, forecasterId: "quantile-v2@2", originUtc: payload.asOfUtc },
+          { tsUtc: payload.asOfUtc + 3600, forecastKw: 865, forecasterId: "quantile-v2@2", originUtc: payload.asOfUtc },
+        ],
+        buckets: [],
+      },
+    };
+    const htmlOutlook = renderToStaticMarkup(
+      <ForecastVsActualChart
+        series={withOutlook} timeline={payload.timeline}
+        horizonSeconds={payload.horizonSeconds} asOfUtc={payload.asOfUtc} initialWindow="24h"
+      />,
+    );
+    expect(htmlOutlook).toContain('data-forward-zone="1"');
+    expect(htmlOutlook).toContain('data-forward-outlook="1"');
+    expect(htmlOutlook).toContain("+1h Outlook");
+
+    const htmlOverlay = renderToStaticMarkup(
+      <ForecastVsActualChart
+        series={withOutlook}
+        allSeries={[withOutlook, payload.series[1]]}
+        selectedSeriesIds={[withOutlook.seriesId, payload.series[1].seriesId]}
+        onToggleSeries={() => undefined}
+        onSoloSeries={() => undefined}
+        onSelectAllSeries={() => undefined}
+        timeline={payload.timeline}
+        horizonSeconds={payload.horizonSeconds}
+        asOfUtc={payload.asOfUtc}
+      />,
+    );
+    expect(htmlOverlay).toContain('data-overlay-chart="1"');
+    expect(htmlOverlay).toContain("Series on Graph");
+    expect(htmlOverlay).toContain("Overlay (% peak)");
+    expect(htmlOverlay).toContain("Exceedance Strips (untruncated):");
+    expect(htmlOverlay).toContain("Combined wQL");
+  });
 });

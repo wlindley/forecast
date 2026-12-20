@@ -29,6 +29,9 @@ export interface PinballHourlyInput {
   readonly forecastMeanKw: number | null;
   readonly exceedanceCount: number;
   readonly slotCount: number;
+  readonly evaluatedSlots?: number;
+  readonly shortfallSumKw?: number;
+  readonly excessSumKw?: number;
 }
 
 export interface PinballExceedanceInput {
@@ -305,13 +308,27 @@ function hourlySteps(
   buckets: readonly PinballHourlyInput[],
   exceedances: readonly PinballExceedanceInput[],
   tau: number,
-): readonly PinballStepPoint[] {
+): { readonly steps: readonly PinballStepPoint[]; readonly isEstimated: boolean } {
   const excByHour = groupExceedancesByHour(exceedances);
   const steps: PinballStepPoint[] = [];
+  let hasEstimated = false;
   for (const b of buckets) {
     if (b.slotCount <= 0) continue;
+    const denom = b.evaluatedSlots ?? b.slotCount;
+    if (denom > 0 && b.shortfallSumKw !== undefined && b.excessSumKw !== undefined) {
+      steps.push({
+        tsUtc: b.bucketStartUtc + 1800,
+        spanSeconds: 3600,
+        weightHours: (denom * 300) / 3600,
+        shortfall: (tau * b.shortfallSumKw) / denom,
+        excess: ((1 - tau) * b.excessSumKw) / denom,
+        baseline: null,
+      });
+      continue;
+    }
     if (b.actualMeanKw === null && b.actualMaxKw === null) continue;
     if (b.forecastMeanKw === null && b.forecastAtMaxActualKw === null) continue;
+    hasEstimated = true;
     const exc = excByHour.get(b.bucketStartUtc);
     let shortfallKw = 0;
     if (b.exceedanceCount > 0) {
@@ -334,7 +351,7 @@ function hourlySteps(
       baseline: null,
     });
   }
-  return steps;
+  return { steps, isEstimated: steps.length > 0 && hasEstimated };
 }
 
 function summarizeSteps(steps: readonly PinballStepPoint[], isEstimated: boolean): PinballSummary {
@@ -589,9 +606,8 @@ export function buildHourlyPinballModel(
   timeZone?: string,
 ): PinballChartModel {
   const filtered = buckets.filter((b) => b.bucketStartUtc + 3600 >= startUtc && b.bucketStartUtc <= endUtc);
-  return buildPinballModelFromSteps(
-    hourlySteps(filtered, exceedances, tau), startUtc, endUtc, mode, switches, true, timeZone,
-  );
+  const { steps, isEstimated } = hourlySteps(filtered, exceedances, tau);
+  return buildPinballModelFromSteps(steps, startUtc, endUtc, mode, switches, isEstimated, timeZone);
 }
 
 export function buildOverlayExceedanceStrips(
@@ -629,7 +645,7 @@ function meanDetailActualKw(points: readonly PinballDetailInput[]): number | nul
   let count = 0;
   for (const p of points) {
     if (p.actualKw === null) continue;
-    sum += p.actualKw;
+    sum += Math.abs(p.actualKw);
     count += 1;
   }
   return count > 0 && sum / count > 0 ? sum / count : null;
@@ -640,7 +656,7 @@ function meanHourlyActualKw(buckets: readonly PinballHourlyInput[]): number | nu
   let slots = 0;
   for (const b of buckets) {
     if (b.slotCount <= 0 || b.actualMeanKw === null) continue;
-    sum += b.actualMeanKw * b.slotCount;
+    sum += Math.abs(b.actualMeanKw) * b.slotCount;
     slots += b.slotCount;
   }
   return slots > 0 && sum / slots > 0 ? sum / slots : null;
@@ -660,9 +676,9 @@ function normalizeSeriesWqlSteps(
   );
   const meanActual = isHourly ? meanHourlyActualKw(hourlyFiltered) : meanDetailActualKw(detailFiltered);
   if (meanActual === null) return null;
-  const rawSteps = isHourly
-    ? hourlySteps(hourlyFiltered, series.exceedances ?? [], tau)
-    : detailSteps(detailFiltered, tau);
+  const hourlyRes = isHourly ? hourlySteps(hourlyFiltered, series.exceedances ?? [], tau) : null;
+  const rawSteps = hourlyRes ? hourlyRes.steps : detailSteps(detailFiltered, tau);
+  const isEstimated = hourlyRes ? hourlyRes.isEstimated : false;
   if (rawSteps.length === 0) return null;
   const scale = 100 / meanActual;
   const scaled = rawSteps.map((st) => ({
@@ -671,7 +687,7 @@ function normalizeSeriesWqlSteps(
     excess: st.excess * scale,
     baseline: st.baseline === null ? null : st.baseline * scale,
   }));
-  return { steps: scaled, summary: summarizeSteps(scaled, isHourly) };
+  return { steps: scaled, summary: summarizeSteps(scaled, isEstimated) };
 }
 
 function equalWeightStepsByTimestamp(
@@ -739,7 +755,8 @@ export function buildCombinedWqlModel(
     .map((s) => normalizeSeriesWqlSteps(s, viewMode, tau, startUtc, endUtc))
     .filter((v): v is NonNullable<typeof v> => v !== null);
   const combinedSteps = equalWeightStepsByTimestamp(normalized.map((n) => n.steps));
-  const summary = summarizeCombinedWql(normalized.map((n) => n.summary), viewMode === "hourly");
+  const anyEstimated = normalized.some((n) => n.summary.isEstimated);
+  const summary = summarizeCombinedWql(normalized.map((n) => n.summary), anyEstimated);
   return {
     ...buildPlotGeometry(combinedSteps, startUtc, endUtc, mode, [], WQL_PLOT_CONFIG, timeZone),
     summary,

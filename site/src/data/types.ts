@@ -494,6 +494,11 @@ export interface ActiveModelHourlyBucket {
   readonly exceedanceCount: number;
   readonly abstainedCount: number;
   readonly slotCount: number;
+  readonly evaluatedSlots?: number;
+  readonly shortfallSumKw?: number;
+  readonly excessSumKw?: number;
+  readonly maxShortfallKw?: number | null;
+  readonly pinballSumKw?: number;
 }
 
 export interface ActiveModelExceedance {
@@ -502,6 +507,63 @@ export interface ActiveModelExceedance {
   readonly forecastKw: number;
   readonly shortfallKw: number;
   readonly forecasterId: string | null;
+}
+
+export interface ActiveModelForwardPoint {
+  readonly tsUtc: number;
+  readonly forecastKw: number;
+  readonly forecasterId: string | null;
+  readonly originUtc: number;
+}
+
+export interface ActiveModelForwardBucket {
+  readonly bucketStartUtc: number;
+  readonly forecastMinKw: number;
+  readonly forecastMeanKw: number;
+  readonly forecastMaxKw: number;
+  readonly slotCount: number;
+  readonly forecasterId: string | null;
+}
+
+export interface ActiveModelForwardOutlook {
+  readonly startUtc: number;
+  readonly endUtc: number;
+  readonly resolutionSeconds: number;
+  readonly slotCount: number;
+  readonly latestOriginUtc: number | null;
+  readonly maxForecastKw: number | null;
+  readonly maxForecastUtc: number | null;
+  readonly meanForecastKw: number | null;
+  readonly points: readonly ActiveModelForwardPoint[];
+  readonly buckets: readonly ActiveModelForwardBucket[];
+}
+
+export interface ActiveModelBlendedWindow {
+  readonly windowKey: ActiveModelWindowKey;
+  readonly seriesCount: number;
+  readonly coveragePct: number | null;
+  readonly normalizedPinballPct: number | null;
+  readonly meanPinballKw: number | null;
+  readonly abstentionRatePct: number | null;
+  readonly exceedanceCount: number;
+  readonly evaluatedSlots: number;
+  readonly scoredSlots: number;
+  readonly maxShortfallKw: number | null;
+}
+
+export interface ActiveModelHorizonSummary {
+  readonly slug: string;
+  readonly horizonSeconds: number;
+  readonly label: string;
+  readonly sectionId: string;
+  readonly dataPath: string;
+  readonly status: SectionStatus;
+  readonly generatedAt: string;
+  readonly summary: string;
+  readonly activeForecasterId: string | null;
+  readonly coverage30dPct: number | null;
+  readonly normalizedPinball30dPct: number | null;
+  readonly exceedances30d: number | null;
 }
 
 export interface ActiveModelSeriesPayload {
@@ -519,18 +581,22 @@ export interface ActiveModelSeriesPayload {
   readonly exceedances30d: readonly ActiveModelExceedance[];
   readonly totalExceedances30d: number;
   readonly exceedancesTruncated: boolean;
+  readonly forwardOutlook?: ActiveModelForwardOutlook | null;
 }
 
 export interface ActiveModelPayload {
   readonly schemaVersion: number;
   readonly timezone: string;
   readonly horizonSeconds: number;
+  readonly horizonSlug?: string;
   readonly targetQuantile: number;
   readonly windowDays: number;
   readonly asOfUtc: number;
   readonly objective: ActiveModelObjective;
   readonly activeForecaster: ActiveForecasterTimelineEntry | null;
   readonly timeline: readonly ActiveForecasterTimelineEntry[];
+  readonly blendedWindows?: Readonly<Record<ActiveModelWindowKey, ActiveModelBlendedWindow>>;
+  readonly horizons?: readonly ActiveModelHorizonSummary[];
   readonly series: readonly ActiveModelSeriesPayload[];
 }
 
@@ -648,6 +714,10 @@ export interface ModelsTraceHourlyBucket {
   readonly exceedanceCount: number;
   readonly abstainedCount: number;
   readonly slotCount: number;
+  readonly evaluatedSlots?: number;
+  readonly shortfallSumKw?: number;
+  readonly excessSumKw?: number;
+  readonly maxShortfallKw?: number | null;
 }
 
 export interface ModelsTraceExceedance {
@@ -669,6 +739,28 @@ export interface ModelsTrace {
   readonly exceedancesTruncated: boolean;
 }
 
+export interface ModelsSkippedModel {
+  readonly modelAlias: string;
+  readonly modelName: string;
+  readonly modelKind: ModelsKind;
+  readonly horizonSeconds: number;
+  readonly reason: string;
+}
+
+export interface ModelsHorizonSummary {
+  readonly slug: string;
+  readonly horizonSeconds: number;
+  readonly label: string;
+  readonly sectionId: string;
+  readonly dataPath: string;
+  readonly status: SectionStatus;
+  readonly generatedAt: string;
+  readonly summary: string;
+  readonly modelCount: number;
+  readonly skippedCount: number;
+  readonly bestModelAlias: string | null;
+}
+
 export interface ModelsLatestRun {
   readonly runId: string;
   readonly specName: string;
@@ -685,6 +777,7 @@ export interface ModelsLatestRun {
   readonly targetQuantiles: readonly number[];
   readonly includePersistenceBaseline: boolean;
   readonly failedModels?: readonly string[];
+  readonly skippedModels?: readonly ModelsSkippedModel[];
 }
 
 export interface ModelsRecentRun {
@@ -706,9 +799,13 @@ export interface ModelsRecentRun {
 export interface ModelsPayload {
   readonly schemaVersion: number;
   readonly timezone: string;
+  readonly horizonSeconds?: number;
+  readonly horizonSlug?: string;
   readonly latestRun: ModelsLatestRun;
   readonly leaderboard: readonly ModelsLeaderboardEntry[];
   readonly traces: readonly ModelsTrace[];
+  readonly skippedModels?: readonly ModelsSkippedModel[];
+  readonly horizons?: readonly ModelsHorizonSummary[];
   readonly monteCarloDistributions: readonly ModelsMonteCarloDistribution[];
   readonly recentRuns: readonly ModelsRecentRun[];
 }

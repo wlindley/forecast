@@ -3,11 +3,12 @@ import {
   optFin, optStr, reqBool, reqEnum, reqFin, reqInt, reqIso, reqStr, reqUnitOpen,
 } from "./jsonPrimitives";
 import {
-  MODELS_KINDS, MODELS_RUN_MODES, SchemaValidationError,
-  type ModelsLatestRun, type ModelsLeaderboardEntry, type ModelsMetricQuantiles,
+  MODELS_KINDS, MODELS_RUN_MODES, SECTION_STATUSES, SchemaValidationError,
+  type ModelsHorizonSummary, type ModelsLatestRun, type ModelsLeaderboardEntry, type ModelsMetricQuantiles,
   type ModelsMonteCarloDistribution, type ModelsMonteCarloSummary, type ModelsPayload,
-  type ModelsRecentRun, type ModelsSavedArtifact, type ModelsTrace,
+  type ModelsRecentRun, type ModelsSavedArtifact, type ModelsSkippedModel, type ModelsTrace,
   type ModelsTraceDetailPoint, type ModelsTraceExceedance, type ModelsTraceHourlyBucket,
+  type SectionStatus,
 } from "./types";
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
@@ -112,6 +113,10 @@ function parseTraceHourlyBucket(raw: unknown): ModelsTraceHourlyBucket {
     forecastAtMaxActualKw: optFin(o, "forecastAtMaxActualKw"), forecastMeanKw: optFin(o, "forecastMeanKw"),
     exceedanceCount: reqInt(o, "exceedanceCount", 0), abstainedCount: reqInt(o, "abstainedCount", 0),
     slotCount: reqInt(o, "slotCount", 0),
+    ...(o.evaluatedSlots === undefined ? {} : { evaluatedSlots: reqInt(o, "evaluatedSlots", 0) }),
+    ...(o.shortfallSumKw === undefined ? {} : { shortfallSumKw: reqFin(o, "shortfallSumKw", 0) }),
+    ...(o.excessSumKw === undefined ? {} : { excessSumKw: reqFin(o, "excessSumKw", 0) }),
+    ...(o.maxShortfallKw === undefined ? {} : { maxShortfallKw: optFin(o, "maxShortfallKw", 0) }),
   };
 }
 
@@ -150,12 +155,39 @@ function parseOptionalStrArr(raw: unknown, label: string): readonly string[] {
   });
 }
 
+function parseSkippedModel(raw: unknown): ModelsSkippedModel {
+  const o = asObj(raw, "skippedModel");
+  return {
+    modelAlias: reqStr(o, "modelAlias"), modelName: reqStr(o, "modelName"),
+    modelKind: reqEnum(o, "modelKind", MODELS_KINDS),
+    horizonSeconds: reqInt(o, "horizonSeconds", 1), reason: reqStr(o, "reason"),
+  };
+}
+
+function parseOptionalSkipped(raw: unknown, label: string): readonly ModelsSkippedModel[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  return asArr(raw, label).map(parseSkippedModel);
+}
+
+function parseModelsHorizonSummary(raw: unknown): ModelsHorizonSummary {
+  const o = asObj(raw, "models horizon entry");
+  return {
+    slug: reqStr(o, "slug"), horizonSeconds: reqInt(o, "horizonSeconds", 1), label: reqStr(o, "label"),
+    sectionId: reqStr(o, "sectionId"), dataPath: reqStr(o, "dataPath"),
+    status: reqEnum(o, "status", SECTION_STATUSES) as SectionStatus,
+    generatedAt: reqIso(o, "generatedAt"), summary: reqStr(o, "summary", true),
+    modelCount: reqInt(o, "modelCount", 0), skippedCount: reqInt(o, "skippedCount", 0),
+    bestModelAlias: optStr(o, "bestModelAlias"),
+  };
+}
+
 function parseLatestRun(raw: unknown): ModelsLatestRun {
   const o = asObj(raw, "latestRun");
   const specSha256 = reqStr(o, "specSha256");
   if (!SHA256_RE.test(specSha256)) throw new SchemaValidationError("specSha256 must be a 64-char hex digest");
   const startedUtc = reqInt(o, "startedUtc", 0);
   const completedUtc = reqInt(o, "completedUtc", startedUtc);
+  const skippedModels = parseOptionalSkipped(o.skippedModels, "latestRun.skippedModels");
   return {
     runId: reqStr(o, "runId"), specName: reqStr(o, "specName"), specSha256,
     mode: reqEnum(o, "mode", MODELS_RUN_MODES), startedUtc, completedUtc,
@@ -167,6 +199,7 @@ function parseLatestRun(raw: unknown): ModelsLatestRun {
     targetQuantiles: asUnitOpenArr(o.targetQuantiles, "latestRun.targetQuantiles"),
     includePersistenceBaseline: reqBool(o, "includePersistenceBaseline"),
     failedModels: parseOptionalStrArr(o.failedModels, "latestRun.failedModels"),
+    ...(skippedModels === undefined ? {} : { skippedModels }),
   };
 }
 
@@ -187,11 +220,17 @@ function parseRecentRun(raw: unknown): ModelsRecentRun {
 
 export function parseModelsPayload(raw: unknown): ModelsPayload {
   const o = asObj(raw, "models payload");
+  const skippedModels = parseOptionalSkipped(o.skippedModels, "skippedModels");
+  const horizons = o.horizons === undefined ? undefined : asArr(o.horizons, "horizons").map(parseModelsHorizonSummary);
   return {
     schemaVersion: reqInt(o, "schemaVersion", 1, 1), timezone: reqStr(o, "timezone"),
+    ...(o.horizonSeconds === undefined ? {} : { horizonSeconds: reqInt(o, "horizonSeconds", 1) }),
+    ...(o.horizonSlug === undefined ? {} : { horizonSlug: reqStr(o, "horizonSlug") }),
     latestRun: parseLatestRun(o.latestRun),
     leaderboard: asArr(o.leaderboard, "leaderboard").map(parseLeaderboardEntry),
     traces: asArr(o.traces, "traces").map(parseTrace),
+    ...(skippedModels === undefined ? {} : { skippedModels }),
+    ...(horizons === undefined ? {} : { horizons }),
     monteCarloDistributions: asArr(o.monteCarloDistributions, "monteCarloDistributions").map(parseMcDistribution),
     recentRuns: asArr(o.recentRuns, "recentRuns").map(parseRecentRun),
   };

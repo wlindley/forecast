@@ -163,4 +163,23 @@ describe("RefreshController", () => {
     expect(errCtrl.getState().offline).toBe(true);
     errCtrl.stop();
   });
+
+  it("lazy-loads companion horizon sections once and refreshes them when parent changes", async () => {
+    const { env, ctrl } = setupEnv();
+    env.responses["data/sections/overview_1w.json"] = jsonOk(makeSnapshot("overview_1w", "ov-1w-1"));
+    await ctrl.start("overview");
+    env.fetchCalls.length = 0;
+
+    await ctrl.loadCompanionSection("overview_1w", "data/sections/overview_1w.json");
+    await ctrl.loadCompanionSection("overview_1w", "data/sections/overview_1w.json");
+    expect(env.fetchCalls).toEqual(["data/sections/overview_1w.json"]);
+    expect(ctrl.getState().sections.overview_1w?.summary).toBe("ov-1w-1");
+
+    env.responses[MANIFEST_PATH] = jsonOk(makeTestManifest("v1", HASH_C, HASH_B));
+    env.responses["data/sections/overview.json"] = jsonOk(makeSnapshot("overview", "ov-3"));
+    env.responses["data/sections/overview_1w.json"] = jsonOk(makeSnapshot("overview_1w", "ov-1w-2"));
+    await ctrl.refreshNow();
+    expect(ctrl.getState().sections.overview_1w?.summary).toBe("ov-1w-2");
+    ctrl.stop();
+  });
 });

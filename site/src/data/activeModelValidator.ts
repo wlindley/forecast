@@ -1,15 +1,22 @@
 import {
   ACTIVE_MODEL_WINDOW_KEYS,
+  SECTION_STATUSES,
   SchemaValidationError,
   type ActiveForecasterTimelineEntry,
+  type ActiveModelBlendedWindow,
   type ActiveModelDetailPoint,
   type ActiveModelExceedance,
+  type ActiveModelForwardBucket,
+  type ActiveModelForwardOutlook,
+  type ActiveModelForwardPoint,
+  type ActiveModelHorizonSummary,
   type ActiveModelHourlyBucket,
   type ActiveModelObjective,
   type ActiveModelPayload,
   type ActiveModelSeriesPayload,
   type ActiveModelWindowKey,
   type ActiveModelWindowSummary,
+  type SectionStatus,
 } from "./types";
 
 const asObj = (v: unknown, label: string): Record<string, unknown> => {
@@ -119,6 +126,11 @@ function parseHourlyBucket(raw: unknown): ActiveModelHourlyBucket {
     forecastAtMaxActualKw: optFin(o, "forecastAtMaxActualKw"), forecastMeanKw: optFin(o, "forecastMeanKw"),
     forecasterId: optStr(o, "forecasterId"), exceedanceCount: reqInt(o, "exceedanceCount", 0),
     abstainedCount: reqInt(o, "abstainedCount", 0), slotCount: reqInt(o, "slotCount", 0),
+    ...(o.evaluatedSlots === undefined ? {} : { evaluatedSlots: reqInt(o, "evaluatedSlots", 0) }),
+    ...(o.shortfallSumKw === undefined ? {} : { shortfallSumKw: reqFin(o, "shortfallSumKw", 0) }),
+    ...(o.excessSumKw === undefined ? {} : { excessSumKw: reqFin(o, "excessSumKw", 0) }),
+    ...(o.maxShortfallKw === undefined ? {} : { maxShortfallKw: optFin(o, "maxShortfallKw", 0) }),
+    ...(o.pinballSumKw === undefined ? {} : { pinballSumKw: reqFin(o, "pinballSumKw", 0) }),
   };
 }
 
@@ -130,6 +142,60 @@ function parseExceedance(raw: unknown): ActiveModelExceedance {
   };
 }
 
+function parseForwardPoint(raw: unknown): ActiveModelForwardPoint {
+  const o = asObj(raw, "forwardOutlook point");
+  return {
+    tsUtc: reqInt(o, "tsUtc", 0), forecastKw: reqFin(o, "forecastKw"),
+    forecasterId: optStr(o, "forecasterId"), originUtc: reqInt(o, "originUtc", 0),
+  };
+}
+
+function parseForwardBucket(raw: unknown): ActiveModelForwardBucket {
+  const o = asObj(raw, "forwardOutlook bucket");
+  return {
+    bucketStartUtc: reqInt(o, "bucketStartUtc", 0), forecastMinKw: reqFin(o, "forecastMinKw"),
+    forecastMeanKw: reqFin(o, "forecastMeanKw"), forecastMaxKw: reqFin(o, "forecastMaxKw"),
+    slotCount: reqInt(o, "slotCount", 1), forecasterId: optStr(o, "forecasterId"),
+  };
+}
+
+function parseForwardOutlook(raw: unknown): ActiveModelForwardOutlook {
+  const o = asObj(raw, "forwardOutlook");
+  const startUtc = reqInt(o, "startUtc", 0);
+  return {
+    startUtc, endUtc: reqInt(o, "endUtc", startUtc), resolutionSeconds: reqInt(o, "resolutionSeconds", 1),
+    slotCount: reqInt(o, "slotCount", 0), latestOriginUtc: optInt(o, "latestOriginUtc", 0),
+    maxForecastKw: optFin(o, "maxForecastKw"), maxForecastUtc: optInt(o, "maxForecastUtc", 0),
+    meanForecastKw: optFin(o, "meanForecastKw"),
+    points: asArr(o.points, "forwardOutlook.points").map(parseForwardPoint),
+    buckets: asArr(o.buckets, "forwardOutlook.buckets").map(parseForwardBucket),
+  };
+}
+
+function parseBlendedWindow(raw: unknown, expectedKey: ActiveModelWindowKey): ActiveModelBlendedWindow {
+  const o = asObj(raw, `blendedWindows.${expectedKey}`);
+  return {
+    windowKey: expectedKey, seriesCount: reqInt(o, "seriesCount", 0),
+    coveragePct: optFin(o, "coveragePct", 0, 100), normalizedPinballPct: optFin(o, "normalizedPinballPct", 0),
+    meanPinballKw: optFin(o, "meanPinballKw", 0), abstentionRatePct: optFin(o, "abstentionRatePct", 0, 100),
+    exceedanceCount: reqInt(o, "exceedanceCount", 0), evaluatedSlots: reqInt(o, "evaluatedSlots", 0),
+    scoredSlots: reqInt(o, "scoredSlots", 0), maxShortfallKw: optFin(o, "maxShortfallKw", 0),
+  };
+}
+
+function parseHorizonSummary(raw: unknown): ActiveModelHorizonSummary {
+  const o = asObj(raw, "horizons entry");
+  const status = reqStr(o, "status") as SectionStatus;
+  if (!SECTION_STATUSES.includes(status)) throw new SchemaValidationError(`invalid horizon status: ${status}`);
+  return {
+    slug: reqStr(o, "slug"), horizonSeconds: reqInt(o, "horizonSeconds", 1), label: reqStr(o, "label"),
+    sectionId: reqStr(o, "sectionId"), dataPath: reqStr(o, "dataPath"), status,
+    generatedAt: reqStr(o, "generatedAt"), summary: reqStr(o, "summary", true),
+    activeForecasterId: optStr(o, "activeForecasterId"), coverage30dPct: optFin(o, "coverage30dPct", 0, 100),
+    normalizedPinball30dPct: optFin(o, "normalizedPinball30dPct", 0), exceedances30d: optInt(o, "exceedances30d", 0),
+  };
+}
+
 function parseSeries(raw: unknown): ActiveModelSeriesPayload {
   const o = asObj(raw, "series");
   const winObj = asObj(o.windows, "series.windows");
@@ -137,6 +203,7 @@ function parseSeries(raw: unknown): ActiveModelSeriesPayload {
   for (const k of ACTIVE_MODEL_WINDOW_KEYS) windows[k] = parseWindow(winObj[k], k);
   const exceedances30d = asArr(o.exceedances30d, "exceedances30d").map(parseExceedance);
   const totalExceedances30d = reqInt(o, "totalExceedances30d", exceedances30d.length);
+  const forwardOutlook = o.forwardOutlook === undefined || o.forwardOutlook === null ? undefined : parseForwardOutlook(o.forwardOutlook);
   return {
     seriesId: reqStr(o, "seriesId"), source: reqStr(o, "source"), level: reqStr(o, "level"),
     key: optStr(o, "key"), label: reqStr(o, "label"), shortLabel: reqStr(o, "shortLabel"),
@@ -144,6 +211,7 @@ function parseSeries(raw: unknown): ActiveModelSeriesPayload {
     windows, detail24h: asArr(o.detail24h, "detail24h").map(parseDetailPoint),
     hourly30d: asArr(o.hourly30d, "hourly30d").map(parseHourlyBucket),
     exceedances30d, totalExceedances30d, exceedancesTruncated: reqBool(o, "exceedancesTruncated"),
+    ...(forwardOutlook === undefined ? {} : { forwardOutlook }),
   };
 }
 
@@ -151,12 +219,25 @@ export function parseActiveModelPayload(raw: unknown): ActiveModelPayload {
   const o = asObj(raw, "active_model payload");
   const activeForecaster =
     o.activeForecaster === null || o.activeForecaster === undefined ? null : parseEntry(o.activeForecaster);
+  let blendedWindows: Record<ActiveModelWindowKey, ActiveModelBlendedWindow> | undefined;
+  if (o.blendedWindows !== undefined && o.blendedWindows !== null) {
+    const bwObj = asObj(o.blendedWindows, "blendedWindows");
+    blendedWindows = {} as Record<ActiveModelWindowKey, ActiveModelBlendedWindow>;
+    for (const k of ACTIVE_MODEL_WINDOW_KEYS) {
+      if (bwObj[k] !== undefined) blendedWindows[k] = parseBlendedWindow(bwObj[k], k);
+    }
+  }
+  const horizons = o.horizons === undefined ? undefined : asArr(o.horizons, "horizons").map(parseHorizonSummary);
   return {
     schemaVersion: reqInt(o, "schemaVersion", 1), timezone: reqStr(o, "timezone"),
-    horizonSeconds: reqInt(o, "horizonSeconds", 1), targetQuantile: reqUnitInterval(o, "targetQuantile"),
+    horizonSeconds: reqInt(o, "horizonSeconds", 1),
+    ...(o.horizonSlug === undefined ? {} : { horizonSlug: reqStr(o, "horizonSlug") }),
+    targetQuantile: reqUnitInterval(o, "targetQuantile"),
     windowDays: reqInt(o, "windowDays", 1), asOfUtc: reqInt(o, "asOfUtc", 0),
     objective: parseObjective(o.objective), activeForecaster,
     timeline: asArr(o.timeline, "timeline").map(parseEntry),
+    ...(blendedWindows === undefined ? {} : { blendedWindows }),
+    ...(horizons === undefined ? {} : { horizons }),
     series: asArr(o.series, "series").map(parseSeries),
   };
 }

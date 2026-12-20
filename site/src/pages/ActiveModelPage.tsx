@@ -1,12 +1,14 @@
 import { useState, type ReactElement } from "react";
 import {
   ActiveForecasterHeaderCard,
+  ActiveHorizonSelector,
   TimelineAndExceedancesCards,
   TrailingWindowsCard,
+  formatHorizonSlugLabel,
 } from "../components/ActiveModelViews";
 import { ForecastVsActualChart } from "../components/ForecastVsActualChart";
 import { StatusBadge } from "../components/StatusBadge";
-import type { ActiveModelPayload, ActiveModelSeriesPayload } from "../data/types";
+import type { ActiveModelHorizonSummary, ActiveModelPayload } from "../data/types";
 import { parseActiveModelPayload } from "../data/validators";
 import type { PageProps } from "./pageProps";
 
@@ -21,40 +23,28 @@ function safeActiveModelPayload(
   }
 }
 
-function SeriesSwitcher({
-  seriesList, selectedId, onSelect,
-}: {
-  readonly seriesList: readonly ActiveModelSeriesPayload[];
-  readonly selectedId: string;
-  readonly onSelect: (seriesId: string) => void;
-}): ReactElement {
-  return (
-    <div className="segmented" role="group" aria-label="Canonical benchmark series">
-      {seriesList.map((s) => {
-        const cov = s.windows["30d"].coveragePct;
-        const covLabel = cov === null ? "n/a" : `${cov.toFixed(2)}%`;
-        const active = s.seriesId === selectedId;
-        return (
-          <button
-            key={s.seriesId}
-            type="button"
-            className={`seg-btn ${active ? "seg-btn--active" : ""}`}
-            aria-pressed={active}
-            onClick={() => onSelect(s.seriesId)}
-          >
-            {s.label} <span className="mono">({covLabel} 30d)</span>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
+export function ActiveModelPage({
+  entry, snapshot, timeZone, sections, onLoadCompanion,
+}: PageProps): ReactElement {
+  const primaryData = safeActiveModelPayload(snapshot?.payload);
+  const horizons = primaryData?.horizons ?? [];
+  const primarySlug = primaryData ? formatHorizonSlugLabel(primaryData.horizonSeconds, primaryData.horizonSlug) : "1h";
+  const [selectedHorizonSlug, setSelectedHorizonSlug] = useState<string | null>(null);
+  const [selectedSeriesIds, setSelectedSeriesIds] = useState<readonly string[] | null>(null);
 
-export function ActiveModelPage({ entry, snapshot, timeZone }: PageProps): ReactElement {
-  const data = safeActiveModelPayload(snapshot?.payload);
-  const [selectedSeriesId, setSelectedSeriesId] = useState<string | null>(null);
+  const activeSlug = selectedHorizonSlug ?? primarySlug;
+  const activeHorizonMeta = horizons.find((h) => h.slug === activeSlug) ?? null;
+  const activeSnap = activeHorizonMeta && activeSlug !== primarySlug
+    ? (sections?.[activeHorizonMeta.sectionId] ?? null)
+    : snapshot;
+  const data = safeActiveModelPayload(activeSnap?.payload) ?? (activeSlug === primarySlug ? primaryData : null);
 
-  if (!snapshot || !data || !data.activeForecaster || data.series.length === 0) {
+  const handleSelectHorizon = (h: ActiveModelHorizonSummary): void => {
+    setSelectedHorizonSlug(h.slug);
+    if (h.slug !== primarySlug) onLoadCompanion?.(h.sectionId, h.dataPath);
+  };
+
+  if (!snapshot || !primaryData || (!data && activeSlug === primarySlug)) {
     return (
       <section className="card">
         <div className="card-head">
@@ -68,35 +58,67 @@ export function ActiveModelPage({ entry, snapshot, timeZone }: PageProps): React
     );
   }
 
-  const activeSeries =
-    data.series.find((s) => s.seriesId === selectedSeriesId) ?? data.series[0];
+  if (!data || !data.activeForecaster || data.series.length === 0) {
+    return (
+      <div className="stack">
+        <ActiveHorizonSelector horizons={horizons} selectedSlug={activeSlug} onSelect={handleSelectHorizon} />
+        <section className="card">
+          <div className="card-head">
+            <h2>{entry.title} ({activeSlug})</h2>
+            <StatusBadge status={activeHorizonMeta?.status ?? entry.status} />
+          </div>
+          <p className="meta">
+            {activeHorizonMeta && !activeSnap
+              ? `Loading ${activeHorizonMeta.label} snapshot…`
+              : (activeHorizonMeta?.summary || entry.summary || "Awaiting first Active Forecaster snapshot from agents-vm.")}
+          </p>
+        </section>
+      </div>
+    );
+  }
+
+  const validIds = new Set(data.series.map((s) => s.seriesId));
+  const filteredSelected = (selectedSeriesIds ?? []).filter((id) => validIds.has(id));
+  const effectiveSelectedIds = filteredSelected.length > 0 ? filteredSelected : [data.series[0].seriesId];
+  const selectedSeriesList = data.series.filter((s) => effectiveSelectedIds.includes(s.seriesId));
+  const primarySeries = selectedSeriesList[0] ?? data.series[0];
+
+  const handleToggleSeries = (seriesId: string): void => {
+    setSelectedSeriesIds((prev) => {
+      const cur = (prev ?? [data.series[0].seriesId]).filter((id) => validIds.has(id));
+      const base = cur.length > 0 ? cur : [data.series[0].seriesId];
+      if (base.includes(seriesId)) return base.length > 1 ? base.filter((id) => id !== seriesId) : base;
+      return [...base, seriesId];
+    });
+  };
+  const handleSoloSeries = (seriesId: string): void => setSelectedSeriesIds([seriesId]);
+  const handleSelectAllSeries = (): void => setSelectedSeriesIds(data.series.map((s) => s.seriesId));
 
   return (
     <div className="stack">
+      <ActiveHorizonSelector horizons={horizons} selectedSlug={activeSlug} onSelect={handleSelectHorizon} />
       <ActiveForecasterHeaderCard
         title={entry.title}
-        status={snapshot.status}
+        status={activeSnap?.status ?? snapshot.status}
         data={data}
         active={data.activeForecaster}
         timeZone={timeZone}
-        seriesSwitcher={(
-          <SeriesSwitcher
-            seriesList={data.series}
-            selectedId={activeSeries.seriesId}
-            onSelect={setSelectedSeriesId}
-          />
-        )}
       />
-      <TrailingWindowsCard series={activeSeries} />
+      <TrailingWindowsCard seriesList={data.series} blendedWindows={data.blendedWindows} />
       <ForecastVsActualChart
-        series={activeSeries}
+        series={primarySeries}
+        allSeries={data.series}
+        selectedSeriesIds={effectiveSelectedIds}
+        onToggleSeries={handleToggleSeries}
+        onSoloSeries={handleSoloSeries}
+        onSelectAllSeries={handleSelectAllSeries}
         timeline={data.timeline}
         horizonSeconds={data.horizonSeconds}
         targetQuantile={data.targetQuantile}
         asOfUtc={data.asOfUtc}
         timeZone={timeZone}
       />
-      <TimelineAndExceedancesCards timeline={data.timeline} series={activeSeries} timeZone={timeZone} />
+      <TimelineAndExceedancesCards timeline={data.timeline} selectedSeries={selectedSeriesList} timeZone={timeZone} />
     </div>
   );
 }

@@ -18,6 +18,7 @@ function renderBody(
   timeZone: string,
   onNavigate: (sectionId: string) => void,
   onRefresh: () => void,
+  onLoadCompanion: (sectionId: string, dataPath: string) => void,
 ): ReactElement {
   if (!state.manifest) {
     if (state.phase === "error") {
@@ -54,6 +55,8 @@ function renderBody(
       snapshot={snapshot}
       onNavigate={onNavigate}
       timeZone={timeZone}
+      sections={state.sections}
+      onLoadCompanion={onLoadCompanion}
     />
   );
 }
@@ -85,6 +88,9 @@ export function App({ router, controller, registry, ports }: AppProps): ReactEle
   const timeZone = ports.clock.timeZone();
   const handleNavigate = (sectionId: string): void => router.navigate(sectionId);
   const handleRefresh = (): void => { void controller.refreshNow(); };
+  const handleLoadCompanion = (sectionId: string, dataPath: string): void => {
+    void controller.loadCompanionSection(sectionId, dataPath);
+  };
 
   return (
     <Layout
@@ -97,7 +103,7 @@ export function App({ router, controller, registry, ports }: AppProps): ReactEle
       onNavigate={handleNavigate}
       onRefresh={handleRefresh}
     >
-      {renderBody(refreshState, registry, timeZone, handleNavigate, handleRefresh)}
+      {renderBody(refreshState, registry, timeZone, handleNavigate, handleRefresh, handleLoadCompanion)}
     </Layout>
   );
 }
