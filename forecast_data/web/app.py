@@ -262,7 +262,7 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
             return
 
     def _send_json(self, status: int, payload: object) -> None:
-        raw = json.dumps(_sanitize_json(payload), allow_nan=False).encode("utf-8")
+        raw = json.dumps(_sanitize_json(payload), allow_nan=False, separators=(",", ":")).encode("utf-8")
         self._send_bytes(status, raw, "application/json; charset=utf-8", cache_control="no-store")
 
     def _serve_static(self, rel_path: str) -> None:
