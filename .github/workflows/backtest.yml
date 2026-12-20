@@ -8,8 +8,8 @@ on:
     paths:
       - "forecasting/**"
   schedule:
-    # Sunday 20:00 UTC (12:00 PST / 13:00 PDT), 4-5 hours before the Sunday 17:00 Pacific promotion timer.
-    - cron: "0 20 * * 0"
+    # Sunday 19:17 UTC (11:17 PST / 12:17 PDT), off the :00 cron spike and ~5-6h before the Sunday 17:00 Pacific promotion timer.
+    - cron: "17 19 * * 0"
   workflow_dispatch:
     inputs:
       spec_path:
