@@ -213,6 +213,47 @@ class SiteBuilderTest(unittest.TestCase):
             self.assertEqual(by_id["active_model"].summary, "fresh active model")
             validate_bundle(out_dir)
 
+    def test_publishes_and_validates_horizon_companion_snapshots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "out"
+            store = InMemoryHistoryStore()
+            store.save_latest(SectionSnapshot(
+                section_id="active_model", category=SectionCategory.FORECASTING, title="Active Forecaster",
+                generated_at=_T1, status=SectionStatus.OK, summary="1h ok", payload={"horizonSeconds": 3600}, history=(),
+            ))
+            store.save_latest(SectionSnapshot(
+                section_id="active_model_1w", category=SectionCategory.FORECASTING, title="Active Forecaster (1w)",
+                generated_at=_T1, status=SectionStatus.OK, summary="1w ok",
+                payload={"activeForecaster": {"forecasterId": "seasonal@1"}, "blendedWindows": {"30d": {"coveragePct": 99.8, "normalizedPinballPct": 0.4, "exceedanceCount": 2}}},
+                history=(),
+            ))
+            store.save_latest(SectionSnapshot(
+                section_id="models", category=SectionCategory.FORECASTING, title="Model Performance",
+                generated_at=_T1, status=SectionStatus.OK, summary="models 1h", payload={"leaderboard": []}, history=(),
+            ))
+            store.save_latest(SectionSnapshot(
+                section_id="models_1w", category=SectionCategory.FORECASTING, title="Model Performance (1w)",
+                generated_at=_T1, status=SectionStatus.OK, summary="models 1w",
+                payload={"leaderboard": [{"modelAlias": "seasonal"}], "skippedModels": [{"modelAlias": "flowstate"}], "recentRuns": [{"bestModelAlias": "seasonal"}]},
+                history=(),
+            ))
+            reg = CollectorRegistry((
+                ExternalSnapshotCollector("active_model", SectionCategory.FORECASTING, "Active Forecaster", "Live."),
+                ExternalSnapshotCollector("models", SectionCategory.FORECASTING, "Model Performance", "Backtests."),
+            ))
+            builder = SiteBuilder(reg, store, FakeClock(_T1), FakeGitReader(GitMetadata(_SHA, _SHORT, _T0)))
+            res = builder.build(BuildConfig(repo_dir=Path(tmp), out_dir=out_dir, write_history=False))
+            self.assertEqual([s.section_id for s in res.manifest.sections], ["active_model", "models"])
+            self.assertTrue((out_dir / "data" / "sections" / "active_model_1w.json").is_file())
+            self.assertTrue((out_dir / "data" / "sections" / "models_1w.json").is_file())
+            am_raw = json.loads((out_dir / "data" / "sections" / "active_model.json").read_text(encoding="utf-8"))
+            self.assertEqual(am_raw["payload"]["horizons"][0]["sectionId"], "active_model_1w")
+            self.assertEqual(am_raw["payload"]["horizons"][0]["activeForecasterId"], "seasonal@1")
+            validate_bundle(out_dir)
+            (out_dir / "data" / "sections" / "models_1w.json").unlink()
+            with self.assertRaises(ValidationError):
+                validate_bundle(out_dir)
+
 
 class ValidateBundleTest(unittest.TestCase):
     def _build_valid(self, out_dir: Path) -> None:
