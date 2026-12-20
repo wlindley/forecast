@@ -17,6 +17,7 @@ import {
 import { ActiveModelPage } from "./ActiveModelPage";
 import { CodeQualityPage } from "./CodeQualityPage";
 import { CodeReviewPage } from "./CodeReviewPage";
+import { DataGranularityPage } from "./DataGranularityPage";
 import { ModelsPage } from "./ModelsPage";
 import { OpsHarnessPage } from "./OpsHarnessPage";
 import { DuplicatePageError, PageRegistry, createDefaultPageRegistry } from "./registry";
@@ -66,6 +67,7 @@ describe("PageRegistry and pages", () => {
     expect(registry.resolve("code_review")).toBe(CodeReviewPage);
     expect(registry.resolve("pipeline_health")).toBe(PipelineHealthPage);
     expect(registry.resolve("ops_harness")).toBe(OpsHarnessPage);
+    expect(registry.resolve("data_granularity")).toBe(DataGranularityPage);
     expect(registry.resolve("unknown_section")).toBe(SectionPlaceholderPage);
     const registeredIds = registry.registeredIds();
     expect(registeredIds[0]).toBe("overview");
@@ -79,6 +81,7 @@ describe("PageRegistry and pages", () => {
         "code_quality",
         "code_review",
         "ops_harness",
+        "data_granularity",
       ]),
     );
 
