@@ -44,7 +44,7 @@ export function GranularityOverviewTable({
             <tr>
               <th>Granularity</th>
               <th>Eligible</th>
-              {GRANULARITY_COLUMNS.map((c) => <th key={c.key} className="num">{c.label}</th>)}
+              {GRANULARITY_COLUMNS.map((c) => <th key={c.key} className="num" title={c.tip}>{c.label}</th>)}
             </tr>
           </thead>
           <tbody>
@@ -101,7 +101,7 @@ export function GranularityBreakdownTable({
   const [minCompText, setMinCompText] = useState("");
   const [hideEmbedded, setHideEmbedded] = useState(true);
   const [hideNegativeMin, setHideNegativeMin] = useState(false);
-  const [sortKey, setSortKey] = useState<GranularityMetricKey>("p999");
+  const [sortKey, setSortKey] = useState<GranularityMetricKey>("r1hUp");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const rawRows = level.windows[windowKey]?.rows ?? [];
   const minP50 = minP50Text.trim() !== "" && Number.isFinite(Number(minP50Text)) ? Number(minP50Text) : null;
@@ -133,7 +133,7 @@ export function GranularityBreakdownTable({
               <th>Series</th>
               <th className="num">Active</th>
               {GRANULARITY_COLUMNS.map((c) => (
-                <th key={c.key} className="num">
+                <th key={c.key} className="num" title={c.tip}>
                   <button type="button" className={`sort-btn ${sortKey === c.key ? "sort-btn--active" : ""}`} onClick={() => toggleSort(c.key)}>
                     {c.label}{sortKey === c.key ? (sortDir === "desc" ? " ↓" : " ↑") : ""}
                   </button>
