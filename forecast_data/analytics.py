@@ -317,6 +317,28 @@ class DailyCompletenessRow:
 
 
 @dataclass(frozen=True)
+class CompletenessWindowRow:
+    window: str
+    start_utc: int
+    end_utc: int
+    expected_slots: int
+    valid_slots: int
+    mean_kw: float | None
+    max_kw: float | None
+    active_entities: float
+
+    @property
+    def completeness_pct(self) -> float:
+        return 0.0 if self.expected_slots <= 0 else min(100.0, 100.0 * self.valid_slots / self.expected_slots)
+
+
+@dataclass(frozen=True)
+class SourcePipelineCompleteness:
+    windows: tuple[CompletenessWindowRow, ...]
+    daily: tuple[DailyCompletenessRow, ...]
+
+
+@dataclass(frozen=True)
 class DiurnalBin:
     hour: int
     count: int
@@ -803,6 +825,31 @@ class AnalyticsService:
             ).fetchall()
         return _build_daily_completeness_rows(raw, start_utc, end_utc)
 
+    def get_pipeline_completeness(
+        self, source: str, anchor_utc: int, *,
+        windows: Sequence[tuple[str, int]], daily_start_utc: int,
+    ) -> SourcePipelineCompleteness:
+        anchor = validate_5m_timestamp(anchor_utc)
+        win_ranges = [(lbl, max(0, anchor - span), anchor) for lbl, span in windows]
+        min_start = min([daily_start_utc, *(w[1] for w in win_ranges)])
+        resolved = self._resolve_query(SeriesQuery(source=source, start_utc=min_start, end_utc=anchor))
+        key_override = resolved.single_key_override(resolved.single_series_key())
+        scan_start = _obs_scan_start(resolved, min_start)
+        with self._query_slot(), self._store.open_query_connection(
+            source=source, start_utc=scan_start, end_utc=anchor,
+            include_covariates=False, include_dimensions=False,
+        ) as con:
+            spans = _maybe_prepare_hier_map(con, self._store, resolved, key_override, scan_start, anchor)
+            base_sql, base_params = _base_5m_cte(resolved, min_start, anchor, keys_override=key_override, hier_spans=spans)
+            con.execute(f"CREATE TEMP TABLE _ph_base AS ({base_sql})", base_params)
+            win_sql, win_params = _build_completeness_union_sql(win_ranges)
+            win_raw = con.execute(win_sql, win_params).fetchall()
+            daily_raw = _query_daily_from_temp(con, daily_start_utc, anchor)
+        return SourcePipelineCompleteness(
+            _build_completeness_window_rows(win_raw),
+            _build_daily_completeness_rows(daily_raw, daily_start_utc, anchor),
+        )
+
     def get_profile(self, query: SeriesQuery, *, bins: int = 30) -> ProfileResponse:
         if bins < 1 or bins > 200:
             raise ValueError(f"bins must be in 1..200, got {bins!r}")
@@ -885,6 +932,38 @@ def _build_stats_union_sql(windows: list[tuple[str, int, int]]) -> tuple[str, li
         )
         params.extend([lbl, w_start, w_end, w_start, w_end])
     return f"SELECT * FROM ({' UNION ALL '.join(unions)}) ORDER BY ord", params
+
+
+def _build_completeness_union_sql(windows: list[tuple[str, int, int]]) -> tuple[str, list[object]]:
+    unions: list[str] = []
+    params: list[object] = []
+    for idx, (lbl, w_start, w_end) in enumerate(windows):
+        unions.append(
+            f"SELECT {idx} AS ord, ? AS win, ? AS ws, ? AS we, COUNT(load_kw), AVG(load_kw), MAX(load_kw), "
+            "COALESCE(AVG(active_entities) FILTER (WHERE load_kw IS NOT NULL), 0.0) "
+            "FROM _ph_base WHERE timestamp_utc >= ? AND timestamp_utc < ?"
+        )
+        params.extend([lbl, w_start, w_end, w_start, w_end])
+    return f"SELECT * FROM ({' UNION ALL '.join(unions)}) ORDER BY ord", params
+
+
+def _build_completeness_window_rows(raw: Sequence[tuple[Any, ...]]) -> tuple[CompletenessWindowRow, ...]:
+    return tuple(
+        CompletenessWindowRow(
+            str(r[1]), int(r[2]), int(r[3]), max(1, (int(r[3]) - int(r[2])) // INTERVAL_SECONDS),
+            int(r[4]), r[5], r[6], float(r[7] or 0.0),
+        )
+        for r in raw
+    )
+
+
+def _query_daily_from_temp(con: _QueryCon, start_utc: int, end_utc: int) -> list[tuple[Any, ...]]:
+    return con.execute(
+        "SELECT (timestamp_utc // 86400) * 86400 AS day_utc, COUNT(load_kw), "
+        "COALESCE(AVG(active_entities) FILTER (WHERE load_kw IS NOT NULL), 0.0) "
+        "FROM _ph_base WHERE timestamp_utc >= ? AND timestamp_utc < ? GROUP BY day_utc ORDER BY day_utc",
+        [start_utc, end_utc],
+    ).fetchall()
 
 
 def _query_diurnal(con: _QueryCon, tz: str) -> tuple[tuple[DiurnalBin, ...], tuple[DiurnalBin, ...]]:

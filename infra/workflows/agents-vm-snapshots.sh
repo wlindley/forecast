@@ -28,6 +28,29 @@ collect_horizon_active_models() {
   done
 }
 
+collect_pipeline_health() {
+  local history_dir=$1
+  local timeout=${PIPELINE_HEALTH_TIMEOUT_SECONDS:-90}
+  local max_attempts=${PIPELINE_HEALTH_MAX_ATTEMPTS:-2}
+  local retry_delay=${PIPELINE_HEALTH_RETRY_DELAY_SECONDS:-5}
+  local attempt=1
+  while (( attempt <= max_attempts )); do
+    if python3 -m status_page import-external \
+      --section pipeline_health \
+      --url http://127.0.0.1:8080/api/snapshots/pipeline_health \
+      --history-dir "${history_dir}" \
+      --timeout "${timeout}"; then
+      return 0
+    fi
+    if (( attempt < max_attempts )); then
+      echo "Retrying pipeline_health collection (${attempt}/${max_attempts})..." >&2
+      sleep "${retry_delay}"
+    fi
+    attempt=$((attempt + 1))
+  done
+  return 1
+}
+
 collect_data_granularity() {
   local history_dir=$1
   local timeout=${DATA_GRANULARITY_TIMEOUT_SECONDS:-180}
@@ -41,7 +64,6 @@ collect_data_granularity() {
 collect_sections() {
   local history_dir=$1
   local max_age=${ACTIVE_MODEL_MAX_AGE_SECONDS:-3600}
-  local health_timeout=${PIPELINE_HEALTH_TIMEOUT_SECONDS:-60}
   local failed=()
 
   check_db_readiness || failed+=("db_readiness")
@@ -53,11 +75,7 @@ collect_sections() {
     failed+=("active_model")
   fi
   collect_horizon_active_models "${history_dir}" "${max_age}"
-  if ! python3 -m status_page import-external \
-    --section pipeline_health \
-    --url http://127.0.0.1:8080/api/snapshots/pipeline_health \
-    --history-dir "${history_dir}" \
-    --timeout "${health_timeout}"; then
+  if ! collect_pipeline_health "${history_dir}"; then
     failed+=("pipeline_health")
   fi
   collect_data_granularity "${history_dir}" || failed+=("data_granularity")

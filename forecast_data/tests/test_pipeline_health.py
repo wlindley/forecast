@@ -30,18 +30,35 @@ from forecast_data.pipeline_health import (
     LIVE_WARN_AFTER_SECONDS,
     RECONCILED_STALE_AFTER_SECONDS,
     RECONCILED_WARN_AFTER_SECONDS,
+    PipelineHealthCache,
     build_pipeline_health_snapshot,
     evaluate_lag_status,
 )
 from forecast_data.sources.registry import default_source_specs, live_enabled_source_ids
 from forecast_data.state import StateDb
-from forecast_data.storage.duckdb_store import DuckDbParquetStore
+from forecast_data.storage.duckdb_store import DuckDbParquetStore, ScopedDuckDbConnection
 from forecast_data.web.app import create_server
 
 _NOW = datetime(2026, 12, 12, 21, 0, 0, tzinfo=timezone.utc)
 _NOW_UTC = to_epoch_utc(_NOW)
 _SECRET_BUCKET = "gs://private-forecast-backups-secret/prod"
 _SECRET_DETAIL = "Traceback: leaked_api_key=supersecret123"
+
+
+class _CountingStore(DuckDbParquetStore):
+    def __init__(self, data_dir: pathlib.Path) -> None:
+        super().__init__(data_dir)
+        self.query_opens = 0
+
+    def open_query_connection(
+        self, *, source: str | None = None, start_utc: int | None = None,
+        end_utc: int | None = None, include_covariates: bool = True, include_dimensions: bool = True,
+    ) -> ScopedDuckDbConnection:
+        self.query_opens += 1
+        return super().open_query_connection(
+            source=source, start_utc=start_utc, end_utc=end_utc,
+            include_covariates=include_covariates, include_dimensions=include_dimensions,
+        )
 
 
 def _seed_store(data_dir: pathlib.Path, *, nz_lag_s: int = 24 * 3600, backup_age_s: int = 6 * 3600) -> DuckDbParquetStore:
@@ -135,6 +152,32 @@ class PipelineHealthUnitTest(unittest.TestCase):
             self.assertNotIn("bucket_uri", serialized)
             self.assertNotIn("bucketUri", serialized)
 
+    def test_snapshot_uses_single_query_pass_per_source_and_cache_invalidates_on_change(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = pathlib.Path(tmp)
+            _seed_store(data_dir)
+            store = _CountingStore(data_dir)
+            clock = FakeClock(_NOW)
+            analytics = AnalyticsService(store, clock, default_source_specs())
+            cache = PipelineHealthCache()
+
+            first = cache.get_or_build(analytics, live_enabled_sources=frozenset({"heatpump"}))
+            self.assertEqual(store.query_opens, 2)
+            second = cache.get_or_build(analytics, live_enabled_sources=frozenset({"heatpump"}))
+            self.assertEqual(store.query_opens, 2)
+            self.assertEqual(first, second)
+
+            clock.advance(INTERVAL_SECONDS)
+            cache.get_or_build(analytics, live_enabled_sources=frozenset({"heatpump"}))
+            self.assertEqual(store.query_opens, 4)
+
+            with StateDb(store.state_db_path) as state:
+                state.upsert_observations([
+                    Observation(align_5m_floor(_NOW_UTC), "heatpump", "hp1", 15.0, False, Quality.LIVE),
+                ])
+            cache.get_or_build(analytics, live_enabled_sources=frozenset({"heatpump"}))
+            self.assertEqual(store.query_opens, 6)
+
     def test_stale_live_source_and_stale_backup_mark_snapshot_stale(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = _seed_store(pathlib.Path(tmp), nz_lag_s=24 * 3600, backup_age_s=BACKUP_WARN_AFTER_SECONDS + 60)
@@ -154,10 +197,11 @@ class PipelineHealthUnitTest(unittest.TestCase):
 
 
 class PipelineHealthWebAndCliTest(unittest.TestCase):
-    def test_web_serves_dynamic_pipeline_health_and_respects_static_override(self) -> None:
+    def test_web_serves_dynamic_pipeline_health_caches_and_respects_static_override(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = pathlib.Path(tmp)
-            store = _seed_store(data_dir)
+            _seed_store(data_dir)
+            store = _CountingStore(data_dir)
             analytics = AnalyticsService(store, FakeClock(_NOW), default_source_specs())
             snaps_dir = data_dir / "snapshots"
             server = create_server(
@@ -173,6 +217,10 @@ class PipelineHealthWebAndCliTest(unittest.TestCase):
                     body = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(body["sectionId"], "pipeline_health")
                 self.assertEqual(body["status"], "ok")
+                self.assertEqual(store.query_opens, 2)
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/snapshots/pipeline_health") as resp_cached:
+                    self.assertEqual(json.loads(resp_cached.read().decode("utf-8")), body)
+                self.assertEqual(store.query_opens, 2)
                 override_path = snaps_dir / "pipeline_health" / "latest.json"
                 override_path.parent.mkdir(parents=True, exist_ok=True)
                 override_path.write_text(json.dumps({"sectionId": "pipeline_health", "override": True}), encoding="utf-8")
