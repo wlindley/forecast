@@ -110,6 +110,7 @@ from backtesting.snapshot import (
     MODELS_TITLE,
     build_models_snapshot,
     format_run_markdown,
+    models_section_id,
     write_models_snapshot,
 )
 from backtesting.specs import (
@@ -239,6 +240,7 @@ __all__ = [
     "load_slice_bundle",
     "merge_evaluation_summaries",
     "merge_pass_results",
+    "models_section_id",
     "open_bounded_duckdb_loader",
     "partition_compatible_models",
     "plan_incremental_run",

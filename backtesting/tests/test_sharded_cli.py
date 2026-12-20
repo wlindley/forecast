@@ -166,10 +166,12 @@ class ShardedCliPipelineTest(unittest.TestCase):
                 )
                 self.assertEqual(rc, 0, rerr)
             snap_out = root / "models-1h.json"
+            snap_dir = root / "horizon-snaps"
             mc, mout, merr = _invoke(
                 [
                     "merge-shards", "--bundle-dir", str(bundle_dir), "--shards-dir", str(shards_dir),
-                    "--out-dir", str(root / "merged"), "--snapshot-out", str(snap_out), "--json",
+                    "--out-dir", str(root / "merged"), "--snapshot-out", str(snap_out),
+                    "--snapshot-dir", str(snap_dir), "--json",
                 ],
                 reg=reg, clock=clock,
             )
@@ -178,6 +180,11 @@ class ShardedCliPipelineTest(unittest.TestCase):
             self.assertEqual([p["pass_name"] for p in merged["passes"]], ["h1h", "h2h"])
             snap = json.loads(snap_out.read_text(encoding="utf-8"))
             self.assertEqual(snap["payload"]["latestRun"]["horizonsSeconds"], [3600])
+            snap_1h = json.loads((snap_dir / "models_1h.json").read_text(encoding="utf-8"))
+            snap_2h = json.loads((snap_dir / "models_2h.json").read_text(encoding="utf-8"))
+            self.assertEqual(snap_1h["sectionId"], "models_1h")
+            self.assertEqual(snap_2h["sectionId"], "models_2h")
+            self.assertEqual([s["modelAlias"] for s in snap_2h["payload"]["skippedModels"]], ["short_heavy"])
             h2h_res = json.loads((root / "merged" / "h2h" / "run_result.json").read_text(encoding="utf-8"))
             self.assertEqual([s["model_alias"] for s in h2h_res["skipped_models"]], ["short_heavy"])
 

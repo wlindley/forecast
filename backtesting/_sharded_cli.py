@@ -36,7 +36,12 @@ from backtesting.sharding import (
     plan_shards,
 )
 from backtesting.slice_bundle import bundle_artifacts_dir, export_slice_bundle, load_slice_bundle
-from backtesting.snapshot import build_models_snapshot, format_run_markdown, write_models_snapshot
+from backtesting.snapshot import (
+    build_models_snapshot,
+    format_run_markdown,
+    models_section_id,
+    write_models_snapshot,
+)
 from backtesting.specs import ExperimentSpec, RunMode
 from backtesting.staging import StagingConfig, open_bounded_duckdb_loader
 
@@ -84,6 +89,8 @@ def _add_merge_runtime_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--artifact-bucket", default=None)
     p.add_argument("--snapshot-out", type=Path, default=None)
     p.add_argument("--previous-snapshot", type=Path, default=None)
+    p.add_argument("--snapshot-dir", type=Path, default=None)
+    p.add_argument("--previous-snapshot-dir", type=Path, default=None)
     p.add_argument("--merge-leaderboard", action="store_true")
     p.add_argument("--summary-md", type=Path, default=None)
     p.add_argument("--allow-partial", action="store_true")
@@ -300,6 +307,32 @@ def _publish_merged_candidates(
     )
 
 
+def _load_optional_json(path: Path | None) -> Mapping[str, Any] | None:
+    if path is None or not path.is_file():
+        return None
+    parsed = json.loads(path.read_text(encoding="utf-8"))
+    return parsed if isinstance(parsed, Mapping) else None
+
+
+def _write_per_horizon_snapshot(
+    args: argparse.Namespace, deps: Any, pass_plan: PassPlan, merge_res: ShardMergeResult,
+) -> None:
+    if args.snapshot_dir is None or len(pass_plan.spec.horizons_seconds) != 1:
+        return
+    sec_id = models_section_id(pass_plan.spec.horizons_seconds[0])
+    out_file = args.snapshot_dir / f"{sec_id}.json"
+    prev_file = (
+        out_file if out_file.is_file()
+        else (args.previous_snapshot_dir / f"{sec_id}.json" if args.previous_snapshot_dir is not None else None)
+    )
+    snap = build_models_snapshot(
+        merge_res.run_result, deps.clock, previous_snapshot=_load_optional_json(prev_file),
+        merge_leaderboard=pass_plan.merge_leaderboard or bool(args.merge_leaderboard),
+        failed_models=merge_res.missing_models, section_id=sec_id,
+    )
+    write_models_snapshot(snap, out_file)
+
+
 def _finalize_merged_pass(
     args: argparse.Namespace, deps: Any, pass_plan: PassPlan, merge_res: ShardMergeResult,
     pass_out: Path, prev_snap: Mapping[str, Any] | None, *,
@@ -307,6 +340,7 @@ def _finalize_merged_pass(
     artifact_bucket: str | None, forecaster_store: LocalForecasterStore | None, obj_store: ObjectStore | None,
 ) -> tuple[Mapping[str, Any] | None, CandidatePublishSummary | None]:
     _sync_trained_artifacts_to_store(pass_out, merge_res.trained_artifact_ids, forecaster_store)
+    _write_per_horizon_snapshot(args, deps, pass_plan, merge_res)
     next_prev = prev_snap
     if args.snapshot_out is not None and write_legacy_snapshot:
         snap = build_models_snapshot(

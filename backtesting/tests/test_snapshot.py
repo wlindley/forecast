@@ -666,7 +666,12 @@ class ModelsSnapshotMergeAndMarkdownTest(unittest.TestCase):
             (SeriesModelResult("persistence", "persistence", "1", ModelKind.DIRECT, SERIES, 604800, 0.999, _make_summary(0.3)),),
             skipped_models=(skip,),
         )
-        snap = build_models_snapshot(run, FakeClock(_NOW))
+        from backtesting.snapshot import models_section_id
+
+        snap = build_models_snapshot(run, FakeClock(_NOW), section_id=models_section_id(604800))
+        self.assertEqual(snap["sectionId"], "models_1w")
+        self.assertEqual(snap["payload"]["horizonSlug"], "1w")
+        self.assertEqual(snap["payload"]["horizonSeconds"], 604800)
         expected = [{"modelAlias": "flowstate_r1", "modelName": "flowstate_r1", "modelKind": "direct", "horizonSeconds": 604800, "reason": "exceeds cap"}]
         self.assertEqual(snap["payload"]["skippedModels"], expected)
         self.assertEqual(snap["payload"]["latestRun"]["skippedModels"], expected)

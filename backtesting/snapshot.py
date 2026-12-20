@@ -13,7 +13,7 @@ from typing import Any, Final
 from forecast_common.clock import Clock, format_iso_utc, require_utc
 from forecast_common.files import atomic_write_text
 from forecast_data import INTERVAL_SECONDS
-from forecasting import CANONICAL_TIMEZONE, format_pacific_iso
+from forecasting import CANONICAL_TIMEZONE, format_horizon_slug, format_pacific_iso
 
 from backtesting.engine import BacktestRunResult, SavedArtifactRecord, SeriesModelResult, SkippedModelRecord
 from backtesting.metrics import MetricQuantiles, TrialDistributionSummary
@@ -40,8 +40,13 @@ __all__ = [
     "MODELS_TITLE",
     "build_models_snapshot",
     "format_run_markdown",
+    "models_section_id",
     "write_models_snapshot",
 ]
+
+
+def models_section_id(horizon_seconds: int) -> str:
+    return f"{MODELS_SECTION_ID}_{format_horizon_slug(horizon_seconds)}"
 
 
 def _coerce_finite_json(value: Any) -> tuple[bool, Any]:
@@ -271,9 +276,10 @@ def _best_leaderboard_row(rows: Sequence[Mapping[str, Any]]) -> Mapping[str, Any
 
 def _build_history_point(
     run_result: BacktestRunResult, now_dt: datetime, leaderboard: Sequence[Mapping[str, Any]],
+    section_id: str = MODELS_SECTION_ID,
 ) -> dict[str, Any]:
     return {
-        "pointId": f"{run_result.run_id}-{MODELS_SECTION_ID}",
+        "pointId": f"{run_result.run_id}-{section_id}",
         "timestamp": format_iso_utc(now_dt),
         "metrics": {
             "runId": run_result.run_id, "mode": run_result.spec.mode.value,
@@ -316,6 +322,10 @@ class _HourlyBucketAcc:
     exceedance_count: int = 0
     abstained_count: int = 0
     slot_count: int = 0
+    evaluated_slots: int = 0
+    shortfall_sum: float = 0.0
+    excess_sum: float = 0.0
+    max_shortfall: float | None = None
 
     def add(self, actual_kw: float | None, pred_kw: float | None, *, is_exc: bool, abstained: bool) -> None:
         self.slot_count += 1
@@ -329,6 +339,11 @@ class _HourlyBucketAcc:
             if self.peak_key is None or key > self.peak_key:
                 self.peak_key = key
                 self.forecast_at_max_actual = pred_kw
+            if pred_kw is not None:
+                self.evaluated_slots += 1
+                self.shortfall_sum += sf
+                self.excess_sum += max(0.0, pred_kw - actual_kw)
+                self.max_shortfall = sf if self.max_shortfall is None else max(self.max_shortfall, sf)
         if pred_kw is not None:
             self.pred_sum += pred_kw
             self.pred_count += 1
@@ -344,7 +359,9 @@ class _HourlyBucketAcc:
             "actualMaxKw": self.actual_max, "forecastAtMaxActualKw": self.forecast_at_max_actual,
             "forecastMeanKw": (self.pred_sum / self.pred_count) if self.pred_count else None,
             "exceedanceCount": self.exceedance_count, "abstainedCount": self.abstained_count,
-            "slotCount": self.slot_count,
+            "slotCount": self.slot_count, "evaluatedSlots": self.evaluated_slots,
+            "shortfallSumKw": self.shortfall_sum, "excessSumKw": self.excess_sum,
+            "maxShortfallKw": self.max_shortfall,
         }
 
 
@@ -643,7 +660,7 @@ def _build_snapshot_payload(
     failed_models: tuple[str, ...],
 ) -> dict[str, Any]:
     recent_entry = _serialize_recent_run_entry(run_result, series_ids, sorted_results, _best_result(sorted_results))
-    return {
+    payload: dict[str, Any] = {
         "schemaVersion": MODELS_SCHEMA_VERSION, "timezone": CANONICAL_TIMEZONE,
         "latestRun": _serialize_latest_run(run_result, series_ids, failed_models=failed_models),
         "leaderboard": leaderboard, "traces": traces,
@@ -651,13 +668,18 @@ def _build_snapshot_payload(
         "monteCarloDistributions": [_serialize_mc_distribution(r) for r in sorted_results if r.monte_carlo is not None],
         "recentRuns": _merge_recent_runs(recent_entry, previous_snapshot),
     }
+    if len(run_result.spec.horizons_seconds) == 1:
+        hz = run_result.spec.horizons_seconds[0]
+        payload["horizonSeconds"] = hz
+        payload["horizonSlug"] = format_horizon_slug(hz)
+    return payload
 
 
 def build_models_snapshot(
     run_result: BacktestRunResult, clock: Clock, *,
     predictions_csv_path: Path | str | None = None,
     previous_snapshot: Mapping[str, Any] | None = None, merge_leaderboard: bool = False,
-    failed_models: Sequence[str] = (),
+    failed_models: Sequence[str] = (), section_id: str = MODELS_SECTION_ID,
 ) -> dict[str, Any]:
     now_dt = _validate_snapshot_inputs(run_result, clock, previous_snapshot, merge_leaderboard)
     sorted_results = sorted(run_result.results, key=_leaderboard_sort_key)
@@ -674,12 +696,14 @@ def build_models_snapshot(
     payload = _build_snapshot_payload(
         run_result, series_ids, sorted_results, leaderboard, traces, previous_snapshot, failed_tuple,
     )
+    slug = format_horizon_slug(run_result.spec.horizons_seconds[0]) if len(run_result.spec.horizons_seconds) == 1 else ""
+    title = MODELS_TITLE if section_id == MODELS_SECTION_ID or not slug else f"{MODELS_TITLE} ({slug})"
     return {
-        "schemaVersion": MODELS_SCHEMA_VERSION, "sectionId": MODELS_SECTION_ID,
-        "category": MODELS_CATEGORY, "title": MODELS_TITLE,
+        "schemaVersion": MODELS_SCHEMA_VERSION, "sectionId": section_id,
+        "category": MODELS_CATEGORY, "title": title,
         "generatedAt": format_iso_utc(now_dt), "status": "ok" if leaderboard else "pending",
         "freshnessMaxAgeSeconds": MODELS_FRESHNESS_SECONDS, "summary": summary,
-        "payload": payload, "history": [_build_history_point(run_result, now_dt, leaderboard)],
+        "payload": payload, "history": [_build_history_point(run_result, now_dt, leaderboard, section_id)],
     }
 
 
