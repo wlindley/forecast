@@ -9,6 +9,7 @@ from issue_agent.boundaries import (
     GitRunner,
     MergeOutcomeKind,
     ResolvedTreeState,
+    StalePullRequestError,
 )
 from issue_agent.conflict_check import (
     DEFAULT_MARKER_SIZE,
@@ -95,13 +96,17 @@ class GitShepherdRepo:
     def _checked(self, argv: list[str], cwd: str) -> str:
         done = self._exec(argv, cwd)
         if done.returncode != 0:
-            raise RuntimeError(f"git {argv[0]} failed (exit {done.returncode})")
+            detail = (str(done.stderr or "") or str(done.stdout or "")).strip()
+            suffix = f": {detail[:200]}" if detail else ""
+            raise RuntimeError(f"git {argv[0]} failed (exit {done.returncode}){suffix}")
         return str(done.stdout)
 
     def _has_merge_head(self, cwd: str) -> bool:
         return self._exec(["rev-parse", "--verify", "-q", "MERGE_HEAD"], cwd).returncode == 0
 
     def checkout_branch(self, cwd: str, branch: str) -> str:
+        if self._exec(["rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}"], cwd).returncode != 0:
+            raise StalePullRequestError(f"remote branch origin/{branch} not found")
         self._checked(["checkout", "-B", branch, f"origin/{branch}"], cwd)
         return self._checked(["rev-parse", "HEAD"], cwd).strip()
 
