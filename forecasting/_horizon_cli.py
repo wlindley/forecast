@@ -5,6 +5,7 @@ import json
 import pathlib
 import subprocess
 import sys
+import tempfile
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import TextIO
@@ -56,6 +57,19 @@ def run_horizon_inproc(
     return payload
 
 
+def _read_child_result(
+    result_path: pathlib.Path, stdout: str, horizon: int
+) -> tuple[dict[str, object], bool]:
+    raw = result_path.read_text(encoding="utf-8") if result_path.is_file() else stdout
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        return {"horizonSeconds": horizon, "error": f"invalid child JSON: {exc}"}, False
+    if not isinstance(parsed, dict):
+        return {"horizonSeconds": horizon, "error": "non-object child JSON"}, False
+    return parsed, True
+
+
 def run_horizon_subprocess(
     args: argparse.Namespace,
     horizon: int,
@@ -63,24 +77,21 @@ def run_horizon_subprocess(
     data_dir: pathlib.Path,
     env: Mapping[str, str],
 ) -> tuple[dict[str, object], bool]:
-    cmd = [
-        sys.executable, "-m", "forecasting.cli", "run",
-        "--data-dir", str(data_dir), "--horizon", str(horizon),
-        "--bootstrap-days", str(args.bootstrap_days), "--lookback-minutes", str(args.lookback_minutes),
-    ]
-    if horizon == CANONICAL_HORIZON_SECONDS and args.snapshot_out is not None:
-        cmd.extend(["--snapshot-out", str(args.snapshot_out)])
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, env=dict(env))
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout).strip() or f"exit code {proc.returncode}"
-        return {"horizonSeconds": horizon, "error": detail}, False
-    try:
-        parsed = json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        return {"horizonSeconds": horizon, "error": f"invalid child JSON: {exc}"}, False
-    if not isinstance(parsed, dict):
-        return {"horizonSeconds": horizon, "error": "non-object child JSON"}, False
-    return parsed, True
+    with tempfile.TemporaryDirectory(prefix="forecast-horizon-") as tmp_dir:
+        result_path = pathlib.Path(tmp_dir) / "result.json"
+        cmd = [
+            sys.executable, "-m", "forecasting.cli", "run",
+            "--data-dir", str(data_dir), "--horizon", str(horizon),
+            "--bootstrap-days", str(args.bootstrap_days), "--lookback-minutes", str(args.lookback_minutes),
+            "--result-out", str(result_path),
+        ]
+        if horizon == CANONICAL_HORIZON_SECONDS and args.snapshot_out is not None:
+            cmd.extend(["--snapshot-out", str(args.snapshot_out)])
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, env=dict(env))
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip() or f"exit code {proc.returncode}"
+            return {"horizonSeconds": horizon, "error": detail}, False
+        return _read_child_result(result_path, proc.stdout, horizon)
 
 
 def _assemble_multi_run_payload(results: Mapping[str, object]) -> dict[str, object]:

@@ -338,8 +338,15 @@ class ForecastingCliTest(unittest.TestCase):
 
     def test_isolated_subprocess_run_executes_all_horizons(self) -> None:
         import sys
+        from forecasting._horizon_cli import _read_child_result
 
         with tempfile.TemporaryDirectory() as tmp:
+            res_file = pathlib.Path(tmp) / "child.json"
+            res_file.write_text('{"command": "run", "horizonSeconds": 3600}\n', encoding="utf-8")
+            parsed, ok = _read_child_result(res_file, '0\n[noisy library log]\n{"command": "run"}\n', 3600)
+            self.assertTrue(ok)
+            self.assertEqual(parsed["horizonSeconds"], 3600)
+
             proc = subprocess.run(
                 [sys.executable, "-m", "forecasting.cli", "run", "--data-dir", tmp, "--bootstrap-days", "0", "--lookback-minutes", "15"],
                 capture_output=True, text=True, check=False,
