@@ -8,9 +8,11 @@ from datetime import date, datetime, timezone
 
 from forecast_common.testing import FakeClock
 from forecast_data.analytics import AnalyticsService
+from forecast_data.granularity_query import query_source_granularity
 from forecast_data.granularity_snapshot import (
     GRANULARITY_CATEGORY,
     GRANULARITY_SECTION_ID,
+    _serialize_level_window,
     build_granularity_snapshot,
     public_levels_for_source,
 )
@@ -20,6 +22,8 @@ from forecast_data.sources.heatpump import HEATPUMP_SPEC
 from forecast_data.sources.nz_emi import NZ_EMI_SPEC
 from forecast_data.state import StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
+from forecast_data.volatility import compute_level_summaries
+from forecast_data.volatility_models import LevelSummaryQuery
 
 T0 = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))
 
@@ -101,6 +105,41 @@ class GranularitySnapshotTest(unittest.TestCase):
         for lv in hp["levels"]:
             self.assertEqual(lv["traces"], {})
             self.assertEqual(lv["windows"]["30d"]["rows"], [])
+
+    def test_single_pass_query_matches_reference_summaries_and_traces(self) -> None:
+        with StateDb(self.store.state_db_path) as db:
+            db.replace_entity_hierarchy("nz_emi", [
+                HierarchyEntry("nz_emi", "OTA2201", "total", "NZ", date(2020, 1, 1), include_in_parent_rollup=True),
+                HierarchyEntry("nz_emi", "OTA2201", "island", "NI", date(2020, 1, 1), include_in_parent_rollup=True),
+                HierarchyEntry("nz_emi", "OTA2201", "region", "AUCK", date(2020, 1, 1), include_in_parent_rollup=True),
+                HierarchyEntry("nz_emi", "OTA2201", "network", "VECT", date(2020, 1, 1), include_in_parent_rollup=True),
+                HierarchyEntry("nz_emi", "EMB1", "total", "NZ", date(2020, 1, 1), include_in_parent_rollup=False),
+            ])
+        end_utc = T0 + 10 * 86400
+        obs = [
+            Observation(T0 + d * 86400 + s * 300, "nz_emi", "OTA2201", 15000.0 + d * 100 + s * 50, False, Quality.RECONCILED)
+            for d in range(10) for s in range(12)
+        ] + [
+            Observation(T0 + d * 86400 + s * 300, "nz_emi", "EMB1", 400.0 + s * 10, False, Quality.RECONCILED)
+            for d in range(10) for s in range(12)
+        ] + [
+            Observation(T0 + d * 86400 + s * 300, "heatpump", f"hp_{i}", 1.5 + i * 0.2 + s * 0.1, False, Quality.RECONCILED)
+            for d in range(10) for s in range(12) for i in range(6)
+        ]
+        self.store.write_observations(obs)
+        win_bounds = {"7d": (end_utc - 7 * 86400, end_utc), "30d": (end_utc - 30 * 86400, end_utc)}
+        for spec in (HEATPUMP_SPEC, NZ_EMI_SPEC):
+            lvls = public_levels_for_source(spec)
+            by_win, traces = query_source_granularity(self.store, spec, lvls, win_bounds)
+            for wname, (ws, we) in win_bounds.items():
+                ref = {r.level: r for r in compute_level_summaries(self.store, spec, LevelSummaryQuery(spec.source_id, lvls, ws, we))}
+                self.assertEqual(set(by_win[wname]), set(ref))
+                for lvl in lvls:
+                    self.assertEqual(
+                        _serialize_level_window(by_win[wname][lvl], min_active=0),
+                        _serialize_level_window(ref[lvl], min_active=0),
+                    )
+            self.assertEqual(traces, query_level_hourly_traces(self.store, spec, lvls, *win_bounds["30d"]))
 
 
 if __name__ == "__main__":
