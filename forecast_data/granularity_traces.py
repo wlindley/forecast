@@ -45,7 +45,19 @@ def _pack_trace_rows(rows: Sequence[tuple[Any, ...]], count: int) -> dict[str, l
     return dict(sorted(packed.items()))
 
 
-def _query_entity_traces(
+def pack_temp_base_traces(
+    con: QueryCon, start_utc: int, count: int, *, min_active: int
+) -> dict[str, list[TraceNumber]]:
+    rows = con.execute(
+        "SELECT group_key, ((timestamp_utc - ?) // ?) AS idx, "
+        "AVG(load_kw) FILTER (WHERE load_kw IS NOT NULL AND active_entities >= ?) "
+        "FROM _vol_base GROUP BY group_key, idx",
+        [start_utc, TRACE_STEP_SECONDS, min_active],
+    ).fetchall()
+    return _pack_trace_rows(rows, count)
+
+
+def query_entity_traces_on_con(
     con: QueryCon, spec: SourceSpec, start_utc: int, end_utc: int, count: int
 ) -> dict[str, list[TraceNumber]]:
     if not spec.allow_public_entity_ids:
@@ -91,7 +103,7 @@ def query_level_hourly_traces(
     ) as con:
         for lvl in levels:
             if lvl == "entity":
-                out[lvl] = _query_entity_traces(con, spec, start_utc, end_utc, count)
+                out[lvl] = query_entity_traces_on_con(con, spec, start_utc, end_utc, count)
             else:
                 out[lvl] = _query_aggregate_traces(con, store, spec, lvl, start_utc, end_utc, count)
     return out
