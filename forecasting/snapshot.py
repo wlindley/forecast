@@ -8,7 +8,12 @@ from forecast_common.clock import Clock, format_iso_utc, require_utc
 from forecast_common.validation import require_pos_int
 from forecast_data import INTERVAL_SECONDS, align_5m_floor, to_epoch_utc
 from forecasting.base import ContextLoader
-from forecasting.boundaries import ActiveForecasterEntry, ForecasterScheduleStore, ForecastLogStore
+from forecasting.boundaries import (
+    ActiveForecasterEntry,
+    ForecasterScheduleStore,
+    ForecastLogStore,
+    IssuedForecastRecord,
+)
 from forecasting.canonical import (
     CANONICAL_BENCHMARK_TARGETS,
     CANONICAL_HORIZON_SECONDS,
@@ -16,6 +21,7 @@ from forecasting.canonical import (
     CANONICAL_TIMEZONE,
     PACIFIC_ZONE,
     CanonicalSeriesTarget,
+    format_horizon_slug,
 )
 from forecasting.models import HistorySpec, require_aligned_span, require_quantile
 from forecasting.scoring import EvaluatedSlot, WindowScoreSummary, compute_trailing_windows, evaluate_slots
@@ -26,6 +32,10 @@ ACTIVE_MODEL_CATEGORY: Final[str] = "forecasting"
 ACTIVE_MODEL_TITLE: Final[str] = "Active Forecaster"
 ACTIVE_MODEL_FRESHNESS_SECONDS: Final[int] = 129600
 MAX_EXCEEDANCE_MARKERS: Final[int] = 250
+
+
+def active_model_section_id(horizon_seconds: int) -> str:
+    return f"{ACTIVE_MODEL_SECTION_ID}_{format_horizon_slug(horizon_seconds)}"
 
 
 def _serialize_entry(entry: ActiveForecasterEntry) -> dict[str, Any]:
@@ -83,22 +93,25 @@ def _summarize_hourly_bucket(bucket_start: int, bucket_slots: Sequence[Evaluated
     actual_slots = [s for s in bucket_slots if s.actual_kw is not None]
     pred_vals = [s.predicted_kw for s in bucket_slots if s.predicted_kw is not None]
     actual_vals = [s.actual_kw for s in actual_slots if s.actual_kw is not None]
+    eval_slots = [s for s in bucket_slots if s.actual_kw is not None and s.predicted_kw is not None]
+    shortfalls = [s.shortfall_kw for s in eval_slots if s.shortfall_kw is not None]
+    excesses = [s.excess_kw for s in eval_slots if s.excess_kw is not None]
+    pinballs = [s.pinball_kw for s in eval_slots if s.pinball_kw is not None]
     peak_slot = (
         max(actual_slots, key=lambda s: (s.actual_kw if s.actual_kw is not None else float("-inf"), s.shortfall_kw or 0.0))
         if actual_slots else None
     )
     fc_id = next((s.forecaster_id for s in reversed(bucket_slots) if s.forecaster_id is not None), None)
     return {
-        "bucketStartUtc": bucket_start,
-        "actualMinKw": min(actual_vals) if actual_vals else None,
+        "bucketStartUtc": bucket_start, "actualMinKw": min(actual_vals) if actual_vals else None,
         "actualMeanKw": (sum(actual_vals) / len(actual_vals)) if actual_vals else None,
         "actualMaxKw": max(actual_vals) if actual_vals else None,
         "forecastAtMaxActualKw": None if peak_slot is None else peak_slot.predicted_kw,
         "forecastMeanKw": (sum(pred_vals) / len(pred_vals)) if pred_vals else None,
-        "forecasterId": fc_id,
-        "exceedanceCount": sum(1 for s in bucket_slots if s.is_exceedance),
-        "abstainedCount": sum(1 for s in bucket_slots if s.abstained),
-        "slotCount": len(bucket_slots),
+        "forecasterId": fc_id, "exceedanceCount": sum(1 for s in bucket_slots if s.is_exceedance),
+        "abstainedCount": sum(1 for s in bucket_slots if s.abstained), "slotCount": len(bucket_slots),
+        "evaluatedSlots": len(eval_slots), "shortfallSumKw": sum(shortfalls), "excessSumKw": sum(excesses),
+        "maxShortfallKw": max(shortfalls) if shortfalls else None, "pinballSumKw": sum(pinballs),
     }
 
 
@@ -131,6 +144,52 @@ def _build_exceedances_30d(slots: Sequence[EvaluatedSlot]) -> tuple[list[dict[st
     return items, total, truncated
 
 
+def _bucket_forward_records(records: Sequence[IssuedForecastRecord]) -> list[dict[str, Any]]:
+    grouped: dict[int, list[IssuedForecastRecord]] = {}
+    for rec in records:
+        b_start = ((rec.target_utc - INTERVAL_SECONDS) // 3600) * 3600
+        grouped.setdefault(b_start, []).append(rec)
+    out: list[dict[str, Any]] = []
+    for b_start in sorted(grouped):
+        recs = grouped[b_start]
+        vals = [r.predicted_kw for r in recs if r.predicted_kw is not None]
+        if not vals:
+            continue
+        out.append({
+            "bucketStartUtc": b_start, "forecastMinKw": min(vals),
+            "forecastMeanKw": sum(vals) / len(vals), "forecastMaxKw": max(vals),
+            "slotCount": len(vals), "forecasterId": recs[-1].forecaster_id,
+        })
+    return out
+
+
+def _build_forward_outlook(
+    target: CanonicalSeriesTarget, forecast_log: ForecastLogStore,
+    as_of_utc: int, horizon_seconds: int, target_quantile: float,
+) -> dict[str, Any]:
+    start_ts = as_of_utc + INTERVAL_SECONDS
+    end_ts = as_of_utc + horizon_seconds
+    records = forecast_log.read_by_target_range(
+        target.series_id, start_ts, end_ts, horizon_seconds=horizon_seconds, target_quantile=target_quantile,
+    )
+    valid = [r for r in records if r.predicted_kw is not None]
+    peak = max(valid, key=lambda r: (r.predicted_kw if r.predicted_kw is not None else float("-inf"), -r.target_utc)) if valid else None
+    vals = [r.predicted_kw for r in valid if r.predicted_kw is not None]
+    use_fine = horizon_seconds <= 3600
+    points = (
+        [{"tsUtc": r.target_utc, "forecastKw": r.predicted_kw, "forecasterId": r.forecaster_id, "originUtc": r.origin_utc} for r in valid]
+        if use_fine else []
+    )
+    return {
+        "startUtc": start_ts, "endUtc": end_ts, "resolutionSeconds": INTERVAL_SECONDS if use_fine else 3600,
+        "slotCount": len(valid), "latestOriginUtc": max((r.origin_utc for r in valid), default=None),
+        "maxForecastKw": None if peak is None else peak.predicted_kw,
+        "maxForecastUtc": None if peak is None else peak.target_utc,
+        "meanForecastKw": (sum(vals) / len(vals)) if vals else None,
+        "points": points, "buckets": [] if use_fine else _bucket_forward_records(valid),
+    }
+
+
 def _build_series_payload(
     target: CanonicalSeriesTarget, forecast_log: ForecastLogStore, context_loader: ContextLoader,
     as_of_utc: int, window_days: int, horizon_seconds: int, target_quantile: float,
@@ -156,10 +215,34 @@ def _build_series_payload(
         "label": target.label, "shortLabel": target.short_label,
         "latestActualUtc": latest_actual_utc, "referenceMeanActualKw": windows["30d"].reference_mean_actual_kw,
         "windows": {k: _serialize_window(v) for k, v in windows.items()},
-        "detail24h": _build_detail_24h(slots, as_of_utc),
-        "hourly30d": _build_hourly_30d(slots),
+        "detail24h": _build_detail_24h(slots, as_of_utc), "hourly30d": _build_hourly_30d(slots),
         "exceedances30d": exceedances, "totalExceedances30d": total_exc, "exceedancesTruncated": truncated,
+        "forwardOutlook": _build_forward_outlook(target, forecast_log, as_of_utc, horizon_seconds, target_quantile),
     }
+
+
+def _opt_mean(values: Sequence[float | None]) -> float | None:
+    valid = [v for v in values if v is not None]
+    return (sum(valid) / len(valid)) if valid else None
+
+
+def _build_blended_windows(series_payloads: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for wkey in ("1h", "24h", "7d", "30d"):
+        wins = [s["windows"][wkey] for s in series_payloads if wkey in s["windows"]]
+        max_sfs = [w["maxShortfallKw"] for w in wins if w["maxShortfallKw"] is not None]
+        out[wkey] = {
+            "windowKey": wkey, "seriesCount": len(wins),
+            "coveragePct": _opt_mean([w["coveragePct"] for w in wins]),
+            "normalizedPinballPct": _opt_mean([w["normalizedPinballPct"] for w in wins]),
+            "meanPinballKw": _opt_mean([w["meanPinballKw"] for w in wins]),
+            "abstentionRatePct": _opt_mean([w["abstentionRatePct"] for w in wins]),
+            "exceedanceCount": sum(int(w["exceedanceCount"]) for w in wins),
+            "evaluatedSlots": sum(int(w["evaluatedSlots"]) for w in wins),
+            "scoredSlots": sum(int(w["scoredSlots"]) for w in wins),
+            "maxShortfallKw": max(max_sfs) if max_sfs else None,
+        }
+    return out
 
 
 def _build_summary_text(active: ActiveForecasterEntry | None, series_payloads: Sequence[dict[str, Any]]) -> str:
@@ -173,7 +256,8 @@ def _build_summary_text(active: ActiveForecasterEntry | None, series_payloads: S
 
 
 def _build_history_point(
-    now_dt: datetime, as_of_utc: int, active: ActiveForecasterEntry, series_payloads: Sequence[dict[str, Any]],
+    now_dt: datetime, as_of_utc: int, active: ActiveForecasterEntry,
+    series_payloads: Sequence[dict[str, Any]], section_id: str,
 ) -> dict[str, Any]:
     pt_date = datetime.fromtimestamp(as_of_utc, tz=timezone.utc).astimezone(PACIFIC_ZONE).date().isoformat()
     series_metrics = {
@@ -187,7 +271,7 @@ def _build_history_point(
         for item in series_payloads
     }
     return {
-        "pointId": f"{pt_date}-{ACTIVE_MODEL_SECTION_ID}",
+        "pointId": f"{pt_date}-{section_id}",
         "timestamp": format_iso_utc(now_dt),
         "metrics": {"activeForecasterId": active.forecaster_id, "asOfUtc": as_of_utc, "series": series_metrics},
     }
@@ -196,22 +280,26 @@ def _build_history_point(
 def _assemble_snapshot(
     now_dt: datetime, as_of_utc: int, horizon: int, quantile: float, days: int,
     entries: Sequence[ActiveForecasterEntry], active: ActiveForecasterEntry | None,
-    series_payloads: Sequence[dict[str, Any]],
+    series_payloads: Sequence[dict[str, Any]], *, section_id: str,
 ) -> dict[str, Any]:
+    slug = format_horizon_slug(horizon)
+    title = ACTIVE_MODEL_TITLE if section_id == ACTIVE_MODEL_SECTION_ID else f"{ACTIVE_MODEL_TITLE} ({slug})"
     payload: dict[str, Any] = {
         "schemaVersion": ACTIVE_MODEL_SCHEMA_VERSION, "timezone": CANONICAL_TIMEZONE,
-        "horizonSeconds": horizon, "targetQuantile": quantile, "windowDays": days, "asOfUtc": as_of_utc,
-        "objective": _serialize_objective(quantile),
+        "horizonSeconds": horizon, "horizonSlug": slug, "targetQuantile": quantile,
+        "windowDays": days, "asOfUtc": as_of_utc, "objective": _serialize_objective(quantile),
         "activeForecaster": None if active is None else _serialize_entry(active),
-        "timeline": [_serialize_entry(e) for e in entries], "series": list(series_payloads),
+        "timeline": [_serialize_entry(e) for e in entries],
+        "blendedWindows": _build_blended_windows(series_payloads),
+        "series": list(series_payloads),
     }
     return {
-        "schemaVersion": ACTIVE_MODEL_SCHEMA_VERSION, "sectionId": ACTIVE_MODEL_SECTION_ID,
-        "category": ACTIVE_MODEL_CATEGORY, "title": ACTIVE_MODEL_TITLE,
+        "schemaVersion": ACTIVE_MODEL_SCHEMA_VERSION, "sectionId": section_id,
+        "category": ACTIVE_MODEL_CATEGORY, "title": title,
         "generatedAt": format_iso_utc(now_dt), "status": "pending" if active is None else "ok",
         "freshnessMaxAgeSeconds": ACTIVE_MODEL_FRESHNESS_SECONDS,
         "summary": _build_summary_text(active, series_payloads), "payload": payload,
-        "history": [] if active is None else [_build_history_point(now_dt, as_of_utc, active, series_payloads)],
+        "history": [] if active is None else [_build_history_point(now_dt, as_of_utc, active, series_payloads, section_id)],
     }
 
 
@@ -225,6 +313,7 @@ def build_active_model_snapshot(
     horizon_seconds: int = CANONICAL_HORIZON_SECONDS,
     target_quantile: float = CANONICAL_TARGET_QUANTILE,
     window_days: int = 30,
+    section_id: str = ACTIVE_MODEL_SECTION_ID,
 ) -> dict[str, Any]:
     target_tuple = tuple(targets)
     if not target_tuple or not all(isinstance(t, CanonicalSeriesTarget) for t in target_tuple):
@@ -242,5 +331,5 @@ def build_active_model_snapshot(
         now_dt, as_of_utc, horizon, quantile, days,
         schedule_store.list_entries(horizon_seconds=horizon),
         schedule_store.active_at(as_of_utc, horizon_seconds=horizon),
-        series_payloads,
+        series_payloads, section_id=section_id,
     )
