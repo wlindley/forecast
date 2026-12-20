@@ -162,7 +162,7 @@
     $("start-input").value = fmtIsoMinute(startUtc);
     $("end-input").value = fmtIsoMinute(endUtc);
     state.customWindow = false;
-    document.querySelectorAll(".preset-group button").forEach((b) =>
+    document.querySelectorAll("#explore-view .preset-group button").forEach((b) =>
       b.classList.toggle("active", b.dataset.range === state.range)
     );
   }
@@ -314,6 +314,7 @@
       populateSources(srcRes.value.sources, health);
       if (health) {
         renderFreshness(health);
+        if (window.ForecastCompare) window.ForecastCompare.updateHealth(health);
       } else {
         renderFreshnessError(healthRes.reason && healthRes.reason.message);
       }
@@ -332,7 +333,22 @@
     if (state.lastProfile) window.ForecastCharts.renderDistribution($("dist-chart"), state.lastProfile, tab);
   }
 
+  function setMode(mode) {
+    const isCompare = mode === "compare";
+    $("explore-view").classList.toggle("hidden", isCompare);
+    $("compare-view").classList.toggle("hidden", !isCompare);
+    $("mode-explore-btn").classList.toggle("active", !isCompare);
+    $("mode-compare-btn").classList.toggle("active", isCompare);
+    $("mode-explore-btn").setAttribute("aria-selected", String(!isCompare));
+    $("mode-compare-btn").setAttribute("aria-selected", String(isCompare));
+    if (isCompare && window.ForecastCompare) {
+      window.ForecastCompare.onActivate({ apiGet, sources: state.sources, health: state.health, fmtIsoMinute });
+    }
+  }
+
   function wireEvents() {
+    $("mode-explore-btn").addEventListener("click", () => setMode("explore"));
+    $("mode-compare-btn").addEventListener("click", () => setMode("compare"));
     $("source-select").addEventListener("change", () =>
       loadCatalog()
         .then(() => { if (!state.customWindow) syncPresetInputs(); return refreshCharts(); })
@@ -344,7 +360,7 @@
     ["start-input", "end-input"].forEach((id) => {
       $(id).addEventListener("input", () => {
         state.customWindow = true;
-        document.querySelectorAll(".preset-group button").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll("#explore-view .preset-group button").forEach((b) => b.classList.remove("active"));
       });
       $(id).addEventListener("keydown", (ev) => { if (ev.key === "Enter") refreshCharts(); });
     });
@@ -353,7 +369,7 @@
     ["ov-p50", "ov-p95", "ov-p999"].forEach((id) => $(id).addEventListener("change", () => {
       if (state.lastSeries) window.ForecastCharts.renderSeries($("series-chart"), state.lastSeries, state.lastStats, currentOverlays());
     }));
-    document.querySelectorAll(".preset-group button").forEach((btn) => btn.addEventListener("click", () => {
+    document.querySelectorAll("#explore-view .preset-group button").forEach((btn) => btn.addEventListener("click", () => {
       state.range = btn.dataset.range;
       syncPresetInputs();
       refreshCharts();

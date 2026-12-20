@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from forecast_data.analytics import EXTENDED_STATS_WINDOWS, AnalyticsService, SeriesQuery, StatsResponse
 from forecast_data.models import INTERVAL_SECONDS, align_5m_ceil, align_5m_floor, to_epoch_utc
 from forecast_data.pipeline_health import PIPELINE_HEALTH_SECTION_ID, build_pipeline_health_snapshot
+from forecast_data.volatility_models import LevelSummaryQuery
 
 DEFAULT_STATIC_DIR = pathlib.Path(__file__).resolve().parent / "static"
 RANGE_PRESETS: dict[str, int] = dict(EXTENDED_STATS_WINDOWS)
@@ -108,6 +109,23 @@ def _parse_series_query(params: dict[str, list[str]], analytics: AnalyticsServic
     )
 
 
+def _parse_level_summary_query(params: dict[str, list[str]], analytics: AnalyticsService) -> LevelSummaryQuery:
+    source_id = _resolve_source_id(params, analytics)
+    spec = analytics.get_spec(source_id)
+    start_utc, end_utc = _resolve_window(params, source_id, analytics)
+    cohort_raw = _first(params, "cohort_before")
+    cohort_before = _parse_utc_ts(cohort_raw) if cohort_raw is not None else None
+    raw_levels = [
+        p.strip()
+        for raw in params.get("level", []) + params.get("levels", [])
+        for p in raw.split(",")
+        if p.strip()
+    ]
+    if not raw_levels:
+        raw_levels = [h.name for h in spec.hierarchy_levels] or [spec.default_level]
+    return LevelSummaryQuery(source_id, tuple(raw_levels), start_utc, end_utc, cohort_before)
+
+
 def _stats_to_dict(resp: StatsResponse) -> dict[str, object]:
     rows = []
     for row in resp.rows:
@@ -197,6 +215,9 @@ def _dispatch_api(
         return _stats_to_dict(analytics.get_stats(query, anchor_utc=anchor, windows=_first(params, "windows")))
     if path == "/api/profile":
         return asdict(analytics.get_profile(_parse_series_query(params, analytics), bins=_parse_bins(params)))
+    if path == "/api/level-summary":
+        q = _parse_level_summary_query(params, analytics)
+        return {"source": q.source, "start_utc": q.start_utc, "end_utc": q.end_utc, "levels": [r.to_dict() for r in analytics.get_level_summaries(q)]}
     return None
 
 class ForecastHttpServer(ThreadingHTTPServer):
