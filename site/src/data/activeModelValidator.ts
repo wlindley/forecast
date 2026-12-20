@@ -129,7 +129,7 @@ function parseHourlyBucket(raw: unknown): ActiveModelHourlyBucket {
     ...(o.evaluatedSlots === undefined ? {} : { evaluatedSlots: reqInt(o, "evaluatedSlots", 0) }),
     ...(o.shortfallSumKw === undefined ? {} : { shortfallSumKw: reqFin(o, "shortfallSumKw", 0) }),
     ...(o.excessSumKw === undefined ? {} : { excessSumKw: reqFin(o, "excessSumKw", 0) }),
-    ...(o.maxShortfallKw === undefined ? {} : { maxShortfallKw: reqFin(o, "maxShortfallKw", 0) }),
+    ...(o.maxShortfallKw === undefined ? {} : { maxShortfallKw: optFin(o, "maxShortfallKw", 0) }),
     ...(o.pinballSumKw === undefined ? {} : { pinballSumKw: reqFin(o, "pinballSumKw", 0) }),
   };
 }

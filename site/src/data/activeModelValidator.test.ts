@@ -165,6 +165,7 @@ describe("parseActiveModelPayload", () => {
     ((s0.hourly30d as Record<string, unknown>[])[1]).evaluatedSlots = 12;
     ((s0.hourly30d as Record<string, unknown>[])[1]).shortfallSumKw = 12.4;
     ((s0.hourly30d as Record<string, unknown>[])[1]).excessSumKw = 84.0;
+    ((s0.hourly30d as Record<string, unknown>[])[1]).maxShortfallKw = null;
     s0.forwardOutlook = {
       startUtc: 1794672300, endUtc: 1794675600, resolutionSeconds: 300, slotCount: 1,
       latestOriginUtc: 1794672000, maxForecastKw: 860, maxForecastUtc: 1794672300, meanForecastKw: 860,
@@ -176,6 +177,7 @@ describe("parseActiveModelPayload", () => {
     expect(parsed.blendedWindows?.["30d"].coveragePct).toBe(99.7);
     expect(parsed.horizons?.[0].sectionId).toBe("active_model_1h");
     expect(parsed.series[0].hourly30d[1].shortfallSumKw).toBe(12.4);
+    expect(parsed.series[0].hourly30d[1].maxShortfallKw).toBeNull();
     expect(parsed.series[0].forwardOutlook?.points).toHaveLength(1);
   });
 });

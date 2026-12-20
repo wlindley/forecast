@@ -497,7 +497,7 @@ export interface ActiveModelHourlyBucket {
   readonly evaluatedSlots?: number;
   readonly shortfallSumKw?: number;
   readonly excessSumKw?: number;
-  readonly maxShortfallKw?: number;
+  readonly maxShortfallKw?: number | null;
   readonly pinballSumKw?: number;
 }
 
@@ -717,7 +717,7 @@ export interface ModelsTraceHourlyBucket {
   readonly evaluatedSlots?: number;
   readonly shortfallSumKw?: number;
   readonly excessSumKw?: number;
-  readonly maxShortfallKw?: number;
+  readonly maxShortfallKw?: number | null;
 }
 
 export interface ModelsTraceExceedance {

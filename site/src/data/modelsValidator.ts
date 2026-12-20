@@ -116,7 +116,7 @@ function parseTraceHourlyBucket(raw: unknown): ModelsTraceHourlyBucket {
     ...(o.evaluatedSlots === undefined ? {} : { evaluatedSlots: reqInt(o, "evaluatedSlots", 0) }),
     ...(o.shortfallSumKw === undefined ? {} : { shortfallSumKw: reqFin(o, "shortfallSumKw", 0) }),
     ...(o.excessSumKw === undefined ? {} : { excessSumKw: reqFin(o, "excessSumKw", 0) }),
-    ...(o.maxShortfallKw === undefined ? {} : { maxShortfallKw: reqFin(o, "maxShortfallKw", 0) }),
+    ...(o.maxShortfallKw === undefined ? {} : { maxShortfallKw: optFin(o, "maxShortfallKw", 0) }),
   };
 }
 
