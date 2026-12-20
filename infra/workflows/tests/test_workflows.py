@@ -303,6 +303,25 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertIn("--horizon-seconds all", args_log.read_text(encoding="utf-8"))
 
+    def test_backtest_import_horizon_snapshots_returns_pure_count_when_cli_prints_stdout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_py = root / "fake_py"
+            fake_py.write_text('#!/usr/bin/env bash\necho "Imported models_1h (status=ok, history=1 added)"\n', encoding="utf-8")
+            fake_py.chmod(0o755)
+            hdir = root / "hsnaps"
+            hdir.mkdir()
+            (hdir / "models_1h.json").write_text('{"ok":true}\n', encoding="utf-8")
+            (hdir / "models_1w.json").write_text('{"ok":true}\n', encoding="utf-8")
+            res = _source_run(
+                BACKTEST_SH,
+                f'h_count="$(import_horizon_snapshots "{fake_py}" "{hdir}" "{root / "sdata"}")"; '
+                '[[ ${h_count} -gt 0 ]] && printf "count=%s\\n" "${h_count}"',
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout.strip(), "count=2")
+            self.assertIn("Imported models_1h", res.stderr)
+
     def _run_agents_vm_snapshots(
         self, tmp: Path, *, fail_sections: tuple[str, ...] = (), readiness_ok: bool = True
     ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
