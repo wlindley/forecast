@@ -325,7 +325,11 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
         res = _source_run(
             AGENTS_VM_SNAPSHOTS_SH,
             harness,
-            env={"RUNNER_TEMP": str(tmp), "GITHUB_REPOSITORY": "wlindley/forecast"},
+            env={
+                "RUNNER_TEMP": str(tmp),
+                "GITHUB_REPOSITORY": "wlindley/forecast",
+                "PIPELINE_HEALTH_RETRY_DELAY_SECONDS": "0",
+            },
         )
         calls = log_file.read_text(encoding="utf-8").splitlines() if log_file.exists() else []
         return res, calls
@@ -337,6 +341,7 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             self.assertIn("Imported active_model (status=ok)", res.stdout)
             self.assertIn("Imported active_model_1w (status=ok)", res.stdout)
             self.assertIn("Imported pipeline_health (status=ok)", res.stdout)
+            self.assertIn("Imported data_granularity (status=ok)", res.stdout)
             self.assertIn("Imported ops_harness (status=ok)", res.stdout)
             self.assertNotIn("Failed to collect", res.stderr)
             self.assertEqual(
@@ -349,6 +354,7 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
                     "collect:active_model_1w",
                     "collect:active_model_1m",
                     "collect:pipeline_health",
+                    "collect:data_granularity",
                     "collect:ops_harness",
                     f"push:{tmp}/status-data:Update agents-vm status snapshots",
                 ],
@@ -371,10 +377,28 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
                     "collect:active_model_1w",
                     "collect:active_model_1m",
                     "collect:pipeline_health",
+                    "collect:pipeline_health",
+                    "collect:data_granularity",
                     "collect:ops_harness",
                     f"push:{tmp}/status-data:Update agents-vm status snapshots",
                 ],
             )
+
+    def test_agents_vm_snapshots_retries_transient_pipeline_health_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            flag = Path(tmp) / "ph_once"
+            harness = (
+                f'python3() {{ if [[ ! -f "{flag}" ]]; then : > "{flag}"; return 1; fi; echo "Imported pipeline_health (status=ok)"; }}; '
+                f'collect_pipeline_health "{tmp}"'
+            )
+            res = _source_run(
+                AGENTS_VM_SNAPSHOTS_SH,
+                harness,
+                env={"PIPELINE_HEALTH_RETRY_DELAY_SECONDS": "0"},
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("Retrying pipeline_health collection (1/2)...", res.stderr)
+            self.assertIn("Imported pipeline_health (status=ok)", res.stdout)
 
     def test_agents_vm_snapshots_uses_extended_readiness_and_pipeline_health_timeouts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -394,7 +418,9 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             self.assertIn("--max-time 60", calls[0])
             self.assertIn("http://127.0.0.1:8080/api/health?mode=ready", calls[0])
             ph_call = next(c for c in calls if "--section pipeline_health" in c)
-            self.assertIn("--timeout 60", ph_call)
+            self.assertIn("--timeout 90", ph_call)
+            dg_call = next(c for c in calls if "--section data_granularity" in c)
+            self.assertIn("--timeout 180", dg_call)
 
     def test_status_page_fast_subcommand_reuses_in_ci_and_skips_push(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

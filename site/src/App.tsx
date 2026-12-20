@@ -16,7 +16,9 @@ function renderBody(
   state: RefreshState,
   registry: PageRegistry,
   timeZone: string,
+  query: Readonly<Record<string, string>>,
   onNavigate: (sectionId: string) => void,
+  onQueryChange: (nextQuery: Readonly<Record<string, string>>) => void,
   onRefresh: () => void,
   onLoadCompanion: (sectionId: string, dataPath: string) => void,
 ): ReactElement {
@@ -55,6 +57,8 @@ function renderBody(
       snapshot={snapshot}
       onNavigate={onNavigate}
       timeZone={timeZone}
+      query={query}
+      onQueryChange={onQueryChange}
       sections={state.sections}
       onLoadCompanion={onLoadCompanion}
     />
@@ -87,6 +91,9 @@ export function App({ router, controller, registry, ports }: AppProps): ReactEle
 
   const timeZone = ports.clock.timeZone();
   const handleNavigate = (sectionId: string): void => router.navigate(sectionId);
+  const handleQueryChange = (nextQuery: Readonly<Record<string, string>>): void => {
+    router.navigate(route.sectionId, nextQuery);
+  };
   const handleRefresh = (): void => { void controller.refreshNow(); };
   const handleLoadCompanion = (sectionId: string, dataPath: string): void => {
     void controller.loadCompanionSection(sectionId, dataPath);
@@ -103,7 +110,10 @@ export function App({ router, controller, registry, ports }: AppProps): ReactEle
       onNavigate={handleNavigate}
       onRefresh={handleRefresh}
     >
-      {renderBody(refreshState, registry, timeZone, handleNavigate, handleRefresh, handleLoadCompanion)}
+      {renderBody(
+        refreshState, registry, timeZone, route.query,
+        handleNavigate, handleQueryChange, handleRefresh, handleLoadCompanion,
+      )}
     </Layout>
   );
 }
