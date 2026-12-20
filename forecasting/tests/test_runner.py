@@ -193,6 +193,31 @@ class ActiveForecasterServiceTest(unittest.TestCase):
             self.assertTrue(after and all(r.forecaster_id == "offset@1" for r in after))
         self.assertEqual(bulk_svc.backfill(days=1, bootstrap=False).newly_issued, 0)
 
+    def test_multi_horizon_isolation_and_can_predict_guards(self) -> None:
+        from forecasting.canonical import HORIZON_1M_SECONDS, HORIZON_1W_SECONDS
+
+        clock = FakeClock(datetime.fromtimestamp(_SUN1 + 3600, tz=timezone.utc))
+        sched, flog = InMemoryForecasterScheduleStore(), InMemoryForecastLogStore()
+        loader = _make_loader(_SAT1 - 7200, 500)
+        resolver = ForecasterResolver(default_registry())
+        svc_1h = ActiveForecasterService(sched, flog, loader, resolver, clock, horizon_seconds=CANONICAL_HORIZON_SECONDS)
+        svc_1w = ActiveForecasterService(sched, flog, loader, resolver, clock, horizon_seconds=HORIZON_1W_SECONDS)
+        svc_1m = ActiveForecasterService(sched, flog, loader, resolver, clock, horizon_seconds=HORIZON_1M_SECONDS)
+
+        b1h = svc_1h.ensure_bootstrapped(bootstrap_days=1)
+        b1w = svc_1w.ensure_bootstrapped(bootstrap_days=1)
+        assert b1h is not None and b1w is not None
+        self.assertEqual((b1h.horizon_seconds, b1w.horizon_seconds), (CANONICAL_HORIZON_SECONDS, HORIZON_1W_SECONDS))
+        self.assertGreater(svc_1h.issue_due_forecasts(lookback_minutes=15).newly_issued, 0)
+        self.assertGreater(svc_1w.issue_due_forecasts(lookback_minutes=15).newly_issued, 0)
+
+        with self.assertRaises(ValueError):
+            svc_1w.switch(ActiveForecasterEntry(_SAT2, "persistence@1", "persistence", "1", horizon_seconds=CANONICAL_HORIZON_SECONDS))
+        with self.assertRaises(ValueError):
+            svc_1m.switch(ActiveForecasterEntry(_SAT2, "diurnal_ratio@1", "diurnal_ratio", "1", horizon_seconds=HORIZON_1M_SECONDS))
+        with self.assertRaises(ValueError):
+            svc_1m.ensure_bootstrapped(bootstrap_days=1, model_name="diurnal_ratio")
+
 
 if __name__ == "__main__":
     unittest.main()

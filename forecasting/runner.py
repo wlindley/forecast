@@ -99,7 +99,12 @@ def switch_active_forecaster(
 ) -> ActiveForecasterEntry:
     if not isinstance(entry, ActiveForecasterEntry):
         raise TypeError(f"entry must be ActiveForecasterEntry, got {type(entry).__name__}")
-    resolver.resolve(entry)
+    forecaster = resolver.resolve(entry)
+    ok, reason = forecaster.can_predict(entry.horizon_seconds)
+    if not ok:
+        raise ValueError(
+            f"Forecaster {entry.forecaster_id!r} cannot predict horizon {entry.horizon_seconds}s: {reason}"
+        )
     latest_entry = schedule_store.latest(horizon_seconds=entry.horizon_seconds)
     if latest_entry is not None and entry.effective_from_utc <= latest_entry.effective_from_utc:
         raise ScheduleRuleError(
@@ -147,11 +152,15 @@ def _predict_record(
     loader: ContextLoader, resolved: SeriesRef, series_id: str, origin_utc: int, entry: ActiveForecasterEntry,
     forecaster: Forecaster, *, horizon_seconds: int, target_quantile: float, issued_at_utc: int, is_backfill: bool,
 ) -> IssuedForecastRecord:
-    ctx = loader.load_context(resolved, origin_utc, forecaster.spec.history)
-    req = ForecastRequest(origin_utc=origin_utc, horizon_seconds=horizon_seconds, target_quantile=target_quantile)
-    pred = _extract_predicted_kw(
-        forecaster.predict(ctx, req), resolved, origin_utc, horizon_seconds, target_quantile, entry.forecaster_id
-    )
+    can_ok, _ = forecaster.can_predict(horizon_seconds)
+    if not can_ok:
+        pred: float | None = None
+    else:
+        ctx = loader.load_context(resolved, origin_utc, forecaster.spec.history)
+        req = ForecastRequest(origin_utc=origin_utc, horizon_seconds=horizon_seconds, target_quantile=target_quantile)
+        pred = _extract_predicted_kw(
+            forecaster.predict(ctx, req), resolved, origin_utc, horizon_seconds, target_quantile, entry.forecaster_id
+        )
     return IssuedForecastRecord(
         series_id=series_id, origin_utc=origin_utc, horizon_seconds=horizon_seconds,
         target_quantile=target_quantile, forecaster_id=entry.forecaster_id,
@@ -161,7 +170,7 @@ def _predict_record(
 
 
 def _collect_pending_origins(
-    schedule_store: ForecasterScheduleStore, existing: frozenset[int], origins: Sequence[int],
+    schedule_store: ForecasterScheduleStore, existing: frozenset[int], origins: Sequence[int], horizon_seconds: int,
 ) -> tuple[list[tuple[int, ActiveForecasterEntry]], int, int]:
     pending: list[tuple[int, ActiveForecasterEntry]] = []
     skipped_existing = 0
@@ -170,7 +179,7 @@ def _collect_pending_origins(
         if origin_utc in existing:
             skipped_existing += 1
             continue
-        active = schedule_store.active_at(origin_utc)
+        active = schedule_store.active_at(origin_utc, horizon_seconds=horizon_seconds)
         if active is None:
             skipped_no_active += 1
             continue
@@ -213,7 +222,7 @@ class ActiveForecasterService:
         forecaster_id: str | None = None, reason: str = "Initial canonical baseline",
     ) -> ActiveForecasterEntry | None:
         days = require_pos_int(bootstrap_days, "bootstrap_days")
-        if self._schedule_store.latest() is not None:
+        if self._schedule_store.latest(horizon_seconds=self._horizon_seconds) is not None:
             return None
         now_epoch = to_epoch_utc(self._clock.now_utc())
         anchor = max(0, align_5m_floor(now_epoch) - days * 86400 - self._horizon_seconds)
@@ -221,11 +230,21 @@ class ActiveForecasterService:
             effective_from_utc=previous_pacific_saturday_utc(anchor),
             forecaster_id=forecaster_id or f"{model_name}@{model_version}",
             model_name=model_name, model_version=model_version, recorded_at_utc=now_epoch, reason=reason,
+            horizon_seconds=self._horizon_seconds,
         )
-        self._resolver.resolve(entry)
+        forecaster = self._resolver.resolve(entry)
+        ok, err = forecaster.can_predict(self._horizon_seconds)
+        if not ok:
+            raise ValueError(f"Bootstrap model {entry.forecaster_id!r} cannot predict {self._horizon_seconds}s: {err}")
         return self._schedule_store.append(entry)
 
     def switch(self, entry: ActiveForecasterEntry) -> ActiveForecasterEntry:
+        if not isinstance(entry, ActiveForecasterEntry):
+            raise TypeError(f"entry must be ActiveForecasterEntry, got {type(entry).__name__}")
+        if entry.horizon_seconds != self._horizon_seconds:
+            raise ValueError(
+                f"Entry horizon_seconds ({entry.horizon_seconds}) != service horizon_seconds ({self._horizon_seconds})"
+            )
         return switch_active_forecaster(self._schedule_store, self._forecast_log, self._resolver, entry)
 
     def _issue_series_range(
@@ -237,7 +256,9 @@ class ActiveForecasterService:
             target.series_id, origins[0], origins[-1],
             horizon_seconds=self._horizon_seconds, target_quantile=self._target_quantile,
         )
-        pending, skipped_existing, skipped_no_active = _collect_pending_origins(self._schedule_store, existing, origins)
+        pending, skipped_existing, skipped_no_active = _collect_pending_origins(
+            self._schedule_store, existing, origins, self._horizon_seconds
+        )
         if not pending:
             return (0, skipped_existing, skipped_no_active, 0)
         forecasters = {e.effective_from_utc: self._resolver.resolve(e) for _, e in pending}

@@ -144,6 +144,14 @@ class ActiveModelSnapshotTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_active_model_snapshot(sched, flog, loader, clock, targets=())
 
+        from forecasting.canonical import HORIZON_1W_SECONDS
+
+        sched.append(ActiveForecasterEntry(_SAT1, "persistence@1", "persistence", "1", horizon_seconds=CANONICAL_HORIZON_SECONDS))
+        sched.append(ActiveForecasterEntry(_SAT1, "seasonal_quantile@1", "seasonal_quantile", "1", horizon_seconds=HORIZON_1W_SECONDS))
+        snap_1w = build_active_model_snapshot(sched, flog, loader, clock, horizon_seconds=HORIZON_1W_SECONDS)
+        self.assertEqual(snap_1w["payload"]["horizonSeconds"], HORIZON_1W_SECONDS)
+        self.assertEqual(snap_1w["payload"]["activeForecaster"]["forecasterId"], "seasonal_quantile@1")
+
 
 if __name__ == "__main__":
     unittest.main()
