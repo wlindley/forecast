@@ -452,6 +452,92 @@ class ShepherdDispatchTest(unittest.TestCase):
             self.assertEqual([n for n, _ in gh.approved], [11, 12])
             self.assertEqual(gh.merged, [(11, "a" * 40), (12, "a" * 40)])
 
+    def test_shepherds_serialize_and_refresh_queue_after_merge_while_issue_runs_concurrently(self) -> None:
+        pr1, pr2 = _make_approved_pr(11), _make_approved_pr(12)
+        lock = threading.Lock()
+        active_shepherds = 0
+        peak_shepherds = 0
+        issue_ran_with_shepherd = False
+        issue_entered = threading.Event()
+        release_shepherd = threading.Event()
+
+        class TrackingShepherdGit(FakeShepherdGit):
+            def checkout_branch(self, cwd: str, branch: str) -> str:
+                nonlocal active_shepherds, peak_shepherds
+                with lock:
+                    active_shepherds += 1
+                    peak_shepherds = max(peak_shepherds, active_shepherds)
+                if branch == "issue-11-fix":
+                    issue_entered.wait(timeout=2.0)
+                    release_shepherd.set()
+                return super().checkout_branch(cwd, branch)
+
+        class TrackingShepherdGitHub(FakeShepherdGitHub):
+            def merge_pr(self, number: int, head_oid: str) -> None:
+                nonlocal active_shepherds
+                super().merge_pr(number, head_oid)
+                with lock:
+                    active_shepherds -= 1
+
+        class OverlapIssueRunner:
+            def run(self, prompt: str, cwd: str, model: str | None = None) -> RunResult:
+                nonlocal issue_ran_with_shepherd
+                del prompt, cwd, model
+                with lock:
+                    issue_ran_with_shepherd = active_shepherds > 0
+                issue_entered.set()
+                release_shepherd.wait(timeout=2.0)
+                return RunResult(True)
+
+        gh = TrackingShepherdGitHub()
+        shepherd = Shepherd(TrackingShepherdGit(), gh, VerdictFakeRunner(), TRUST)
+        pr_source = FakeShepherdPRSource(polls=[[pr1, pr2], [pr2]])
+        with tempfile.TemporaryDirectory() as td:
+            rc = dispatch(
+                FakeSource([make_thread(50)]), OverlapIssueRunner(), TRUST, "/src", Path(td),
+                max_workers=2, workspace=FakeWorkspace(), poll_interval_s=0, out=io.StringIO(),
+                shepherd=shepherd, pr_source=pr_source,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(peak_shepherds, 1)
+            self.assertTrue(issue_ran_with_shepherd)
+            self.assertEqual(pr_source.calls, 2)
+            self.assertEqual(gh.merged, [(11, "a" * 40), (12, "a" * 40)])
+
+    def test_shepherd_stale_head_retries_once_without_spinning_and_logs_errors_privately(self) -> None:
+        import subprocess
+        pr = _make_approved_pr(15)
+        ws = FakeWorkspace()
+        stale_shepherd = Shepherd(FakeShepherdGit(missing_branch=True), FakeShepherdGitHub(), VerdictFakeRunner(), TRUST)
+        with tempfile.TemporaryDirectory() as td:
+            rc = dispatch(
+                FakeSource([]), FakeRunner([]), TRUST, "/src", Path(td),
+                max_workers=2, workspace=ws, poll_interval_s=0, out=io.StringIO(),
+                shepherd=stale_shepherd, pr_source=FakeShepherdPRSource([pr]),
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(ws.opened.count("/work/shepherd-15"), 2)
+
+        class CrashingGitHub(FakeShepherdGitHub):
+            def merge_pr(self, number: int, head_oid: str) -> None:
+                del number, head_oid
+                raise subprocess.CalledProcessError(1, ["gh", "pr", "merge"], stderr="secret-stderr-detail")
+
+        out = io.StringIO()
+        crash_shepherd = Shepherd(FakeShepherdGit(), CrashingGitHub(), VerdictFakeRunner(), TRUST)
+        with tempfile.TemporaryDirectory() as td:
+            rc_err = dispatch(
+                FakeSource([]), FakeRunner([]), TRUST, "/src", Path(td),
+                max_workers=2, workspace=FakeWorkspace(), poll_interval_s=0, out=out,
+                shepherd=crash_shepherd, pr_source=FakeShepherdPRSource([pr]),
+            )
+            self.assertEqual(rc_err, 1)
+            self.assertIn("CalledProcessError", out.getvalue())
+            self.assertNotIn("secret-stderr-detail", out.getvalue())
+            logs = list(Path(td).glob("*-shepherd-15.json"))
+            self.assertEqual(len(logs), 1)
+            self.assertIn("secret-stderr-detail", json.loads(logs[0].read_text())["output"])
+
 
 def _make_closed_manual_step(number: int, closed_minute: int = 10) -> ClosedManualStepIssue:
     t0 = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)

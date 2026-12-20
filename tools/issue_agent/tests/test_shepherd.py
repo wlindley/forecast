@@ -100,6 +100,30 @@ class ShepherdFastPathTest(unittest.TestCase):
         self.assertEqual(gh.auto_enabled, [(42, MERGED)])
         self.assertEqual(runner.calls, [])
 
+    def test_behind_clean_skips_redundant_enable_auto_merge_when_already_armed(self) -> None:
+        git = FakeShepherdGit(up_to_date=False, merge_outcome=MergeOutcomeKind.CLEAN)
+        gh, runner = FakeShepherdGitHub(), VerdictFakeRunner()
+        res = Shepherd(git, gh, runner, TRUST).run(make_pr(auto_merge_enabled=True), "/w", THEIRS)
+        self.assertEqual((res.ok, res.action), (True, ShepherdAction.UPDATED_CLEAN))
+        self.assertEqual(git.pushed, ["issue-10-feature"])
+        self.assertEqual(gh.auto_enabled, [])
+
+    def test_missing_branch_or_stale_merge_race_returns_stale_head(self) -> None:
+        runner = VerdictFakeRunner()
+        res_missing = Shepherd(FakeShepherdGit(missing_branch=True), FakeShepherdGitHub(), runner, TRUST).run(make_pr(), "/w", THEIRS)
+        self.assertEqual((res_missing.ok, res_missing.action), (True, ShepherdAction.STALE_HEAD))
+
+        res_merge = Shepherd(FakeShepherdGit(), FakeShepherdGitHub(stale_merge=True), runner, TRUST).run(make_pr(), "/w", THEIRS)
+        self.assertEqual((res_merge.ok, res_merge.action), (True, ShepherdAction.STALE_HEAD))
+
+        res_enable = Shepherd(
+            FakeShepherdGit(up_to_date=False, merge_outcome=MergeOutcomeKind.CLEAN),
+            FakeShepherdGitHub(stale_enable=True),
+            runner,
+            TRUST,
+        ).run(make_pr(), "/w", THEIRS)
+        self.assertEqual((res_enable.ok, res_enable.action), (True, ShepherdAction.STALE_HEAD))
+
     def test_stale_head_skips_and_workflow_pr_escalates_immediately(self) -> None:
         git_stale = FakeShepherdGit(head_oid="f" * 40)
         gh, runner = FakeShepherdGitHub(), VerdictFakeRunner()

@@ -62,6 +62,10 @@ class MergeOutcomeKind(Enum):
     CONFLICT = "conflict"
 
 
+class StalePullRequestError(Exception):
+    pass
+
+
 @dataclass(frozen=True)
 class ResolvedTreeState:
     head_oid: str

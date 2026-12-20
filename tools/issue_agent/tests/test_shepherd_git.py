@@ -6,7 +6,7 @@ import unittest
 from collections.abc import Mapping
 from pathlib import Path
 
-from issue_agent.boundaries import MergeOutcomeKind
+from issue_agent.boundaries import MergeOutcomeKind, StalePullRequestError
 from issue_agent.conflict_check import verify_trivial_merge
 from issue_agent.shepherd_git import GitShepherdRepo
 from issue_agent.shepherd_policy import is_workflow_path
@@ -198,6 +198,13 @@ class GitShepherdRepoTest(unittest.TestCase):
             sha = repo.commit_all(str(work), "fix ci")
             self.assertIsNotNone(sha)
             self.assertEqual(_git(work, "rev-parse", "HEAD"), sha)
+
+    def test_checkout_missing_remote_branch_raises_stale_pr_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            _, work = _init_repo_pair(Path(td))
+            repo = GitShepherdRepo()
+            with self.assertRaises(StalePullRequestError):
+                repo.checkout_branch(str(work), "deleted-after-merge")
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ from issue_agent.boundaries import (
     RunResult,
     ShepherdGit,
     ShepherdGitHub,
+    StalePullRequestError,
 )
 from issue_agent.conflict_check import (
     MergeSnapshot,
@@ -98,7 +99,10 @@ class Shepherd:
         self._git, self._gh, self._runner, self._trust = git, gh, runner, trust
 
     def run(self, pr: PullRequestState, cwd: str, main_oid: str) -> ShepherdResult:
-        head = self._git.checkout_branch(cwd, pr.head_ref)
+        try:
+            head = self._git.checkout_branch(cwd, pr.head_ref)
+        except StalePullRequestError:
+            return ShepherdResult(True, ShepherdAction.STALE_HEAD, head_oid=pr.head_oid)
         if head != pr.head_oid:
             return ShepherdResult(True, ShepherdAction.STALE_HEAD, head_oid=head)
         wf_files = [p for p in self._git.changed_files(cwd, f"origin/{pr.base_ref}...HEAD") if is_workflow_path(p)]
@@ -142,14 +146,20 @@ class Shepherd:
     def _handle_up_to_date(self, pr: PullRequestState, cwd: str, head: str) -> ShepherdResult:
         if pr.check_status is CheckStatus.PASSED:
             self._ensure_countersigned(pr)
-            self._gh.merge_pr(pr.thread.number, head)
+            try:
+                self._gh.merge_pr(pr.thread.number, head)
+            except StalePullRequestError:
+                return ShepherdResult(True, ShepherdAction.STALE_HEAD, head_oid=head)
             return ShepherdResult(True, ShepherdAction.MERGED, head_oid=head)
         if pr.check_status is CheckStatus.PENDING:
             countersigned = self._ensure_countersigned(pr)
             if pr.auto_merge_enabled:
                 action = ShepherdAction.ARMED_AUTO_MERGE if countersigned else ShepherdAction.NOOP
                 return ShepherdResult(True, action, head_oid=head)
-            self._gh.enable_auto_merge(pr.thread.number, head)
+            try:
+                self._gh.enable_auto_merge(pr.thread.number, head)
+            except StalePullRequestError:
+                return ShepherdResult(True, ShepherdAction.STALE_HEAD, head_oid=head)
             return ShepherdResult(True, ShepherdAction.ARMED_AUTO_MERGE, head_oid=head)
         return self._handle_ci_failure(pr, cwd, head)
 
@@ -158,7 +168,11 @@ class Shepherd:
             new_sha = self._git.commit_merge(cwd)
             self._git.push_branch(cwd, pr.head_ref)
             self._ensure_countersigned(pr)
-            self._gh.enable_auto_merge(pr.thread.number, new_sha)
+            if not pr.auto_merge_enabled:
+                try:
+                    self._gh.enable_auto_merge(pr.thread.number, new_sha)
+                except StalePullRequestError:
+                    return ShepherdResult(True, ShepherdAction.STALE_HEAD, head_oid=new_sha)
             return ShepherdResult(True, ShepherdAction.UPDATED_CLEAN, head_oid=new_sha)
         return self._handle_conflict(pr, cwd, main_oid)
 
@@ -217,7 +231,10 @@ class Shepherd:
         if det.is_trivial and not state.untracked_files and verdict.verdict is Verdict.TRIVIAL:
             self._git.push_branch(cwd, pr.head_ref)
             self._ensure_countersigned(pr)
-            self._gh.enable_auto_merge(pr.thread.number, state.head_oid)
+            try:
+                self._gh.enable_auto_merge(pr.thread.number, state.head_oid)
+            except StalePullRequestError:
+                return _from_run(True, ShepherdAction.STALE_HEAD, run_res, state.head_oid)
             return _from_run(True, ShepherdAction.RESOLVED_TRIVIAL, run_res, state.head_oid)
         if err := self._disarm_or_error(pr.thread.number):
             return _from_run(False, ShepherdAction.FAILED, run_res, pr.head_oid, error=err)
