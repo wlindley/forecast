@@ -83,6 +83,7 @@ from backtesting.sharding import (
     ShardSpec,
     ShardedRunPlan,
     merge_pass_results,
+    partition_compatible_models,
     plan_shards,
     resolve_candidate_compute_tier,
 )
@@ -239,6 +240,7 @@ __all__ = [
     "merge_evaluation_summaries",
     "merge_pass_results",
     "open_bounded_duckdb_loader",
+    "partition_compatible_models",
     "plan_incremental_run",
     "plan_shards",
     "publish_candidates",
