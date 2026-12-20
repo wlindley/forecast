@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -20,6 +23,34 @@ def _dump_line(line: int, op: str, test_out: str, worker_out: str = "normal", di
     item = {"mutations": [{"module_path": "a.py", "operator_name": op, "start_pos": [line, 0]}]}
     res = {"worker_outcome": worker_out, "test_outcome": test_out, "diff": diff}
     return json.dumps([item, res])
+
+
+def _write_spawning_stub(stub_path: Path, pid_file: Path) -> None:
+    worker_code = (
+        "import pathlib, time\n"
+        "i = 0\n"
+        "while True:\n"
+        "    try:\n"
+        "        d = pathlib.Path('.pytest_cache')\n"
+        "        d.mkdir(exist_ok=True)\n"
+        "        (d / f'w{i % 4}.tmp').write_text('x', encoding='utf-8')\n"
+        "    except OSError:\n"
+        "        pass\n"
+        "    i += 1\n"
+        "    time.sleep(0.01)\n"
+    )
+    script = (
+        f"#!{sys.executable}\n"
+        "import pathlib, subprocess, sys, time\n"
+        "if sys.argv[1] == 'init':\n"
+        "    sys.exit(0)\n"
+        "if sys.argv[1] == 'exec':\n"
+        f"    p = subprocess.Popen([sys.executable, '-c', {worker_code!r}])\n"
+        f"    pathlib.Path({str(pid_file)!r}).write_text(str(p.pid), encoding='utf-8')\n"
+        "    time.sleep(60)\n"
+    )
+    stub_path.write_text(script, encoding="utf-8")
+    stub_path.chmod(0o755)
 
 
 class CosmicRayRunnerTest(unittest.TestCase):
@@ -94,6 +125,28 @@ class CosmicRayRunnerTest(unittest.TestCase):
 
             timed_out = CosmicRayMutationRunner(run_cmd=timeout_run).run_module(req)
             self.assertTrue(timed_out.timed_out_budget)
+
+    def test_runner_timeout_kills_grandchild_writers_and_cleans_temp_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            (repo / "pkg").mkdir(parents=True)
+            (repo / "pkg/mod.py").write_text("x = 1\n", encoding="utf-8")
+            stub, pid_file = root / "fake-cosmic-ray", root / "worker.pid"
+            _write_spawning_stub(stub, pid_file)
+            req = ModuleMutationRequest(repo, "pkg/mod.py", "pkg", "pkg/tests", (".",), 15.0, 0.6)
+            outcome = CosmicRayMutationRunner(cosmic_ray_bin=str(stub)).run_module(req)
+            self.assertTrue(outcome.timed_out_budget)
+            worker_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            deadline = time.monotonic() + 2.0
+            alive = True
+            while alive and time.monotonic() < deadline:
+                try:
+                    os.kill(worker_pid, 0)
+                    time.sleep(0.02)
+                except ProcessLookupError:
+                    alive = False
+            self.assertFalse(alive)
 
     def test_runner_raises_clear_error_on_missing_tool_or_failure(self) -> None:
         def missing_run(_cmd: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:

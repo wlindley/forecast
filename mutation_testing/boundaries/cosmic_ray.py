@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from forecast_common.subprocess_util import RunCommand, format_process_error
+from forecast_common.subprocess_util import RunCommand, format_process_error, run_in_process_group
 from forecast_common.validation import require_non_empty_str
 
 from mutation_testing.boundaries.runner import (
@@ -106,7 +106,7 @@ class CosmicRayMutationRunner(MutationRunner):
 
     def __init__(
         self, *, cosmic_ray_bin: str = "cosmic-ray", python_bin: str = sys.executable,
-        run_cmd: RunCommand = subprocess.run,
+        run_cmd: RunCommand = run_in_process_group,
     ) -> None:
         self._cosmic_ray_bin = require_non_empty_str(cosmic_ray_bin, "cosmic_ray_bin", trimmed=True)
         self._python_bin = require_non_empty_str(python_bin, "python_bin", trimmed=True)
@@ -137,7 +137,7 @@ class CosmicRayMutationRunner(MutationRunner):
         return proc
 
     def run_module(self, request: ModuleMutationRequest) -> ModuleMutationOutcome:
-        with tempfile.TemporaryDirectory(prefix="forecast-mut-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="forecast-mut-", ignore_cleanup_errors=True) as tmp:
             work_repo = Path(tmp) / "repo"
             shutil.copytree(request.repo_dir.resolve(), work_repo, ignore=_COPY_IGNORE)
             cfg_path, session_path = Path(tmp) / "cosmic-ray.toml", Path(tmp) / "session.sqlite"
