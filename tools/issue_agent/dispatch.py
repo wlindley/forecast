@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Callable, TextIO
 
 from forecast_common.clock import SystemClock
+from forecast_common.subprocess_util import format_cli_error
 from forecast_common.validation import require_finite_float, require_pos_int
 from issue_agent.agy_runner import AgyRunner, make_subprocess_exec, subprocess_exec
 from issue_agent.app_token import DEFAULT_KEY_PATH, AppConfig, TokenCache
@@ -206,17 +207,9 @@ class _DispatchExtras:
 class _Dispatcher:
 
     def __init__(
-        self,
-        source: ThreadSource,
-        runner: AgentRunner,
-        trust: Trust,
-        workspace: WorkspaceFactory,
-        log_dir: Path,
-        config: DispatchConfig,
-        *,
-        out: TextIO,
-        mono: MonotonicClock,
-        utc_now: Callable[[], datetime],
+        self, source: ThreadSource, runner: AgentRunner, trust: Trust,
+        workspace: WorkspaceFactory, log_dir: Path, config: DispatchConfig, *,
+        out: TextIO, mono: MonotonicClock, utc_now: Callable[[], datetime],
         extras: _DispatchExtras | None = None,
     ):
         ext = extras or _DispatchExtras()
@@ -230,6 +223,9 @@ class _Dispatcher:
         self._shepherd_queue: deque[tuple[PullRequestState, str]] = deque()
         self._verify_queue: deque[ClosedManualStepIssue] = deque()
         self._in_flight: dict[Future[bool], int] = {}
+        self._shepherd_futures: set[Future[bool]] = set()
+        self._shepherd_actions: dict[int, ShepherdAction] = {}
+        self._shepherd_stale_retries: set[int] = set()
         self._dispatched: dict[int, Fingerprint] = {}
         self._dispatched_shepherd: dict[int, ShepherdFingerprint] = {}
         self._dispatched_verify: dict[int, datetime] = {}
@@ -300,9 +296,11 @@ class _Dispatcher:
             claimed.add(num)
 
     def _fill_slots(self, pool: ThreadPoolExecutor) -> None:
-        while self._shepherd_queue and len(self._in_flight) < self._config.max_workers:
+        if self._shepherd_queue and not self._shepherd_futures and len(self._in_flight) < self._config.max_workers:
             pr, main_oid = self._shepherd_queue.popleft()
-            self._in_flight[pool.submit(self._run_shepherd, pr, main_oid)] = pr.thread.number
+            fut = pool.submit(self._run_shepherd, pr, main_oid)
+            self._in_flight[fut] = pr.thread.number
+            self._shepherd_futures.add(fut)
         while self._verify_queue and len(self._in_flight) < self._config.max_workers:
             item = self._verify_queue.popleft()
             self._in_flight[pool.submit(self._run_verify, item)] = item.thread.number
@@ -310,10 +308,31 @@ class _Dispatcher:
             thread = self._queue.popleft()
             self._in_flight[pool.submit(self._run_thread, thread)] = thread.number
 
+    def _refresh_shepherd_queue(self) -> None:
+        while self._shepherd_queue:
+            pr, _ = self._shepherd_queue.popleft()
+            self._dispatched_shepherd.pop(pr.thread.number, None)
+        prs, main_oid = self._poll_shepherd()
+        self._enqueue_shepherd(prs, main_oid)
+
     def _reap(self, done: set[Future[bool]]) -> None:
+        repoll_shepherd = False
         for fut in done:
-            self._in_flight.pop(fut)
+            num = self._in_flight.pop(fut)
             self._failed = self._failed or not fut.result()
+            if fut not in self._shepherd_futures:
+                continue
+            self._shepherd_futures.discard(fut)
+            with self._out_lock:
+                action = self._shepherd_actions.pop(num, None)
+            if action is ShepherdAction.STALE_HEAD and num not in self._shepherd_stale_retries:
+                self._shepherd_stale_retries.add(num)
+                self._dispatched_shepherd.pop(num, None)
+                repoll_shepherd = True
+            elif action is ShepherdAction.MERGED and self._shepherd_queue:
+                repoll_shepherd = True
+        if repoll_shepherd:
+            self._refresh_shepherd_queue()
 
     def _run_thread(self, thread: Thread) -> bool:
         start = self._mono()
@@ -334,8 +353,12 @@ class _Dispatcher:
             with self._workspace.open(f"shepherd-{pr.thread.number}") as work_cwd:
                 result = self._shepherd.run(pr, work_cwd, main_oid)
         except Exception as exc:
-            result = ShepherdResult(False, ShepherdAction.FAILED, f"shepherd error ({type(exc).__name__})",
-                                    head_oid=pr.head_oid)
+            result = ShepherdResult(
+                False, ShepherdAction.FAILED, f"shepherd error ({type(exc).__name__})",
+                output=format_cli_error(exc), head_oid=pr.head_oid,
+            )
+        with self._out_lock:
+            self._shepherd_actions[pr.thread.number] = result.action
         duration = self._mono() - start
         _write_shepherd_log(self._log_dir, self._utc_now(), pr, result, duration)
         self._emit(_shepherd_summary_line(pr, result, duration))

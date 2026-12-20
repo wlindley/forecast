@@ -21,6 +21,7 @@ from issue_agent.boundaries import (
     ShepherdGit,
     ShepherdGitHub,
     ShepherdPRSource,
+    StalePullRequestError,
     SubprocessExec,
     ThreadSource,
     WorkspaceFactory,
@@ -291,6 +292,7 @@ class FakeShepherdGit(ShepherdGit):
         snapshot: MergeSnapshot | None = None,
         resolved_state: ResolvedTreeState | None = None,
         commit_sha: str | None = "d" * 40,
+        missing_branch: bool = False,
     ) -> None:
         self.head_oid = head_oid
         self.up_to_date = up_to_date
@@ -299,12 +301,15 @@ class FakeShepherdGit(ShepherdGit):
         self.snapshot = snapshot
         self.resolved_state = resolved_state
         self.commit_sha = commit_sha
+        self.missing_branch = missing_branch
         self.pushed: list[str] = []
         self.aborted = 0
         self.commits: list[str] = []
 
     def checkout_branch(self, cwd: str, branch: str) -> str:
-        del cwd, branch
+        del cwd
+        if self.missing_branch:
+            raise StalePullRequestError(f"missing origin/{branch}")
         return self.head_oid
 
     def is_ancestor(self, cwd: str, ancestor: str, descendant: str) -> bool:
@@ -363,9 +368,13 @@ class FakeShepherdGitHub(ShepherdGitHub):
         *,
         fail_disable_on: frozenset[int] = frozenset(),
         job_log: str = "FAIL: test_x",
+        stale_merge: bool = False,
+        stale_enable: bool = False,
     ) -> None:
         self._fail_disable_on = fail_disable_on
         self._job_log = job_log
+        self._stale_merge = stale_merge
+        self._stale_enable = stale_enable
         self.approved: list[tuple[int, str]] = []
         self.merged: list[tuple[int, str]] = []
         self.auto_enabled: list[tuple[int, str]] = []
@@ -378,12 +387,16 @@ class FakeShepherdGitHub(ShepherdGitHub):
         self.events.append(f"approve:{number}")
 
     def merge_pr(self, number: int, head_oid: str) -> None:
-        self.merged.append((number, head_oid))
         self.events.append(f"merge:{number}")
+        if self._stale_merge:
+            raise StalePullRequestError(f"stale merge {number}")
+        self.merged.append((number, head_oid))
 
     def enable_auto_merge(self, number: int, head_oid: str) -> None:
-        self.auto_enabled.append((number, head_oid))
         self.events.append(f"enable:{number}")
+        if self._stale_enable:
+            raise StalePullRequestError(f"stale enable {number}")
+        self.auto_enabled.append((number, head_oid))
 
     def disable_auto_merge(self, number: int) -> None:
         call_idx = len(self.auto_disabled) + 1
