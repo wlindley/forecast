@@ -119,5 +119,68 @@ class ShardedCliPipelineTest(unittest.TestCase):
             self.assertIn("Partial run", partial_md.read_text(encoding="utf-8"))
 
 
+    def test_multi_horizon_prepare_skips_incompatible_heavy_shards_and_merges_all_passes(self) -> None:
+        from forecasting import Forecast, ForecastContext, Forecaster, ForecasterSpec, ForecastRequest, HistorySpec
+
+        class _ShortHeavy(Forecaster):
+            def __init__(self) -> None:
+                self._spec = ForecasterSpec("short_heavy", "1", HistorySpec(3600), compute_tier=ComputeTier.HEAVY)
+
+            @property
+            def spec(self) -> ForecasterSpec:
+                return self._spec
+
+            def can_predict(self, horizon_seconds: int, *, available_history_seconds: int | None = None) -> tuple[bool, str | None]:
+                return (False, "capped at 1h") if horizon_seconds > 3600 else (True, None)
+
+            def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+                pt = context.target.latest_valid
+                return None if pt is None or pt.load_kw is None else Forecast(context.series, request.origin_utc, request.horizon_seconds, request.target_quantile, pt.load_kw, "short_heavy", "1")
+
+        reg = build_test_registry()
+        reg.register(_ShortHeavy().spec, lambda _p: _ShortHeavy())
+        clock = FakeClock(datetime(2025, 12, 6, 0, 0, tzinfo=timezone.utc))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            _seed_parquet_dir(data_dir, days=5)
+            bundle_dir = root / "bundle"
+            code, out, err = _invoke(
+                [
+                    "prepare-shards", "--data-dir", str(data_dir), "--bundle-dir", str(bundle_dir),
+                    "--run-id", "gha-mh", "--mode", "verify", "--models", "persistence,short_heavy",
+                    "--series", "heatpump/fleet_total", "--horizon-seconds", "1h,7200",
+                    "--start-date", "2025-12-02", "--end-date", "2025-12-05",
+                    "--initial-train-days", "1", "--stride-seconds", "3600", "--json",
+                ],
+                reg=reg, clock=clock,
+            )
+            self.assertEqual(code, 0, err)
+            shard_ids = [e["shard_id"] for e in json.loads(out)["matrix"]["include"]]
+            self.assertEqual(shard_ids, ["h1h-fast-baselines", "h1h-short_heavy", "h2h-fast-baselines"])
+            shards_dir = root / "shards"
+            for sid in shard_ids:
+                rc, _, rerr = _invoke(
+                    ["run-shard", "--bundle-dir", str(bundle_dir), "--shard-id", sid, "--out-dir", str(shards_dir / sid)],
+                    reg=reg, clock=clock,
+                )
+                self.assertEqual(rc, 0, rerr)
+            snap_out = root / "models-1h.json"
+            mc, mout, merr = _invoke(
+                [
+                    "merge-shards", "--bundle-dir", str(bundle_dir), "--shards-dir", str(shards_dir),
+                    "--out-dir", str(root / "merged"), "--snapshot-out", str(snap_out), "--json",
+                ],
+                reg=reg, clock=clock,
+            )
+            self.assertEqual(mc, 0, merr)
+            merged = json.loads(mout)
+            self.assertEqual([p["pass_name"] for p in merged["passes"]], ["h1h", "h2h"])
+            snap = json.loads(snap_out.read_text(encoding="utf-8"))
+            self.assertEqual(snap["payload"]["latestRun"]["horizonsSeconds"], [3600])
+            h2h_res = json.loads((root / "merged" / "h2h" / "run_result.json").read_text(encoding="utf-8"))
+            self.assertEqual([s["model_alias"] for s in h2h_res["skipped_models"]], ["short_heavy"])
+
+
 if __name__ == "__main__":
     unittest.main()
