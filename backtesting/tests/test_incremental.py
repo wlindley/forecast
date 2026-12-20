@@ -292,5 +292,25 @@ class PlanIncrementalRunTest(unittest.TestCase):
         self.assertIn("(+2 more)", md_many)
 
 
+    def test_incremental_plan_filters_horizon_incompatible_models(self) -> None:
+        from forecasting import HORIZON_1M_SECONDS
+
+        reg = default_registry()
+        plan_1m = plan_incremental_run(
+            RunMode.VERIFY, reg, None, series_ids=CANONICAL_SERIES, horizon_seconds=HORIZON_1M_SECONDS, repo_root=REPO_ROOT,
+        )
+        selected_names = {item.spec.name for item in plan_1m.selected}
+        incompat_names = {name for name, _ in plan_1m.incompatible_models}
+        self.assertIn("persistence", selected_names)
+        self.assertNotIn("flowstate_r1", selected_names)
+        self.assertIn("flowstate_r1", incompat_names)
+        self.assertIn("diurnal_ratio", incompat_names)
+        self.assertEqual(IncrementalPlan.from_dict(plan_1m.to_dict()), plan_1m)
+        skip_md = format_incremental_skip_markdown(
+            IncrementalPlan(RunMode.VERIFY, (), ("persistence",), None, None, (), (("flowstate_r1", "cap"),))
+        )
+        self.assertIn("Skipped (incompatible with horizon): `flowstate_r1` (cap).", skip_md)
+
+
 if __name__ == "__main__":
     unittest.main()

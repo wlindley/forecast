@@ -85,6 +85,7 @@ class IncrementalPlan:
     pinned_start_utc: int | None
     pinned_end_utc: int | None
     changed_files: tuple[str, ...] = ()
+    incompatible_models: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.mode, RunMode) or self.mode is RunMode.MONTE_CARLO:
@@ -117,6 +118,7 @@ class IncrementalPlan:
             "pinned_start_utc": self.pinned_start_utc,
             "pinned_end_utc": self.pinned_end_utc,
             "changed_files": list(self.changed_files),
+            "incompatible_models": [{"name": n, "reason": r} for n, r in self.incompatible_models],
         }
 
     @classmethod
@@ -124,8 +126,12 @@ class IncrementalPlan:
         if not isinstance(data, dict):
             raise ValueError(f"IncrementalPlan must be a mapping, got {type(data).__name__}")
         raw_sel, raw_skip, raw_ch = data["selected"], data["skipped_models"], data.get("changed_files", ())
+        raw_incompat = data.get("incompatible_models", ())
         if not isinstance(raw_sel, list) or not isinstance(raw_skip, list) or not isinstance(raw_ch, (list, tuple)):
             raise ValueError("Invalid IncrementalPlan list fields")
+        if not isinstance(raw_incompat, (list, tuple)):
+            raise ValueError("Invalid IncrementalPlan incompatible_models field")
+        incompat = tuple((str(item["name"]), str(item["reason"])) for item in raw_incompat)
         return cls(
             mode=RunMode(data["mode"]),
             selected=tuple(SelectedModelReason.from_dict(item) for item in raw_sel),
@@ -133,6 +139,7 @@ class IncrementalPlan:
             pinned_start_utc=data["pinned_start_utc"],
             pinned_end_utc=data["pinned_end_utc"],
             changed_files=tuple(raw_ch),
+            incompatible_models=incompat,
         )
 
 
@@ -294,6 +301,32 @@ def _validate_plan_inputs(
     return mode, forecaster_registry, req_ids, horizon, q
 
 
+def _check_model_horizon(reg: ForecasterRegistry, name: str, kind: ModelKind, horizon: int) -> tuple[bool, str | None]:
+    if kind is ModelKind.TRAINABLE:
+        return reg.create_trainable(name).can_predict(horizon)
+    return reg.create(name).can_predict(horizon)
+
+
+def _partition_incremental_models(
+    reg: ForecasterRegistry, kind: ModelKind, horizon: int, *,
+    any_cov: set[tuple[str, str]], pin_cov: set[tuple[str, str]], changed_set: frozenset[str], root: Path,
+) -> tuple[tuple[SelectedModelReason, ...], tuple[str, ...], tuple[tuple[str, str], ...]]:
+    specs = reg.trainable_specs if kind is ModelKind.TRAINABLE else reg.specs
+    selected: list[SelectedModelReason] = []
+    skipped: list[str] = []
+    incompatible: list[tuple[str, str]] = []
+    for spec in specs:
+        ok, reason = _check_model_horizon(reg, spec.name, kind, horizon)
+        if not ok:
+            incompatible.append((spec.name, reason or "incompatible horizon"))
+            continue
+        picked = _select_model_if_needed(
+            reg, spec.name, spec.version, kind, any_cov=any_cov, pin_cov=pin_cov, changed_set=changed_set, root=root,
+        )
+        (selected.append(picked) if picked is not None else skipped.append(spec.name))
+    return tuple(selected), tuple(skipped), tuple(incompatible)
+
+
 def plan_incremental_run(
     mode: RunMode, forecaster_registry: ForecasterRegistry, candidate_registry: CandidateRegistry | None, *,
     series_ids: Sequence[str], horizon_seconds: int = CANONICAL_HORIZON_SECONDS,
@@ -307,18 +340,14 @@ def plan_incremental_run(
     changed_set = frozenset(_normalize_rel_path(p) for p in changed_files if p.strip())
     pinned = resolve_pinned_window(candidate_registry, series_ids=req_ids, horizon_seconds=horizon, target_quantile=q)
     kind = ModelKind.TRAINABLE if valid_mode is RunMode.TRAIN_AND_VERIFY else ModelKind.DIRECT
-    specs = reg.trainable_specs if kind is ModelKind.TRAINABLE else reg.specs
     any_cov, pin_cov = _covered_model_keys(candidate_registry, kind, req_ids, horizon, q, pinned)
-    selected: list[SelectedModelReason] = []
-    skipped: list[str] = []
-    for spec in specs:
-        picked = _select_model_if_needed(
-            reg, spec.name, spec.version, kind, any_cov=any_cov, pin_cov=pin_cov, changed_set=changed_set, root=root,
-        )
-        (selected.append(picked) if picked is not None else skipped.append(spec.name))
+    selected, skipped, incompatible = _partition_incremental_models(
+        reg, kind, horizon, any_cov=any_cov, pin_cov=pin_cov, changed_set=changed_set, root=root,
+    )
     return IncrementalPlan(
-        valid_mode, tuple(selected), tuple(skipped),
-        None if pinned is None else pinned[0], None if pinned is None else pinned[1], tuple(sorted(changed_set)),
+        valid_mode, selected, skipped,
+        None if pinned is None else pinned[0], None if pinned is None else pinned[1],
+        tuple(sorted(changed_set)), incompatible,
     )
 
 
@@ -331,6 +360,9 @@ def format_incremental_skip_markdown(plan: IncrementalPlan) -> str:
         "",
         f"No forecaster models required evaluation. Already up-to-date: {skipped_str}.",
     ]
+    if plan.incompatible_models:
+        incompat_str = ", ".join(f"`{n}` ({r})" for n, r in plan.incompatible_models)
+        lines.append(f"Skipped (incompatible with horizon): {incompat_str}.")
     if plan.changed_files:
         preview = ", ".join(f"`{p}`" for p in plan.changed_files[:10])
         more = f" (+{len(plan.changed_files) - 10} more)" if len(plan.changed_files) > 10 else ""

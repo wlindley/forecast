@@ -25,6 +25,7 @@ from forecasting import (
     GcsCandidateRegistryStore,
     LocalForecasterStore,
     ParamValue as CandidateParamValue,
+    canonical_horizon_by_seconds,
     require_aligned_span,
     validate_artifact_id,
     validate_forecaster_id,
@@ -247,6 +248,21 @@ def _resolve_bucket_uri(artifact_bucket_uri: str | None, store: CandidateRegistr
     return store.artifact_bucket_uri if isinstance(store, GcsCandidateRegistryStore) else None
 
 
+def _extract_all_canonical_horizons(
+    run_result: BacktestRunResult, bucket_uri: str | None, targets: Sequence[CanonicalSeriesTarget],
+) -> tuple[CandidateRecord, ...]:
+    extracted: list[CandidateRecord] = []
+    for horizon in run_result.spec.horizons_seconds:
+        if canonical_horizon_by_seconds(horizon) is None:
+            continue
+        extracted.extend(
+            extract_canonical_candidates(
+                run_result, artifact_bucket_uri=bucket_uri, targets=targets, horizon_seconds=horizon,
+            )
+        )
+    return tuple(extracted)
+
+
 def publish_candidates(
     run_result: BacktestRunResult, store: CandidateRegistryStore, clock: Clock, *,
     artifact_bucket_uri: str | None = None, forecaster_store: ForecasterStore | None = None,
@@ -257,7 +273,7 @@ def publish_candidates(
     if not isinstance(clock, Clock):
         raise TypeError(f"clock must implement Clock, got {type(clock).__name__}")
     effective_bucket = _resolve_bucket_uri(artifact_bucket_uri, store)
-    candidates = extract_canonical_candidates(run_result, artifact_bucket_uri=effective_bucket, targets=targets)
+    candidates = _extract_all_canonical_horizons(run_result, effective_bucket, targets)
     if not candidates:
         return CandidatePublishSummary(0, 0, 0, skipped=True, skip_reason="no_canonical_candidates")
     synced = _sync_missing_artifacts(candidates, effective_bucket, forecaster_store, object_store)
