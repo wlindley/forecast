@@ -14,6 +14,20 @@ check_db_readiness() {
   fi
 }
 
+collect_horizon_active_models() {
+  local history_dir=$1 max_age=$2 slug sec
+  for slug in 1h 1w 1m; do
+    sec="active_model_${slug}"
+    if ! python3 -m status_page import-external \
+      --section "${sec}" \
+      --url "http://127.0.0.1:8080/api/snapshots/${sec}" \
+      --history-dir "${history_dir}" \
+      --max-age-seconds "${max_age}"; then
+      echo "Warning: skipped optional horizon snapshot ${sec}" >&2
+    fi
+  done
+}
+
 collect_sections() {
   local history_dir=$1
   local max_age=${ACTIVE_MODEL_MAX_AGE_SECONDS:-3600}
@@ -30,6 +44,7 @@ collect_sections() {
     --max-age-seconds "${max_age}"; then
     failed+=("active_model")
   fi
+  collect_horizon_active_models "${history_dir}" "${max_age}"
   if ! python3 -m status_page import-external \
     --section pipeline_health \
     --url http://127.0.0.1:8080/api/snapshots/pipeline_health \
@@ -58,6 +73,7 @@ collect_active_model() {
     --url http://127.0.0.1:8080/api/snapshots/active_model \
     --history-dir "${history_dir}" \
     --max-age-seconds "${max_age}"
+  collect_horizon_active_models "${history_dir}" "${max_age}"
 }
 
 main() {
