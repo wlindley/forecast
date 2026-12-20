@@ -7,6 +7,8 @@ export interface PageProps {
   readonly snapshot: SectionSnapshot | null;
   readonly onNavigate: (sectionId: string) => void;
   readonly timeZone?: string;
+  readonly sections?: Readonly<Record<string, SectionSnapshot>>;
+  readonly onLoadCompanion?: (sectionId: string, dataPath: string) => void;
 }
 
 export type PageComponent = (props: PageProps) => ReactElement;

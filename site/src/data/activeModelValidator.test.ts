@@ -148,4 +148,34 @@ describe("parseActiveModelPayload", () => {
     (badTotal.series as Record<string, unknown>[])[0].totalExceedances30d = 0;
     expect(() => parseActiveModelPayload(badTotal)).toThrow(SchemaValidationError);
   });
+
+  it("parses optional multi-horizon blendedWindows, forwardOutlook, exact hourly sums, and horizons index", () => {
+    const raw = makeSampleActiveModelPayload({
+      horizonSlug: "1w",
+      blendedWindows: {
+        "1h": { windowKey: "1h", seriesCount: 2, coveragePct: 100, normalizedPinballPct: 0.01, meanPinballKw: 0.1, abstentionRatePct: 0, exceedanceCount: 0, evaluatedSlots: 24, scoredSlots: 24, maxShortfallKw: 0 },
+        "24h": { windowKey: "24h", seriesCount: 2, coveragePct: 99.8, normalizedPinballPct: 0.04, meanPinballKw: 0.3, abstentionRatePct: 0, exceedanceCount: 1, evaluatedSlots: 576, scoredSlots: 576, maxShortfallKw: 12.4 },
+        "30d": { windowKey: "30d", seriesCount: 2, coveragePct: 99.7, normalizedPinballPct: 0.05, meanPinballKw: 0.4, abstentionRatePct: 0, exceedanceCount: 12, evaluatedSlots: 17280, scoredSlots: 17280, maxShortfallKw: 12.4 },
+      },
+      horizons: [
+        { slug: "1h", horizonSeconds: 3600, label: "1 Hour", sectionId: "active_model_1h", dataPath: "data/sections/active_model_1h.json", status: "ok", generatedAt: "2026-11-14T16:00:00Z", summary: "ok", activeForecasterId: "quantile-v2@2", coverage30dPct: 99.7, normalizedPinball30dPct: 0.05, exceedances30d: 12 },
+      ],
+    });
+    const s0 = (raw.series as Record<string, unknown>[])[0];
+    ((s0.hourly30d as Record<string, unknown>[])[1]).evaluatedSlots = 12;
+    ((s0.hourly30d as Record<string, unknown>[])[1]).shortfallSumKw = 12.4;
+    ((s0.hourly30d as Record<string, unknown>[])[1]).excessSumKw = 84.0;
+    s0.forwardOutlook = {
+      startUtc: 1794672300, endUtc: 1794675600, resolutionSeconds: 300, slotCount: 1,
+      latestOriginUtc: 1794672000, maxForecastKw: 860, maxForecastUtc: 1794672300, meanForecastKw: 860,
+      points: [{ tsUtc: 1794672300, forecastKw: 860, forecasterId: "quantile-v2@2", originUtc: 1794672000 }],
+      buckets: [],
+    };
+    const parsed = parseActiveModelPayload(raw);
+    expect(parsed.horizonSlug).toBe("1w");
+    expect(parsed.blendedWindows?.["30d"].coveragePct).toBe(99.7);
+    expect(parsed.horizons?.[0].sectionId).toBe("active_model_1h");
+    expect(parsed.series[0].hourly30d[1].shortfallSumKw).toBe(12.4);
+    expect(parsed.series[0].forwardOutlook?.points).toHaveLength(1);
+  });
 });

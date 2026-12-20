@@ -44,6 +44,8 @@ export class RefreshController {
   private pollTimer: TimerHandle | null = null;
   private pendingRestoreScroll: ScrollPosition | null = null;
   private inFlight: Promise<void> | null = null;
+  private readonly companionPaths = new Map<string, string>();
+  private readonly companionInFlight = new Map<string, Promise<void>>();
   private unsubscribers: (() => void)[] = [];
   private stopped = false;
 
@@ -105,6 +107,24 @@ export class RefreshController {
     }
   }
 
+  async loadCompanionSection(sectionId: string, dataPath: string): Promise<void> {
+    this.companionPaths.set(sectionId, dataPath);
+    if (this.state.sections[sectionId]) return;
+    const existing = this.companionInFlight.get(sectionId);
+    if (existing) return existing;
+    const task = (async () => {
+      try {
+        const snap = await this.client.fetchSection(dataPath);
+        if (this.stopped) return;
+        this.updateState({ sections: { ...this.state.sections, [sectionId]: snap } });
+      } catch {
+        return;
+      }
+    })().finally(() => { this.companionInFlight.delete(sectionId); });
+    this.companionInFlight.set(sectionId, task);
+    return task;
+  }
+
   refreshNow(): Promise<void> {
     if (this.inFlight) return this.inFlight;
     this.inFlight = this.executeRefresh().finally(() => { this.inFlight = null; });
@@ -148,6 +168,15 @@ export class RefreshController {
     const toFetch = next.sections.filter((entry) => this.shouldFetchEntry(entry, prevHashes, updated));
     const fetched = await Promise.all(toFetch.map(async (e) => [e.id, await this.client.fetchSection(e.dataPath)] as const));
     for (const [id, snap] of fetched) updated[id] = snap;
+    if (toFetch.length > 0 && this.companionPaths.size > 0) {
+      const changedIds = new Set(toFetch.map((e) => e.id));
+      const compTasks = [...this.companionPaths.entries()]
+        .filter(([cid]) => [...changedIds].some((pid) => cid.startsWith(`${pid}_`)))
+        .map(async ([cid, path]) => {
+          try { updated[cid] = await this.client.fetchSection(path); } catch { return; }
+        });
+      await Promise.all(compTasks);
+    }
     return updated;
   }
 

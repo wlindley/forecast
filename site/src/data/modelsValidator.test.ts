@@ -115,4 +115,25 @@ describe("parseModelsPayload", () => {
     ((badSlaPass.monteCarloDistributions as Record<string, unknown>[])[0]).slaPassCount = 25;
     expect(() => parseModelsPayload(badSlaPass)).toThrow(SchemaValidationError);
   });
+
+  it("parses optional multi-horizon skippedModels, horizons index, and exact hourly trace sums", () => {
+    const raw = cloneJson(makeSampleModelsPayload());
+    raw.horizonSeconds = 604800;
+    raw.horizonSlug = "1w";
+    raw.skippedModels = [
+      { modelAlias: "chronos", modelName: "chronos", modelKind: "direct", horizonSeconds: 604800, reason: "horizon exceeds max" },
+    ];
+    raw.horizons = [
+      { slug: "1w", horizonSeconds: 604800, label: "1 Week", sectionId: "models_1w", dataPath: "data/sections/models_1w.json", status: "ok", generatedAt: "2026-11-14T16:00:00Z", summary: "ok", modelCount: 2, skippedCount: 1, bestModelAlias: "quantile-v2" },
+    ];
+    const h0 = (((raw.traces as Record<string, unknown>[])[0]).hourly as Record<string, unknown>[])[0];
+    h0.evaluatedSlots = 12;
+    h0.shortfallSumKw = 5.5;
+    h0.excessSumKw = 22.0;
+    const parsed = parseModelsPayload(raw);
+    expect(parsed.horizonSlug).toBe("1w");
+    expect(parsed.skippedModels?.[0].reason).toBe("horizon exceeds max");
+    expect(parsed.horizons?.[0].sectionId).toBe("models_1w");
+    expect(parsed.traces[0].hourly[0].shortfallSumKw).toBe(5.5);
+  });
 });
