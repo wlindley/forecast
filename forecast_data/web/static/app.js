@@ -304,14 +304,14 @@
 
   async function refreshAll() {
     try {
-      const [srcRes, healthRes] = await Promise.allSettled([
-        state.sources.length ? Promise.resolve({ sources: state.sources }) : apiGet("/api/sources"),
-        apiGet("/api/health"),
-      ]);
-      if (srcRes.status === "rejected") throw srcRes.reason;
+      const srcPromise = state.sources.length ? Promise.resolve({ sources: state.sources }) : apiGet("/api/sources");
+      const healthPromise = apiGet("/api/health");
+      const srcPayload = await srcPromise;
+      populateSources(srcPayload.sources, state.health);
+      const [healthRes] = await Promise.allSettled([healthPromise]);
       const health = healthRes.status === "fulfilled" ? healthRes.value : null;
       state.health = health;
-      populateSources(srcRes.value.sources, health);
+      populateSources(state.sources, health);
       if (health) {
         renderFreshness(health);
         if (window.ForecastCompare) window.ForecastCompare.updateHealth(health);
@@ -320,7 +320,7 @@
       }
       if (!state.customWindow) syncPresetInputs();
       await loadCatalog();
-      await refreshCharts();
+      if ($("compare-view").classList.contains("hidden")) await refreshCharts();
     } catch (err) {
       setStatus(err.message || String(err), true);
     }
@@ -335,6 +335,10 @@
 
   function setMode(mode) {
     const isCompare = mode === "compare";
+    if (isCompare) {
+      if (state.queryController) state.queryController.abort();
+      if (state.extStatsController) state.extStatsController.abort();
+    }
     $("explore-view").classList.toggle("hidden", isCompare);
     $("compare-view").classList.toggle("hidden", !isCompare);
     $("mode-explore-btn").classList.toggle("active", !isCompare);
@@ -343,6 +347,8 @@
     $("mode-compare-btn").setAttribute("aria-selected", String(isCompare));
     if (isCompare && window.ForecastCompare) {
       window.ForecastCompare.onActivate({ apiGet, sources: state.sources, health: state.health, fmtIsoMinute });
+    } else if (!isCompare && !state.lastSeries) {
+      refreshCharts();
     }
   }
 
