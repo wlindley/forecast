@@ -245,6 +245,8 @@ export function resolveSelectedModelAlias(
 }
 
 export function formatHorizonLabel(horizonSeconds: number): string {
+  if (horizonSeconds === 2_592_000) return "1m";
+  if (horizonSeconds === 604_800) return "1w";
   return horizonSeconds % 3600 === 0
     ? `${horizonSeconds / 3600}h`
     : `${Math.round(horizonSeconds / 60)}m`;
