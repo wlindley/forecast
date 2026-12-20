@@ -499,6 +499,30 @@ describe("PageRegistry and pages", () => {
     expect(liveHtml).toContain("Worst 30d Exceedances");
     expect(liveHtml).toContain("12.4 kW");
     expect(liveHtml).toContain('data-switch-marker="quantile-v2@2"');
+    expect(liveHtml).toContain('data-blended-rollup="1"');
+    expect(liveHtml).toContain("All Series Blend");
+    expect(liveHtml).toContain("Series on Graph");
+
+    const multiHorizonSnap = makeSectionSnapshot({
+      sectionId: "active_model", category: "forecasting", title: "Active Forecaster",
+      status: "ok",
+      payload: makeSampleActiveModelPayload({
+        horizonSlug: "1h",
+        horizons: [
+          { slug: "1h", horizonSeconds: 3600, label: "1 Hour", sectionId: "active_model_1h", dataPath: "data/sections/active_model_1h.json", status: "ok", generatedAt: "2026-11-14T16:00:00Z", summary: "ok", activeForecasterId: "quantile-v2@2", coverage30dPct: 99.69, normalizedPinball30dPct: 0.05, exceedances30d: 24 },
+          { slug: "1w", horizonSeconds: 604800, label: "1 Week", sectionId: "active_model_1w", dataPath: "data/sections/active_model_1w.json", status: "ok", generatedAt: "2026-11-14T16:00:00Z", summary: "ok", activeForecasterId: "dshw@1", coverage30dPct: 99.4, normalizedPinball30dPct: 0.12, exceedances30d: 30 },
+          { slug: "1m", horizonSeconds: 2592000, label: "1 Month", sectionId: "active_model_1m", dataPath: "data/sections/active_model_1m.json", status: "pending", generatedAt: "2026-11-14T16:00:00Z", summary: "pending", activeForecasterId: null, coverage30dPct: null, normalizedPinball30dPct: null, exceedances30d: null },
+        ],
+      }),
+      history: [],
+    });
+    const mhHtml = renderToStaticMarkup(
+      <ActiveModelPage manifest={MANIFEST} entry={{ ...amEntry, status: "ok" }} snapshot={multiHorizonSnap} onNavigate={() => {}} />,
+    );
+    expect(mhHtml).toContain('data-horizon-card="1h"');
+    expect(mhHtml).toContain('data-horizon-card="1w"');
+    expect(mhHtml).toContain('data-horizon-card="1m"');
+    expect(mhHtml).toContain("dshw@1");
   });
 
   it("renders ModelsPage pending state, train_and_verify leaderboard/trace, and Monte Carlo distributions", () => {
