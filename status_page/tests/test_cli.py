@@ -78,14 +78,14 @@ class StatusPageCliTest(unittest.TestCase):
                 err_stream=err,
             )
             self.assertEqual(code, 0, err.getvalue())
-            self.assertIn("Built 7 sections", out.getvalue())
+            self.assertIn("Built 8 sections", out.getvalue())
             self.assertEqual(err.getvalue(), "")
 
             val_out = io.StringIO()
             val_err = io.StringIO()
             val_code = main(["validate", "--out-dir", str(out_dir)], stream=val_out, err_stream=val_err)
             self.assertEqual(val_code, 0, val_err.getvalue())
-            self.assertIn("Valid bundle: 7 sections", val_out.getvalue())
+            self.assertIn("Valid bundle: 8 sections", val_out.getvalue())
 
     def test_validate_returns_nonzero_on_corrupted_bundle(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

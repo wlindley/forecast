@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from forecast_data.analytics import EXTENDED_STATS_WINDOWS, AnalyticsService, SeriesQuery, StatsResponse
+from forecast_data.granularity_snapshot import GRANULARITY_SECTION_ID, build_granularity_snapshot
 from forecast_data.models import INTERVAL_SECONDS, align_5m_ceil, align_5m_floor, to_epoch_utc
 from forecast_data.pipeline_health import PIPELINE_HEALTH_SECTION_ID, build_pipeline_health_snapshot
 from forecast_data.volatility_models import LevelSummaryQuery
@@ -175,8 +176,11 @@ def _resolve_snapshot_api(
     static_payload = _load_snapshot_payload(snapshots_dir, raw_slug)
     if static_payload is not None:
         return static_payload
-    if unquote(raw_slug) == PIPELINE_HEALTH_SECTION_ID:
+    slug = unquote(raw_slug)
+    if slug == PIPELINE_HEALTH_SECTION_ID:
         return build_pipeline_health_snapshot(analytics, live_enabled_sources=live_enabled_sources)
+    if slug == GRANULARITY_SECTION_ID:
+        return build_granularity_snapshot(analytics)
     return None
 
 
@@ -262,7 +266,7 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
             return
 
     def _send_json(self, status: int, payload: object) -> None:
-        raw = json.dumps(_sanitize_json(payload), allow_nan=False).encode("utf-8")
+        raw = json.dumps(_sanitize_json(payload), allow_nan=False, separators=(",", ":")).encode("utf-8")
         self._send_bytes(status, raw, "application/json; charset=utf-8", cache_control="no-store")
 
     def _serve_static(self, rel_path: str) -> None:

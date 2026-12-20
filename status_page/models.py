@@ -64,6 +64,7 @@ class SectionCategory(StrEnum):
 
     OVERVIEW = "overview"
     FORECASTING = "forecasting"
+    DATA = "data"
     PIPELINE = "pipeline"
     QUALITY = "quality"
     OPS = "ops"

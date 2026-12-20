@@ -362,6 +362,11 @@ class WebAppTest(unittest.TestCase):
             resp = requests.get(f"{self.base_url}/api/level-summary", params=bad_params, timeout=5)
             self.assertEqual(resp.status_code, 400, f"expected 400 for {bad_params}: {resp.text}")
 
+        r_snap = requests.get(f"{self.base_url}/api/snapshots/data_granularity", timeout=5)
+        self.assertEqual(r_snap.status_code, 200)
+        self.assertEqual(r_snap.json()["sectionId"], "data_granularity")
+        self.assertEqual(r_snap.json()["category"], "data")
+
 
 if __name__ == "__main__":
     unittest.main()
