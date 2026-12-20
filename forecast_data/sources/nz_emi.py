@@ -74,6 +74,7 @@ NZ_EMI_SPEC = SourceSpec(
     supports_fleet_modes=False,
     supports_live=True,
     supports_reconcile=True,
+    allow_public_entity_ids=True,
     default_workers=4,
     attribution="New Zealand Electricity Authority (EMI)",
     hygiene=NZ_EMI_HYGIENE,

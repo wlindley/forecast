@@ -51,14 +51,22 @@ collect_pipeline_health() {
   return 1
 }
 
+collect_data_granularity() {
+  local history_dir=$1
+  local timeout=${DATA_GRANULARITY_TIMEOUT_SECONDS:-180}
+  python3 -m status_page import-external \
+    --section data_granularity \
+    --url http://127.0.0.1:8080/api/snapshots/data_granularity \
+    --history-dir "${history_dir}" \
+    --timeout "${timeout}"
+}
+
 collect_sections() {
   local history_dir=$1
   local max_age=${ACTIVE_MODEL_MAX_AGE_SECONDS:-3600}
   local failed=()
 
-  if ! check_db_readiness; then
-    failed+=("db_readiness")
-  fi
+  check_db_readiness || failed+=("db_readiness")
   if ! python3 -m status_page import-external \
     --section active_model \
     --url http://127.0.0.1:8080/api/snapshots/active_model \
@@ -70,6 +78,7 @@ collect_sections() {
   if ! collect_pipeline_health "${history_dir}"; then
     failed+=("pipeline_health")
   fi
+  collect_data_granularity "${history_dir}" || failed+=("data_granularity")
   if ! python3 -m status_page collect-ops-harness \
     --history-dir "${history_dir}" \
     --repo "${GITHUB_REPOSITORY}"; then
