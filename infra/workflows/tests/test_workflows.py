@@ -337,6 +337,7 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             self.assertIn("Imported active_model (status=ok)", res.stdout)
             self.assertIn("Imported active_model_1w (status=ok)", res.stdout)
             self.assertIn("Imported pipeline_health (status=ok)", res.stdout)
+            self.assertIn("Imported data_granularity (status=ok)", res.stdout)
             self.assertIn("Imported ops_harness (status=ok)", res.stdout)
             self.assertNotIn("Failed to collect", res.stderr)
             self.assertEqual(
@@ -349,6 +350,7 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
                     "collect:active_model_1w",
                     "collect:active_model_1m",
                     "collect:pipeline_health",
+                    "collect:data_granularity",
                     "collect:ops_harness",
                     f"push:{tmp}/status-data:Update agents-vm status snapshots",
                 ],
@@ -371,6 +373,7 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
                     "collect:active_model_1w",
                     "collect:active_model_1m",
                     "collect:pipeline_health",
+                    "collect:data_granularity",
                     "collect:ops_harness",
                     f"push:{tmp}/status-data:Update agents-vm status snapshots",
                 ],
@@ -395,6 +398,8 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             self.assertIn("http://127.0.0.1:8080/api/health?mode=ready", calls[0])
             ph_call = next(c for c in calls if "--section pipeline_health" in c)
             self.assertIn("--timeout 60", ph_call)
+            dg_call = next(c for c in calls if "--section data_granularity" in c)
+            self.assertIn("--timeout 180", dg_call)
 
     def test_status_page_fast_subcommand_reuses_in_ci_and_skips_push(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
