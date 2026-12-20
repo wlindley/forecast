@@ -22,8 +22,44 @@ from forecasting.forecast_log import SqliteForecastLogStore
 from forecasting.registry import ForecasterRegistry
 from forecasting.runner import ActiveForecasterService, ForecasterResolver
 from forecasting.schedule_store import SqliteForecasterScheduleStore
-from forecasting.snapshot import ACTIVE_MODEL_SECTION_ID, build_active_model_snapshot
+from forecasting.snapshot import (
+    ACTIVE_MODEL_SECTION_ID,
+    active_model_section_id,
+    build_active_model_snapshot,
+)
 from forecasting.sqlite_schema import FORECASTING_SCHEMA_V1
+
+
+def _write_horizon_snapshots(
+    args: argparse.Namespace,
+    horizon: int,
+    *,
+    data_dir: pathlib.Path,
+    sched: SqliteForecasterScheduleStore,
+    flog: SqliteForecastLogStore,
+    loader: ContextLoader,
+    clock: Clock,
+) -> dict[str, object]:
+    sec_id = active_model_section_id(horizon)
+    horizon_snap = build_active_model_snapshot(
+        sched, flog, loader, clock, horizon_seconds=horizon, window_days=30, section_id=sec_id,
+    )
+    horizon_path = data_dir / "snapshots" / sec_id / "latest.json"
+    atomic_write_text(horizon_path, json.dumps(horizon_snap, indent=2) + "\n")
+    out: dict[str, object] = {
+        "horizonSnapshotPath": str(horizon_path),
+        "snapshotStatus": horizon_snap["status"],
+    }
+    if horizon == CANONICAL_HORIZON_SECONDS or args.snapshot_out is not None:
+        legacy_snap = {**horizon_snap, "sectionId": ACTIVE_MODEL_SECTION_ID, "title": "Active Forecaster"}
+        if legacy_snap["history"]:
+            pt = dict(legacy_snap["history"][0])
+            pt["pointId"] = str(pt["pointId"]).replace(f"-{sec_id}", f"-{ACTIVE_MODEL_SECTION_ID}")
+            legacy_snap["history"] = [pt]
+        snap_path = args.snapshot_out or (data_dir / "snapshots" / ACTIVE_MODEL_SECTION_ID / "latest.json")
+        atomic_write_text(snap_path, json.dumps(legacy_snap, indent=2) + "\n")
+        out["snapshotPath"] = str(snap_path)
+    return out
 
 
 def run_horizon_inproc(
@@ -48,12 +84,7 @@ def run_horizon_inproc(
     else:
         summary = svc.issue_due_forecasts(lookback_minutes=args.lookback_minutes)
     payload: dict[str, object] = {"command": "run", "horizonSeconds": horizon, "issue": summary.to_dict()}
-    if horizon == CANONICAL_HORIZON_SECONDS or args.snapshot_out is not None:
-        snap = build_active_model_snapshot(sched, flog, loader, clock, horizon_seconds=horizon, window_days=30)
-        snap_path = args.snapshot_out or (data_dir / "snapshots" / ACTIVE_MODEL_SECTION_ID / "latest.json")
-        atomic_write_text(snap_path, json.dumps(snap, indent=2) + "\n")
-        payload["snapshotPath"] = str(snap_path)
-        payload["snapshotStatus"] = snap["status"]
+    payload.update(_write_horizon_snapshots(args, horizon, data_dir=data_dir, sched=sched, flog=flog, loader=loader, clock=clock))
     return payload
 
 

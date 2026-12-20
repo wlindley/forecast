@@ -116,6 +116,7 @@ from forecasting.snapshot import (
     ACTIVE_MODEL_SCHEMA_VERSION,
     ACTIVE_MODEL_SECTION_ID,
     MAX_EXCEEDANCE_MARKERS,
+    active_model_section_id,
     build_active_model_snapshot,
 )
 from forecasting.sqlite_schema import (
@@ -210,6 +211,7 @@ __all__ = [
     "TrainableForecaster",
     "TrainableForecasterRegistration",
     "WindowScoreSummary",
+    "active_model_section_id",
     "build_active_model_snapshot",
     "canonical_horizon_by_seconds",
     "canonical_horizon_by_slug",

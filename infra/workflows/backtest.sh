@@ -111,8 +111,13 @@ cmd_run() {
 }
 
 cmd_publish() {
-  local staged_snap="${SNAP_DIR:-}/snapshots/models/latest.json"
-  if [[ -n ${SNAP_DIR:-} && -s ${staged_snap} ]]; then
+  local has_snap="false" f
+  if [[ -n ${SNAP_DIR:-} ]]; then
+    for f in "${SNAP_DIR}"/snapshots/models*/latest.json; do
+      [[ -s ${f} ]] && has_snap="true" && break
+    done
+  fi
+  if [[ ${has_snap} == "true" ]]; then
     push_status_data "${SNAP_DIR}" "Update backtest models snapshot (${GITHUB_RUN_ID})"
   fi
   if [[ ${BT_EVENT_NAME:-} == "push" ]]; then
@@ -122,6 +127,25 @@ cmd_publish() {
       gh pr comment "${pr_num}" --body-file "${SUMMARY_MD}"
     fi
   fi
+}
+
+fetch_prev_horizon_snapshots() {
+  local prev_dir=$1 slug
+  mkdir -p "${prev_dir}"
+  for slug in 1h 1w 1m; do
+    fetch_status_data_file "snapshots/models_${slug}/latest.json" "${prev_dir}/models_${slug}.json"
+  done
+}
+
+import_horizon_snapshots() {
+  local py=$1 horizon_snap_dir=$2 snap_dir=$3 file sec imported=0
+  for file in "${horizon_snap_dir}"/models_*.json; do
+    [[ -s ${file} ]] || continue
+    sec="$(basename "${file}" .json)"
+    "${py}" -m status_page import-external --section "${sec}" --file "${file}" --history-dir "${snap_dir}"
+    imported=$((imported + 1))
+  done
+  printf '%s\n' "${imported}"
 }
 
 cmd_prepare() {
@@ -174,26 +198,34 @@ cmd_merge_publish() {
   local out_dir="${FORECAST_BACKTEST_DIR}/runs/${run_id}"
   local prev_snap="${RUNNER_TEMP}/prev-models-latest.json"
   local raw_snap="${RUNNER_TEMP}/models-snapshot.json"
+  local prev_horizon_dir="${RUNNER_TEMP}/prev-horizon-snapshots"
+  local horizon_snap_dir="${RUNNER_TEMP}/horizon-snapshots"
   local snap_dir="${RUNNER_TEMP}/status-data"
   local summary_md="${RUNNER_TEMP}/backtest-summary.md"
 
   fetch_status_data_file "snapshots/models/latest.json" "${prev_snap}"
-  rm -rf "${snap_dir}" "${raw_snap}" "${summary_md}"
-  mkdir -p "${out_dir}" "${snap_dir}"
+  rm -rf "${snap_dir}" "${raw_snap}" "${summary_md}" "${prev_horizon_dir}" "${horizon_snap_dir}"
+  mkdir -p "${out_dir}" "${snap_dir}" "${horizon_snap_dir}"
+  fetch_prev_horizon_snapshots "${prev_horizon_dir}"
 
   local args=(
     -m backtesting merge-shards --bundle-dir "${bundle_dir}" --shards-dir "${shards_dir}"
     --out-dir "${out_dir}" --artifacts-dir "${FORECAST_BACKTEST_DIR}/artifacts"
-    --snapshot-out "${raw_snap}" --summary-md "${summary_md}" --allow-partial
+    --snapshot-out "${raw_snap}" --snapshot-dir "${horizon_snap_dir}"
+    --previous-snapshot-dir "${prev_horizon_dir}" --summary-md "${summary_md}" --allow-partial
   )
   [[ -n ${FORECAST_ARTIFACT_BUCKET:-} ]] && args+=(--artifact-bucket "${FORECAST_ARTIFACT_BUCKET}")
   [[ -s ${prev_snap} ]] && args+=(--previous-snapshot "${prev_snap}")
   "${py}" "${args[@]}"
 
-  local has_results="false"
+  local has_results="false" h_count=0
   if [[ -s ${raw_snap} ]]; then
     has_results="true"
     "${py}" -m status_page import-external --section models --file "${raw_snap}" --history-dir "${snap_dir}"
+  fi
+  h_count="$(import_horizon_snapshots "${py}" "${horizon_snap_dir}" "${snap_dir}")"
+  [[ ${h_count} -gt 0 ]] && has_results="true"
+  if [[ ${has_results} == "true" ]]; then
     SNAP_DIR="${snap_dir}" SUMMARY_MD="${summary_md}" cmd_publish
   fi
   [[ -s ${summary_md} ]] && cat "${summary_md}" >> "${GITHUB_STEP_SUMMARY}"

@@ -314,9 +314,8 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             f'push_status_data() {{ echo "push:$1:$2" >> "{log_file}"; }}; '
             f'check_db_readiness() {{ echo "ready:{ready_rc}" >> "{log_file}"; return {ready_rc}; }}; '
             'python3() { '
-            '  local sec="ops_harness"; '
-            '  [[ "$*" == *"--section active_model"* ]] && sec="active_model"; '
-            '  [[ "$*" == *"--section pipeline_health"* ]] && sec="pipeline_health"; '
+            '  local sec="ops_harness" prev=""; '
+            '  for tok in "$@"; do [[ ${prev} == "--section" ]] && sec="${tok}"; prev="${tok}"; done; '
             f'  echo "collect:${{sec}}" >> "{log_file}"; '
             f'  case " {fails} " in *" ${{sec}} "*) return 1 ;; esac; '
             '  echo "Imported ${sec} (status=ok)"; '
@@ -336,6 +335,7 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             res, calls = self._run_agents_vm_snapshots(Path(tmp))
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertIn("Imported active_model (status=ok)", res.stdout)
+            self.assertIn("Imported active_model_1w (status=ok)", res.stdout)
             self.assertIn("Imported pipeline_health (status=ok)", res.stdout)
             self.assertIn("Imported ops_harness (status=ok)", res.stdout)
             self.assertNotIn("Failed to collect", res.stderr)
@@ -345,6 +345,9 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
                     f"fetch:{tmp}/status-data",
                     "ready:0",
                     "collect:active_model",
+                    "collect:active_model_1h",
+                    "collect:active_model_1w",
+                    "collect:active_model_1m",
                     "collect:pipeline_health",
                     "collect:ops_harness",
                     f"push:{tmp}/status-data:Update agents-vm status snapshots",
@@ -364,6 +367,9 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
                     f"fetch:{tmp}/status-data",
                     "ready:1",
                     "collect:active_model",
+                    "collect:active_model_1h",
+                    "collect:active_model_1w",
+                    "collect:active_model_1m",
                     "collect:pipeline_health",
                     "collect:ops_harness",
                     f"push:{tmp}/status-data:Update agents-vm status snapshots",
@@ -387,8 +393,8 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             calls = log_file.read_text(encoding="utf-8").splitlines()
             self.assertIn("--max-time 60", calls[0])
             self.assertIn("http://127.0.0.1:8080/api/health?mode=ready", calls[0])
-            self.assertIn("--section pipeline_health", calls[2])
-            self.assertIn("--timeout 60", calls[2])
+            ph_call = next(c for c in calls if "--section pipeline_health" in c)
+            self.assertIn("--timeout 60", ph_call)
 
     def test_status_page_fast_subcommand_reuses_in_ci_and_skips_push(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -429,8 +435,11 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             self.assertEqual(calls[0], f"fetch:{tmp}/status-data")
             self.assertIn("--section active_model", calls[1])
             self.assertIn("--max-age-seconds 3600", calls[1])
-            self.assertEqual(calls[2], f"push:{tmp}/status-data:Update active_model status snapshot")
-            self.assertEqual(len(calls), 3)
+            self.assertIn("--section active_model_1h", calls[2])
+            self.assertIn("--section active_model_1w", calls[3])
+            self.assertIn("--section active_model_1m", calls[4])
+            self.assertEqual(calls[5], f"push:{tmp}/status-data:Update active_model status snapshot")
+            self.assertEqual(len(calls), 6)
 
     def test_tests_sh_reuses_valid_cached_venv_and_rebuilds_on_hash_change(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

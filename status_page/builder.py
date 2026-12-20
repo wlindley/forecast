@@ -5,11 +5,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
 
-from forecast_common.clock import Clock, require_utc
+from typing import Any
+
+from forecast_common.clock import Clock, format_iso_utc, require_utc
 from forecast_common.files import atomic_write_text
 from forecast_common.validation import require_non_empty_str
 from status_page.boundaries.git import GitReader
-from status_page.codecs import canonical_json
+from status_page.codecs import canonical_json, thaw_json
 from status_page.collectors.base import (
     CollectionContext,
     CollectionResult,
@@ -22,6 +24,13 @@ from status_page.registry import CollectorRegistry
 from status_page.validator import MANIFEST_REL_PATH
 
 __all__ = ("BuildConfig", "BuildError", "BuildResult", "SiteBuilder")
+
+_HORIZON_SPECS: tuple[tuple[str, int, str], ...] = (
+    ("1h", 3600, "1 Hour Ahead"),
+    ("1w", 7 * 86400, "1 Week Ahead"),
+    ("1m", 30 * 86400, "1 Month Ahead (30d)"),
+)
+_HORIZON_PARENT_SECTIONS: frozenset[str] = frozenset({"active_model", "models"})
 
 
 class BuildError(RuntimeError):
@@ -59,6 +68,41 @@ class BuildResult:
         object.__setattr__(self, "collector_errors", MappingProxyType(dict(self.collector_errors)))
 
 
+def _companion_summary_extras(parent_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    if parent_id == "active_model":
+        af = payload.get("activeForecaster")
+        blended = payload.get("blendedWindows")
+        w30 = blended.get("30d") if isinstance(blended, Mapping) else None
+        return {
+            "activeForecasterId": af.get("forecasterId") if isinstance(af, Mapping) else None,
+            "coverage30dPct": w30.get("coveragePct") if isinstance(w30, Mapping) else None,
+            "normalizedPinball30dPct": w30.get("normalizedPinballPct") if isinstance(w30, Mapping) else None,
+            "exceedances30d": w30.get("exceedanceCount") if isinstance(w30, Mapping) else None,
+        }
+    lb = payload.get("leaderboard")
+    rows = lb if isinstance(lb, (list, tuple)) else ()
+    aliases = {str(r.get("modelAlias")) for r in rows if isinstance(r, Mapping) and r.get("modelAlias")}
+    skipped = payload.get("skippedModels")
+    recent = payload.get("recentRuns")
+    first_run = recent[0] if isinstance(recent, (list, tuple)) and recent and isinstance(recent[0], Mapping) else None
+    return {
+        "modelCount": len(aliases),
+        "skippedCount": len(skipped) if isinstance(skipped, (list, tuple)) else 0,
+        "bestModelAlias": first_run.get("bestModelAlias") if first_run is not None else None,
+    }
+
+
+def _build_companion_index_entry(
+    parent_id: str, slug: str, horizon_seconds: int, label: str, snap: SectionSnapshot,
+) -> dict[str, Any]:
+    return {
+        "slug": slug, "horizonSeconds": horizon_seconds, "label": label,
+        "sectionId": snap.section_id, "dataPath": snap.data_path,
+        "status": snap.status.value, "generatedAt": format_iso_utc(snap.generated_at),
+        "summary": snap.summary, **_companion_summary_extras(parent_id, snap.payload),
+    }
+
+
 class SiteBuilder:
 
     def __init__(
@@ -77,26 +121,44 @@ class SiteBuilder:
         generated_at = require_utc(self._clock.now_utc(), "generated_at")
         git = self._git_reader.read_head(config.repo_dir)
         context = CollectionContext(
-            repo_dir=config.repo_dir,
-            generated_at=generated_at,
-            trigger=config.trigger,
-            app_version=config.app_version,
-            git=git,
-            history_store=self._history_store,
+            repo_dir=config.repo_dir, generated_at=generated_at, trigger=config.trigger,
+            app_version=config.app_version, git=git, history_store=self._history_store,
             descriptors=self._registry.descriptors(),
         )
-        snapshots, collector_errors = self._collect_all(context, config)
+        raw_snapshots, collector_errors = self._collect_all(context, config)
+        snapshots, companions = self._attach_horizon_companions(raw_snapshots)
         if config.write_history:
             self._write_history_store.write_meta(generated_at)
         manifest = SiteManifest(
-            app_version=config.app_version,
-            generated_at=generated_at,
-            trigger=config.trigger,
-            git=git,
-            sections=tuple(snap.to_manifest_entry() for snap in snapshots),
+            app_version=config.app_version, generated_at=generated_at, trigger=config.trigger,
+            git=git, sections=tuple(snap.to_manifest_entry() for snap in snapshots),
         )
-        manifest_path, section_paths = _write_bundle(config.out_dir, manifest, snapshots)
+        manifest_path, section_paths = _write_bundle(config.out_dir, manifest, snapshots, companions)
         return BuildResult(manifest, snapshots, manifest_path, section_paths, collector_errors)
+
+    def _attach_horizon_companions(
+        self, snapshots: tuple[SectionSnapshot, ...],
+    ) -> tuple[tuple[SectionSnapshot, ...], tuple[SectionSnapshot, ...]]:
+        enriched: list[SectionSnapshot] = []
+        companions: list[SectionSnapshot] = []
+        for snap in snapshots:
+            if snap.section_id not in _HORIZON_PARENT_SECTIONS:
+                enriched.append(snap)
+                continue
+            entries: list[dict[str, Any]] = []
+            for slug, horizon_s, label in _HORIZON_SPECS:
+                comp = self._try_reuse_cached(f"{snap.section_id}_{slug}")
+                if comp is None:
+                    continue
+                companions.append(comp)
+                entries.append(_build_companion_index_entry(snap.section_id, slug, horizon_s, label, comp))
+            if entries:
+                payload = dict(thaw_json(snap.payload))
+                payload["horizons"] = entries
+                enriched.append(replace(snap, payload=payload))
+            else:
+                enriched.append(snap)
+        return tuple(enriched), tuple(companions)
 
     def _collect_all(
         self, context: CollectionContext, config: BuildConfig
@@ -157,10 +219,13 @@ class SiteBuilder:
 
 
 def _write_bundle(
-    out_dir: Path, manifest: SiteManifest, snapshots: tuple[SectionSnapshot, ...]
+    out_dir: Path,
+    manifest: SiteManifest,
+    snapshots: tuple[SectionSnapshot, ...],
+    companions: tuple[SectionSnapshot, ...] = (),
 ) -> tuple[Path, tuple[Path, ...]]:
     section_paths: list[Path] = []
-    for snapshot in snapshots:
+    for snapshot in (*snapshots, *companions):
         path = out_dir / snapshot.data_path
         atomic_write_text(path, canonical_json(snapshot.to_dict()) + "\n")
         section_paths.append(path)

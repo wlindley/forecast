@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,32 @@ def _read_json_object(path: Path, label: str) -> dict[str, Any]:
         raise ValidationError((str(exc),)) from exc
 
 
+def _validate_companion_horizons(out_dir: Path, snapshot: SectionSnapshot) -> list[str]:
+    raw_horizons = snapshot.payload.get("horizons")
+    if not isinstance(raw_horizons, (list, tuple)):
+        return []
+    errors: list[str] = []
+    for item in raw_horizons:
+        if not isinstance(item, Mapping):
+            continue
+        comp_id, data_path = item.get("sectionId"), item.get("dataPath")
+        if not isinstance(comp_id, str) or not isinstance(data_path, str):
+            errors.append(f"Invalid companion horizon reference in {snapshot.section_id!r}")
+            continue
+        comp_path = out_dir / data_path
+        if not comp_path.is_file():
+            errors.append(f"Missing companion section file for {comp_id!r}: {comp_path}")
+            continue
+        try:
+            comp_snap = SectionSnapshot.from_dict(_read_json_object(comp_path, f"companion {comp_id!r}"))
+        except (ValidationError, KeyError, TypeError, ValueError) as exc:
+            errors.append(f"Invalid companion section file {comp_path}: {exc}")
+            continue
+        if comp_snap.section_id != comp_id or comp_snap.schema_version != SCHEMA_VERSION:
+            errors.append(f"Companion section mismatch for {comp_id!r} in {comp_path}")
+    return errors
+
+
 def _validate_section_file(out_dir: Path, entry: ManifestEntry) -> list[str]:
     path = out_dir / entry.data_path
     if not path.is_file():
@@ -47,6 +74,7 @@ def _validate_section_file(out_dir: Path, entry: ManifestEntry) -> list[str]:
         )
     elif snapshot.to_manifest_entry() != entry:
         errors.append(f"Manifest entry metadata drift for {entry.section_id!r}")
+    errors.extend(_validate_companion_horizons(out_dir, snapshot))
     return errors
 
 

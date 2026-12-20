@@ -126,8 +126,12 @@ class ActiveModelSnapshotTest(unittest.TestCase):
 
         self.assertEqual(len(hp["detail24h"]), 288)
         self.assertTrue(all(b["slotCount"] <= 12 for b in hp["hourly30d"]))
+        self.assertEqual(sum(b["exceedanceCount"] for b in hp["hourly30d"]), 300)
+        self.assertEqual(sum(b["evaluatedSlots"] for b in hp["hourly30d"]), 350)
+        self.assertAlmostEqual(sum(b["shortfallSumKw"] for b in hp["hourly30d"]), sum(1.0 + i * 0.1 for i in range(300)), places=4)
         self.assertEqual([b["bucketStartUtc"] for b in hp["hourly30d"]], sorted(b["bucketStartUtc"] for b in hp["hourly30d"]))
         self.assertEqual({b["forecasterId"] for b in hp["hourly30d"]}, {"persistence@1", "calibrated@2"})
+        self.assertEqual(payload["blendedWindows"]["30d"]["exceedanceCount"], 300)
 
         self.assertEqual(nz["totalExceedances30d"], 0)
         self.assertFalse(nz["exceedancesTruncated"])
@@ -145,12 +149,28 @@ class ActiveModelSnapshotTest(unittest.TestCase):
             build_active_model_snapshot(sched, flog, loader, clock, targets=())
 
         from forecasting.canonical import HORIZON_1W_SECONDS
+        from forecasting.snapshot import active_model_section_id
 
         sched.append(ActiveForecasterEntry(_SAT1, "persistence@1", "persistence", "1", horizon_seconds=CANONICAL_HORIZON_SECONDS))
         sched.append(ActiveForecasterEntry(_SAT1, "seasonal_quantile@1", "seasonal_quantile", "1", horizon_seconds=HORIZON_1W_SECONDS))
-        snap_1w = build_active_model_snapshot(sched, flog, loader, clock, horizon_seconds=HORIZON_1W_SECONDS)
+        flog.record_many((
+            IssuedForecastRecord(_HP.canonical_id, _AS_OF - HORIZON_1W_SECONDS + 3600, HORIZON_1W_SECONDS, 0.999, "seasonal_quantile@1", "seasonal_quantile", "1", 950.0, _AS_OF),
+            IssuedForecastRecord(_HP.canonical_id, _AS_OF - HORIZON_1W_SECONDS + 7200, HORIZON_1W_SECONDS, 0.999, "seasonal_quantile@1", "seasonal_quantile", "1", 1020.0, _AS_OF),
+        ))
+        snap_1w = build_active_model_snapshot(
+            sched, flog, loader, clock, horizon_seconds=HORIZON_1W_SECONDS, section_id=active_model_section_id(HORIZON_1W_SECONDS),
+        )
+        self.assertEqual(snap_1w["sectionId"], "active_model_1w")
+        self.assertEqual(snap_1w["payload"]["horizonSlug"], "1w")
         self.assertEqual(snap_1w["payload"]["horizonSeconds"], HORIZON_1W_SECONDS)
         self.assertEqual(snap_1w["payload"]["activeForecaster"]["forecasterId"], "seasonal_quantile@1")
+        self.assertIn("30d", snap_1w["payload"]["blendedWindows"])
+        hp_outlook = next(s["forwardOutlook"] for s in snap_1w["payload"]["series"] if s["seriesId"] == _HP.canonical_id)
+        self.assertEqual(hp_outlook["resolutionSeconds"], 3600)
+        self.assertEqual(hp_outlook["slotCount"], 2)
+        self.assertEqual(hp_outlook["maxForecastKw"], 1020.0)
+        self.assertEqual(len(hp_outlook["buckets"]), 2)
+        self.assertEqual(hp_outlook["points"], [])
 
 
 if __name__ == "__main__":
