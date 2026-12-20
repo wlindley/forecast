@@ -35,7 +35,7 @@ def _embedded_entity_ids(store: DuckDbParquetStore, spec: SourceSpec, start_utc:
     return seen - included
 
 
-def _aggregate_level_sql(
+def aggregate_level_sql(
     con: QueryCon, store: DuckDbParquetStore, spec: SourceSpec, query: LevelSummaryQuery, level: str
 ) -> tuple[str, list[object]]:
     scan_start = max(0, query.start_utc - spec.hygiene.series_scan_padding_seconds(level))
@@ -97,7 +97,7 @@ def _summarize_one_level(
     if level == "entity":
         rows = _compute_entity_rows(con, store, spec, query, include_diurnal=include_diurnal, chunk_size=chunk_size)
     else:
-        sql, params = _aggregate_level_sql(con, store, spec, query, level)
+        sql, params = aggregate_level_sql(con, store, spec, query, level)
         con.execute(f"CREATE OR REPLACE TEMP TABLE _vol_base AS ({sql})", params)
         rows = summarize_temp_base(con, start_utc=query.start_utc, end_utc=query.end_utc, include_diurnal=include_diurnal, labels={}, embedded=set())
         con.execute("DROP TABLE IF EXISTS _vol_base")

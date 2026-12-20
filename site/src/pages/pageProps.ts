@@ -7,6 +7,8 @@ export interface PageProps {
   readonly snapshot: SectionSnapshot | null;
   readonly onNavigate: (sectionId: string) => void;
   readonly timeZone?: string;
+  readonly query?: Readonly<Record<string, string>>;
+  readonly onQueryChange?: (nextQuery: Readonly<Record<string, string>>) => void;
   readonly sections?: Readonly<Record<string, SectionSnapshot>>;
   readonly onLoadCompanion?: (sectionId: string, dataPath: string) => void;
 }

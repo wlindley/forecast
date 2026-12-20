@@ -325,6 +325,18 @@ tbody tr:last-child td { border-bottom: 0; }
 .breakdown-details { margin-top: 0.65rem; padding-top: 0.5rem; border-top: 1px solid var(--border-soft); }
 .breakdown-details > summary { cursor: pointer; font-weight: 500; }
 
+.gran-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.65rem; margin-top: 0.6rem; }
+.gran-field { display: flex; flex-direction: column; gap: 0.22rem; min-width: 0; }
+.gran-select, .gran-input {
+  background: var(--panel); color: var(--text); border: 1px solid var(--border);
+  border-radius: 6px; padding: 0.34rem 0.55rem; font-size: 0.82rem; font-family: inherit;
+}
+.gran-input--num { width: 108px; }
+.gran-check { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.8rem; color: var(--muted); cursor: pointer; }
+.gran-sub { font-size: 0.7rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.gran-row-ref { background: var(--series-0-bg); }
+.gran-hover-readout { margin-left: auto; color: var(--text); }
+
 @media (min-width: 600px) and (max-width: 1024px) {
   .kpi-grid, .pincer-grid, .horizon-grid--4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

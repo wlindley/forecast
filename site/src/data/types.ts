@@ -4,12 +4,13 @@ export type SectionStatus = (typeof SECTION_STATUSES)[number];
 export const SECTION_ID_SOURCE = "[a-z0-9][a-z0-9_-]{0,63}";
 export const SECTION_ID_RE = new RegExp(`^${SECTION_ID_SOURCE}$`);
 
-export const SECTION_CATEGORIES = ["overview", "forecasting", "pipeline", "quality", "ops"] as const;
+export const SECTION_CATEGORIES = ["overview", "forecasting", "data", "pipeline", "quality", "ops"] as const;
 export type SectionCategory = (typeof SECTION_CATEGORIES)[number];
 
 export const CATEGORY_LABELS: Readonly<Record<SectionCategory, string>> = {
   overview: "Overview",
   forecasting: "Forecasting",
+  data: "Data Explorer",
   pipeline: "Data Pipeline",
   quality: "Code Quality",
   ops: "Ops & Harness",

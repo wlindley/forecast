@@ -1,6 +1,7 @@
 import { ActiveModelPage } from "./ActiveModelPage";
 import { CodeQualityPage } from "./CodeQualityPage";
 import { CodeReviewPage } from "./CodeReviewPage";
+import { DataGranularityPage } from "./DataGranularityPage";
 import { ModelsPage } from "./ModelsPage";
 import { OpsHarnessPage } from "./OpsHarnessPage";
 import { OverviewPage } from "./OverviewPage";
@@ -52,5 +53,6 @@ export function createDefaultPageRegistry(): PageRegistry {
     { sectionId: "code_quality", Component: CodeQualityPage },
     { sectionId: "code_review", Component: CodeReviewPage },
     { sectionId: "ops_harness", Component: OpsHarnessPage },
+    { sectionId: "data_granularity", Component: DataGranularityPage },
   ]);
 }

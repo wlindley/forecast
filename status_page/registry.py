@@ -62,6 +62,12 @@ _DEFAULT_EXTERNAL_SPECS: tuple[tuple[str, SectionCategory, str, str], ...] = (
         "Top-N model leaderboard, exceedance rates, and backtests.",
     ),
     (
+        "data_granularity",
+        SectionCategory.DATA,
+        "Data Granularity",
+        "Cross-source load comparison across NZ grid granularities and UK aggregates.",
+    ),
+    (
         "pipeline_health",
         SectionCategory.PIPELINE,
         "Data Pipeline Health",
@@ -80,8 +86,8 @@ DEFAULT_CODE_REVIEW_FRESHNESS_SECONDS = 48 * 3600
 
 
 def create_default_registry(*, repository: str = "wlindley/forecast") -> CollectorRegistry:
-    pre_quality = _DEFAULT_EXTERNAL_SPECS[:3]
-    post_quality = _DEFAULT_EXTERNAL_SPECS[3:]
+    pre_quality = _DEFAULT_EXTERNAL_SPECS[:4]
+    post_quality = _DEFAULT_EXTERNAL_SPECS[4:]
     collectors: list[SectionCollector] = [OverviewCollector(repository=repository)]
     collectors.extend(ExternalSnapshotCollector(*spec) for spec in pre_quality)
     collectors.append(CodeQualityCollector(repository=repository))
