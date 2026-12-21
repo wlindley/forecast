@@ -19,6 +19,8 @@ The deterministic harness owns all GitHub mutations (commenting and reopening) b
 - Run **strictly read-only** checks: `git` inspection (`git fetch origin`, `git show`, `git log`, `git merge-base`), read-only `gh` queries (`gh pr view`, `gh run list`, `gh workflow list`, `gh api` GET requests), targeted tests (`python3 tools/run_tests.py ...`), `systemctl is-active` / `systemctl cat`, and reading world-readable deployment metadata (`/usr/local/lib/forecast-deploy`, `/opt/forecast-data/current/release.json`).
 - **NEVER** mutate git state (`git commit`, `git push`), modify repository files, or mutate GitHub (`gh issue comment`, `gh issue reopen`, `gh issue edit`, `gh pr merge`, `gh api --method POST/PATCH/PUT/DELETE`).
 - **NEVER** probe restricted secrets, credentials, or other users' private home directories.
+- **NEVER** invoke `gcloud`, `gsutil`, or `ssh` — `forecast-agent` lacks GCP/IAM/bucket credentials and SSH access, and `gcloud` can hang indefinitely in this environment. Mark any check requiring GCP, GCS, Cloud Run, IAM, or remote VM access as `"skipped"` (and return verdict `"unverifiable"` when no observable check failed).
+- Wrap every external CLI or network check (such as `gh`, `git fetch`, `curl`, or `systemctl`) in a short timeout (for example `timeout 30 ...`) so no command can stall verification.
 
 ## Verdict rubric
 1. `"passed"`: Every verifiable step and `## Verification` check in the issue succeeded.
