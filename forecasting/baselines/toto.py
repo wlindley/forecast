@@ -18,7 +18,7 @@ from forecasting.baselines._toto_math import (
 )
 from forecasting.models import (
     ArtifactManifest, ComputeTier, Forecast, ForecastContext, ForecasterSpec, ForecastRequest,
-    HistoryPoint, HistorySpec,
+    HistoryPoint, HistorySpec, effective_normalize_by_active_entities,
 )
 
 TOTO_MODEL_NAME = "toto_2_22m"
@@ -126,7 +126,7 @@ class TotoForecaster(Forecaster):
             return None
         sorted_q = np.sort(step_q)
         pred_unit, tail_extrap = extrapolate_toto_quantile(sorted_q, request.target_quantile, self._config.tail_df)
-        scale = float(latest.active_entities) if self._config.normalize_by_active_entities else 1.0
+        scale = float(latest.active_entities) if effective_normalize_by_active_entities(self._config.normalize_by_active_entities, context) else 1.0
         metadata = _build_toto_metadata(
             self._config, latest, staleness, int(values.size), valid_count, sorted_q, scale, tail_extrap,
         )
@@ -142,12 +142,13 @@ class TotoForecaster(Forecaster):
             return None
         if request.origin_utc - latest.timestamp_utc > self._config.max_staleness_seconds:
             return None
+        use_norm = effective_normalize_by_active_entities(self._config.normalize_by_active_entities, context)
         grid = materialize_context_grid(
             context.target.points,
             latest.timestamp_utc,
             self._config.context_steps,
             self._config.min_valid_points,
-            self._config.normalize_by_active_entities,
+            use_norm,
         )
         if grid is None:
             return None

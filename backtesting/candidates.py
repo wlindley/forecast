@@ -25,6 +25,7 @@ from forecasting import (
     GcsCandidateRegistryStore,
     LocalForecasterStore,
     ParamValue as CandidateParamValue,
+    PromotionRole,
     canonical_horizon_by_seconds,
     require_aligned_span,
     validate_artifact_id,
@@ -80,13 +81,16 @@ class CandidatePublishSummary:
         }
 
 
-def _validate_targets(targets: Sequence[CanonicalSeriesTarget]) -> tuple[str, ...]:
+def _validate_targets(targets: Sequence[CanonicalSeriesTarget]) -> tuple[tuple[str, ...], tuple[str, ...]]:
     if not targets or any(not isinstance(t, CanonicalSeriesTarget) for t in targets):
         raise ValueError("targets must be a non-empty sequence of CanonicalSeriesTarget")
     ids = tuple(t.series_id for t in targets)
     if len(set(ids)) != len(ids):
         raise ValueError("targets must have unique series_id values")
-    return ids
+    gating_ids = tuple(t.series_id for t in targets if t.promotion_role is PromotionRole.GATING)
+    if not gating_ids:
+        raise ValueError("targets must include at least one gating CanonicalSeriesTarget")
+    return ids, gating_ids
 
 
 def _validate_quantile(value: object) -> float:
@@ -194,7 +198,7 @@ def extract_canonical_candidates(
 ) -> tuple[CandidateRecord, ...]:
     if not isinstance(run_result, BacktestRunResult):
         raise TypeError(f"run_result must be BacktestRunResult, got {type(run_result).__name__}")
-    target_ids = _validate_targets(targets)
+    target_ids, gating_ids = _validate_targets(targets)
     require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False)
     quantile = _validate_quantile(target_quantile)
     bucket_uri = validate_gcs_uri(artifact_bucket_uri, "artifact_bucket_uri") if artifact_bucket_uri is not None else None
@@ -205,11 +209,10 @@ def extract_canonical_candidates(
     records: list[CandidateRecord] = []
     for cand_spec in run_result.spec.models:
         series_map = by_alias.get(cand_spec.alias, {})
-        if not all(sid in series_map for sid in target_ids):
+        if not all(sid in series_map for sid in gating_ids):
             continue
-        rec = _build_candidate_record(
-            run_result, cand_spec, tuple(series_map[sid] for sid in target_ids), bucket_uri, horizon_seconds, quantile,
-        )
+        slices = tuple(series_map[sid] for sid in target_ids if sid in series_map)
+        rec = _build_candidate_record(run_result, cand_spec, slices, bucket_uri, horizon_seconds, quantile)
         if rec is not None:
             records.append(rec)
     return tuple(records)

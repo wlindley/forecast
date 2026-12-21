@@ -49,6 +49,7 @@ _MANIFEST_KEYS = frozenset(
 )
 _PAYLOAD_KEYS = frozenset({"schema_version", "export_start_utc", "export_end_utc", "series", "default_keys"})
 _SERIES_RECORD_KEYS = frozenset({"series", "timezone", "points", "covariates", "cohort_size"})
+_OPTIONAL_SERIES_RECORD_KEYS = frozenset({"normalize_by_active_entities"})
 
 __all__ = [
     "ARTIFACTS_DIRNAME",
@@ -72,11 +73,13 @@ def _require_non_entity_series(ref: SeriesRef) -> SeriesRef:
     return ref
 
 
-def _validate_keys(data: object, expected: frozenset[str], context: str) -> Mapping[str, Any]:
+def _validate_keys(
+    data: object, expected: frozenset[str], context: str, *, optional: frozenset[str] = frozenset(),
+) -> Mapping[str, Any]:
     if not isinstance(data, Mapping):
         raise ValueError(f"{context} must be a mapping, got {type(data).__name__}")
     keys = set(data.keys())
-    unknown = sorted(str(k) for k in keys - expected)
+    unknown = sorted(str(k) for k in keys - (expected | optional))
     missing = sorted(expected - keys)
     if unknown or missing:
         raise ValueError(f"Invalid keys in {context}: unknown={unknown}, missing={missing}")
@@ -306,28 +309,35 @@ def _load_chunked_series_record(
     cov_by_name: dict[str, dict[int, CovariatePoint]] = {c: {} for c in plan.covariates}
     tz_name: str | None = None
     cohort_size: int | None = None
+    normalize_flag: bool | None = None
     cur = plan.export_start_utc
     while cur <= plan.export_end_utc:
         chunk_end = min(cur + staging_config.chunk_seconds - INTERVAL_SECONDS, plan.export_end_utc)
         lb = chunk_end - cur + INTERVAL_SECONDS
         ctx = loader.load_context(resolved, as_of_utc=chunk_end, history_spec=HistorySpec(lb, plan.covariates))
-        tz_name, cohort_size = ctx.timezone, ctx.cohort_size
+        tz_name, cohort_size, normalize_flag = ctx.timezone, ctx.cohort_size, ctx.normalize_by_active_entities
         _merge_chunk_context(ctx.target.points, ctx.target.covariates, plan, points_by_ts, cov_by_name)
         cur = chunk_end + INTERVAL_SECONDS
     assert tz_name is not None
     ordered_pts = tuple(points_by_ts[ts] for ts in sorted(points_by_ts))
     ordered_covs = tuple((c, tuple(cov_by_name[c][ts] for ts in sorted(cov_by_name[c]))) for c in sorted(cov_by_name))
-    return InMemorySeriesData(resolved, tz_name, points=ordered_pts, covariates=ordered_covs, cohort_size=cohort_size)
+    return InMemorySeriesData(
+        resolved, tz_name, points=ordered_pts, covariates=ordered_covs,
+        cohort_size=cohort_size, normalize_by_active_entities=normalize_flag,
+    )
 
 
 def _serialize_series_record(rec: InMemorySeriesData) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "series": rec.series.to_dict(),
         "timezone": rec.timezone,
         "cohort_size": rec.cohort_size,
         "points": [[p.timestamp_utc, p.load_kw, p.active_entities] for p in rec.points],
         "covariates": [[name, [[cp.timestamp_utc, cp.value] for cp in pts]] for name, pts in rec.covariates],
     }
+    if rec.normalize_by_active_entities is not None:
+        out["normalize_by_active_entities"] = rec.normalize_by_active_entities
+    return out
 
 
 def _copy_bundled_artifacts(
@@ -418,15 +428,21 @@ def export_slice_bundle(
 
 
 def _parse_series_record(raw: object, start_utc: int, end_utc: int) -> InMemorySeriesData:
-    m = _validate_keys(raw, _SERIES_RECORD_KEYS, "slice series record")
+    m = _validate_keys(raw, _SERIES_RECORD_KEYS, "slice series record", optional=_OPTIONAL_SERIES_RECORD_KEYS)
     series = _require_non_entity_series(SeriesRef.from_dict(m["series"]))
     tz_name = require_timezone(m["timezone"])
     cohort_size = m["cohort_size"]
     if cohort_size is not None:
         require_non_neg_int(cohort_size, "cohort_size")
+    norm = m.get("normalize_by_active_entities")
+    if norm is not None and not isinstance(norm, bool):
+        raise ValueError(f"normalize_by_active_entities must be bool or None, got {norm!r}")
     points = _parse_history_points(m["points"], start_utc, end_utc)
     covariates = _parse_covariates(m["covariates"], start_utc, end_utc)
-    return InMemorySeriesData(series, tz_name, points=points, covariates=covariates, cohort_size=cohort_size)
+    return InMemorySeriesData(
+        series, tz_name, points=points, covariates=covariates,
+        cohort_size=cohort_size, normalize_by_active_entities=norm,
+    )
 
 
 def _parse_history_points(raw: object, start_utc: int, end_utc: int) -> tuple[HistoryPoint, ...]:

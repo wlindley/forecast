@@ -27,6 +27,7 @@ from forecasting.baselines._flowstate_config import (
 from forecasting.baselines._flowstate_math import PreparedFlowStateGrid, extract_target_quantile, prepare_flowstate_grid
 from forecasting.models import (
     ArtifactManifest, ComputeTier, Forecast, ForecastContext, ForecasterSpec, ForecastRequest, HistorySpec,
+    effective_normalize_by_active_entities,
 )
 
 FLOWSTATE_MAX_NATIVE_HORIZON_SECONDS = 6 * 3600
@@ -95,7 +96,7 @@ class FlowStateForecaster(Forecaster):
         grid = prepare_flowstate_grid(
             context, request, context_steps=cfg.context_steps, min_valid_steps=cfg.min_valid_steps,
             max_staleness_seconds=cfg.max_staleness_seconds,
-            normalize_by_active_entities=cfg.normalize_by_active_entities,
+            normalize_by_active_entities=effective_normalize_by_active_entities(cfg.normalize_by_active_entities, context),
         )
         if grid is None:
             return None

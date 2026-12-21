@@ -173,13 +173,13 @@ class DuckDbContextLoaderCoreTest(unittest.TestCase):
         self.assertEqual([c.series.key for c in dc_ctx.children], ["RACK1"])
 
     def test_hierarchy_mid_window_reassignment_and_scoped_partition_pruning(self) -> None:
-        t_day1 = to_epoch_utc(datetime(2026, 12, 1, 10, 55, tzinfo=timezone.utc))
-        t_day2 = to_epoch_utc(datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc))
+        t_day1 = to_epoch_utc(datetime(2026, 12, 10, 10, 55, tzinfo=timezone.utc))
+        t_day2 = to_epoch_utc(datetime(2026, 12, 10, 11, 0, tzinfo=timezone.utc))
         t_nov = to_epoch_utc(datetime(2026, 11, 15, 0, 0, tzinfo=timezone.utc))
         with StateDb(self.store.state_db_path) as db:
             db.replace_entity_hierarchy("nz_emi", [
-                HierarchyEntry("nz_emi", "OTA2201", "region", "Auckland", date(2020, 1, 1), date(2026, 12, 1)),
-                HierarchyEntry("nz_emi", "OTA2201", "region", "AucklandMetro", date(2026, 12, 2)),
+                HierarchyEntry("nz_emi", "OTA2201", "region", "Auckland", date(2020, 1, 1), date(2026, 12, 10)),
+                HierarchyEntry("nz_emi", "OTA2201", "region", "AucklandMetro", date(2026, 12, 11)),
             ])
         self.store.write_observations([
             Observation(t_nov, "nz_emi", "OTA2201", 50.0, False, Quality.RECONCILED),
@@ -272,6 +272,21 @@ class DuckDbContextLoaderCoreTest(unittest.TestCase):
             self.loader.load_actual(SeriesRef("heatpump", "per_active_mean"), t_dec + 900),
             HistoryPoint(t_dec + 900, 2.0, 3),
         )
+
+    def test_context_normalization_and_nz_region_coverage_guard(self) -> None:
+        with StateDb(self.store.state_db_path) as db:
+            db.replace_entity_hierarchy("nz_emi", [
+                HierarchyEntry("nz_emi", f"P{i}", "region", "West Coast", date(2020, 1, 1)) for i in range(4)
+            ])
+        obs = [Observation(T0 + s * 300, "nz_emi", f"P{i}", 10.0, False, Quality.RECONCILED) for s in range(3) for i in range(4)]
+        obs.append(Observation(T0 + 900, "nz_emi", "P0", 10.0, False, Quality.RECONCILED))
+        obs.append(Observation(T0, "heatpump", "HP1", 2.0, False, Quality.RECONCILED))
+        self.store.write_observations(obs)
+        hp_ctx = self.loader.load_context(SeriesRef("heatpump", "fleet_total"), T0, HistorySpec(300))
+        nz_ctx = self.loader.load_context(SeriesRef("nz_emi", "region", "West Coast"), T0 + 900, HistorySpec(1200))
+        self.assertIs(hp_ctx.normalize_by_active_entities, True)
+        self.assertIs(nz_ctx.normalize_by_active_entities, False)
+        self.assertEqual(nz_ctx.target.points[-1], HistoryPoint(T0 + 900, None, 0))
 
 
 if __name__ == "__main__":

@@ -32,6 +32,7 @@ from forecasting.models import (
     ForecastRequest,
     HistoryPoint,
     HistorySpec,
+    effective_normalize_by_active_entities,
     require_aligned_span,
 )
 
@@ -449,7 +450,8 @@ class DiurnalRatioForecaster(Forecaster):
         if staleness > self._config.max_staleness_seconds:
             return None
         tz = ZoneInfo(context.timezone)
-        hist = _build_history_arrays(context, latest, self._config.normalize_by_active_entities, tz)
+        use_norm = effective_normalize_by_active_entities(self._config.normalize_by_active_entities, context)
+        hist = _build_history_arrays(context, latest, use_norm, tz)
         if hist is None:
             return None
         gamma = 0.5 ** (request.horizon_seconds / float(self._config.damping_half_life_seconds))

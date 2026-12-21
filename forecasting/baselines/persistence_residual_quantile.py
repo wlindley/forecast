@@ -29,6 +29,7 @@ from forecasting.models import (
     ForecastRequest,
     HistoryPoint,
     HistorySpec,
+    effective_normalize_by_active_entities,
     require_aligned_span,
 )
 
@@ -258,7 +259,7 @@ def _build_query(
     tz = ZoneInfo(context.timezone)
     origin_local = datetime.fromtimestamp(request.origin_utc, tz=tz)
     tod_sec = origin_local.hour * 3600 + origin_local.minute * 60 + origin_local.second
-    use_norm = normalize_by_active_entities and context.series.level != "per_active_mean"
+    use_norm = effective_normalize_by_active_entities(normalize_by_active_entities, context)
     return _DeltaQuery(
         tz, tod_sec, origin_local.weekday() >= 5, tod_window_seconds,
         request.horizon_seconds, request.horizon_steps, use_norm,

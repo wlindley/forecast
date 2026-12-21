@@ -275,6 +275,26 @@ class SliceBundleTest(unittest.TestCase):
             bundled_store2 = LocalForecasterStore(bundle_artifacts_dir(bdir2), reg)
             self.assertEqual(bundled_store2.load("pers-art-1").manifest.artifact_id, "pers-art-1")
 
+    def test_slice_bundle_preserves_normalize_by_active_entities(self) -> None:
+        reg = build_test_registry()
+        pts = tuple(HistoryPoint(T0 + i * INTERVAL_SECONDS, 100.0 + i, 5) for i in range(48))
+        loader = InMemoryContextLoader([
+            InMemorySeriesData(SERIES_HP, "UTC", pts, normalize_by_active_entities=True),
+            InMemorySeriesData(SERIES_NZ, "Pacific/Auckland", pts, normalize_by_active_entities=False),
+        ])
+        spec = ExperimentSpec(
+            "norm_rt", RunMode.VERIFY,
+            (ModelCandidateSpec("persistence", "persistence", ModelKind.DIRECT),),
+            (SERIES_HP, SERIES_NZ),
+            HistorySubset(T0 + 24 * INTERVAL_SECONDS, T0 + 48 * INTERVAL_SECONDS),
+            WalkForwardPolicy("expanding", 12 * INTERVAL_SECONDS, origin_stride_seconds=3600),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            export_slice_bundle(loader, (spec,), tmp, forecaster_registry=reg)
+            reloaded, _ = load_slice_bundle(tmp)
+            self.assertIs(reloaded.load_context(SERIES_HP, T0 + 36 * INTERVAL_SECONDS, HistorySpec(3600)).normalize_by_active_entities, True)
+            self.assertIs(reloaded.load_context(SERIES_NZ, T0 + 36 * INTERVAL_SECONDS, HistorySpec(3600)).normalize_by_active_entities, False)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,6 +31,7 @@ from forecasting.models import (
     ForecastRequest,
     HistorySpec,
     SeriesHistory,
+    effective_normalize_by_active_entities,
     require_aligned_span,
 )
 
@@ -603,7 +604,7 @@ class FixedKalmanSeasonalForecaster(Forecaster):
         staleness = request.origin_utc - latest.timestamp_utc
         if staleness > self._config.max_staleness_seconds:
             return None
-        use_norm = self._config.normalize_by_active_entities and context.series.level != "per_active_mean"
+        use_norm = effective_normalize_by_active_entities(self._config.normalize_by_active_entities, context)
         scale = float(latest.active_entities) if use_norm else 1.0
         win_start, values = _extract_dense_window(
             context.target, context.as_of_utc, self._config.lookback_seconds, use_norm

@@ -23,7 +23,7 @@ from forecasting.base import (
 )
 from forecasting.models import (
     ArtifactManifest, Forecast, ForecastContext, ForecasterSpec, ForecastRequest, HistoryPoint, HistorySpec,
-    require_aligned_span,
+    effective_normalize_by_active_entities, require_aligned_span,
 )
 
 KNN_ANALOG_MODEL_NAME = "knn_trajectory_analog"
@@ -402,7 +402,8 @@ class KnnTrajectoryAnalogForecaster(Forecaster):
         anchor_utc = latest.timestamp_utc
         horizon_steps = (request.horizon_seconds + staleness) // INTERVAL_SECONDS
         min_utc = max(context.target.start_utc, anchor_utc - self._config.lookback_seconds - self._config.window_seconds)
-        raw = _extract_raw_series(context.target.points, min_utc, anchor_utc, self._config.normalize_by_active_entities)
+        use_norm = effective_normalize_by_active_entities(self._config.normalize_by_active_entities, context)
+        raw = _extract_raw_series(context.target.points, min_utc, anchor_utc, use_norm)
         interp = _interpolate_short_gaps(raw, self._config.max_interp_gap_steps)
         v_t = _extract_query_window(interp, self._config.window_seconds // INTERVAL_SECONDS, self._config.min_valid_fraction)
         if v_t is None:
@@ -430,7 +431,8 @@ class KnnTrajectoryAnalogForecaster(Forecaster):
         weights = _rbf_weights(distances[order])
         deltas = raw[top_idx + horizon_steps] - raw[top_idx]
         delta_q, tail_extrap = _predict_delta_quantile(deltas, weights, request.target_quantile, self._config)
-        anchor_scale = float(latest.active_entities) if self._config.normalize_by_active_entities else 1.0
+        use_norm = effective_normalize_by_active_entities(self._config.normalize_by_active_entities, context)
+        anchor_scale = float(latest.active_entities) if use_norm else 1.0
         assert latest.load_kw is not None
         predicted_kw = (latest.load_kw / anchor_scale + delta_q) * anchor_scale
         eff_n = 1.0 / float(np.sum(weights * weights))

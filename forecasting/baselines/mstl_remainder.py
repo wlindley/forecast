@@ -31,6 +31,7 @@ from forecasting.models import (
     ForecastRequest,
     HistoryPoint,
     HistorySpec,
+    effective_normalize_by_active_entities,
     require_aligned_span,
 )
 
@@ -582,7 +583,8 @@ class MstlRemainderForecaster(Forecaster):
             request.target_utc, cfg.weekly_coarse_seconds // INTERVAL_SECONDS, tz
         )
         q_u, n_cal, n_eff = cal
-        scale = float(latest.active_entities) if cfg.normalize_by_active_entities else 1.0
+        use_norm = effective_normalize_by_active_entities(cfg.normalize_by_active_entities, context)
+        scale = float(latest.active_entities) if use_norm else 1.0
         t_kw = float(decomp.trend[latest_idx]) * scale
         d_kw = float(decomp.diurnal[target_tod]) * scale
         w_kw = float(decomp.weekly[target_weekly]) * scale
@@ -608,7 +610,8 @@ class MstlRemainderForecaster(Forecaster):
         window_start = max(context.target.start_utc, context.as_of_utc + INTERVAL_SECONDS - cfg.lookback_seconds)
         if latest.timestamp_utc < window_start:
             return None
-        y = _extract_window_values(context.target.points, window_start, context.as_of_utc, cfg.normalize_by_active_entities)
+        use_norm = effective_normalize_by_active_entities(cfg.normalize_by_active_entities, context)
+        y = _extract_window_values(context.target.points, window_start, context.as_of_utc, use_norm)
         valid = np.isfinite(y)
         if int(valid.sum()) < cfg.min_calibration_samples:
             return None

@@ -112,7 +112,7 @@ def _make_pass_args(args: argparse.Namespace, mode_name: str) -> argparse.Namesp
     ns.mode = mode_name
     ns.models = "changed"
     ns.spec = None
-    ns.series = args.series or "heatpump/fleet_total,nz_emi/total/NZ"
+    ns.series = args.series or "canonical"
     ns.horizon_seconds = CANONICAL_HORIZON_SECONDS if args.horizon_seconds is None else args.horizon_seconds
     ns.target_quantile = CANONICAL_TARGET_QUANTILE if args.target_quantile is None else args.target_quantile
     return ns

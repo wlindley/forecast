@@ -42,6 +42,7 @@ class InMemorySeriesData:
     covariates: tuple[tuple[str, tuple[CovariatePoint, ...]], ...] = ()
     children: tuple[InMemorySeriesData, ...] = ()
     cohort_size: int | None = None
+    normalize_by_active_entities: bool | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.series, SeriesRef):
@@ -50,6 +51,10 @@ class InMemorySeriesData:
         validate_ordered_points(self.points, HistoryPoint, "points")
         if self.cohort_size is not None:
             require_non_neg_int(self.cohort_size, "cohort_size")
+        if self.normalize_by_active_entities is not None and not isinstance(self.normalize_by_active_entities, bool):
+            raise ValueError(
+                f"normalize_by_active_entities must be bool or None, got {self.normalize_by_active_entities!r}"
+            )
         validate_covariate_entries(self.covariates)
         self._validate_children()
 
@@ -142,7 +147,10 @@ class InMemoryContextLoader(ContextLoader):
             if history_spec.include_children and resolved.level != "entity" and child_lb > 0
             else ()
         )
-        return ForecastContext(resolved, as_of_utc, rec.timezone, target, children=children, cohort_size=rec.cohort_size)
+        return ForecastContext(
+            resolved, as_of_utc, rec.timezone, target, children=children, cohort_size=rec.cohort_size,
+            normalize_by_active_entities=rec.normalize_by_active_entities,
+        )
 
     def load_actual(self, series: SeriesRef, target_utc: int) -> HistoryPoint | None:
         resolved = self.resolve_series(series)

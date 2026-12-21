@@ -20,6 +20,12 @@ export const SERIES_COLORS: readonly string[] = [
   "var(--series-3)",
   "var(--series-4)",
   "var(--series-5)",
+  "var(--series-6)",
+  "var(--series-7)",
+  "var(--series-8)",
+  "var(--series-9)",
+  "var(--series-10)",
+  "var(--series-11)",
 ];
 
 export const SERIES_TINT_BGS: readonly string[] = [
@@ -29,6 +35,12 @@ export const SERIES_TINT_BGS: readonly string[] = [
   "var(--series-3-bg, var(--panel-alt))",
   "var(--series-4-bg, var(--panel-alt))",
   "var(--series-5-bg, var(--panel-alt))",
+  "var(--series-6-bg, var(--panel-alt))",
+  "var(--series-7-bg, var(--panel-alt))",
+  "var(--series-8-bg, var(--panel-alt))",
+  "var(--series-9-bg, var(--panel-alt))",
+  "var(--series-10-bg, var(--panel-alt))",
+  "var(--series-11-bg, var(--panel-alt))",
 ];
 
 export function seriesColorForIndex(index: number): string {

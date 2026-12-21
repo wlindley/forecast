@@ -20,7 +20,15 @@ from forecast_data import (
     wrap_guarded_5m_sql,
 )
 from forecasting.base import ContextLoader, history_window_bounds
+from forecasting.canonical import canonical_target_by_id
 from forecasting.models import CovariatePoint, ForecastContext, HistoryPoint, HistorySpec, SeriesHistory, SeriesRef
+
+
+def _resolve_normalize_flag(ref: SeriesRef, spec: SourceSpec) -> bool:
+    target = canonical_target_by_id(ref.canonical_id)
+    if target is not None and target.normalize_by_active_entities is not None:
+        return target.normalize_by_active_entities
+    return spec.default_normalize_by_active_entities
 
 
 def _scoped_rows_sql(
@@ -263,7 +271,7 @@ class DuckDbContextLoader(ContextLoader):
             children = self._query_children(con, spec, resolved, as_of_utc, history_spec, spans)
             cohort_size = _cohort_size(con, resolved)
         target = SeriesHistory(resolved, start_utc, as_of_utc, points, covariates=covs)
-        return ForecastContext(resolved, as_of_utc, spec.timezone, target, children=children, cohort_size=cohort_size)
+        return ForecastContext(resolved, as_of_utc, spec.timezone, target, children, cohort_size, _resolve_normalize_flag(resolved, spec))
 
     def load_actual(self, series: SeriesRef, target_utc: int) -> HistoryPoint | None:
         resolved = self.resolve_series(series)

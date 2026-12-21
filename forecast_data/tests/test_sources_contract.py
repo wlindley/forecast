@@ -230,7 +230,8 @@ class DataSourceContractTest(unittest.TestCase):
         self.assertFalse(spec.hygiene.is_valid_load(float("nan")))
         self.assertEqual(len(spec.hygiene.guards_for_level("total")), 1)
         self.assertEqual(len(spec.hygiene.guards_for_level("island")), 1)
-        self.assertEqual(len(spec.hygiene.guards_for_level("region")), 0)
+        self.assertEqual(len(spec.hygiene.guards_for_level("region")), 1)
+        self.assertEqual(len(spec.hygiene.guards_for_level("network")), 0)
 
 
 if __name__ == "__main__":

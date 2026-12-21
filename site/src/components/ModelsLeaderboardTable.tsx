@@ -43,7 +43,7 @@ function seriesTooltip(s: SeriesStatusSummary): string {
 
 function SeriesStatusPills({ items }: { readonly items: readonly SeriesStatusSummary[] }): ReactElement {
   return (
-    <div className="pill-row pill-row--tight pill-row--nowrap">
+    <div className="pill-row pill-row--tight">
       {items.map((s) => (
         <span
           key={s.seriesId}

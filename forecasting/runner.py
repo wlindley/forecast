@@ -130,7 +130,10 @@ def _build_bulk_loader(
     bulk_end = max_origin + INTERVAL_SECONDS
     bulk_lb = min(bulk_end, (max_origin - min_origin) + max_lb) if max_lb > 0 else 0
     ctx = context_loader.load_context(series, max_origin, HistorySpec(bulk_lb, covariates=covs))
-    rec = InMemorySeriesData(ctx.series, ctx.timezone, ctx.target.points, ctx.target.covariates, cohort_size=ctx.cohort_size)
+    rec = InMemorySeriesData(
+        ctx.series, ctx.timezone, ctx.target.points, ctx.target.covariates,
+        cohort_size=ctx.cohort_size, normalize_by_active_entities=ctx.normalize_by_active_entities,
+    )
     return InMemoryContextLoader([rec]), ctx.series
 
 
@@ -264,7 +267,7 @@ class ActiveForecasterService:
         forecasters = {e.effective_from_utc: self._resolver.resolve(e) for _, e in pending}
         loader, resolved = (
             _build_bulk_loader(self._context_loader, target.series, pending[0][0], pending[-1][0], forecasters)
-            if allow_bulk else (self._context_loader, self._context_loader.resolve_series(target.series))
+            if (allow_bulk and len(pending) > 1) else (self._context_loader, self._context_loader.resolve_series(target.series))
         )
         records = [
             _predict_record(
@@ -303,7 +306,7 @@ class ActiveForecasterService:
         mins = require_pos_int(lookback_minutes, "lookback_minutes")
         as_of_utc = align_5m_floor(to_epoch_utc(self._clock.now_utc()))
         start_origin = align_5m_floor(max(0, as_of_utc - mins * 60))
-        return self._issue_for_range(start_origin, as_of_utc, is_backfill=is_backfill, allow_bulk=False)
+        return self._issue_for_range(start_origin, as_of_utc, is_backfill=is_backfill, allow_bulk=True)
 
     def backfill(self, days: int = 30, *, bootstrap: bool = True) -> IssueRunSummary:
         day_count = require_pos_int(days, "days")

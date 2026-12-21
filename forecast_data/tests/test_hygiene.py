@@ -174,6 +174,17 @@ class HygienePrimitivesTest(unittest.TestCase):
             SourceHygienePolicy(observation_cleaners=("invalid",))  # type: ignore[arg-type]
         with self.assertRaises(TypeError):
             SourceSpec("demo", "Demo", "UTC", date(2026, 1, 1), hygiene="invalid")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            SourceSpec("demo", "Demo", "UTC", date(2026, 1, 1), default_normalize_by_active_entities="yes")  # type: ignore[arg-type]
+
+    def test_source_spec_normalization_defaults_and_nz_region_guard(self) -> None:
+        from forecast_data.sources.heatpump import HEATPUMP_SPEC
+        from forecast_data.sources.nz_emi import NZ_EMI_REGION_COVERAGE_GUARD, NZ_EMI_SPEC
+
+        self.assertTrue(HEATPUMP_SPEC.default_normalize_by_active_entities)
+        self.assertFalse(NZ_EMI_SPEC.default_normalize_by_active_entities)
+        self.assertIn(NZ_EMI_REGION_COVERAGE_GUARD, NZ_EMI_SPEC.hygiene.guards_for_level("region"))
+        self.assertEqual(NZ_EMI_REGION_COVERAGE_GUARD.min_reference_entities, 2)
 
 
 if __name__ == "__main__":

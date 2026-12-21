@@ -61,6 +61,7 @@ export const DEFAULT_SORT_DIR: Readonly<Record<LeaderboardSortKey, SortDirection
 const KNOWN_SERIES_LABELS: Readonly<Record<string, string>> = {
   heatpump: "HP",
   nz_emi: "NZ",
+  ercot: "ERCOT",
 };
 
 interface FilterableItem {
@@ -69,11 +70,18 @@ interface FilterableItem {
 }
 
 export function shortSeriesLabel(seriesId: string): string {
-  const head = seriesId.split(/[:/]/)[0] ?? seriesId;
-  const known = KNOWN_SERIES_LABELS[head.toLowerCase()];
-  if (known) return known;
-  const token = head.split("_")[0] ?? head;
-  return token.slice(0, 4).toUpperCase();
+  const parts = seriesId.split(/[:/]/);
+  const head = parts[0] ?? seriesId;
+  const base = KNOWN_SERIES_LABELS[head.toLowerCase()] ?? (head.split("_")[0] ?? head).slice(0, 4).toUpperCase();
+  if (parts.length >= 3) {
+    const level = parts[1].toLowerCase();
+    const rawKey = parts.slice(2).join("/").trim();
+    if (level !== "total" && rawKey) {
+      const cleanKey = rawKey.replace(/\s*\([^)]*\)\s*$/, "").trim() || rawKey;
+      return `${base}: ${cleanKey}`;
+    }
+  }
+  return base;
 }
 
 export function matchesModelsFilter(item: FilterableItem, filter: ModelsFilter): boolean {

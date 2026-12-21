@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from enum import Enum
 import re
 from typing import Final
 from zoneinfo import ZoneInfo
@@ -23,6 +24,12 @@ _HORIZON_SLUG_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9_-]{0,15
 
 class ScheduleRuleError(ValueError):
     pass
+
+
+class PromotionRole(str, Enum):
+
+    GATING = "gating"
+    WARMUP = "warmup"
 
 
 @dataclass(frozen=True)
@@ -96,12 +103,20 @@ class CanonicalSeriesTarget:
     series: SeriesRef
     label: str
     short_label: str
+    normalize_by_active_entities: bool | None = None
+    promotion_role: PromotionRole = PromotionRole.GATING
 
     def __post_init__(self) -> None:
         if not isinstance(self.series, SeriesRef):
             raise ValueError(f"series must be SeriesRef, got {self.series!r}")
         require_non_empty_str(self.label, "label", trimmed=True)
         require_non_empty_str(self.short_label, "short_label", trimmed=True)
+        if self.normalize_by_active_entities is not None and not isinstance(self.normalize_by_active_entities, bool):
+            raise ValueError(
+                f"normalize_by_active_entities must be bool or None, got {self.normalize_by_active_entities!r}"
+            )
+        if not isinstance(self.promotion_role, PromotionRole):
+            raise ValueError(f"promotion_role must be PromotionRole, got {self.promotion_role!r}")
 
     @property
     def series_id(self) -> str:
@@ -113,13 +128,22 @@ CANONICAL_BENCHMARK_TARGETS: Final[tuple[CanonicalSeriesTarget, ...]] = (
         series=SeriesRef("heatpump", "fleet_total"),
         label="Heatpump Fleet Total",
         short_label="Heatpump Fleet",
+        normalize_by_active_entities=True,
     ),
     CanonicalSeriesTarget(
         series=SeriesRef("nz_emi", "total", key="NZ"),
         label="NZ National Grid Total",
         short_label="NZ Grid Total",
+        normalize_by_active_entities=False,
     ),
 )
+_TARGETS_BY_ID: Final[dict[str, CanonicalSeriesTarget]] = {t.series_id: t for t in CANONICAL_BENCHMARK_TARGETS}
+
+
+def canonical_target_by_id(series_id: str) -> CanonicalSeriesTarget | None:
+    if not isinstance(series_id, str):
+        raise ValueError(f"series_id must be str, got {type(series_id).__name__}")
+    return _TARGETS_BY_ID.get(series_id)
 
 
 def is_pacific_weekend(ts_utc: int) -> bool:

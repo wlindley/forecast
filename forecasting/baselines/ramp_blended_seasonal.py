@@ -27,7 +27,7 @@ from forecasting.baselines._tail_math import (
 )
 from forecasting.models import (
     ArtifactManifest, Forecast, ForecastContext, ForecasterSpec, ForecastRequest, HistorySpec, SeriesHistory,
-    require_aligned_span,
+    effective_normalize_by_active_entities, require_aligned_span,
 )
 
 RAMP_BLENDED_SEASONAL_MODEL_NAME = "ramp_blended_seasonal"
@@ -337,7 +337,8 @@ class RampBlendedSeasonalForecaster(Forecaster):
         staleness = request.origin_utc - latest.timestamp_utc
         if staleness > self._params.max_staleness_seconds:
             return None
-        values = _extract_dense_values(context.target, self._params.normalize_by_active_entities)
+        use_norm = effective_normalize_by_active_entities(self._params.normalize_by_active_entities, context)
+        values = _extract_dense_values(context.target, use_norm)
         tz = ZoneInfo(context.timezone)
         buckets, tod_slots = _local_slots_grid(context.target.start_utc, values.size, tz)
         seasonal = _build_seasonal_profile(buckets, tod_slots, values)
@@ -348,7 +349,7 @@ class RampBlendedSeasonalForecaster(Forecaster):
         sigma_tod, z_q, n_res, n_eff = self._calibrate_residuals(
             values, buckets, tod_slots, seasonal, h_eff // INTERVAL_SECONDS, blend_w, ramp_factor, level_decay, request.target_quantile,
         )
-        scale = float(latest.active_entities) if self._params.normalize_by_active_entities else 1.0
+        scale = float(latest.active_entities) if use_norm else 1.0
         sigma_target = float(sigma_tod[target_tod])
         meta = (
             ("source_timestamp_utc", str(latest.timestamp_utc)), ("staleness_seconds", str(staleness)),

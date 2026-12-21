@@ -39,6 +39,7 @@ from forecasting.models import (
     ForecasterSpec,
     ForecastRequest,
     HistorySpec,
+    effective_normalize_by_active_entities,
     require_aligned_span,
 )
 
@@ -156,7 +157,8 @@ def _prepare_context(
     grid_start = valid[0][0]
     n_steps = (request.origin_utc - grid_start) // INTERVAL_SECONDS + 1
     ts_arr = np.fromiter((row[0] for row in valid), dtype=np.int64, count=len(valid))
-    vals, scale = _normalize_values(valid, latest.active_entities, config.normalize_by_active_entities)
+    use_norm = effective_normalize_by_active_entities(config.normalize_by_active_entities, context)
+    vals, scale = _normalize_values(valid, latest.active_entities, use_norm)
     target = np.full(n_steps, np.nan, dtype=np.float32)
     target[(ts_arr - grid_start) // INTERVAL_SECONDS] = vals.astype(np.float32)
     past_ts = grid_start + np.arange(n_steps, dtype=np.int64) * INTERVAL_SECONDS

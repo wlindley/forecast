@@ -323,6 +323,7 @@ class ForecastContext:
     target: SeriesHistory
     children: tuple[SeriesHistory, ...] = ()
     cohort_size: int | None = None
+    normalize_by_active_entities: bool | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.series, SeriesRef):
@@ -337,6 +338,10 @@ class ForecastContext:
             raise ValueError(f"target.as_of_utc ({self.target.as_of_utc}) > as_of_utc ({self.as_of_utc})")
         if self.cohort_size is not None:
             require_non_neg_int(self.cohort_size, "cohort_size")
+        if self.normalize_by_active_entities is not None and not isinstance(self.normalize_by_active_entities, bool):
+            raise ValueError(
+                f"normalize_by_active_entities must be bool or None, got {self.normalize_by_active_entities!r}"
+            )
         self._validate_children()
 
     def _validate_children(self) -> None:
@@ -353,6 +358,12 @@ class ForecastContext:
             if child.series in seen:
                 raise ValueError(f"Duplicate child series: {child.series!r}")
             seen.add(child.series)
+
+
+def effective_normalize_by_active_entities(model_flag: bool, context: ForecastContext) -> bool:
+    if not model_flag or context.series.level == "per_active_mean":
+        return False
+    return True if context.normalize_by_active_entities is None else context.normalize_by_active_entities
 
 
 @dataclass(frozen=True)

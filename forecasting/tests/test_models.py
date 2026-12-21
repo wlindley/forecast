@@ -156,10 +156,24 @@ class SeriesHistoryAndContextTest(unittest.TestCase):
             dict(series=net, as_of_utc=T0, timezone="UTC", target=target, children=(SeriesHistory(SeriesRef("nz_emi", "region", "A"), T0, T0, ()),)),
             dict(series=net, as_of_utc=T0, timezone="UTC", target=target, children=(child, child)),
             dict(series=net, as_of_utc=T0, timezone="UTC", target=target, cohort_size=-1),
+            dict(series=net, as_of_utc=T0, timezone="UTC", target=target, normalize_by_active_entities="yes"),
         ]
         for kwargs in bad_cases:
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 ForecastContext(**kwargs)  # type: ignore[arg-type]
+
+    def test_effective_normalize_by_active_entities_precedence(self) -> None:
+        from forecasting.models import effective_normalize_by_active_entities
+
+        hp = SeriesRef("heatpump", "fleet_total")
+        hp_mean = SeriesRef("heatpump", "per_active_mean")
+        t_hp = SeriesHistory(hp, T0, T0, (HistoryPoint(T0, 10.0, 2),))
+        t_mean = SeriesHistory(hp_mean, T0, T0, (HistoryPoint(T0, 5.0, 2),))
+        self.assertTrue(effective_normalize_by_active_entities(True, ForecastContext(hp, T0, "UTC", t_hp)))
+        self.assertTrue(effective_normalize_by_active_entities(True, ForecastContext(hp, T0, "UTC", t_hp, normalize_by_active_entities=True)))
+        self.assertFalse(effective_normalize_by_active_entities(True, ForecastContext(hp, T0, "UTC", t_hp, normalize_by_active_entities=False)))
+        self.assertFalse(effective_normalize_by_active_entities(False, ForecastContext(hp, T0, "UTC", t_hp, normalize_by_active_entities=True)))
+        self.assertFalse(effective_normalize_by_active_entities(True, ForecastContext(hp_mean, T0, "UTC", t_mean, normalize_by_active_entities=True)))
 
 
 class RequestForecastAndSpecTest(unittest.TestCase):

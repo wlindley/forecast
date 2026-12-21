@@ -103,6 +103,33 @@ class ForecastingCliTest(unittest.TestCase):
             )
             self.assertEqual(code, 0)
             self.assertTrue(custom_out.is_file())
+            raw_snap = snap_path.read_text(encoding="utf-8")
+            self.assertNotIn("\n  ", raw_snap)
+
+    def test_run_backfills_when_single_canonical_series_missing(self) -> None:
+        from forecasting.boundaries import ActiveForecasterEntry, IssuedForecastRecord
+        from forecasting.forecast_log import SqliteForecastLogStore
+        from forecasting.schedule_store import SqliteForecasterScheduleStore
+
+        clock = FakeClock(datetime.fromtimestamp(_AS_OF, tz=timezone.utc))
+        loader = _seeded_loader(_AS_OF, hours=48)
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / "forecasting.sqlite"
+            with SqliteForecasterScheduleStore(db_path) as sched, SqliteForecastLogStore(db_path) as flog:
+                sched.append(ActiveForecasterEntry(_SAT1, "persistence@1", "persistence", "1"))
+                flog.record_many([
+                    IssuedForecastRecord(
+                        _HP.canonical_id, _AS_OF, CANONICAL_HORIZON_SECONDS, 0.999,
+                        "persistence@1", "persistence", "1", 600.0, _AS_OF, False,
+                    ),
+                ])
+            code, out, err = self._invoke(
+                ["run", "--data-dir", tmp, "--horizon", "1h", "--bootstrap-days", "1", "--lookback-minutes", "15"],
+                clock=clock, loader=loader,
+            )
+            self.assertEqual((code, err), (0, ""))
+            res = json.loads(out)
+            self.assertGreater(res["issue"]["newlyIssued"], 200)
 
     def test_switch_validation_backfill_and_env_data_dir(self) -> None:
         clock = FakeClock(datetime.fromtimestamp(_SAT1, tz=timezone.utc))

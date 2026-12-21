@@ -124,6 +124,7 @@ def stage_window_from_loader(
     target = InMemorySeriesData(
         ctx.series, ctx.timezone, points=ctx.target.points,
         covariates=ctx.target.covariates, children=children, cohort_size=ctx.cohort_size,
+        normalize_by_active_entities=ctx.normalize_by_active_entities,
     )
     default_keys = {(ref.source, ref.level): resolved.key} if (ref.key is None and resolved.key is not None) else None
     return InMemoryContextLoader((target,), default_keys=default_keys)

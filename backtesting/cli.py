@@ -17,6 +17,7 @@ from forecast_common.subprocess_util import RunCommand, format_cli_error
 from forecast_common.validation import require_pos_int
 from forecast_data import INTERVAL_SECONDS, GcsCliObjectStore, ObjectStore
 from forecasting import (
+    CANONICAL_BENCHMARK_TARGETS,
     CANONICAL_HORIZON_SECONDS,
     CANONICAL_HORIZON_SECONDS_TUPLE,
     CANONICAL_TARGET_QUANTILE,
@@ -238,6 +239,19 @@ def _parse_series_token(raw: str) -> SeriesRef:
     return SeriesRef(source, level, key=third)
 
 
+def _parse_series_arg(raw: str) -> tuple[SeriesRef, ...]:
+    refs: list[SeriesRef] = []
+    seen: set[str] = set()
+    for part in raw.split(","):
+        token = part.strip()
+        items = tuple(t.series for t in CANONICAL_BENCHMARK_TARGETS) if token.lower() == "canonical" else (_parse_series_token(token),)
+        for ref in items:
+            if ref.canonical_id not in seen:
+                seen.add(ref.canonical_id)
+                refs.append(ref)
+    return tuple(refs)
+
+
 def _parse_model_token(
     raw: str, mode: RunMode, reg: ForecasterRegistry, store: LocalForecasterStore | None,
 ) -> ModelCandidateSpec:
@@ -371,7 +385,7 @@ def _plan_if_incremental(
     if not args.series:
         raise ValueError("Ad-hoc run requires --models and --series (or pass --spec)")
     mode = RunMode(args.mode or "verify")
-    series = tuple(_parse_series_token(t) for t in args.series.split(","))
+    series = _parse_series_arg(args.series)
     horizons = _parse_horizons_arg(args.horizon_seconds)
     if len(horizons) != 1:
         raise ValueError("--models changed requires a single --horizon-seconds value")
@@ -400,7 +414,7 @@ def _build_adhoc_spec(
         args, clock, train_days, None if plan is None else plan.pinned_window, max_horizon_seconds=max_h,
     )
     models = plan.model_specs if plan is not None else _parse_model_tokens(args.models, mode, reg, store)
-    series = tuple(_parse_series_token(t) for t in args.series.split(","))
+    series = _parse_series_arg(args.series)
     quantile = CANONICAL_TARGET_QUANTILE if args.target_quantile is None else args.target_quantile
     stride = INTERVAL_SECONDS if args.stride_seconds is None else args.stride_seconds
     return ExperimentSpec(
