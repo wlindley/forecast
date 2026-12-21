@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from forecast_common import extract_trace_paths
 from status_page.codecs import read_json_object
 from status_page.models import (
     SCHEMA_VERSION,
@@ -29,6 +30,24 @@ def _read_json_object(path: Path, label: str) -> dict[str, Any]:
         raise ValidationError((str(exc),)) from exc
 
 
+def _validate_trace_shards(out_dir: Path, snapshot: SectionSnapshot) -> list[str]:
+    try:
+        trace_paths = extract_trace_paths(snapshot.payload)
+    except ValueError as exc:
+        return [f"Invalid tracePath in {snapshot.section_id!r}: {exc}"]
+    errors: list[str] = []
+    for tp in trace_paths:
+        path = out_dir / tp
+        if not path.is_file():
+            errors.append(f"Missing trace shard for {snapshot.section_id!r}: {path}")
+            continue
+        try:
+            _read_json_object(path, f"trace shard {tp!r}")
+        except ValidationError as exc:
+            errors.append(f"Invalid trace shard {path}: {exc}")
+    return errors
+
+
 def _validate_companion_horizons(out_dir: Path, snapshot: SectionSnapshot) -> list[str]:
     raw_horizons = snapshot.payload.get("horizons")
     if not isinstance(raw_horizons, (list, tuple)):
@@ -52,6 +71,8 @@ def _validate_companion_horizons(out_dir: Path, snapshot: SectionSnapshot) -> li
             continue
         if comp_snap.section_id != comp_id or comp_snap.schema_version != SCHEMA_VERSION:
             errors.append(f"Companion section mismatch for {comp_id!r} in {comp_path}")
+        else:
+            errors.extend(_validate_trace_shards(out_dir, comp_snap))
     return errors
 
 
@@ -74,6 +95,7 @@ def _validate_section_file(out_dir: Path, entry: ManifestEntry) -> list[str]:
         )
     elif snapshot.to_manifest_entry() != entry:
         errors.append(f"Manifest entry metadata drift for {entry.section_id!r}")
+    errors.extend(_validate_trace_shards(out_dir, snapshot))
     errors.extend(_validate_companion_horizons(out_dir, snapshot))
     return errors
 

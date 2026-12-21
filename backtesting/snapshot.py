@@ -10,6 +10,13 @@ import math
 from pathlib import Path
 from typing import Any, Final
 
+from forecast_common import (
+    TRACE_DATA_DIR,
+    build_trace_filename,
+    include_detail_tail,
+    round_kw,
+    trace_bucket_seconds,
+)
 from forecast_common.clock import Clock, format_iso_utc, require_utc
 from forecast_common.files import atomic_write_text
 from forecast_data import INTERVAL_SECONDS
@@ -31,22 +38,11 @@ MAX_DETAIL_POINTS: Final[int] = 288
 TRACES_FILENAME: Final[str] = "traces.json"
 
 __all__ = [
-    "MAX_DETAIL_POINTS",
-    "MAX_EXCEEDANCE_MARKERS",
-    "MAX_RECENT_RUNS",
-    "MODELS_CATEGORY",
-    "MODELS_FRESHNESS_SECONDS",
-    "MODELS_SCHEMA_VERSION",
-    "MODELS_SECTION_ID",
-    "MODELS_TITLE",
-    "TRACES_FILENAME",
-    "build_models_snapshot",
-    "extract_traces_from_csv",
-    "format_run_markdown",
-    "load_traces_file",
-    "models_section_id",
-    "write_models_snapshot",
-    "write_traces_file",
+    "MAX_DETAIL_POINTS", "MAX_EXCEEDANCE_MARKERS", "MAX_RECENT_RUNS", "MODELS_CATEGORY",
+    "MODELS_FRESHNESS_SECONDS", "MODELS_SCHEMA_VERSION", "MODELS_SECTION_ID", "MODELS_TITLE",
+    "TRACES_FILENAME", "build_models_snapshot", "extract_traces_from_csv", "format_run_markdown",
+    "load_traces_file", "models_section_id", "split_models_traces", "write_models_snapshot",
+    "write_trace_shards", "write_traces_file",
 ]
 
 
@@ -402,20 +398,22 @@ class _HourlyBucketAcc:
 
     def to_dict(self, bucket_start: int) -> dict[str, Any]:
         return {
-            "bucketStartUtc": bucket_start, "actualMinKw": self.actual_min,
-            "actualMeanKw": (self.actual_sum / self.actual_count) if self.actual_count else None,
-            "actualMaxKw": self.actual_max, "forecastAtMaxActualKw": self.forecast_at_max_actual,
-            "forecastMeanKw": (self.pred_sum / self.pred_count) if self.pred_count else None,
+            "bucketStartUtc": bucket_start, "actualMinKw": round_kw(self.actual_min),
+            "actualMeanKw": round_kw(self.actual_sum / self.actual_count) if self.actual_count else None,
+            "actualMaxKw": round_kw(self.actual_max), "forecastAtMaxActualKw": round_kw(self.forecast_at_max_actual),
+            "forecastMeanKw": round_kw(self.pred_sum / self.pred_count) if self.pred_count else None,
             "exceedanceCount": self.exceedance_count, "abstainedCount": self.abstained_count,
             "slotCount": self.slot_count, "evaluatedSlots": self.evaluated_slots,
-            "shortfallSumKw": self.shortfall_sum, "excessSumKw": self.excess_sum,
-            "maxShortfallKw": self.max_shortfall,
+            "shortfallSumKw": round_kw(self.shortfall_sum), "excessSumKw": round_kw(self.excess_sum),
+            "maxShortfallKw": round_kw(self.max_shortfall),
         }
 
 
 @dataclass
 class _TraceAcc:
 
+    bucket_seconds: int = 3600
+    keep_detail: bool = True
     detail_heap: list[tuple[int, int, dict[str, Any]]] = field(default_factory=list)
     exc_heap: list[tuple[float, int, int, dict[str, Any]]] = field(default_factory=list)
     buckets: dict[int, _HourlyBucketAcc] = field(default_factory=dict)
@@ -437,8 +435,9 @@ class _TraceAcc:
         self.seq += 1
         is_exc = actual_kw is not None and pred_kw is not None and pred_kw < actual_kw
         abstained = actual_kw is not None and pred_kw is None
-        self._record_detail(target_utc, actual_kw, pred_kw, base_kw, is_exc)
-        bucket_start = ((target_utc - INTERVAL_SECONDS) // 3600) * 3600
+        if self.keep_detail:
+            self._record_detail(target_utc, actual_kw, pred_kw, base_kw, is_exc)
+        bucket_start = ((target_utc - INTERVAL_SECONDS) // self.bucket_seconds) * self.bucket_seconds
         self.buckets.setdefault(bucket_start, _HourlyBucketAcc()).add(
             actual_kw, pred_kw, is_exc=is_exc, abstained=abstained,
         )
@@ -450,8 +449,8 @@ class _TraceAcc:
         base_kw: float | None, is_exc: bool,
     ) -> None:
         pt = {
-            "tsUtc": target_utc, "actualKw": actual_kw, "forecastKw": pred_kw,
-            "baselineKw": base_kw, "isExceedance": is_exc,
+            "tsUtc": target_utc, "actualKw": round_kw(actual_kw), "forecastKw": round_kw(pred_kw),
+            "baselineKw": round_kw(base_kw), "isExceedance": is_exc,
         }
         entry = (target_utc, self.seq, pt)
         if len(self.detail_heap) < MAX_DETAIL_POINTS:
@@ -462,7 +461,10 @@ class _TraceAcc:
     def _record_exceedance(self, target_utc: int, actual_kw: float, pred_kw: float) -> None:
         self.total_exceedances += 1
         shortfall = actual_kw - pred_kw
-        marker = {"tsUtc": target_utc, "actualKw": actual_kw, "forecastKw": pred_kw, "shortfallKw": shortfall}
+        marker = {
+            "tsUtc": target_utc, "actualKw": round_kw(actual_kw),
+            "forecastKw": round_kw(pred_kw), "shortfallKw": round_kw(shortfall),
+        }
         entry = (shortfall, -target_utc, self.seq, marker)
         if len(self.exc_heap) < MAX_EXCEEDANCE_MARKERS:
             heapq.heappush(self.exc_heap, entry)
@@ -476,7 +478,7 @@ class _TraceAcc:
         exceedances = [item[3] for item in sorted(self.exc_heap, key=lambda x: (x[3]["tsUtc"], x[2]))]
         return {
             "seriesId": series_id, "modelAlias": model_alias,
-            "horizonSeconds": horizon_s, "targetQuantile": quantile,
+            "horizonSeconds": horizon_s, "targetQuantile": quantile, "bucketSeconds": self.bucket_seconds,
             "detailTail": detail, "hourly": hourly, "exceedances": exceedances,
             "totalExceedances": self.total_exceedances,
             "exceedancesTruncated": self.total_exceedances > MAX_EXCEEDANCE_MARKERS,
@@ -497,8 +499,12 @@ def _consume_csv_row(row: Mapping[str, str], accumulators: dict[_TraceKey, _Trac
     quantile = float(row["target_quantile"])
     if not math.isfinite(quantile):
         raise ValueError(f"Non-finite target_quantile in predictions CSV: {row['target_quantile']!r}")
-    key: _TraceKey = (row["series_id"], row["model_alias"], int(row["horizon_seconds"]), quantile)
-    acc = accumulators.setdefault(key, _TraceAcc())
+    horizon_s = int(row["horizon_seconds"])
+    key: _TraceKey = (row["series_id"], row["model_alias"], horizon_s, quantile)
+    acc = accumulators.get(key)
+    if acc is None:
+        acc = _TraceAcc(bucket_seconds=trace_bucket_seconds(horizon_s), keep_detail=include_detail_tail(horizon_s))
+        accumulators[key] = acc
     acc.add_row(
         row["unit_type"], int(row["unit_index"]), int(row["target_utc"]),
         _parse_opt_float(row["actual_kw"], "actual_kw"),
@@ -852,6 +858,53 @@ def format_run_markdown(
         *(_format_markdown_row(res) for res in sorted(run_result.results, key=_leaderboard_sort_key)),
     ]
     return "\n".join(lines) + "\n"
+
+
+def _slim_trace_stub(trace: Mapping[str, Any], trace_path: str) -> dict[str, Any]:
+    return {
+        "seriesId": trace["seriesId"], "modelAlias": trace["modelAlias"],
+        "horizonSeconds": trace["horizonSeconds"], "targetQuantile": trace["targetQuantile"],
+        "bucketSeconds": trace.get("bucketSeconds", 3600),
+        "detailTail": [], "hourly": [], "exceedances": [],
+        "totalExceedances": trace.get("totalExceedances", 0),
+        "exceedancesTruncated": bool(trace.get("exceedancesTruncated", False)),
+        "tracePath": trace_path,
+    }
+
+
+def split_models_traces(
+    snapshot: Mapping[str, Any], *, shard_section_id: str | None = None,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    sec_id = shard_section_id or str(snapshot["sectionId"])
+    payload = dict(snapshot["payload"])
+    slim_traces: list[dict[str, Any]] = []
+    shards: dict[str, dict[str, Any]] = {}
+    for item in payload.get("traces", ()):
+        tr = dict(item)
+        has_inline = bool(tr.get("detailTail") or tr.get("hourly") or tr.get("exceedances"))
+        if isinstance(tr.get("tracePath"), str) and not has_inline:
+            slim_traces.append(tr)
+            continue
+        tr.pop("tracePath", None)
+        fname = build_trace_filename(
+            sec_id, str(tr["modelAlias"]), str(tr["seriesId"]), f"q{float(tr['targetQuantile']):g}",
+        )
+        shards[fname] = tr
+        slim_traces.append(_slim_trace_stub(tr, f"{TRACE_DATA_DIR}/{fname}"))
+    payload["traces"] = slim_traces
+    return {**snapshot, "payload": payload}, shards
+
+
+def write_trace_shards(shards: Mapping[str, Mapping[str, Any]], traces_dir: Path | str) -> tuple[Path, ...]:
+    root = Path(traces_dir)
+    written: list[Path] = []
+    for fname, shard in shards.items():
+        ok, normalized = _coerce_finite_json(shard)
+        if not ok:
+            raise ValueError(f"trace shard {fname!r} must contain only finite JSON-serializable values")
+        rendered = json.dumps(normalized, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
+        written.append(atomic_write_text(root / fname, rendered))
+    return tuple(written)
 
 
 def write_models_snapshot(snapshot: Mapping[str, Any], path: Path | str) -> Path:

@@ -346,6 +346,38 @@ class ValidateBundleTest(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 validate_bundle(out_dir)
 
+    def test_copies_and_validates_trace_shards_and_rejects_missing_or_corrupt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "out"
+            store = InMemoryHistoryStore()
+            fname = "active_model_1h--hp-12345678.json"
+            trace_path = f"data/traces/{fname}"
+            store.save_trace_raw(fname, '{"seriesId":"heatpump/fleet_total"}')
+            store.save_latest(
+                SectionSnapshot(
+                    "active_model", SectionCategory.FORECASTING, "Active Forecaster", _T1,
+                    SectionStatus.OK, "ok",
+                    payload={"series": [{"seriesId": "heatpump/fleet_total", "tracePath": trace_path}]},
+                )
+            )
+            reg = CollectorRegistry()
+            reg.register(ExternalSnapshotCollector("active_model", SectionCategory.FORECASTING, "Active Forecaster", "desc"))
+            builder = SiteBuilder(reg, store, FakeClock(_T1), FakeGitReader(GitMetadata(_SHA, _SHORT, _T0)))
+            builder.build(BuildConfig(Path(tmp), out_dir, write_history=False))
+            shard_file = out_dir / trace_path
+            self.assertTrue(shard_file.is_file())
+            validate_bundle(out_dir)
+
+            shard_file.write_text("{corrupt", encoding="utf-8")
+            with self.assertRaises(ValidationError) as bad_ctx:
+                validate_bundle(out_dir)
+            self.assertTrue(any("Invalid trace shard" in err for err in bad_ctx.exception.errors))
+
+            shard_file.unlink()
+            with self.assertRaises(ValidationError) as miss_ctx:
+                validate_bundle(out_dir)
+            self.assertTrue(any("Missing trace shard" in err for err in miss_ctx.exception.errors))
+
 
 if __name__ == "__main__":
     unittest.main()

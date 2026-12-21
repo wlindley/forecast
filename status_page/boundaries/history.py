@@ -26,3 +26,10 @@ class HistoryStore(ABC):
 
     @abstractmethod
     def write_meta(self, updated_at: datetime) -> None: ...
+
+    def load_trace_raw(self, filename: str) -> str | None:
+        del filename
+        return None
+
+    def save_trace_raw(self, filename: str, raw_json: str) -> None:
+        del filename, raw_json

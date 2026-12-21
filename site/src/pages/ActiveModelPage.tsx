@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from "react";
+import { useEffect, useState, type ReactElement } from "react";
 import {
   ActiveForecasterHeaderCard,
   ActiveHorizonSelector,
@@ -8,8 +8,8 @@ import {
 } from "../components/ActiveModelViews";
 import { ForecastVsActualChart } from "../components/ForecastVsActualChart";
 import { StatusBadge } from "../components/StatusBadge";
-import type { ActiveModelHorizonSummary, ActiveModelPayload } from "../data/types";
-import { parseActiveModelPayload } from "../data/validators";
+import type { ActiveModelHorizonSummary, ActiveModelPayload, ActiveModelSeriesPayload } from "../data/types";
+import { parseActiveModelPayload, parseActiveModelTraceShard } from "../data/validators";
 import type { PageProps } from "./pageProps";
 
 function safeActiveModelPayload(
@@ -23,8 +23,32 @@ function safeActiveModelPayload(
   }
 }
 
+function hydrateSeries(
+  series: ActiveModelSeriesPayload,
+  traces: Readonly<Record<string, Readonly<Record<string, unknown>>>> | undefined,
+): ActiveModelSeriesPayload {
+  if (!series.tracePath) return series;
+  const raw = traces?.[series.tracePath];
+  if (!raw) return series;
+  try {
+    const shard = parseActiveModelTraceShard(raw);
+    return {
+      ...series,
+      bucketSeconds: shard.bucketSeconds ?? series.bucketSeconds,
+      detail24h: shard.detail24h,
+      hourly30d: shard.hourly30d,
+      exceedances30d: shard.exceedances30d,
+      totalExceedances30d: shard.totalExceedances30d,
+      exceedancesTruncated: shard.exceedancesTruncated,
+      ...(shard.forwardOutlook !== undefined ? { forwardOutlook: shard.forwardOutlook } : {}),
+    };
+  } catch {
+    return series;
+  }
+}
+
 export function ActiveModelPage({
-  entry, snapshot, timeZone, sections, onLoadCompanion,
+  entry, snapshot, timeZone, sections, onLoadCompanion, traces, onLoadTrace,
 }: PageProps): ReactElement {
   const primaryData = safeActiveModelPayload(snapshot?.payload);
   const horizons = primaryData?.horizons ?? [];
@@ -38,6 +62,21 @@ export function ActiveModelPage({
     ? (sections?.[activeHorizonMeta.sectionId] ?? null)
     : snapshot;
   const data = safeActiveModelPayload(activeSnap?.payload) ?? (activeSlug === primarySlug ? primaryData : null);
+
+  const validIds = new Set((data?.series ?? []).map((s) => s.seriesId));
+  const filteredSelected = (selectedSeriesIds ?? []).filter((id) => validIds.has(id));
+  const effectiveSelectedIds = filteredSelected.length > 0
+    ? filteredSelected
+    : (data && data.series.length > 0 ? [data.series[0].seriesId] : []);
+  const pendingTracePaths = (data?.series ?? [])
+    .filter((s) => effectiveSelectedIds.includes(s.seriesId) && Boolean(s.tracePath) && !traces?.[s.tracePath!])
+    .map((s) => s.tracePath!);
+  const pendingTraceKey = pendingTracePaths.join("|");
+
+  useEffect(() => {
+    if (!onLoadTrace || !pendingTraceKey) return;
+    for (const tp of pendingTraceKey.split("|")) onLoadTrace(tp);
+  }, [onLoadTrace, pendingTraceKey]);
 
   const handleSelectHorizon = (h: ActiveModelHorizonSummary): void => {
     setSelectedHorizonSlug(h.slug);
@@ -77,11 +116,9 @@ export function ActiveModelPage({
     );
   }
 
-  const validIds = new Set(data.series.map((s) => s.seriesId));
-  const filteredSelected = (selectedSeriesIds ?? []).filter((id) => validIds.has(id));
-  const effectiveSelectedIds = filteredSelected.length > 0 ? filteredSelected : [data.series[0].seriesId];
-  const selectedSeriesList = data.series.filter((s) => effectiveSelectedIds.includes(s.seriesId));
-  const primarySeries = selectedSeriesList[0] ?? data.series[0];
+  const hydratedAllSeries = data.series.map((s) => hydrateSeries(s, traces));
+  const selectedSeriesList = hydratedAllSeries.filter((s) => effectiveSelectedIds.includes(s.seriesId));
+  const primarySeries = selectedSeriesList[0] ?? hydratedAllSeries[0];
 
   const handleToggleSeries = (seriesId: string): void => {
     setSelectedSeriesIds((prev) => {
@@ -104,10 +141,10 @@ export function ActiveModelPage({
         active={data.activeForecaster}
         timeZone={timeZone}
       />
-      <TrailingWindowsCard seriesList={data.series} blendedWindows={data.blendedWindows} />
+      <TrailingWindowsCard seriesList={hydratedAllSeries} blendedWindows={data.blendedWindows} />
       <ForecastVsActualChart
         series={primarySeries}
-        allSeries={data.series}
+        allSeries={hydratedAllSeries}
         selectedSeriesIds={effectiveSelectedIds}
         onToggleSeries={handleToggleSeries}
         onSoloSeries={handleSoloSeries}
@@ -117,6 +154,7 @@ export function ActiveModelPage({
         targetQuantile={data.targetQuantile}
         asOfUtc={data.asOfUtc}
         timeZone={timeZone}
+        loadingTraces={pendingTracePaths.length > 0}
       />
       <TimelineAndExceedancesCards timeline={data.timeline} selectedSeries={selectedSeriesList} timeZone={timeZone} />
     </div>

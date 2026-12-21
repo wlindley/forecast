@@ -65,6 +65,7 @@ collect_data_granularity() {
 
 collect_sections() {
   local history_dir=$1
+  local active_dir=${2:-$1}
   local max_age=${ACTIVE_MODEL_MAX_AGE_SECONDS:-3600}
   local failed=()
 
@@ -72,11 +73,11 @@ collect_sections() {
   if ! python3 -m status_page import-external \
     --section active_model \
     --url http://127.0.0.1:8080/api/snapshots/active_model \
-    --history-dir "${history_dir}" \
+    --history-dir "${active_dir}" \
     --max-age-seconds "${max_age}"; then
     failed+=("active_model")
   fi
-  collect_horizon_active_models "${history_dir}" "${max_age}"
+  collect_horizon_active_models "${active_dir}" "${max_age}"
   if ! collect_pipeline_health "${history_dir}"; then
     failed+=("pipeline_health")
   fi
@@ -94,33 +95,48 @@ collect_sections() {
 }
 
 collect_active_model() {
-  local history_dir=$1
+  local active_dir=$1
   local max_age=${ACTIVE_MODEL_MAX_AGE_SECONDS:-3600}
 
   python3 -m status_page import-external \
     --section active_model \
     --url http://127.0.0.1:8080/api/snapshots/active_model \
-    --history-dir "${history_dir}" \
+    --history-dir "${active_dir}" \
     --max-age-seconds "${max_age}"
-  collect_horizon_active_models "${history_dir}" "${max_age}"
+  collect_horizon_active_models "${active_dir}" "${max_age}"
+}
+
+sync_active_history_and_clean() {
+  local active_dir=$1 history_dir=$2
+  if [[ -d ${active_dir}/snapshots ]]; then
+    python3 -m status_page merge-history --src "${active_dir}" --dst "${history_dir}" --history-only >/dev/null
+    find "${active_dir}/snapshots" -name "history.jsonl" -delete
+  fi
 }
 
 main() {
   local subcmd=${1:-all}
   local history_dir="${RUNNER_TEMP}/status-data"
+  local active_dir="${RUNNER_TEMP}/status-active"
   local collect_status=0
 
   case "${subcmd}" in
     all)
       fetch_status_data "${history_dir}"
-      collect_sections "${history_dir}" || collect_status=$?
+      rm -rf "${active_dir}" && mkdir -p "${active_dir}"
+      collect_sections "${history_dir}" "${active_dir}" || collect_status=$?
+      sync_active_history_and_clean "${active_dir}" "${history_dir}"
+      push_status_active "${active_dir}" "Update active_model status snapshot"
       push_status_data "${history_dir}" "Update agents-vm status snapshots"
       return "${collect_status}"
       ;;
     active_model)
       fetch_status_data "${history_dir}"
-      collect_active_model "${history_dir}"
-      push_status_data "${history_dir}" "Update active_model status snapshot"
+      rm -rf "${active_dir}" && mkdir -p "${active_dir}"
+      collect_active_model "${active_dir}"
+      sync_active_history_and_clean "${active_dir}" "${history_dir}"
+      push_status_active "${active_dir}" "Update active_model status snapshot"
+      push_status_data "${history_dir}" "Update active_model status history"
       ;;
     *)
       echo "usage: agents-vm-snapshots.sh [all|active_model]" >&2

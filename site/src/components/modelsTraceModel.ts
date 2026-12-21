@@ -200,13 +200,15 @@ function buildDetailModel(trace: ModelsTrace, timeZone?: string): TraceChartMode
 
 function buildHourlyModel(trace: ModelsTrace, timeZone?: string): TraceChartModel {
   const buckets = trace.hourly;
+  const bucketSec = trace.bucketSeconds ?? 3600;
+  const half = Math.round(bucketSec / 2);
   const vals = buckets
     .flatMap((b) => [b.actualMinKw, b.actualMaxKw, b.forecastAtMaxActualKw])
     .filter((v): v is number => v !== null);
   const startUtc = buckets.length > 0 ? buckets[0].bucketStartUtc : 0;
-  const endUtc = buckets.length > 0 ? buckets[buckets.length - 1].bucketStartUtc + 3600 : 3600;
+  const endUtc = buckets.length > 0 ? buckets[buckets.length - 1].bucketStartUtc + bucketSec : bucketSec;
   const s = makeScale(startUtc, endUtc, vals);
-  const mid = (bStart: number): number => Math.max(startUtc, Math.min(endUtc, bStart + 1800));
+  const mid = (bStart: number): number => Math.max(startUtc, Math.min(endUtc, bStart + half));
   return {
     hasData: vals.length > 0,
     bandPaths: bandPaths(buckets.map((b) => [mid(b.bucketStartUtc), b.actualMinKw, b.actualMaxKw] as const), s),
@@ -265,9 +267,11 @@ function extractNormalizedSeries(
     };
   }
   const buckets = trace.hourly;
+  const bucketSec = trace.bucketSeconds ?? 3600;
+  const half = Math.round(bucketSec / 2);
   const startUtc = buckets.length > 0 ? buckets[0].bucketStartUtc : null;
-  const endUtc = buckets.length > 0 ? buckets[buckets.length - 1].bucketStartUtc + 3600 : null;
-  const mid = (bStart: number): number => (startUtc !== null && endUtc !== null ? Math.max(startUtc, Math.min(endUtc, bStart + 1800)) : bStart + 1800);
+  const endUtc = buckets.length > 0 ? buckets[buckets.length - 1].bucketStartUtc + bucketSec : null;
+  const mid = (bStart: number): number => (startUtc !== null && endUtc !== null ? Math.max(startUtc, Math.min(endUtc, bStart + half)) : bStart + half);
   return {
     trace, color, peak,
     actualPts: buckets.map((b) => [mid(b.bucketStartUtc), normVal(b.actualMaxKw, peak)] as const),

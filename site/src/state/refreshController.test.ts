@@ -182,4 +182,24 @@ describe("RefreshController", () => {
     expect(ctrl.getState().sections.overview_1w?.summary).toBe("ov-1w-2");
     ctrl.stop();
   });
+
+  it("lazy-loads trace shards once and refreshes them when owning section changes", async () => {
+    const { env, ctrl } = setupEnv();
+    const tp = "data/traces/overview_1h--hp-12345678.json";
+    env.responses[tp] = jsonOk({ seriesId: "heatpump/fleet_total", v: 1 });
+    await ctrl.start("overview");
+    env.fetchCalls.length = 0;
+
+    await ctrl.loadTraceShard(tp);
+    await ctrl.loadTraceShard(tp);
+    expect(env.fetchCalls).toEqual([tp]);
+    expect(ctrl.getState().traces[tp]).toEqual({ seriesId: "heatpump/fleet_total", v: 1 });
+
+    env.responses[MANIFEST_PATH] = jsonOk(makeTestManifest("v1", HASH_C, HASH_B));
+    env.responses["data/sections/overview.json"] = jsonOk(makeSnapshot("overview", "ov-4"));
+    env.responses[tp] = jsonOk({ seriesId: "heatpump/fleet_total", v: 2 });
+    await ctrl.refreshNow();
+    expect(ctrl.getState().traces[tp]).toEqual({ seriesId: "heatpump/fleet_total", v: 2 });
+    ctrl.stop();
+  });
 });

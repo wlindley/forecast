@@ -149,10 +149,10 @@ function parseOverviewDescriptor(item: unknown): OverviewSectionDescriptor {
   };
 }
 
-export { parseActiveModelPayload } from "./activeModelValidator";
+export { parseActiveModelPayload, parseActiveModelTraceShard } from "./activeModelValidator";
 export { parseCodeQualityPayload } from "./codeQualityValidator";
 export { parseCodeReviewPayload } from "./codeReviewValidator";
-export { parseModelsPayload } from "./modelsValidator";
+export { parseModelsPayload, parseModelsTrace } from "./modelsValidator";
 export { parseOpsHarnessPayload } from "./opsHarnessValidator";
 export { parsePipelineHealthPayload } from "./pipelineHealthValidator";
 

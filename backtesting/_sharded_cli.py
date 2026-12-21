@@ -43,7 +43,9 @@ from backtesting.snapshot import (
     format_run_markdown,
     load_traces_file,
     models_section_id,
+    split_models_traces,
     write_models_snapshot,
+    write_trace_shards,
     write_traces_file,
 )
 from backtesting.specs import ExperimentSpec, RunMode
@@ -337,7 +339,27 @@ def _write_per_horizon_snapshot(
         merge_leaderboard=pass_plan.merge_leaderboard or bool(args.merge_leaderboard),
         failed_models=merge_res.missing_models, section_id=sec_id,
     )
-    write_models_snapshot(snap, out_file)
+    slim_snap, shards = split_models_traces(snap)
+    write_trace_shards(shards, args.snapshot_dir / "traces")
+    write_models_snapshot(slim_snap, out_file)
+
+
+def _write_legacy_models_snapshot(
+    args: argparse.Namespace, deps: Any, pass_plan: PassPlan, merge_res: ShardMergeResult,
+    precomputed_traces: Sequence[Mapping[str, Any]] | None, prev_snap: Mapping[str, Any] | None,
+) -> Mapping[str, Any]:
+    assert args.snapshot_out is not None
+    snap = build_models_snapshot(
+        merge_res.run_result, deps.clock, precomputed_traces=precomputed_traces, previous_snapshot=prev_snap,
+        merge_leaderboard=pass_plan.merge_leaderboard or bool(args.merge_leaderboard),
+        failed_models=merge_res.missing_models,
+    )
+    shard_sec = models_section_id(pass_plan.spec.horizons_seconds[0]) if len(pass_plan.spec.horizons_seconds) == 1 else None
+    slim_snap, shards = split_models_traces(snap, shard_section_id=shard_sec)
+    traces_dir = (args.snapshot_dir / "traces") if args.snapshot_dir is not None else (args.snapshot_out.parent / "traces")
+    write_trace_shards(shards, traces_dir)
+    write_models_snapshot(slim_snap, args.snapshot_out)
+    return slim_snap
 
 
 def _finalize_merged_pass(
@@ -349,15 +371,10 @@ def _finalize_merged_pass(
     _sync_trained_artifacts_to_store(pass_out, merge_res.trained_artifact_ids, forecaster_store)
     precomputed = load_traces_file(merge_res.traces_path)
     _write_per_horizon_snapshot(args, deps, pass_plan, merge_res, precomputed_traces=precomputed)
-    next_prev = prev_snap
-    if args.snapshot_out is not None and write_legacy_snapshot:
-        snap = build_models_snapshot(
-            merge_res.run_result, deps.clock, precomputed_traces=precomputed, previous_snapshot=prev_snap,
-            merge_leaderboard=pass_plan.merge_leaderboard or bool(args.merge_leaderboard),
-            failed_models=merge_res.missing_models,
-        )
-        write_models_snapshot(snap, args.snapshot_out)
-        next_prev = snap
+    next_prev = (
+        _write_legacy_models_snapshot(args, deps, pass_plan, merge_res, precomputed, prev_snap)
+        if args.snapshot_out is not None and write_legacy_snapshot else prev_snap
+    )
     pub = _publish_merged_candidates(args, deps, merge_res, artifact_bucket, forecaster_store, obj_store)
     inc = pass_plan.incremental_plan
     reasons = None if inc is None else {item.spec.alias: item.reasons for item in inc.selected}

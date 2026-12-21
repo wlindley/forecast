@@ -81,6 +81,7 @@ def _add_merge_history_subparser(sub: argparse._SubParsersAction[argparse.Argume
     p = sub.add_parser("merge-history", help="Merge snapshot and JSONL history directories atomically.")
     p.add_argument("--src", type=Path, required=True, help="Source history directory.")
     p.add_argument("--dst", type=Path, required=True, help="Destination history directory.")
+    p.add_argument("--history-only", action="store_true", help="Only merge history.jsonl files.")
 
 
 def _add_import_external_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -89,6 +90,7 @@ def _add_import_external_subparser(sub: argparse._SubParsersAction[argparse.Argu
     src = p.add_mutually_exclusive_group(required=True)
     src.add_argument("--url", default=None, help="Loopback HTTP URL serving a SectionSnapshot JSON.")
     src.add_argument("--file", dest="file_path", type=Path, default=None, help="Local SectionSnapshot JSON path.")
+    p.add_argument("--traces-dir", type=Path, default=None, help="Optional directory containing trace shard files.")
     p.add_argument("--history-dir", type=Path, required=True, help="History store directory.")
     p.add_argument("--timeout", type=float, default=10.0, help="HTTP request timeout in seconds.")
     p.add_argument(
@@ -167,7 +169,7 @@ def _run_list_sections(
 
 
 def _run_merge_history(args: argparse.Namespace, *, out: TextIO) -> int:
-    count = sync_history_dir(args.src, args.dst)
+    count = sync_history_dir(args.src, args.dst, history_only=bool(args.history_only))
     out.write(f"Synced {count} file(s) from {args.src} -> {args.dst}\n")
     return 0
 
@@ -186,6 +188,7 @@ def _run_import_external(
         clock=clock,
         url=args.url,
         file_path=args.file_path,
+        traces_dir=args.traces_dir,
         fetcher=http_fetcher,
         timeout_seconds=args.timeout,
         max_age_seconds=args.max_age_seconds,

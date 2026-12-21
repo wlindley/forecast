@@ -145,7 +145,8 @@ function buildSwitches(
 function extractOutlookPoints(outlook: ActiveModelForwardOutlook | null | undefined): readonly (readonly [number, number])[] {
   if (!outlook) return [];
   if (outlook.points.length > 0) return outlook.points.map((p) => [p.tsUtc, p.forecastKw] as const);
-  return outlook.buckets.map((b) => [b.bucketStartUtc + 1800, b.forecastMaxKw] as const);
+  const half = Math.round((outlook.resolutionSeconds || 3600) / 2);
+  return outlook.buckets.map((b) => [b.bucketStartUtc + half, b.forecastMaxKw] as const);
 }
 
 function resolveEndUtc(
@@ -172,7 +173,7 @@ export function buildChartModel(
   const { endUtc, hasForward } = resolveEndUtc([series], asOfUtc, showForward);
   const outlookPts = hasForward ? extractOutlookPoints(series.forwardOutlook) : [];
   const outlookVals = outlookPts.map(([, v]) => v);
-  if (window === "24h") {
+  if (window === "24h" && series.detail24h.length > 0) {
     const pts = series.detail24h.filter((p) => p.tsUtc >= startUtc && p.tsUtc <= asOfUtc);
     const vals = [...pts.flatMap((p) => [p.actualKw, p.forecastKw]).filter((v): v is number => v !== null), ...outlookVals];
     const s = makeScale(startUtc, endUtc, vals);
@@ -185,13 +186,15 @@ export function buildChartModel(
       switches: buildSwitches(timeline, horizonSeconds, s, timeZone), ...buildAxes(s, "24h", timeZone),
     };
   }
-  const buckets = series.hourly30d.filter((b) => b.bucketStartUtc + 3600 >= startUtc && b.bucketStartUtc <= asOfUtc);
+  const bucketSec = series.bucketSeconds ?? 3600;
+  const half = Math.round(bucketSec / 2);
+  const buckets = series.hourly30d.filter((b) => b.bucketStartUtc + bucketSec >= startUtc && b.bucketStartUtc <= asOfUtc);
   const vals = [
     ...buckets.flatMap((b) => [b.actualMinKw, b.actualMaxKw, b.forecastAtMaxActualKw]).filter((v): v is number => v !== null),
     ...outlookVals,
   ];
   const s = makeScale(startUtc, endUtc, vals);
-  const mid = (bStart: number): number => Math.max(startUtc, Math.min(asOfUtc, bStart + 1800));
+  const mid = (bStart: number): number => Math.max(startUtc, Math.min(asOfUtc, bStart + half));
   return {
     hasData: vals.length > 0, startUtc, endUtc,
     bandPaths: buildBandPaths(buckets.map((b) => [mid(b.bucketStartUtc), b.actualMinKw, b.actualMaxKw] as const), s),
@@ -205,13 +208,14 @@ export function buildChartModel(
 
 function peakAbsActualForSeries(series: ActiveModelSeriesPayload, window: AxisWindow, startUtc: number, asOfUtc: number): number | null {
   let maxAbs = 0;
-  if (window === "24h") {
+  if (window === "24h" && series.detail24h.length > 0) {
     for (const p of series.detail24h) {
       if (p.tsUtc >= startUtc && p.tsUtc <= asOfUtc && p.actualKw !== null) maxAbs = Math.max(maxAbs, Math.abs(p.actualKw));
     }
   } else {
+    const bucketSec = series.bucketSeconds ?? 3600;
     for (const b of series.hourly30d) {
-      if (b.bucketStartUtc + 3600 < startUtc || b.bucketStartUtc > asOfUtc) continue;
+      if (b.bucketStartUtc + bucketSec < startUtc || b.bucketStartUtc > asOfUtc) continue;
       if (b.actualMaxKw !== null) maxAbs = Math.max(maxAbs, Math.abs(b.actualMaxKw));
       if (b.actualMinKw !== null) maxAbs = Math.max(maxAbs, Math.abs(b.actualMinKw));
     }
@@ -231,14 +235,17 @@ export function buildActiveOverlayChartModel(
     const idx = Math.max(0, allSeriesIds.indexOf(series.seriesId));
     const peak = peakAbsActualForSeries(series, window, startUtc, asOfUtc);
     const toPct = (v: number | null): number | null => (v === null || peak === null ? null : (v / peak) * 100);
-    const actualPts: (readonly [number, number | null])[] = window === "24h"
+    const useDetail = window === "24h" && series.detail24h.length > 0;
+    const bucketSec = series.bucketSeconds ?? 3600;
+    const half = Math.round(bucketSec / 2);
+    const actualPts: (readonly [number, number | null])[] = useDetail
       ? series.detail24h.filter((p) => p.tsUtc >= startUtc && p.tsUtc <= asOfUtc).map((p) => [p.tsUtc, toPct(p.actualKw)] as const)
-      : series.hourly30d.filter((b) => b.bucketStartUtc + 3600 >= startUtc && b.bucketStartUtc <= asOfUtc)
-        .map((b) => [Math.max(startUtc, Math.min(asOfUtc, b.bucketStartUtc + 1800)), toPct(b.actualMaxKw)] as const);
-    const forecastPts: (readonly [number, number | null])[] = window === "24h"
+      : series.hourly30d.filter((b) => b.bucketStartUtc + bucketSec >= startUtc && b.bucketStartUtc <= asOfUtc)
+        .map((b) => [Math.max(startUtc, Math.min(asOfUtc, b.bucketStartUtc + half)), toPct(b.actualMaxKw)] as const);
+    const forecastPts: (readonly [number, number | null])[] = useDetail
       ? series.detail24h.filter((p) => p.tsUtc >= startUtc && p.tsUtc <= asOfUtc).map((p) => [p.tsUtc, toPct(p.forecastKw)] as const)
-      : series.hourly30d.filter((b) => b.bucketStartUtc + 3600 >= startUtc && b.bucketStartUtc <= asOfUtc)
-        .map((b) => [Math.max(startUtc, Math.min(asOfUtc, b.bucketStartUtc + 1800)), toPct(b.forecastAtMaxActualKw)] as const);
+      : series.hourly30d.filter((b) => b.bucketStartUtc + bucketSec >= startUtc && b.bucketStartUtc <= asOfUtc)
+        .map((b) => [Math.max(startUtc, Math.min(asOfUtc, b.bucketStartUtc + half)), toPct(b.forecastAtMaxActualKw)] as const);
     const outlookPts = hasForward ? extractOutlookPoints(series.forwardOutlook).map(([ts, v]) => [ts, toPct(v)] as const) : [];
     for (const [, v] of [...actualPts, ...forecastPts, ...outlookPts]) {
       if (v !== null) allPctVals.push(v);

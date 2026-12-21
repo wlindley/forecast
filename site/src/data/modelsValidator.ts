@@ -128,7 +128,7 @@ function parseTraceExceedance(raw: unknown): ModelsTraceExceedance {
   };
 }
 
-function parseTrace(raw: unknown): ModelsTrace {
+export function parseModelsTrace(raw: unknown): ModelsTrace {
   const o = asObj(raw, "trace");
   const exceedances = asArr(o.exceedances, "trace.exceedances").map(parseTraceExceedance);
   const totalExceedances = reqInt(o, "totalExceedances", exceedances.length);
@@ -139,6 +139,8 @@ function parseTrace(raw: unknown): ModelsTrace {
   return {
     seriesId: reqStr(o, "seriesId"), modelAlias: reqStr(o, "modelAlias"),
     horizonSeconds: reqInt(o, "horizonSeconds", 1), targetQuantile: reqUnitOpen(o, "targetQuantile"),
+    ...(o.bucketSeconds === undefined ? {} : { bucketSeconds: reqInt(o, "bucketSeconds", 1) }),
+    ...(o.tracePath === undefined ? {} : { tracePath: reqStr(o, "tracePath") }),
     detailTail: asArr(o.detailTail, "trace.detailTail").map(parseTraceDetailPoint),
     hourly: asArr(o.hourly, "trace.hourly").map(parseTraceHourlyBucket),
     exceedances, totalExceedances, exceedancesTruncated,
@@ -228,7 +230,7 @@ export function parseModelsPayload(raw: unknown): ModelsPayload {
     ...(o.horizonSlug === undefined ? {} : { horizonSlug: reqStr(o, "horizonSlug") }),
     latestRun: parseLatestRun(o.latestRun),
     leaderboard: asArr(o.leaderboard, "leaderboard").map(parseLeaderboardEntry),
-    traces: asArr(o.traces, "traces").map(parseTrace),
+    traces: asArr(o.traces, "traces").map(parseModelsTrace),
     ...(skippedModels === undefined ? {} : { skippedModels }),
     ...(horizons === undefined ? {} : { horizons }),
     monteCarloDistributions: asArr(o.monteCarloDistributions, "monteCarloDistributions").map(parseMcDistribution),

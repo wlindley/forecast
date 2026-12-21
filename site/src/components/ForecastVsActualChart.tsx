@@ -25,6 +25,7 @@ export interface ForecastVsActualChartProps {
   readonly initialWindow?: AxisWindow;
   readonly initialShowForward?: boolean;
   readonly timeZone?: string;
+  readonly loadingTraces?: boolean;
 }
 
 const CHART_WINDOWS: readonly AxisWindow[] = ["24h", "7d", "30d"];
@@ -46,7 +47,7 @@ function hasAnyForward(list: readonly ActiveModelSeriesPayload[]): boolean {
 
 export function ForecastVsActualChart({
   series, allSeries, selectedSeriesIds, onToggleSeries, onSoloSeries, onSelectAllSeries,
-  timeline, horizonSeconds, asOfUtc, targetQuantile = 0.999, initialWindow = "30d", initialShowForward, timeZone,
+  timeline, horizonSeconds, asOfUtc, targetQuantile = 0.999, initialWindow = "30d", initialShowForward, timeZone, loadingTraces = false,
 }: ForecastVsActualChartProps): ReactElement {
   const [window, setWindow] = useState<AxisWindow>(initialWindow);
   const activeSeriesList = allSeries && selectedSeriesIds && selectedSeriesIds.length > 0
@@ -69,13 +70,15 @@ export function ForecastVsActualChart({
     key: `${entry.effectiveFromUtc}-${entry.forecasterId}`, tsUtc: entry.effectiveFromUtc + horizonSeconds, label: entry.forecasterId,
   }));
   const primary = effectiveSeries[0];
+  const useSingleDetail = window === "24h" && primary.detail24h.length > 0;
+  const bucketSec = primary.bucketSeconds ?? 3600;
   const singleStrip = !isOverlay
-    ? (window === "24h"
+    ? (useSingleDetail
       ? buildDetailExceedanceStrip(primary.detail24h, startUtc, endUtc, tz)
-      : buildHourlyExceedanceStrip(primary.hourly30d.filter((b) => b.bucketStartUtc + 3600 >= startUtc && b.bucketStartUtc <= asOfUtc), startUtc, endUtc, tz))
+      : buildHourlyExceedanceStrip(primary.hourly30d.filter((b) => b.bucketStartUtc + bucketSec >= startUtc && b.bucketStartUtc <= asOfUtc), startUtc, endUtc, tz))
     : null;
   const buildSinglePinball = (mode: PinballDisplayMode) => (
-    window === "24h"
+    useSingleDetail
       ? buildDetailPinballModel(primary.detail24h, targetQuantile, startUtc, endUtc, mode, switchInputs, tz)
       : buildHourlyPinballModel(primary.hourly30d, primary.exceedances30d, targetQuantile, startUtc, endUtc, mode, switchInputs, tz)
   );
@@ -85,7 +88,7 @@ export function ForecastVsActualChart({
       detailPoints: s.detail24h, hourlyBuckets: s.hourly30d, exceedances: s.exceedances30d,
     }))
     : [];
-  const viewMode = window === "24h" ? "detail" : "hourly";
+  const viewMode = window === "24h" && effectiveSeries.some((s) => s.detail24h.length > 0) ? "detail" : "hourly";
   const showSidePanel = Boolean(allSeries && allSeries.length > 1 && onToggleSeries);
   const titleText = isOverlay ? `Forecast vs. Actual — ${effectiveSeries.length} Series Overlay` : `Forecast vs. Actual — ${primary.label}`;
 
@@ -93,7 +96,7 @@ export function ForecastVsActualChart({
     <div className="chart-main-col">
       <ChartLegend window={window} hasSwitches={hasSwitches} hasForward={useForward} overlayCurves={overlayModel?.curves} />
       {!hasData ? (
-        <p className="meta">No forecast or actual points in this window yet.</p>
+        <p className="meta">{loadingTraces ? "Loading series trace data…" : "No forecast or actual points in this window yet."}</p>
       ) : (
         <AlignedChartsScroll>
           {singleModel && <ForecastSvg model={singleModel} title={`${primary.label} ${window} forecast vs actual chart`} />}
@@ -101,14 +104,14 @@ export function ForecastVsActualChart({
           {singleStrip && (
             <PinballDiagnosticsStrip
               strip={singleStrip} buildPinball={buildSinglePinball} tau={targetQuantile}
-              stepLabel={window === "24h" ? "Per-5m" : "Hourly"} titlePrefix={`${primary.label} ${window}`}
+              stepLabel={useSingleDetail ? "Per-5m" : (bucketSec === 3600 ? "Hourly" : `${Math.round(bucketSec / 3600)}h`)} titlePrefix={`${primary.label} ${window}`}
             />
           )}
           {isOverlay && (
             <OverlayPinballDiagnosticsStrip
               strips={buildOverlayExceedanceStrips(overlayInputs, viewMode, startUtc, endUtc, tz)}
               buildCombinedWql={(mode) => buildCombinedWqlModel(overlayInputs, viewMode, targetQuantile, startUtc, endUtc, mode, tz)}
-              tau={targetQuantile} stepLabel={window === "24h" ? "Per-5m" : "Hourly"} titlePrefix={`Overlay ${window}`}
+              tau={targetQuantile} stepLabel={viewMode === "detail" ? "Per-5m" : (bucketSec === 3600 ? "Hourly" : `${Math.round(bucketSec / 3600)}h`)} titlePrefix={`Overlay ${window}`}
             />
           )}
         </AlignedChartsScroll>

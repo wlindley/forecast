@@ -142,7 +142,7 @@ import_horizon_snapshots() {
   for file in "${horizon_snap_dir}"/models_*.json; do
     [[ -s ${file} ]] || continue
     sec="$(basename "${file}" .json)"
-    "${py}" -m status_page import-external --section "${sec}" --file "${file}" --history-dir "${snap_dir}" >&2
+    "${py}" -m status_page import-external --section "${sec}" --file "${file}" --traces-dir "${horizon_snap_dir}/traces" --history-dir "${snap_dir}" >&2
     imported=$((imported + 1))
   done
   printf '%s\n' "${imported}"
@@ -239,7 +239,7 @@ cmd_merge_publish() {
   local has_results="false" h_count=0
   if [[ -s ${raw_snap} ]]; then
     has_results="true"
-    "${py}" -m status_page import-external --section models --file "${raw_snap}" --history-dir "${snap_dir}"
+    "${py}" -m status_page import-external --section models --file "${raw_snap}" --traces-dir "${horizon_snap_dir}/traces" --history-dir "${snap_dir}"
   fi
   h_count="$(import_horizon_snapshots "${py}" "${horizon_snap_dir}" "${snap_dir}")"
   [[ ${h_count} -gt 0 ]] && has_results="true"

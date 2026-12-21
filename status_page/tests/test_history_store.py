@@ -264,6 +264,23 @@ class MergeAndSyncHistoryTest(unittest.TestCase):
             assert repaired is not None
             self.assertEqual(repaired.summary, "valid")
 
+    def test_trace_shard_roundtrip_and_history_only_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp) / "src", Path(tmp) / "dst"
+            src_store, dst_store = FileSystemHistoryStore(src), FileSystemHistoryStore(dst)
+            fname = "active_model_1h--hp-12345678.json"
+            self.assertIsNone(src_store.load_trace_raw(fname))
+            src_store.save_trace_raw(fname, '{"ok":true}')
+            self.assertEqual(src_store.load_trace_raw(fname), '{"ok":true}\n')
+            src_store.save_latest(_snapshot("active_model", generated_at=T2, summary="live"))
+            src_store.append_history("active_model", HistoryPoint("2026-12-08-active_model", T2, {"v": 1.0}))
+
+            count = sync_history_dir(src, dst, history_only=True)
+            self.assertEqual(count, 1)
+            self.assertIsNone(dst_store.load_latest("active_model"))
+            self.assertIsNone(dst_store.load_trace_raw(fname))
+            self.assertEqual(len(dst_store.load_history("active_model")), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
