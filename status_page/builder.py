@@ -8,6 +8,7 @@ from types import MappingProxyType
 
 from typing import Any
 
+from forecast_common import extract_trace_paths, trace_filename_from_path
 from forecast_common.clock import Clock, format_iso_utc, require_utc
 from forecast_common.files import atomic_write_text
 from forecast_common.validation import require_non_empty_str
@@ -165,7 +166,9 @@ class SiteBuilder:
             app_version=config.app_version, generated_at=generated_at, trigger=config.trigger,
             git=git, sections=tuple(snap.to_manifest_entry() for snap in snapshots),
         )
-        manifest_path, section_paths = _write_bundle(config.out_dir, manifest, snapshots, companions)
+        manifest_path, section_paths = _write_bundle(
+            config.out_dir, manifest, snapshots, companions, self._history_store
+        )
         return BuildResult(manifest, snapshots, manifest_path, section_paths, collector_errors)
 
     def _attach_horizon_companions(
@@ -250,17 +253,38 @@ class SiteBuilder:
         return snapshot
 
 
+def _write_referenced_traces(
+    out_dir: Path,
+    snapshots: Sequence[SectionSnapshot],
+    history_store: HistoryStore | None,
+) -> None:
+    if history_store is None:
+        return
+    written: set[str] = set()
+    for snap in snapshots:
+        for tp in extract_trace_paths(snap.payload):
+            if tp in written:
+                continue
+            raw = history_store.load_trace_raw(trace_filename_from_path(tp))
+            if raw is not None:
+                atomic_write_text(out_dir / tp, raw if raw.endswith("\n") else raw + "\n")
+                written.add(tp)
+
+
 def _write_bundle(
     out_dir: Path,
     manifest: SiteManifest,
     snapshots: tuple[SectionSnapshot, ...],
     companions: tuple[SectionSnapshot, ...] = (),
+    history_store: HistoryStore | None = None,
 ) -> tuple[Path, tuple[Path, ...]]:
     section_paths: list[Path] = []
-    for snapshot in (*snapshots, *companions):
+    all_snaps = (*snapshots, *companions)
+    for snapshot in all_snaps:
         path = out_dir / snapshot.data_path
         atomic_write_text(path, canonical_json(snapshot.to_dict()) + "\n")
         section_paths.append(path)
+    _write_referenced_traces(out_dir, all_snaps, history_store)
     manifest_path = out_dir / MANIFEST_REL_PATH
     atomic_write_text(manifest_path, canonical_json(manifest.to_dict()) + "\n")
     return manifest_path, tuple(section_paths)
