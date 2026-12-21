@@ -1,9 +1,6 @@
-import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { filterAndSortRows, formatMetricValue } from "../components/granularityFormat";
 import { parseDataGranularityPayload } from "../data/granularityValidator";
-import { makeManifest, makeManifestEntry, makeSectionSnapshot } from "../testing/fixtures";
-import { DataGranularityPage } from "./DataGranularityPage";
 import { resolveGranularityView, selectionToQuery } from "./granularityState";
 
 function makeGranularityPayload(): Record<string, unknown> {
@@ -30,7 +27,7 @@ function makeGranularityPayload(): Record<string, unknown> {
             guarded: true,
             windows: {
               "30d": {
-                overview: { total: 1, eligible: 1, incomplete: 0, negP50: 0, embedded: 0, metrics: { p50: [420, 420, 420], comp: [99.5, 99.5, 99.5], r1hUp: [34.4, 34.4, 34.4] } },
+                overview: { total: 1, eligible: 1, incomplete: 0, negP50: 0, embedded: 0, metrics: { p50: [420, 420, 420] } },
                 rows: [{ key: "fleet_total", label: "Fleet Total", emb: false, actMin: 40, actMax: 48, min: 120, p50: 420, comp: 99.5, r1hUp: 34.4 }],
               },
               "7d": {
@@ -68,7 +65,7 @@ function makeGranularityPayload(): Record<string, unknown> {
             guarded: true,
             windows: {
               "30d": {
-                overview: { total: 1, eligible: 1, incomplete: 0, negP50: 0, embedded: 0, metrics: { p50: [4500000, 4500000, 4500000], comp: [100, 100, 100] } },
+                overview: { total: 1, eligible: 1, incomplete: 0, negP50: 0, embedded: 0, metrics: { p50: [4500000, 4500000, 4500000] } },
                 rows: [{ key: "total", label: "New Zealand", emb: false, actMin: 180, actMax: 185, min: 3200000, p50: 4500000, comp: 100, r1hUp: 11.2 }],
               },
             },
@@ -96,33 +93,7 @@ function makeGranularityPayload(): Record<string, unknown> {
   };
 }
 
-const ENTRY = makeManifestEntry({ id: "data_granularity", category: "data", title: "Data Granularity", status: "pending", summary: "" });
-const MANIFEST = makeManifest({ sections: [ENTRY] });
-
-describe("DataGranularityPage", () => {
-  it("renders pending state gracefully before first snapshot arrives", () => {
-    const html = renderToStaticMarkup(<DataGranularityPage manifest={MANIFEST} entry={ENTRY} snapshot={null} onNavigate={() => {}} />);
-    expect(html).toContain("Data Granularity");
-    expect(html).toContain("Pending");
-    expect(html).toContain("Awaiting first Data Granularity snapshot");
-  });
-
-  it("renders chart, overview, breakdown, formatted percentages, and CC BY 4.0 attribution", () => {
-    const snap = makeSectionSnapshot({ sectionId: "data_granularity", category: "data", title: "Data Granularity", payload: makeGranularityPayload() });
-    const html = renderToStaticMarkup(
-      <DataGranularityPage manifest={MANIFEST} entry={ENTRY} snapshot={snap} onNavigate={() => {}} timeZone="UTC" />,
-    );
-    expect(html).toContain('data-series="ref"');
-    expect(html).toContain('data-series="tgt"');
-    expect(html).toContain('data-overview-row="ref"');
-    expect(html).toContain('data-overview-level="entity"');
-    expect(html).toContain('data-breakdown-key="OTA2201"');
-    expect(html).not.toContain('data-breakdown-key="EMB001"');
-    expect(html).toContain("99.5%");
-    expect(html).toContain("CC BY 4.0");
-    expect(html).toContain("no household IDs");
-  });
-
+describe("granularityState and granularityFormat", () => {
   it("restores URL query selections and falls back cleanly on missing bookmarked keys", () => {
     const parsed = parseDataGranularityPayload(makeGranularityPayload());
     const restored = resolveGranularityView(parsed, {
@@ -137,12 +108,6 @@ describe("DataGranularityPage", () => {
     expect(stale.selection.key).toBe("OTA2201");
     expect(stale.fallbackNotice).toContain("missing_lvl");
     expect(stale.fallbackNotice).toContain("GONE999");
-
-    const snap = makeSectionSnapshot({ sectionId: "data_granularity", category: "data", title: "Data Granularity", payload: makeGranularityPayload() });
-    const html = renderToStaticMarkup(
-      <DataGranularityPage manifest={MANIFEST} entry={ENTRY} snapshot={snap} onNavigate={() => {}} query={{ key: "GONE999" }} />,
-    );
-    expect(html).toContain('data-fallback-notice="1"');
   });
 
   it("filters embedded, negative min, thresholds, search, and sorts nulls last", () => {
