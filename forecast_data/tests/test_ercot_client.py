@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import threading
 import unittest
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
+
+import requests
 
 from forecast_data.models import Quality
 from forecast_data.sources.ercot_client import (
@@ -51,7 +53,7 @@ def _tok_body(token: str, expires_in: str = "3600") -> bytes:
 class ErcotClientTest(unittest.TestCase):
     def test_token_caching_proactive_refresh_transient_retry_and_redaction(self) -> None:
         clk = _MonotonicTimer()
-        posts = [make_http_error(503, DEFAULT_TOKEN_URL), _tok_body("tok-1", "1000"), _tok_body("tok-2", "1000")]
+        posts: list[bytes | Exception] = [make_http_error(503, DEFAULT_TOKEN_URL), _tok_body("tok-1", "1000"), _tok_body("tok-2", "1000")]
 
         def post_handler(_url: str, _data: object, _hdrs: Mapping[str, str]) -> bytes:
             item = posts.pop(0)
@@ -67,6 +69,11 @@ class ErcotClientTest(unittest.TestCase):
         clk.now += 701.0
         self.assertEqual(provider.get_token(), "tok-2")
         self.assertEqual(len(http.post_calls), 3)
+
+        outage_http = FakeHttpClient(post_routes={DEFAULT_TOKEN_URL: make_http_error(503, DEFAULT_TOKEN_URL)})
+        with self.assertRaises(requests.HTTPError):
+            ErcotTokenProvider(outage_http, _CREDS, monotonic=clk.monotonic).get_token()
+        self.assertEqual(len(outage_http.post_calls), 2)
 
         for status in (400, 401, 403):
             with self.subTest(status=status):
@@ -129,6 +136,14 @@ class ErcotClientTest(unittest.TestCase):
         ec = ErcotClient(empty_http, _CREDS, min_request_interval_s=0.0, monotonic=clk.monotonic, sleep=clk.sleep)
         self.assertEqual(ec.fetch_window("a", "b", quality=Quality.RECONCILED).observations, ())
 
+    @staticmethod
+    def _make_get_handler(resp: bytes | Exception) -> Callable[[str, Mapping[str, str] | None], bytes]:
+        def _handle(_url: str, _hdrs: Mapping[str, str] | None) -> bytes:
+            if isinstance(resp, Exception):
+                raise resp
+            return resp
+        return _handle
+
     def test_403_no_retry_html_block_and_page_cap(self) -> None:
         clk = _MonotonicTimer()
         for label, resp, expected_exc in (
@@ -138,7 +153,7 @@ class ErcotClientTest(unittest.TestCase):
         ):
             with self.subTest(case=label):
                 h = FakeHttpClient(
-                    handler=lambda _u, _h, r=resp: (_ for _ in ()).throw(r) if isinstance(r, Exception) else r,
+                    handler=self._make_get_handler(resp),
                     post_routes={DEFAULT_TOKEN_URL: _tok_body("tok-x")},
                 )
                 c = ErcotClient(h, _CREDS, max_pages=2, min_request_interval_s=0.0, monotonic=clk.monotonic, sleep=clk.sleep)

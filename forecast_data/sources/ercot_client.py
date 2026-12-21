@@ -139,10 +139,6 @@ class ErcotTokenProvider:
         return self._token is not None and (now + self._refresh_margin_s) < self._expires_at
 
     def get_token(self, *, force_refresh_if: str | None = None) -> str:
-        now = self._monotonic()
-        if force_refresh_if is None and self._is_valid(now):
-            assert self._token is not None
-            return self._token
         with self._lock:
             now = self._monotonic()
             should_keep = self._is_valid(now) and (
@@ -187,7 +183,7 @@ class ErcotTokenProvider:
                     ) from None
                 if code in _TRANSIENT_TOKEN_STATUSES and attempt == 0:
                     continue
-                raise ErcotAuthError(f"ERCOT token request failed (HTTP {code}).") from None
+                raise
         payload = _decode_json_object(raw, "ERCOT token endpoint")
         token = payload.get("id_token")
         if not isinstance(token, str) or not token.strip():
