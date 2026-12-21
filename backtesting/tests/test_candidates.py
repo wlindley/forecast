@@ -185,6 +185,34 @@ class ExtractCanonicalCandidatesTest(unittest.TestCase):
         self.assertAlmostEqual(rec.scores_by_series["heatpump/fleet_total"].normalized_pinball_pct or 0.0, 1.0)
         self.assertAlmostEqual(rec.scores_by_series["nz_emi/total/NZ"].normalized_pinball_pct or 0.0, 1.0)
 
+    def test_warmup_targets_optional_for_extraction_but_recorded_when_present(self) -> None:
+        from forecasting.canonical import CanonicalSeriesTarget, PromotionRole
+
+        warm_ref = SeriesRef("nz_emi", "region", "West Coast")
+        targets = (
+            CanonicalSeriesTarget(SERIES_HP, "HP", "HP"),
+            CanonicalSeriesTarget(SERIES_NZ, "NZ", "NZ"),
+            CanonicalSeriesTarget(warm_ref, "WC", "WC", promotion_role=PromotionRole.WARMUP),
+        )
+        cand = ModelCandidateSpec("persist", "persistence", ModelKind.DIRECT)
+        gating_only = _make_run(
+            (cand,),
+            (_make_slice("persist", "persistence", ModelKind.DIRECT, SERIES_HP), _make_slice("persist", "persistence", ModelKind.DIRECT, SERIES_NZ)),
+        )
+        recs_no_warm = extract_canonical_candidates(gating_only, targets=targets)
+        self.assertEqual([s.series_id for s in recs_no_warm[0].series_scores], ["heatpump/fleet_total", "nz_emi/total/NZ"])
+        with_warm = _make_run(
+            (cand,),
+            (
+                _make_slice("persist", "persistence", ModelKind.DIRECT, SERIES_HP),
+                _make_slice("persist", "persistence", ModelKind.DIRECT, SERIES_NZ),
+                _make_slice("persist", "persistence", ModelKind.DIRECT, warm_ref),
+            ),
+            series=(SERIES_HP, SERIES_NZ, warm_ref),
+        )
+        recs_warm = extract_canonical_candidates(with_warm, targets=targets)
+        self.assertEqual([s.series_id for s in recs_warm[0].series_scores], ["heatpump/fleet_total", warm_ref.canonical_id, "nz_emi/total/NZ"])
+
     def test_direct_model_scalar_params_and_skips_unrepresentable_params(self) -> None:
         good = ModelCandidateSpec(
             "sq_fast", "seasonal_quantile", ModelKind.DIRECT,
