@@ -179,5 +179,45 @@ describe("parseActiveModelPayload", () => {
     expect(parsed.series[0].hourly30d[1].shortfallSumKw).toBe(12.4);
     expect(parsed.series[0].hourly30d[1].maxShortfallKw).toBeNull();
     expect(parsed.series[0].forwardOutlook?.points).toHaveLength(1);
+    expect(parsed.headroom30d).toBeUndefined();
+    expect(parsed.series[0].referenceMeanAbsActualKw).toBeUndefined();
+  });
+
+  it("parses optional referenceMeanAbsActualKw, headroom30d, evaluatedSlots30d, scoredSlots30d, and headroomSpark30d", () => {
+    const raw = makeSampleActiveModelPayload({
+      headroom30d: [
+        { bucketStartUtc: 1763700000, minMarginPct: -12.4, medianMarginPct: -5.1, maxMarginPct: 1.35, exceedanceCount: 2, seriesCount: 9 },
+      ],
+      horizons: [
+        {
+          slug: "1h", horizonSeconds: 3600, label: "1 Hour", sectionId: "active_model_1h",
+          dataPath: "data/sections/active_model_1h.json", status: "ok", generatedAt: "2026-11-14T16:00:00Z",
+          summary: "ok", activeForecasterId: "quantile-v2@2", coverage30dPct: 99.7,
+          normalizedPinball30dPct: 0.05, exceedances30d: 12,
+          evaluatedSlots30d: 8640, scoredSlots30d: 8600, headroomSpark30d: [-4.2, -2.1, 1.35],
+        },
+      ],
+    });
+    ((raw.series as Record<string, unknown>[])[0]).referenceMeanAbsActualKw = 842.5;
+    const parsed = parseActiveModelPayload(raw);
+    expect(parsed.series[0].referenceMeanAbsActualKw).toBe(842.5);
+    expect(parsed.headroom30d).toHaveLength(1);
+    expect(parsed.headroom30d?.[0].maxMarginPct).toBe(1.35);
+    expect(parsed.horizons?.[0].evaluatedSlots30d).toBe(8640);
+    expect(parsed.horizons?.[0].scoredSlots30d).toBe(8600);
+    expect(parsed.horizons?.[0].headroomSpark30d).toEqual([-4.2, -2.1, 1.35]);
+
+    const badSpark = makeSampleActiveModelPayload({
+      horizons: [
+        {
+          slug: "1h", horizonSeconds: 3600, label: "1 Hour", sectionId: "active_model_1h",
+          dataPath: "data/sections/active_model_1h.json", status: "ok", generatedAt: "2026-11-14T16:00:00Z",
+          summary: "ok", activeForecasterId: null, coverage30dPct: null,
+          normalizedPinball30dPct: null, exceedances30d: null,
+          headroomSpark30d: [Number.NaN],
+        },
+      ],
+    });
+    expect(() => parseActiveModelPayload(badSpark)).toThrow(SchemaValidationError);
   });
 });

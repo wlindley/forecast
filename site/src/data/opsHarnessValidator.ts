@@ -1,24 +1,25 @@
 import { asArr, asObj, optFin, optStr, reqBool, reqEnum, reqFin, reqInt, reqIso, reqStr } from "./jsonPrimitives";
-import type {
-  OpsAgentKind,
-  OpsAgentThroughputPayload,
-  OpsAgentWindowSummary,
-  OpsAutoDeployPayload,
-  OpsDailyTrendPoint,
-  OpsDeployRelease,
-  OpsHarnessPayload,
-  OpsModelFamily,
-  OpsModelRate,
-  OpsModelSplitRow,
-  OpsQuotaPayload,
-  OpsRecentRun,
-  OpsSpendAndQuotaPayload,
-  OpsSpendBucket,
-  OpsSpendWindow,
-  OpsWindowKey,
-  OpsWorkflowHealthItem,
-  OpsWorkflowRunItem,
-  OpsWorkloadKey,
+import {
+  OPS_HEALTH_STATUSES,
+  type OpsAgentKind,
+  type OpsAgentThroughputPayload,
+  type OpsAgentWindowSummary,
+  type OpsAutoDeployPayload,
+  type OpsDailyTrendPoint,
+  type OpsDeployRelease,
+  type OpsHarnessPayload,
+  type OpsModelFamily,
+  type OpsModelRate,
+  type OpsModelSplitRow,
+  type OpsQuotaPayload,
+  type OpsRecentRun,
+  type OpsSpendAndQuotaPayload,
+  type OpsSpendBucket,
+  type OpsSpendWindow,
+  type OpsWindowKey,
+  type OpsWorkflowHealthItem,
+  type OpsWorkflowRunItem,
+  type OpsWorkloadKey,
 } from "./opsHarnessTypes";
 import { SchemaValidationError } from "./types";
 
@@ -240,8 +241,19 @@ function parseWorkflowHealthItem(raw: unknown): OpsWorkflowHealthItem {
   };
 }
 
+function parseOptionalAlerts(raw: unknown): readonly string[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  return asArr(raw, "alerts").map((item, idx) => {
+    if (typeof item !== "string" || item.trim() === "") {
+      throw new SchemaValidationError(`alerts[${idx}] must be a non-empty string`);
+    }
+    return item;
+  });
+}
+
 export function parseOpsHarnessPayload(raw: unknown): OpsHarnessPayload {
   const o = asObj(raw, "ops_harness payload");
+  const alerts = parseOptionalAlerts(o.alerts);
   return {
     schemaVersion: reqInt(o, "schemaVersion", 1),
     repository: reqStr(o, "repository"),
@@ -252,5 +264,7 @@ export function parseOpsHarnessPayload(raw: unknown): OpsHarnessPayload {
     spendAndQuota: parseSpendAndQuota(o.spendAndQuota),
     autoDeploy: parseAutoDeploy(o.autoDeploy),
     workflowHealth: asArr(o.workflowHealth, "workflowHealth").map(parseWorkflowHealthItem),
+    ...(o.healthStatus === undefined ? {} : { healthStatus: reqEnum(o, "healthStatus", OPS_HEALTH_STATUSES) }),
+    ...(alerts === undefined ? {} : { alerts }),
   };
 }

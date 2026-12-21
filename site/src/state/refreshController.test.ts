@@ -202,4 +202,38 @@ describe("RefreshController", () => {
     expect(ctrl.getState().traces[tp]).toEqual({ seriesId: "heatpump/fleet_total", v: 2 });
     ctrl.stop();
   });
+
+  it("fetches multiple required sections in parallel without clobbering cached sections", async () => {
+    const { env, ctrl } = setupEnv();
+    await ctrl.start("overview");
+    expect(ctrl.getState().sections.overview?.summary).toBe("ov-1");
+    env.fetchCalls.length = 0;
+
+    await ctrl.setActiveSections(["overview", "code_quality"]);
+    expect(env.fetchCalls).toEqual(["data/sections/code_quality.json"]);
+    expect(ctrl.getState().sections.overview?.summary).toBe("ov-1");
+    expect(ctrl.getState().sections.code_quality?.summary).toBe("cq-2");
+    ctrl.stop();
+  });
+
+  it("defers polled state emissions while interaction-locked and flushes immediately on unlock", async () => {
+    const { env, ctrl } = setupEnv();
+    await ctrl.start("overview");
+    const emitted: string[] = [];
+    const unsub = ctrl.subscribe((s) => emitted.push(s.sections.overview?.summary ?? "none"));
+
+    ctrl.setInteractionLocked(true);
+    env.responses[MANIFEST_PATH] = jsonOk(makeTestManifest("v1", HASH_C, HASH_B));
+    env.responses["data/sections/overview.json"] = jsonOk(makeSnapshot("overview", "ov-locked"));
+    await ctrl.refreshNow();
+
+    expect(emitted).toEqual([]);
+    expect(ctrl.getState().sections.overview?.summary).toBe("ov-1");
+
+    ctrl.setInteractionLocked(false);
+    expect(emitted).toEqual(["ov-locked"]);
+    expect(ctrl.getState().sections.overview?.summary).toBe("ov-locked");
+    unsub();
+    ctrl.stop();
+  });
 });

@@ -44,9 +44,14 @@ describe("Python-to-TypeScript status_page JSON contract", () => {
         expect(am.series[0].detail24h.length).toBeGreaterThan(0);
         expect(am.series[0].hourly30d.length).toBeGreaterThan(0);
         expect(am.series[0].windows["30d"].scoredSlots).toBeGreaterThan(0);
+        if (am.headroom30d !== undefined) {
+          expect(Array.isArray(am.headroom30d)).toBe(true);
+        }
       }
       if (entry.id === "models" && snap.status !== "pending") {
         seenModels = true;
+        const modelsRawText = readFileSync(join(contractDir, entry.dataPath), "utf8");
+        expect(modelsRawText).not.toContain("gs://");
         const models = parseModelsPayload(snap.payload);
         expect(models.schemaVersion).toBe(1);
         expect(models.timezone).toBe("America/Los_Angeles");

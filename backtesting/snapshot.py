@@ -124,7 +124,7 @@ def _serialize_saved_artifact(art: SavedArtifactRecord) -> dict[str, Any]:
         "modelAlias": art.model_alias, "seriesId": art.series_id,
         "horizonSeconds": art.horizon_seconds, "targetQuantile": art.target_quantile,
         "artifactId": art.artifact_id, "trainedAsOfUtc": art.trained_as_of_utc,
-        "trainedAsOfPacific": format_pacific_iso(art.trained_as_of_utc), "gcsUri": art.gcs_uri,
+        "trainedAsOfPacific": format_pacific_iso(art.trained_as_of_utc),
     }
 
 
@@ -642,12 +642,22 @@ def _merge_by_slice_key(
     return sorted(merged.values(), key=sort_key)
 
 
+def _sanitize_leaderboard_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    out = dict(row)
+    art = out.get("savedArtifact")
+    if isinstance(art, Mapping) and "gcsUri" in art:
+        clean_art = dict(art)
+        clean_art.pop("gcsUri", None)
+        out["savedArtifact"] = clean_art
+    return out
+
+
 def _backfill_provenance(
-    item: dict[str, Any], prev_latest: Mapping[str, Any] | None,
+    item: Mapping[str, Any], prev_latest: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
+    out = _sanitize_leaderboard_row(item)
     if not isinstance(prev_latest, Mapping):
-        return item
-    out = dict(item)
+        return out
     out.setdefault("runId", prev_latest.get("runId"))
     out.setdefault("evaluatedUtc", prev_latest.get("completedUtc"))
     out.setdefault("subsetStartUtc", prev_latest.get("subsetStartUtc"))
