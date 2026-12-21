@@ -745,4 +745,56 @@ describe("PageRegistry and pages", () => {
     expect(html).toContain("abcdef012345");
     expect(html).not.toContain("gs://");
   });
+
+  it("hydrates ActiveModelPage and ModelsPage from external trace shards", () => {
+    const baseAm = makeSampleActiveModelPayload();
+    const fullSeries = (baseAm.series as ReadonlyArray<Record<string, unknown>>)[0];
+    const amTracePath = "data/traces/active_model_1h--hp-12345678.json";
+    const slimAmPayload = {
+      ...baseAm,
+      series: [{ ...fullSeries, detail24h: [], hourly30d: [], exceedances30d: [], tracePath: amTracePath }],
+    };
+    const amSnap = makeSectionSnapshot({
+      sectionId: "active_model", category: "forecasting", title: "Active Forecaster",
+      status: "ok", payload: slimAmPayload, history: [],
+    });
+    const amEntry = makeManifestEntry({ id: "active_model", category: "forecasting", title: "Active Forecaster", status: "ok" });
+    const loadingHtml = renderToStaticMarkup(
+      <ActiveModelPage manifest={MANIFEST} entry={amEntry} snapshot={amSnap} onNavigate={() => {}} traces={{}} />,
+    );
+    expect(loadingHtml).toContain("Loading series trace data");
+
+    const hydratedHtml = renderToStaticMarkup(
+      <ActiveModelPage
+        manifest={MANIFEST} entry={amEntry} snapshot={amSnap} onNavigate={() => {}}
+        traces={{
+          [amTracePath]: {
+            seriesId: fullSeries.seriesId, bucketSeconds: 7200,
+            detail24h: [], hourly30d: fullSeries.hourly30d,
+            exceedances30d: fullSeries.exceedances30d, totalExceedances30d: fullSeries.totalExceedances30d,
+            exceedancesTruncated: fullSeries.exceedancesTruncated,
+          },
+        }}
+      />,
+    );
+    expect(hydratedHtml).toContain("12.4 kW");
+    expect(hydratedHtml).not.toContain("Loading series trace data");
+
+    const baseModels = makeSampleModelsPayload();
+    const fullTrace = baseModels.traces[0] as unknown as Readonly<Record<string, unknown>>;
+    const mTracePath = "data/traces/models_1h--persistence-12345678.json";
+    const slimModels = {
+      ...baseModels,
+      traces: [{ ...fullTrace, detailTail: [], hourly: [], exceedances: [], tracePath: mTracePath }],
+    };
+    const mSnap = makeSectionSnapshot({
+      sectionId: "models", category: "forecasting", title: "Model Performance",
+      status: "ok", payload: slimModels, history: [],
+    });
+    const mEntry = makeManifestEntry({ id: "models", category: "forecasting", title: "Model Performance", status: "ok" });
+    const mHtml = renderToStaticMarkup(
+      <ModelsPage manifest={MANIFEST} entry={mEntry} snapshot={mSnap} onNavigate={() => {}} traces={{ [mTracePath]: fullTrace }} />,
+    );
+    expect(mHtml).toContain("<svg");
+  });
 });
