@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -60,6 +61,7 @@ class CountingContextLoader(ContextLoader):
     def __init__(self, inner: ContextLoader) -> None:
         self._inner = inner
         self.load_context_calls = 0
+        self.load_contexts_batch_calls = 0
 
     def resolve_series(self, ref: SeriesRef) -> SeriesRef: return self._inner.resolve_series(ref)
 
@@ -69,6 +71,12 @@ class CountingContextLoader(ContextLoader):
     def load_context(self, series: SeriesRef, as_of_utc: int, history_spec: HistorySpec) -> ForecastContext:
         self.load_context_calls += 1
         return self._inner.load_context(series, as_of_utc, history_spec)
+
+    def load_contexts_batch(
+        self, series_refs: Sequence[SeriesRef], as_of_utc: int, history_spec: HistorySpec,
+    ) -> dict[SeriesRef, ForecastContext]:
+        self.load_contexts_batch_calls += 1
+        return {self.resolve_series(ref): self.load_context(ref, as_of_utc, history_spec) for ref in series_refs}
 
     def load_actual(self, series: SeriesRef, target_utc: int) -> HistoryPoint | None:
         return self._inner.load_actual(series, target_utc)
@@ -178,7 +186,12 @@ class ActiveForecasterServiceTest(unittest.TestCase):
         svc = ActiveForecasterService(sched, flog, counter, ForecasterResolver(default_registry()), clock)
         res = svc.issue_due_forecasts(lookback_minutes=60)
         self.assertGreater(res.newly_issued, len(CANONICAL_BENCHMARK_TARGETS))
+        self.assertEqual(counter.load_contexts_batch_calls, 1)
         self.assertEqual(counter.load_context_calls, len(CANONICAL_BENCHMARK_TARGETS))
+        clock.advance(seconds=INTERVAL_SECONDS)
+        next_res = svc.issue_due_forecasts(lookback_minutes=60)
+        self.assertEqual(next_res.newly_issued, len(CANONICAL_BENCHMARK_TARGETS))
+        self.assertEqual(counter.load_contexts_batch_calls, 2)
 
     def test_backfill_bulk_matches_per_slot_bit_for_bit_with_mid_window_switch(self) -> None:
         end_utc = _SUN1 + 3600

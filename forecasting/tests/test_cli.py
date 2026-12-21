@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from forecast_common.testing import FakeClock
 from forecast_data import INTERVAL_SECONDS, ObjectStore
 from forecasting.artifact_store import InMemoryForecasterStore
+from forecasting.base import ContextLoader
 from forecasting.baselines.persistence import PersistenceForecaster
 from forecasting.boundaries import CandidateRecord, CandidateRegistry, CandidateSeriesScore
 from forecasting.candidate_store import GcsCandidateRegistryStore
@@ -52,7 +53,7 @@ def _seeded_loader(end_utc: int, hours: int = 36) -> InMemoryContextLoader:
 
 class ForecastingCliTest(unittest.TestCase):
     def _invoke(
-        self, argv: list[str], *, clock: FakeClock, loader: InMemoryContextLoader | None = None,
+        self, argv: list[str], *, clock: FakeClock, loader: ContextLoader | None = None,
         artifact_store: InMemoryForecasterStore | None = None, object_store: ObjectStore | None = None,
         env: dict[str, str] | None = None,
     ) -> tuple[int, str, str]:
@@ -119,7 +120,7 @@ class ForecastingCliTest(unittest.TestCase):
             raw_snap = snap_path.read_text(encoding="utf-8")
             self.assertNotIn("\n  ", raw_snap)
 
-    def test_run_backfills_when_single_canonical_series_missing(self) -> None:
+    def test_run_issues_due_forecasts_without_full_backfill_when_series_missing(self) -> None:
         from forecasting.boundaries import ActiveForecasterEntry, IssuedForecastRecord
         from forecasting.forecast_log import SqliteForecastLogStore
         from forecasting.schedule_store import SqliteForecasterScheduleStore
@@ -137,12 +138,33 @@ class ForecastingCliTest(unittest.TestCase):
                     ),
                 ])
             code, out, err = self._invoke(
-                ["run", "--data-dir", tmp, "--horizon", "1h", "--bootstrap-days", "1", "--lookback-minutes", "15"],
+                ["run", "--data-dir", tmp, "--horizon", "1h", "--bootstrap-days", "30", "--lookback-minutes", "15"],
                 clock=clock, loader=loader,
             )
             self.assertEqual((code, err), (0, ""))
             res = json.loads(out)
-            self.assertGreater(res["issue"]["newlyIssued"], 200)
+            self.assertEqual(res["issue"]["newlyIssued"], 4 * len(CANONICAL_BENCHMARK_TARGETS) - 1)
+            with SqliteForecastLogStore(db_path) as flog:
+                for target in CANONICAL_BENCHMARK_TARGETS:
+                    self.assertEqual(flog.latest_origin_utc(target.series_id, horizon_seconds=CANONICAL_HORIZON_SECONDS), _AS_OF)
+
+    def test_run_reuses_batched_context_between_issue_and_snapshot(self) -> None:
+        from forecasting.boundaries import ActiveForecasterEntry
+        from forecasting.schedule_store import SqliteForecasterScheduleStore
+        from forecasting.tests.test_runner import CountingContextLoader
+
+        clock = FakeClock(datetime.fromtimestamp(_AS_OF, tz=timezone.utc))
+        counter = CountingContextLoader(_seeded_loader(_AS_OF, hours=48))
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = pathlib.Path(tmp) / "forecasting.sqlite"
+            with SqliteForecasterScheduleStore(db_path) as sched:
+                sched.append(ActiveForecasterEntry(_SAT1, "mstl_remainder@1", "mstl_remainder", "1"))
+            code, _, err = self._invoke(
+                ["run", "--data-dir", tmp, "--horizon", "1h", "--bootstrap-days", "30", "--lookback-minutes", "5"],
+                clock=clock, loader=counter,
+            )
+            self.assertEqual((code, err), (0, ""))
+            self.assertEqual(counter.load_contexts_batch_calls, 1)
 
     def test_switch_validation_backfill_and_env_data_dir(self) -> None:
         clock = FakeClock(datetime.fromtimestamp(_SAT1, tz=timezone.utc))

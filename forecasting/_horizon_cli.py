@@ -6,7 +6,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import TextIO
 
@@ -14,12 +14,13 @@ from forecast_common.clock import Clock
 from forecast_common.files import atomic_write_text
 from forecasting.base import ContextLoader, ForecasterStore
 from forecasting.canonical import (
-    CANONICAL_BENCHMARK_TARGETS,
     CANONICAL_HORIZON_SECONDS,
     CANONICAL_HORIZON_SECONDS_TUPLE,
     format_horizon_slug,
 )
 from forecasting.forecast_log import SqliteForecastLogStore
+from forecasting.in_memory_loader import InMemoryContextLoader, InMemorySeriesData
+from forecasting.models import ForecastContext, HistoryPoint, HistorySpec, SeriesRef
 from forecasting.registry import ForecasterRegistry
 from forecasting.runner import ActiveForecasterService, ForecasterResolver
 from forecasting.schedule_store import SqliteForecasterScheduleStore
@@ -30,6 +31,53 @@ from forecasting.snapshot import (
     split_active_model_traces,
 )
 from forecasting.sqlite_schema import FORECASTING_SCHEMA_V1
+
+
+class _BatchCachingContextLoader(ContextLoader):
+
+    def __init__(self, inner: ContextLoader) -> None:
+        self._inner = inner
+        self._cached: tuple[int, int, frozenset[str], frozenset[SeriesRef], InMemoryContextLoader] | None = None
+
+    def resolve_series(self, ref: SeriesRef) -> SeriesRef:
+        return self._inner.resolve_series(ref)
+
+    def list_series(self, source: str, level: str, *, cohort_before_utc: int | None = None) -> tuple[SeriesRef, ...]:
+        return self._inner.list_series(source, level, cohort_before_utc=cohort_before_utc)
+
+    def load_context(self, series: SeriesRef, as_of_utc: int, history_spec: HistorySpec) -> ForecastContext:
+        return self._inner.load_context(series, as_of_utc, history_spec)
+
+    def load_actual(self, series: SeriesRef, target_utc: int) -> HistoryPoint | None:
+        return self._inner.load_actual(series, target_utc)
+
+    def load_contexts_batch(
+        self, series_refs: Sequence[SeriesRef], as_of_utc: int, history_spec: HistorySpec,
+    ) -> dict[SeriesRef, ForecastContext]:
+        resolved = [self._inner.resolve_series(ref) for ref in series_refs]
+        if self._cached is not None and not history_spec.include_children:
+            c_as_of, c_lb, c_covs, c_refs, c_loader = self._cached
+            if (
+                as_of_utc == c_as_of
+                and history_spec.lookback_seconds <= c_lb
+                and set(history_spec.covariates).issubset(c_covs)
+                and all(ref in c_refs for ref in resolved)
+            ):
+                return c_loader.load_contexts_batch(resolved, as_of_utc, history_spec)
+        loaded = self._inner.load_contexts_batch(series_refs, as_of_utc, history_spec)
+        if not history_spec.include_children and loaded:
+            recs = [
+                InMemorySeriesData(
+                    ctx.series, ctx.timezone, ctx.target.points, ctx.target.covariates,
+                    cohort_size=ctx.cohort_size, normalize_by_active_entities=ctx.normalize_by_active_entities,
+                )
+                for ctx in loaded.values()
+            ]
+            self._cached = (
+                as_of_utc, history_spec.lookback_seconds, frozenset(history_spec.covariates),
+                frozenset(loaded.keys()), InMemoryContextLoader(recs),
+            )
+        return loaded
 
 
 def _write_trace_shards(data_dir: pathlib.Path, shards: Mapping[str, object]) -> None:
@@ -82,19 +130,19 @@ def run_horizon_inproc(
     artifact_store: ForecasterStore,
     clock: Clock,
 ) -> dict[str, object]:
+    cached_loader = _BatchCachingContextLoader(loader)
     svc = ActiveForecasterService(
-        sched, flog, loader, ForecasterResolver(registry, artifact_store), clock, horizon_seconds=horizon,
+        sched, flog, cached_loader, ForecasterResolver(registry, artifact_store), clock, horizon_seconds=horizon,
     )
     boot = svc.ensure_bootstrapped(bootstrap_days=args.bootstrap_days) if args.bootstrap_days > 0 else None
-    missing_series = any(
-        flog.latest_origin_utc(t.series_id, horizon_seconds=horizon) is None for t in CANONICAL_BENCHMARK_TARGETS
-    )
-    if args.bootstrap_days > 0 and (boot is not None or missing_series):
+    if args.bootstrap_days > 0 and boot is not None:
         summary = replace(svc.backfill(days=args.bootstrap_days, bootstrap=False), bootstrapped_entry=boot)
     else:
         summary = svc.issue_due_forecasts(lookback_minutes=args.lookback_minutes)
     payload: dict[str, object] = {"command": "run", "horizonSeconds": horizon, "issue": summary.to_dict()}
-    payload.update(_write_horizon_snapshots(args, horizon, data_dir=data_dir, sched=sched, flog=flog, loader=loader, clock=clock))
+    payload.update(
+        _write_horizon_snapshots(args, horizon, data_dir=data_dir, sched=sched, flog=flog, loader=cached_loader, clock=clock)
+    )
     return payload
 
 
