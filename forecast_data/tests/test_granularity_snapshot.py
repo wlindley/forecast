@@ -141,6 +141,41 @@ class GranularitySnapshotTest(unittest.TestCase):
                     )
             self.assertEqual(traces, query_level_hourly_traces(self.store, spec, lvls, *win_bounds["30d"]))
 
+    def test_size_budget_trims_embedded_and_smallest_entity_traces(self) -> None:
+        from forecast_data.granularity_snapshot import _enforce_size_budget
+
+        trace = [1000] * 720
+        snap: dict[str, object] = {
+            "payload": {
+                "sources": [
+                    {
+                        "sourceId": "nz_emi",
+                        "levels": [
+                            {
+                                "level": "entity",
+                                "windows": {
+                                    "30d": {
+                                        "rows": [
+                                            {"key": "EMB1", "emb": True, "comp": 100.0, "p50": 50000.0},
+                                            {"key": "INC1", "emb": False, "comp": 50.0, "p50": 40000.0},
+                                            {"key": "SML1", "emb": False, "comp": 99.0, "p50": 100.0},
+                                            {"key": "BIG1", "emb": False, "comp": 99.0, "p50": 90000.0},
+                                        ]
+                                    }
+                                },
+                                "traces": {"EMB1": list(trace), "INC1": list(trace), "SML1": list(trace), "BIG1": list(trace)},
+                            }
+                        ],
+                    }
+                ]
+            }
+        }
+        _enforce_size_budget(snap, max_bytes=4500)
+        encoded = json.dumps(snap, separators=(",", ":")).encode("utf-8")
+        self.assertLessEqual(len(encoded), 4500)
+        traces = snap["payload"]["sources"][0]["levels"][0]["traces"]  # type: ignore[index]
+        self.assertEqual(list(traces.keys()), ["BIG1"])
+
 
 if __name__ == "__main__":
     unittest.main()

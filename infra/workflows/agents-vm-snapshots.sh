@@ -53,7 +53,7 @@ collect_pipeline_health() {
 
 collect_data_granularity() {
   local history_dir=$1
-  local timeout=${DATA_GRANULARITY_TIMEOUT_SECONDS:-180}
+  local timeout=${DATA_GRANULARITY_TIMEOUT_SECONDS:-240}
   python3 -m status_page import-external \
     --section data_granularity \
     --url http://127.0.0.1:8080/api/snapshots/data_granularity \
