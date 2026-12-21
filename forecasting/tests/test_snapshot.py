@@ -148,14 +148,15 @@ class ActiveModelSnapshotTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_active_model_snapshot(sched, flog, loader, clock, targets=())
 
-        from forecasting.canonical import HORIZON_1W_SECONDS
-        from forecasting.snapshot import active_model_section_id
+        from forecasting.canonical import HORIZON_1M_SECONDS, HORIZON_1W_SECONDS
+        from forecasting.snapshot import active_model_section_id, split_active_model_traces
 
         sched.append(ActiveForecasterEntry(_SAT1, "persistence@1", "persistence", "1", horizon_seconds=CANONICAL_HORIZON_SECONDS))
         sched.append(ActiveForecasterEntry(_SAT1, "seasonal_quantile@1", "seasonal_quantile", "1", horizon_seconds=HORIZON_1W_SECONDS))
+        sched.append(ActiveForecasterEntry(_SAT1, "seasonal_quantile@1", "seasonal_quantile", "1", horizon_seconds=HORIZON_1M_SECONDS))
         flog.record_many((
             IssuedForecastRecord(_HP.canonical_id, _AS_OF - HORIZON_1W_SECONDS + 3600, HORIZON_1W_SECONDS, 0.999, "seasonal_quantile@1", "seasonal_quantile", "1", 950.0, _AS_OF),
-            IssuedForecastRecord(_HP.canonical_id, _AS_OF - HORIZON_1W_SECONDS + 7200, HORIZON_1W_SECONDS, 0.999, "seasonal_quantile@1", "seasonal_quantile", "1", 1020.0, _AS_OF),
+            IssuedForecastRecord(_HP.canonical_id, _AS_OF - HORIZON_1W_SECONDS + 10800, HORIZON_1W_SECONDS, 0.999, "seasonal_quantile@1", "seasonal_quantile", "1", 1020.0, _AS_OF),
         ))
         snap_1w = build_active_model_snapshot(
             sched, flog, loader, clock, horizon_seconds=HORIZON_1W_SECONDS, section_id=active_model_section_id(HORIZON_1W_SECONDS),
@@ -165,12 +166,30 @@ class ActiveModelSnapshotTest(unittest.TestCase):
         self.assertEqual(snap_1w["payload"]["horizonSeconds"], HORIZON_1W_SECONDS)
         self.assertEqual(snap_1w["payload"]["activeForecaster"]["forecasterId"], "seasonal_quantile@1")
         self.assertIn("30d", snap_1w["payload"]["blendedWindows"])
-        hp_outlook = next(s["forwardOutlook"] for s in snap_1w["payload"]["series"] if s["seriesId"] == _HP.canonical_id)
-        self.assertEqual(hp_outlook["resolutionSeconds"], 3600)
+        hp_1w = next(s for s in snap_1w["payload"]["series"] if s["seriesId"] == _HP.canonical_id)
+        self.assertEqual(hp_1w["bucketSeconds"], 7200)
+        self.assertEqual(hp_1w["detail24h"], [])
+        hp_outlook = hp_1w["forwardOutlook"]
+        self.assertEqual(hp_outlook["resolutionSeconds"], 7200)
         self.assertEqual(hp_outlook["slotCount"], 2)
         self.assertEqual(hp_outlook["maxForecastKw"], 1020.0)
         self.assertEqual(len(hp_outlook["buckets"]), 2)
         self.assertEqual(hp_outlook["points"], [])
+
+        snap_1m = build_active_model_snapshot(
+            sched, flog, loader, clock, horizon_seconds=HORIZON_1M_SECONDS, section_id=active_model_section_id(HORIZON_1M_SECONDS),
+        )
+        hp_1m = next(s for s in snap_1m["payload"]["series"] if s["seriesId"] == _HP.canonical_id)
+        self.assertEqual(hp_1m["bucketSeconds"], 21600)
+        self.assertEqual(hp_1m["detail24h"], [])
+
+        slim, shards = split_active_model_traces(snap_1w)
+        self.assertEqual(len(shards), 2)
+        slim_hp = next(s for s in slim["payload"]["series"] if s["seriesId"] == _HP.canonical_id)
+        self.assertTrue(slim_hp["tracePath"].startswith("data/traces/active_model_1w--"))
+        self.assertEqual(slim_hp["forwardOutlook"]["buckets"], [])
+        shard_name = slim_hp["tracePath"].split("/")[-1]
+        self.assertEqual(len(shards[shard_name]["forwardOutlook"]["buckets"]), 2)
 
 
 if __name__ == "__main__":

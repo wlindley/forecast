@@ -82,6 +82,10 @@ class ForecastingCliTest(unittest.TestCase):
             self.assertTrue(snap_path.is_file())
             parsed = SectionSnapshot.from_dict(json.loads(snap_path.read_text(encoding="utf-8")))
             self.assertEqual(parsed.status, SectionStatus.OK)
+            trace_paths = [s["tracePath"] for s in parsed.payload["series"]]
+            self.assertTrue(all(p.startswith("data/traces/active_model_1h--") for p in trace_paths))
+            for p in trace_paths:
+                self.assertTrue((data_dir / "snapshots" / "traces" / p.split("/")[-1]).is_file())
 
             code, out, _ = self._invoke(
                 ["run", "--data-dir", str(data_dir), "--bootstrap-days", "1", "--lookback-minutes", "30"],
