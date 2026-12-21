@@ -99,6 +99,7 @@ class InMemoryHistoryStore(HistoryStore):
     def __init__(self) -> None:
         self._latest: dict[str, SectionSnapshot] = {}
         self._history: dict[str, list[HistoryPoint]] = {}
+        self._traces: dict[str, str] = {}
         self.meta_updated_at: datetime | None = None
 
     def load_latest(self, section_id: str) -> SectionSnapshot | None:
@@ -118,6 +119,12 @@ class InMemoryHistoryStore(HistoryStore):
             return False
         bucket.append(point)
         return True
+
+    def load_trace_raw(self, filename: str) -> str | None:
+        return self._traces.get(filename)
+
+    def save_trace_raw(self, filename: str, raw_json: str) -> None:
+        self._traces[filename] = raw_json
 
     def write_meta(self, updated_at: datetime) -> None:
         self.meta_updated_at = require_utc(updated_at, "updated_at")

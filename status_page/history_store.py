@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 
+from forecast_common import validate_trace_filename
 from forecast_common.clock import format_iso_utc, parse_iso_utc
 from forecast_common.files import atomic_write_text
 from status_page.boundaries.history import HistoryStore, HistoryStoreError
@@ -64,6 +65,20 @@ class FileSystemHistoryStore(HistoryStore):
     def write_meta(self, updated_at: datetime) -> None:
         payload = {"schemaVersion": SCHEMA_VERSION, "updatedAt": format_iso_utc(updated_at)}
         atomic_write_text(self._root / "meta.json", canonical_json(payload) + "\n")
+
+    def load_trace_raw(self, filename: str) -> str | None:
+        path = self._root / "traces" / validate_trace_filename(filename)
+        if not path.is_file():
+            return None
+        try:
+            return path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise HistoryStoreError(f"Failed reading trace shard at {path}: {exc}") from exc
+
+    def save_trace_raw(self, filename: str, raw_json: str) -> None:
+        path = self._root / "traces" / validate_trace_filename(filename)
+        body = raw_json if raw_json.endswith("\n") else raw_json + "\n"
+        atomic_write_text(path, body)
 
 
 def _read_jsonl_points(path: Path) -> list[HistoryPoint]:
@@ -129,7 +144,7 @@ def _is_older_than_existing(src: Path, dst: Path) -> bool:
     return src_ts is not None and dst_ts is not None and dst_ts > src_ts
 
 
-def sync_history_dir(src_dir: Path, dst_dir: Path) -> int:
+def sync_history_dir(src_dir: Path, dst_dir: Path, *, history_only: bool = False) -> int:
     src_root = Path(src_dir).resolve()
     dst_root = Path(dst_dir).resolve()
     if not src_root.is_dir():
@@ -137,7 +152,7 @@ def sync_history_dir(src_dir: Path, dst_dir: Path) -> int:
     synced = 0
     for src in sorted(p for p in src_root.rglob("*") if p.is_file()):
         rel = src.relative_to(src_root)
-        if ".git" in rel.parts:
+        if ".git" in rel.parts or (history_only and src.name != "history.jsonl"):
             continue
         dst = dst_root / rel
         if src.name == "history.jsonl":

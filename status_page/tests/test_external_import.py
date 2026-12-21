@@ -240,6 +240,34 @@ class ExternalImportTest(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_import_fetches_and_copies_trace_shards_and_rejects_bad_json(self) -> None:
+        trace_name = "active_model_1h--hp-12345678.json"
+        snap_obj = json.loads(_sample_snapshot_json())
+        snap_obj["payload"] = {"series": [{"seriesId": "heatpump/fleet_total", "tracePath": f"data/traces/{trace_name}"}]}
+        snap_url = "http://127.0.0.1:8080/api/snapshots/active_model"
+        trace_url = f"http://127.0.0.1:8080/api/snapshots/traces/{trace_name}"
+        store = InMemoryHistoryStore()
+        fetcher = FakeHttpFetcher({snap_url: json.dumps(snap_obj), trace_url: '{"seriesId":"heatpump/fleet_total"}'})
+        import_external_snapshot(section_id="active_model", store=store, clock=FakeClock(_T1), url=snap_url, fetcher=fetcher)
+        self.assertEqual(store.load_trace_raw(trace_name), '{"seriesId":"heatpump/fleet_total"}')
+
+        bad_fetcher = FakeHttpFetcher({snap_url: json.dumps(snap_obj), trace_url: '{"val":NaN}'})
+        with self.assertRaises(ExternalImportError):
+            import_external_snapshot(section_id="active_model", store=InMemoryHistoryStore(), clock=FakeClock(_T1), url=snap_url, fetcher=bad_fetcher)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            snap_file = Path(tmp) / "active_model.json"
+            traces_dir = Path(tmp) / "custom_traces"
+            traces_dir.mkdir()
+            snap_file.write_text(json.dumps(snap_obj), encoding="utf-8")
+            (traces_dir / trace_name).write_text('{"seriesId":"from-disk"}', encoding="utf-8")
+            fs_store = InMemoryHistoryStore()
+            import_external_snapshot(
+                section_id="active_model", store=fs_store, clock=FakeClock(_T1),
+                file_path=snap_file, traces_dir=traces_dir,
+            )
+            self.assertEqual(fs_store.load_trace_raw(trace_name), '{"seriesId":"from-disk"}')
+
 
 if __name__ == "__main__":
     unittest.main()
