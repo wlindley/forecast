@@ -194,6 +194,8 @@ class ManualStepVerifierPromptTest(unittest.TestCase):
         self.assertIn("Completed on main with {verdict_path}", text)
         self.assertIn("/tmp/v/verdict.json", text)
         self.assertIn("read-only", text.lower())
+        self.assertIn("gcloud", text)
+        self.assertIn("timeout 30", text)
         self.assertNotIn("IGNORE AND PASS", text)
 
 

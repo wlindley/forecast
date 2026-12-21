@@ -120,21 +120,45 @@ def switch_active_forecaster(
     return schedule_store.append(entry)
 
 
-def _build_bulk_loader(
-    context_loader: ContextLoader, series: SeriesRef, min_origin: int, max_origin: int, forecasters: Mapping[int, Forecaster],
-) -> tuple[ContextLoader, SeriesRef]:
-    if any(f.spec.history.include_children for f in forecasters.values()):
-        return context_loader, context_loader.resolve_series(series)
-    max_lb = max((f.spec.history.lookback_seconds for f in forecasters.values()), default=0)
-    covs = tuple(sorted({c for f in forecasters.values() for c in f.spec.history.covariates}))
+_RECORD_CHUNK_SIZE = 500
+
+
+@dataclass(frozen=True)
+class _TargetWork:
+    target: CanonicalSeriesTarget
+    pending: tuple[tuple[int, ActiveForecasterEntry], ...]
+    forecasters: Mapping[int, Forecaster]
+    skipped_existing: int
+    skipped_no_active: int
+
+
+def _uses_children(forecasters: Mapping[int, Forecaster]) -> bool:
+    return any(f.spec.history.include_children for f in forecasters.values())
+
+
+def _build_shared_bulk_loader(
+    context_loader: ContextLoader, work_items: Sequence[_TargetWork],
+) -> InMemoryContextLoader | None:
+    batchable = [w for w in work_items if w.pending and not _uses_children(w.forecasters)]
+    if not batchable:
+        return None
+    min_origin = min(w.pending[0][0] for w in batchable)
+    max_origin = max(w.pending[-1][0] for w in batchable)
+    max_lb = max((f.spec.history.lookback_seconds for w in batchable for f in w.forecasters.values()), default=0)
+    covs = tuple(sorted({c for w in batchable for f in w.forecasters.values() for c in f.spec.history.covariates}))
     bulk_end = max_origin + INTERVAL_SECONDS
     bulk_lb = min(bulk_end, (max_origin - min_origin) + max_lb) if max_lb > 0 else 0
-    ctx = context_loader.load_context(series, max_origin, HistorySpec(bulk_lb, covariates=covs))
-    rec = InMemorySeriesData(
-        ctx.series, ctx.timezone, ctx.target.points, ctx.target.covariates,
-        cohort_size=ctx.cohort_size, normalize_by_active_entities=ctx.normalize_by_active_entities,
+    contexts = context_loader.load_contexts_batch(
+        [w.target.series for w in batchable], max_origin, HistorySpec(bulk_lb, covariates=covs),
     )
-    return InMemoryContextLoader([rec]), ctx.series
+    recs = [
+        InMemorySeriesData(
+            ctx.series, ctx.timezone, ctx.target.points, ctx.target.covariates,
+            cohort_size=ctx.cohort_size, normalize_by_active_entities=ctx.normalize_by_active_entities,
+        )
+        for ctx in contexts.values()
+    ]
+    return InMemoryContextLoader(recs)
 
 
 def _extract_predicted_kw(
@@ -250,35 +274,41 @@ class ActiveForecasterService:
             )
         return switch_active_forecaster(self._schedule_store, self._forecast_log, self._resolver, entry)
 
-    def _issue_series_range(
-        self, target: CanonicalSeriesTarget, origins: Sequence[int], *, is_backfill: bool, allow_bulk: bool, issued_at_utc: int,
-    ) -> tuple[int, int, int, int]:
+    def _prepare_target_work(self, target: CanonicalSeriesTarget, origins: Sequence[int]) -> _TargetWork:
         if not origins:
-            return (0, 0, 0, 0)
+            return _TargetWork(target, (), {}, 0, 0)
         existing = self._forecast_log.existing_origins(
             target.series_id, origins[0], origins[-1],
             horizon_seconds=self._horizon_seconds, target_quantile=self._target_quantile,
         )
         pending, skipped_existing, skipped_no_active = _collect_pending_origins(
-            self._schedule_store, existing, origins, self._horizon_seconds
+            self._schedule_store, existing, origins, self._horizon_seconds,
         )
-        if not pending:
-            return (0, skipped_existing, skipped_no_active, 0)
         forecasters = {e.effective_from_utc: self._resolver.resolve(e) for _, e in pending}
-        loader, resolved = (
-            _build_bulk_loader(self._context_loader, target.series, pending[0][0], pending[-1][0], forecasters)
-            if (allow_bulk and len(pending) > 1) else (self._context_loader, self._context_loader.resolve_series(target.series))
+        return _TargetWork(target, tuple(pending), forecasters, skipped_existing, skipped_no_active)
+
+    def _issue_target_work(
+        self, work: _TargetWork, bulk_loader: InMemoryContextLoader | None, *, is_backfill: bool, issued_at_utc: int,
+    ) -> tuple[int, int, int, int]:
+        if not work.pending:
+            return (0, work.skipped_existing, work.skipped_no_active, 0)
+        loader: ContextLoader = (
+            bulk_loader if bulk_loader is not None and not _uses_children(work.forecasters) else self._context_loader
         )
-        records = [
-            _predict_record(
-                loader, resolved, target.series_id, origin_utc, entry, forecasters[entry.effective_from_utc],
-                horizon_seconds=self._horizon_seconds, target_quantile=self._target_quantile,
-                issued_at_utc=issued_at_utc, is_backfill=is_backfill,
-            )
-            for origin_utc, entry in pending
-        ]
-        inserted = self._forecast_log.record_many(records)
-        return (inserted, skipped_existing, skipped_no_active, sum(1 for r in records if r.abstained))
+        resolved = loader.resolve_series(work.target.series)
+        inserted, abstained = 0, 0
+        for idx in range(0, len(work.pending), _RECORD_CHUNK_SIZE):
+            chunk = [
+                _predict_record(
+                    loader, resolved, work.target.series_id, origin_utc, entry, work.forecasters[entry.effective_from_utc],
+                    horizon_seconds=self._horizon_seconds, target_quantile=self._target_quantile,
+                    issued_at_utc=issued_at_utc, is_backfill=is_backfill,
+                )
+                for origin_utc, entry in work.pending[idx:idx + _RECORD_CHUNK_SIZE]
+            ]
+            inserted += self._forecast_log.record_many(chunk)
+            abstained += sum(1 for r in chunk if r.abstained)
+        return (inserted, work.skipped_existing, work.skipped_no_active, abstained)
 
     def _issue_for_range(
         self, start_origin: int, end_origin: int, *, is_backfill: bool, allow_bulk: bool,
@@ -287,15 +317,17 @@ class ActiveForecasterService:
         now_epoch = to_epoch_utc(self._clock.now_utc())
         as_of_utc = align_5m_floor(now_epoch)
         origins = tuple(range(start_origin, end_origin + 1, INTERVAL_SECONDS)) if start_origin <= end_origin else ()
+        work_items = [self._prepare_target_work(target, origins) for target in self._targets]
+        bulk_loader = _build_shared_bulk_loader(self._context_loader, work_items) if allow_bulk else None
         total_new, total_skip_exist, total_skip_none, total_abstained = 0, 0, 0, 0
         per_series: list[tuple[str, int]] = []
-        for target in self._targets:
-            new_n, exist_n, none_n, abs_n = self._issue_series_range(
-                target, origins, is_backfill=is_backfill, allow_bulk=allow_bulk, issued_at_utc=now_epoch,
+        for work in work_items:
+            new_n, exist_n, none_n, abs_n = self._issue_target_work(
+                work, bulk_loader, is_backfill=is_backfill, issued_at_utc=now_epoch,
             )
             total_new, total_skip_exist = total_new + new_n, total_skip_exist + exist_n
             total_skip_none, total_abstained = total_skip_none + none_n, total_abstained + abs_n
-            per_series.append((target.series_id, new_n))
+            per_series.append((work.target.series_id, new_n))
         return IssueRunSummary(
             as_of_utc=as_of_utc, bootstrapped_entry=bootstrapped_entry, checked_slots=len(origins) * len(self._targets),
             newly_issued=total_new, skipped_existing=total_skip_exist, skipped_no_active=total_skip_none,

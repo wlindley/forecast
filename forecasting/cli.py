@@ -400,6 +400,25 @@ def _cmd_migrate(args: argparse.Namespace, db_path: pathlib.Path, out: TextIO) -
     return 0
 
 
+def _resolve_cli_registry(
+    args: argparse.Namespace, sched: SqliteForecasterScheduleStore, injected: ForecasterRegistry | None,
+) -> ForecasterRegistry:
+    if injected is not None:
+        return injected
+    if args.command in ("status", "snapshot"):
+        return default_registry(model_names=())
+    if args.command == "run":
+        selected = _parse_horizon_selection(args.horizon)
+        if selected is not None:
+            needed = {e.model_name for e in sched.list_entries(horizon_seconds=selected)} | {"persistence"}
+            return default_registry(model_names=needed)
+    if args.command == "backfill":
+        horizon = parse_horizon_seconds(args.horizon)
+        needed = {e.model_name for e in sched.list_entries(horizon_seconds=horizon)} | {"persistence"}
+        return default_registry(model_names=needed)
+    return default_registry()
+
+
 def main(
     argv: Sequence[str] | None = None, *, clock: Clock | None = None, registry: ForecasterRegistry | None = None,
     context_loader: ContextLoader | None = None, artifact_store: ForecasterStore | None = None,
@@ -419,12 +438,12 @@ def main(
             with SqliteForecasterScheduleStore(db_path) as probe:
                 schema_ver = probe.schema_version
             return run_all_horizons(args, schema_version=schema_ver, isolated=True, data_dir=data_dir, env=active_env, out=out)
-        active_reg = registry or default_registry()
-        deps = _CliDeps(
-            data_dir, active_reg, artifact_store or LocalForecasterStore(data_dir / "models", active_reg),
-            context_loader, object_store, candidate_store, clock or SystemClock(), active_env, out, isolated,
-        )
         with SqliteForecasterScheduleStore(db_path) as sched, SqliteForecastLogStore(db_path) as flog:
+            active_reg = _resolve_cli_registry(args, sched, registry)
+            deps = _CliDeps(
+                data_dir, active_reg, artifact_store or LocalForecasterStore(data_dir / "models", active_reg),
+                context_loader, object_store, candidate_store, clock or SystemClock(), active_env, out, isolated,
+            )
             return _dispatch(args, sched, flog, deps)
     except _CLI_ERRORS as exc:
         err.write(f"error: {format_cli_error(exc)}\n")

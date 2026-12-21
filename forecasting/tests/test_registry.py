@@ -200,6 +200,16 @@ class ForecasterRegistryTest(unittest.TestCase):
         )
         self.assertIs(heavy_ens.spec.compute_tier, forecasting.ComputeTier.HEAVY)
 
+    def test_default_registry_selective_model_names_and_fallback(self) -> None:
+        empty = default_registry(model_names=())
+        self.assertEqual((empty.names, empty.trainable_names), ((), ()))
+        fast = default_registry(model_names=("persistence", "knn_trajectory_analog"))
+        self.assertEqual(set(fast.names), {"persistence", "knn_trajectory_analog"})
+        self.assertNotIn("chronos2_small", fast.names)
+        self.assertIsInstance(fast.create("knn_trajectory_analog"), Forecaster)
+        fallback = default_registry(model_names=("chronos2_small",))
+        self.assertIn("chronos2_small", fallback.names)
+
 
 if __name__ == "__main__":
     unittest.main()
