@@ -186,6 +186,41 @@ class HygienePrimitivesTest(unittest.TestCase):
         self.assertIn(NZ_EMI_REGION_COVERAGE_GUARD, NZ_EMI_SPEC.hygiene.guards_for_level("region"))
         self.assertEqual(NZ_EMI_REGION_COVERAGE_GUARD.min_reference_entities, 2)
 
+    def test_load_bounds_cleaner_entity_scoping(self) -> None:
+        demand = LoadBoundsCleaner(min_load_kw=0.0, max_load_kw=100.0, rule_name="d", entity_id="DEMAND")
+        self.assertTrue(demand.is_valid_load(-10.0, entity_id="ESR"))
+        self.assertFalse(demand.is_valid_load(-10.0, entity_id="DEMAND"))
+        self.assertEqual(
+            demand.sql_violation_predicate(),
+            SqlPredicate("NOT is_missing AND entity_id = ? AND (load_kw < ? OR load_kw > ?)", ("DEMAND", 0.0, 100.0)),
+        )
+        for bad in ("", " ", " DEMAND"):
+            with self.assertRaises(ValueError):
+                LoadBoundsCleaner(min_load_kw=0.0, entity_id=bad)
+
+    def test_entity_scoped_hygiene_execution(self) -> None:
+        import pathlib
+        import tempfile
+        from forecast_data.state import StateDb
+        from forecast_data.storage.duckdb_store import DuckDbParquetStore
+
+        demand = LoadBoundsCleaner(min_load_kw=0.0, max_load_kw=100.0, rule_name="d", entity_id="DEMAND")
+        esr = LoadBoundsCleaner(min_load_kw=-50.0, max_load_kw=50.0, rule_name="e", entity_id="ESR")
+        with tempfile.TemporaryDirectory() as tmp:
+            store = DuckDbParquetStore(pathlib.Path(tmp))
+            store.write_observations([
+                Observation(T0, "demo", "DEMAND", -1.0, False, Quality.RECONCILED),
+                Observation(T0, "demo", "ESR", -10.0, False, Quality.RECONCILED),
+            ])
+            with StateDb(store.state_db_path) as db:
+                db.upsert_observations([
+                    Observation(T0 + 300, "demo", "DEMAND", 120.0, False, Quality.LIVE),
+                    Observation(T0 + 300, "demo", "ESR", -60.0, False, Quality.LIVE),
+                ])
+            report = store.run_hygiene("demo", (demand, esr), dry_run=False)
+            self.assertEqual((report.parquet_rows_flagged, report.sqlite_rows_flagged), (1, 2))
+            self.assertEqual([(r.rule_name, r.flagged_rows) for r in report.by_rule], [("d", 2), ("e", 1)])
+
 
 if __name__ == "__main__":
     unittest.main()

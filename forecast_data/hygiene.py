@@ -63,9 +63,12 @@ class LoadBoundsCleaner(ObservationCleaner):
     min_load_kw: float | None = None
     max_load_kw: float | None = None
     rule_name: str = "load_bounds"
+    entity_id: str | None = None
 
     def __post_init__(self) -> None:
         require_non_empty_str(self.rule_name, "rule_name")
+        if self.entity_id is not None:
+            object.__setattr__(self, "entity_id", require_non_empty_str(self.entity_id, "entity_id", trimmed=True))
         if self.min_load_kw is None and self.max_load_kw is None:
             raise ValueError("LoadBoundsCleaner requires min_load_kw, max_load_kw, or both")
         lo = None if self.min_load_kw is None else require_finite_float(self.min_load_kw, "min_load_kw")
@@ -82,7 +85,9 @@ class LoadBoundsCleaner(ObservationCleaner):
     def is_valid_load(
         self, load_kw: float, *, entity_id: str = "", timestamp_utc: int = 0
     ) -> bool:
-        del entity_id, timestamp_utc
+        del timestamp_utc
+        if self.entity_id is not None and entity_id != self.entity_id:
+            return True
         if isinstance(load_kw, bool) or not math.isfinite(load_kw):
             return False
         if self.min_load_kw is not None and load_kw < self.min_load_kw:
@@ -101,6 +106,8 @@ class LoadBoundsCleaner(ObservationCleaner):
             clauses.append("load_kw > ?")
             params.append(self.max_load_kw)
         cond = f"({' OR '.join(clauses)})" if len(clauses) > 1 else clauses[0]
+        if self.entity_id is not None:
+            return SqlPredicate(f"NOT is_missing AND entity_id = ? AND {cond}", (self.entity_id, *params))
         return SqlPredicate(f"NOT is_missing AND {cond}", tuple(params))
 
 

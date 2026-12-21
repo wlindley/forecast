@@ -19,9 +19,8 @@ from forecast_data.sources.base import DataSource
 
 
 class _ScriptedHandler(BaseHTTPRequestHandler):
-    def do_GET(self) -> None:
+    def _respond(self) -> None:
         server: _ScriptedServer = self.server  # type: ignore[assignment]
-        server.requests.append((self.path, dict(self.headers)))
         status, body, headers, delay_s = server.responses.pop(0)
         if delay_s:
             time.sleep(delay_s)
@@ -34,6 +33,18 @@ class _ScriptedHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return
 
+    def do_GET(self) -> None:
+        server: _ScriptedServer = self.server  # type: ignore[assignment]
+        server.requests.append((self.path, dict(self.headers)))
+        self._respond()
+
+    def do_POST(self) -> None:
+        server: _ScriptedServer = self.server  # type: ignore[assignment]
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length) if length > 0 else b""
+        server.post_requests.append((self.path, dict(self.headers), body))
+        self._respond()
+
     def log_message(self, format: str, *args: object) -> None:
         return
 
@@ -43,6 +54,7 @@ class _ScriptedServer(HTTPServer):
         super().__init__(("127.0.0.1", 0), _ScriptedHandler)
         self.responses = list(responses)
         self.requests: list[tuple[str, dict[str, str]]] = []
+        self.post_requests: list[tuple[str, dict[str, str], bytes]] = []
         self._thread = threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self._thread.start()
 
@@ -173,6 +185,36 @@ class RequestsHttpClientTest(unittest.TestCase):
             before_close = client.current_session
         self.assertIsNot(client.current_session, before_close)
         client.close()
+
+    def test_post_sends_form_body_headers_no_retry_and_redacts_secrets(self) -> None:
+        srv = _ScriptedServer([(200, b'{"id_token":"tok"}', (), 0.0)])
+        self.addCleanup(srv.close_server)
+        with RequestsHttpClient(retry=_fast_retry(total=2)) as client:
+            body = client.post(
+                f"{srv.base_url}/token",
+                data={"grant_type": "password", "password": "pw-secret"},
+                headers={"Accept": "application/json"},
+            )
+        self.assertEqual(body, b'{"id_token":"tok"}')
+        path, hdrs, raw_body = srv.post_requests[0]
+        self.assertEqual(path, "/token")
+        self.assertEqual(hdrs["Accept"], "application/json")
+        self.assertIn("application/x-www-form-urlencoded", hdrs["Content-Type"])
+        self.assertEqual(raw_body, b"grant_type=password&password=pw-secret")
+        for status in (401, 503):
+            with self.subTest(status=status):
+                err_srv = _ScriptedServer([(status, b"bad-body", (), 0.0)])
+                self.addCleanup(err_srv.close_server)
+                with RequestsHttpClient(retry=_fast_retry(total=2)) as client:
+                    with self.assertRaises(requests.HTTPError) as ctx:
+                        client.post(
+                            f"{err_srv.base_url}/token",
+                            data={"password": "pw-secret"},
+                            headers={"Authorization": "Bearer hdr-secret"},
+                        )
+                self.assertEqual((ctx.exception.response.status_code, len(err_srv.post_requests)), (status, 1))
+                self.assertNotIn("pw-secret", str(ctx.exception))
+                self.assertNotIn("hdr-secret", str(ctx.exception))
 
     def test_boundary_abcs_cannot_be_instantiated(self) -> None:
         for abc_cls in (HttpClient, ObjectStore, DataSource):

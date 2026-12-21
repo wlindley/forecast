@@ -38,6 +38,16 @@ class HttpClient(ABC):
         timeout_s: float = 30.0,
     ) -> bytes: ...
 
+    @abstractmethod
+    def post(
+        self,
+        url: str,
+        *,
+        data: Mapping[str, str] | bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        timeout_s: float = 30.0,
+    ) -> bytes: ...
+
 
 class RequestsHttpClient(HttpClient):
 
@@ -91,6 +101,18 @@ class RequestsHttpClient(HttpClient):
         timeout_s: float = 30.0,
     ) -> bytes:
         resp = self.current_session.get(url, headers=headers, timeout=timeout_s)
+        resp.raise_for_status()
+        return resp.content
+
+    def post(
+        self,
+        url: str,
+        *,
+        data: Mapping[str, str] | bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        timeout_s: float = 30.0,
+    ) -> bytes:
+        resp = self.current_session.post(url, data=data, headers=headers, timeout=timeout_s)
         resp.raise_for_status()
         return resp.content
 

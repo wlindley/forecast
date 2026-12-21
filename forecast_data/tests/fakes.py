@@ -27,6 +27,14 @@ class RecordedHttpGet:
     timeout_s: float
 
 
+@dataclass(frozen=True)
+class RecordedHttpPost:
+    url: str
+    data: dict[str, str] | bytes | None
+    headers: dict[str, str]
+    timeout_s: float
+
+
 def make_http_error(status_code: int, url: str = "https://example.invalid") -> requests.HTTPError:
     resp = requests.Response()
     resp.status_code = status_code
@@ -41,10 +49,15 @@ class FakeHttpClient(HttpClient):
         routes: Mapping[str, bytes | Exception] | None = None,
         *,
         handler: Callable[[str, Mapping[str, str] | None], bytes] | None = None,
+        post_routes: Mapping[str, bytes | Exception] | None = None,
+        post_handler: Callable[[str, Mapping[str, str] | bytes | None, Mapping[str, str]], bytes] | None = None,
     ) -> None:
         self._routes: dict[str, bytes | Exception] = dict(routes or {})
         self._handler = handler
+        self._post_routes: dict[str, bytes | Exception] = dict(post_routes or {})
+        self._post_handler = post_handler
         self.calls: list[RecordedHttpGet] = []
+        self.post_calls: list[RecordedHttpPost] = []
 
     def get(
         self,
@@ -60,6 +73,26 @@ class FakeHttpClient(HttpClient):
         if url not in self._routes:
             raise make_http_error(404, url)
         result = self._routes[url]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def post(
+        self,
+        url: str,
+        *,
+        data: Mapping[str, str] | bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        timeout_s: float = 30.0,
+    ) -> bytes:
+        hdrs = dict(headers) if headers else {}
+        body = dict(data) if isinstance(data, Mapping) else data
+        self.post_calls.append(RecordedHttpPost(url=url, data=body, headers=hdrs, timeout_s=timeout_s))
+        if self._post_handler is not None:
+            return self._post_handler(url, body, hdrs)
+        if url not in self._post_routes:
+            raise make_http_error(404, url)
+        result = self._post_routes[url]
         if isinstance(result, Exception):
             raise result
         return result
