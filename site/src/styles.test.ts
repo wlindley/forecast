@@ -15,7 +15,7 @@ function extractRootBlock(css: string): string {
 
 function parseHexTokens(rootBlock: string): ReadonlyMap<string, string> {
   const tokens = new Map<string, string>();
-  for (const match of rootBlock.matchAll(/(--[a-z-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;/g)) {
+  for (const match of rootBlock.matchAll(/(--[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;/g)) {
     tokens.set(match[1], match[2].toLowerCase());
   }
   return tokens;
@@ -101,5 +101,17 @@ describe("Status page light-mode theme", () => {
     expect(STYLES_CSS).toMatch(/\.aligned-charts-sticky\s*\{[^}]*position\s*:\s*sticky\s*;[^}]*left\s*:\s*0\s*;[^}]*width\s*:\s*100cqi\s*;/);
     const mobileBlock = STYLES_CSS.slice(STYLES_CSS.indexOf("@media (max-width: 640px)"));
     expect(mobileBlock).toMatch(/\.aligned-charts-track[^{]*\{[^}]*min-width\s*:\s*560px\s*;/);
+  });
+
+  it("defines 12 WCAG-AA series palette tokens and a scrollable series toggle panel", () => {
+    const tokens = parseHexTokens(extractRootBlock(STYLES_CSS));
+    const panel = requireToken(tokens, "--panel");
+    for (let i = 0; i < 12; i += 1) {
+      const fg = requireToken(tokens, `--series-${i}`);
+      const bg = requireToken(tokens, `--series-${i}-bg`);
+      expect(contrastRatio(fg, panel), `--series-${i} on --panel`).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(fg, bg), `--series-${i} on --series-${i}-bg`).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(STYLES_CSS).toMatch(/\.series-toggle-panel\s*\{[^}]*max-height\s*:[^;]+;[^}]*overflow-y\s*:\s*auto\s*;/);
   });
 });

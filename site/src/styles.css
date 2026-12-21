@@ -27,12 +27,24 @@
   --series-3: #b45309;
   --series-4: #be123c;
   --series-5: #0f766e;
+  --series-6: #1d4ed8;
+  --series-7: #a21caf;
+  --series-8: #c2410c;
+  --series-9: #4d7c0f;
+  --series-10: #4338ca;
+  --series-11: #334155;
   --series-0-bg: #f0f9ff;
   --series-1-bg: #ecfdf5;
   --series-2-bg: #f5f3ff;
   --series-3-bg: #fffbeb;
   --series-4-bg: #fff1f2;
   --series-5-bg: #f0fdfa;
+  --series-6-bg: #eff6ff;
+  --series-7-bg: #fdf4ff;
+  --series-8-bg: #fff7ed;
+  --series-9-bg: #f7fee7;
+  --series-10-bg: #eef2ff;
+  --series-11-bg: #f8fafc;
 }
 
 * { box-sizing: border-box; }
@@ -306,6 +318,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .series-toggle-panel {
   background: var(--panel-alt); border: 1px solid var(--border-soft); border-radius: 6px;
   padding: 0.65rem 0.75rem; display: flex; flex-direction: column; gap: 0.45rem;
+  max-height: 440px; overflow-y: auto;
 }
 .series-panel-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.84rem; }
 .series-mode-note { font-size: 0.76rem; }

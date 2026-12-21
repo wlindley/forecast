@@ -50,7 +50,7 @@ export function ModelsPage({
   const [sortKey, setSortKey] = useState<LeaderboardSortKey>("normalizedPinballPct");
   const [sortDir, setSortDir] = useState<SortDirection>("asc");
   const [selectedModelAlias, setSelectedModelAlias] = useState<string | null>(null);
-  const [selectedTraceSeriesId, setSelectedTraceSeriesId] = useState<string | null>(null);
+  const [selectedTraceSeriesId, setSelectedTraceSeriesId] = useState<string | null | undefined>(undefined);
   const [selectedMcSeriesId, setSelectedMcSeriesId] = useState<string | null>(null);
   const [traceViewMode, setTraceViewMode] = useState<TraceViewMode | null>(null);
 
@@ -148,9 +148,13 @@ export function ModelsPage({
   const availableModelAliases = new Set(filteredTraces.map((t) => t.modelAlias));
   const activeModelAlias = resolveSelectedModelAlias(modelRows, filteredTraces, selectedModelAlias);
   const modelTraces = findTracesForModel(filteredTraces, activeModelAlias);
-  const validTraceSeries = selectedTraceSeriesId !== null && modelTraces.some((t) => t.seriesId === selectedTraceSeriesId)
-    ? selectedTraceSeriesId
-    : null;
+  const sortedSeriesIds = [...new Set(modelTraces.map((t) => t.seriesId))].sort((a, b) => a.localeCompare(b));
+  const defaultTraceSeries = sortedSeriesIds[0] ?? null;
+  const validTraceSeries = selectedTraceSeriesId === null
+    ? null
+    : (selectedTraceSeriesId !== undefined && sortedSeriesIds.includes(selectedTraceSeriesId)
+      ? selectedTraceSeriesId
+      : defaultTraceSeries);
   const resolvedViewMode: TraceViewMode =
     traceViewMode ?? (modelTraces.some((t) => t.detailTail.length > 0) ? "detail" : "hourly");
   const filteredDistributions = filterDistributions(data.monteCarloDistributions, filter);
