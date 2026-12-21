@@ -15,7 +15,7 @@ from forecasting.artifact_store import InMemoryForecasterStore
 from forecasting.baselines.persistence import PersistenceForecaster
 from forecasting.boundaries import CandidateRecord, CandidateRegistry, CandidateSeriesScore
 from forecasting.candidate_store import GcsCandidateRegistryStore
-from forecasting.canonical import CANONICAL_HORIZON_SECONDS
+from forecasting.canonical import CANONICAL_BENCHMARK_TARGETS, CANONICAL_HORIZON_SECONDS
 from forecasting.cli import main
 from forecasting.in_memory_loader import InMemoryContextLoader, InMemorySeriesData
 from forecasting.models import ArtifactProvenance, HistoryPoint, SeriesRef
@@ -38,7 +38,16 @@ def _seeded_loader(end_utc: int, hours: int = 36) -> InMemoryContextLoader:
     start = end_utc - (steps - 1) * INTERVAL_SECONDS
     hp_pts = tuple(HistoryPoint(start + i * INTERVAL_SECONDS, 600.0 + (i % 10), 700) for i in range(steps))
     nz_pts = tuple(HistoryPoint(start + i * INTERVAL_SECONDS, 4200.0 + (i % 7) * 5.0, 172) for i in range(steps))
-    return InMemoryContextLoader([InMemorySeriesData(_HP, "UTC", hp_pts), InMemorySeriesData(_NZ, "Pacific/Auckland", nz_pts)])
+    reg_pts = tuple(HistoryPoint(start + i * INTERVAL_SECONDS, 85.0 + (i % 5) * 2.0, 4) for i in range(steps))
+    items = [
+        InMemorySeriesData(
+            t.series,
+            "UTC" if t.series.source == "heatpump" else "Pacific/Auckland",
+            hp_pts if t.series == _HP else (nz_pts if t.series == _NZ else reg_pts),
+        )
+        for t in CANONICAL_BENCHMARK_TARGETS
+    ]
+    return InMemoryContextLoader(items)
 
 
 class ForecastingCliTest(unittest.TestCase):

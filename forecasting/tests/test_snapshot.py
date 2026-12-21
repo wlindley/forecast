@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from forecast_common.testing import FakeClock
 from forecast_data import INTERVAL_SECONDS
 from forecasting.boundaries import ActiveForecasterEntry, IssuedForecastRecord
-from forecasting.canonical import CANONICAL_HORIZON_SECONDS
+from forecasting.canonical import CANONICAL_BENCHMARK_TARGETS, CANONICAL_HORIZON_SECONDS
 from forecasting.forecast_log import InMemoryForecastLogStore
 from forecasting.in_memory_loader import InMemoryContextLoader, InMemorySeriesData
 from forecasting.models import HistoryPoint, SeriesRef
@@ -31,8 +31,8 @@ _NZ = SeriesRef("nz_emi", "total", key="NZ")
 
 def _empty_loader() -> InMemoryContextLoader:
     return InMemoryContextLoader([
-        InMemorySeriesData(_HP, "UTC", ()),
-        InMemorySeriesData(_NZ, "Pacific/Auckland", ()),
+        InMemorySeriesData(t.series, "UTC" if t.series.source == "heatpump" else "Pacific/Auckland", ())
+        for t in CANONICAL_BENCHMARK_TARGETS
     ])
 
 
@@ -49,7 +49,7 @@ class ActiveModelSnapshotTest(unittest.TestCase):
         self.assertEqual(parsed.history, ())
         self.assertIsNone(snap["payload"]["activeForecaster"])
         self.assertEqual(snap["payload"]["timeline"], [])
-        self.assertEqual(len(snap["payload"]["series"]), 2)
+        self.assertEqual(len(snap["payload"]["series"]), len(CANONICAL_BENCHMARK_TARGETS))
         self.assertEqual(snap["payload"]["objective"]["ratioLabel"], "999:1")
 
     def test_multi_forecaster_30d_snapshot_metrics_envelopes_truncation_and_contract(self) -> None:
@@ -95,7 +95,7 @@ class ActiveModelSnapshotTest(unittest.TestCase):
             InMemorySeriesData(_NZ, "Pacific/Auckland", tuple(nz_pts)),
         ])
 
-        snap = build_active_model_snapshot(sched, flog, loader, clock)
+        snap = build_active_model_snapshot(sched, flog, loader, clock, targets=CANONICAL_BENCHMARK_TARGETS[:2])
         parsed = SectionSnapshot.from_dict(json.loads(json.dumps(snap)))
         self.assertEqual(parsed.status, SectionStatus.OK)
         self.assertEqual(len(parsed.history), 1)
@@ -184,7 +184,7 @@ class ActiveModelSnapshotTest(unittest.TestCase):
         self.assertEqual(hp_1m["detail24h"], [])
 
         slim, shards = split_active_model_traces(snap_1w)
-        self.assertEqual(len(shards), 2)
+        self.assertEqual(len(shards), len(CANONICAL_BENCHMARK_TARGETS))
         slim_hp = next(s for s in slim["payload"]["series"] if s["seriesId"] == _HP.canonical_id)
         self.assertTrue(slim_hp["tracePath"].startswith("data/traces/active_model_1w--"))
         self.assertEqual(slim_hp["forwardOutlook"]["buckets"], [])
