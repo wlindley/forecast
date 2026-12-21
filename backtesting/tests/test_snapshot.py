@@ -295,6 +295,29 @@ class ModelsSnapshotCoreTest(unittest.TestCase):
         self.assertAlmostEqual(recent["bestMeanPinballKw"], 50.0)
         self.assertIn("best: nz_model (wQL 0.010%, cov 95.0%)", snap["summary"])
 
+    def test_best_model_ranks_by_balanced_geomean_wql_across_all_series(self) -> None:
+        spec = ExperimentSpec(
+            name="balanced_rank",
+            mode=RunMode.VERIFY,
+            models=(
+                ModelCandidateSpec("knn_like", "persistence", ModelKind.DIRECT),
+                ModelCandidateSpec("hedge_like", "seasonal_quantile", ModelKind.DIRECT),
+            ),
+            series=(SERIES_HP, SERIES_NZ),
+            subset=_base_subset(96),
+            walk_forward=_base_wf(),
+        )
+        results = (
+            SeriesModelResult("knn_like", "persistence", "1", ModelKind.DIRECT, SERIES_HP, 3600, 0.999, _make_summary(0.025, ref_mean_actual_kw=100.0)),
+            SeriesModelResult("knn_like", "persistence", "1", ModelKind.DIRECT, SERIES_NZ, 3600, 0.999, _make_summary(0.006, ref_mean_actual_kw=100.0)),
+            SeriesModelResult("hedge_like", "seasonal_quantile", "1", ModelKind.DIRECT, SERIES_HP, 3600, 0.999, _make_summary(0.032, ref_mean_actual_kw=100.0)),
+            SeriesModelResult("hedge_like", "seasonal_quantile", "1", ModelKind.DIRECT, SERIES_NZ, 3600, 0.999, _make_summary(0.005, ref_mean_actual_kw=100.0)),
+        )
+        run_result = BacktestRunResult("run-bal", spec, compute_spec_sha256(spec), T0, T0 + 60, results)
+        snap = build_models_snapshot(run_result, FakeClock(_NOW))
+        self.assertEqual(snap["payload"]["recentRuns"][0]["bestModelAlias"], "knn_like")
+        self.assertIn("best: knn_like (wQL 0.012%, cov 95.0%)", snap["summary"])
+
     def test_recent_runs_merges_deduplicates_caps_and_ignores_invalid_prior(self) -> None:
         spec = ExperimentSpec(
             name="recent_test",

@@ -234,7 +234,16 @@ class SiteBuilderTest(unittest.TestCase):
             store.save_latest(SectionSnapshot(
                 section_id="models_1w", category=SectionCategory.FORECASTING, title="Model Performance (1w)",
                 generated_at=_T1, status=SectionStatus.OK, summary="models 1w",
-                payload={"leaderboard": [{"modelAlias": "seasonal"}], "skippedModels": [{"modelAlias": "flowstate"}], "recentRuns": [{"bestModelAlias": "seasonal"}]},
+                payload={
+                    "leaderboard": [
+                        {"modelAlias": "balanced", "seriesId": "heatpump/fleet_total", "normalizedPinballPct": 0.025},
+                        {"modelAlias": "balanced", "seriesId": "nz_emi/total/NZ", "normalizedPinballPct": 0.006},
+                        {"modelAlias": "nz_only_best", "seriesId": "heatpump/fleet_total", "normalizedPinballPct": 0.032},
+                        {"modelAlias": "nz_only_best", "seriesId": "nz_emi/total/NZ", "normalizedPinballPct": 0.005},
+                    ],
+                    "skippedModels": [{"modelAlias": "flowstate"}],
+                    "recentRuns": [{"bestModelAlias": "nz_only_best"}],
+                },
                 history=(),
             ))
             reg = CollectorRegistry((
@@ -249,6 +258,8 @@ class SiteBuilderTest(unittest.TestCase):
             am_raw = json.loads((out_dir / "data" / "sections" / "active_model.json").read_text(encoding="utf-8"))
             self.assertEqual(am_raw["payload"]["horizons"][0]["sectionId"], "active_model_1w")
             self.assertEqual(am_raw["payload"]["horizons"][0]["activeForecasterId"], "seasonal@1")
+            models_raw = json.loads((out_dir / "data" / "sections" / "models.json").read_text(encoding="utf-8"))
+            self.assertEqual(models_raw["payload"]["horizons"][0]["bestModelAlias"], "balanced")
             validate_bundle(out_dir)
             (out_dir / "data" / "sections" / "models_1w.json").unlink()
             with self.assertRaises(ValidationError):

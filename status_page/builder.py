@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+import math
 from pathlib import Path
 from types import MappingProxyType
 
@@ -68,6 +69,34 @@ class BuildResult:
         object.__setattr__(self, "collector_errors", MappingProxyType(dict(self.collector_errors)))
 
 
+def _geomean_wql(values: Sequence[float]) -> float:
+    if any(v <= 0.0 for v in values):
+        return 0.0
+    return math.exp(sum(math.log(v) for v in values) / len(values))
+
+
+def _best_balanced_model_alias(rows: Sequence[Any]) -> str | None:
+    grouped: dict[str, dict[str, list[float]]] = {}
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        alias, sid, raw_wql = row.get("modelAlias"), row.get("seriesId"), row.get("normalizedPinballPct")
+        if not isinstance(alias, str) or not alias or not isinstance(sid, str) or not sid:
+            continue
+        if not isinstance(raw_wql, (int, float)) or isinstance(raw_wql, bool) or not math.isfinite(raw_wql) or raw_wql < 0:
+            continue
+        grouped.setdefault(alias, {}).setdefault(sid, []).append(float(raw_wql))
+    scored = [
+        (alias, len(by_series), _geomean_wql([sum(vs) / len(vs) for vs in by_series.values()]))
+        for alias, by_series in grouped.items() if by_series
+    ]
+    if not scored:
+        return None
+    max_series = max(item[1] for item in scored)
+    best = min((item for item in scored if item[1] == max_series), key=lambda item: (item[2], item[0]))
+    return best[0]
+
+
 def _companion_summary_extras(parent_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
     if parent_id == "active_model":
         af = payload.get("activeForecaster")
@@ -85,10 +114,13 @@ def _companion_summary_extras(parent_id: str, payload: Mapping[str, Any]) -> dic
     skipped = payload.get("skippedModels")
     recent = payload.get("recentRuns")
     first_run = recent[0] if isinstance(recent, (list, tuple)) and recent and isinstance(recent[0], Mapping) else None
+    best_alias = _best_balanced_model_alias(rows)
+    if best_alias is None and first_run is not None:
+        best_alias = first_run.get("bestModelAlias")
     return {
         "modelCount": len(aliases),
         "skippedCount": len(skipped) if isinstance(skipped, (list, tuple)) else 0,
-        "bestModelAlias": first_run.get("bestModelAlias") if first_run is not None else None,
+        "bestModelAlias": best_alias,
     }
 
 
