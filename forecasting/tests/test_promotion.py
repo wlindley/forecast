@@ -372,7 +372,7 @@ class PromoteBestForecasterTest(unittest.TestCase):
             CandidateRegistry(candidates=(c_balanced,)), reg, now_utc=_NOW, policy=PromotionPolicy(targets=targets)
         )
         self.assertTrue(ev[0].eligible)
-        self.assertAlmostEqual(ev[0].mean_normalized_pinball_pct or 0.0, math.sqrt(1e-6 * math.sqrt(0.10 * 0.40)))
+        self.assertAlmostEqual(ev[0].mean_normalized_pinball_pct or 0.0, (1e-6 * 0.10 * 0.40) ** (1.0 / 3.0))
 
         c_bad_1m = _cand(model_name="diurnal_ratio", horizon_seconds=HORIZON_1M_SECONDS, hp_slots=52000, nz_slots=52000)
         ev_1m = evaluate_candidates(CandidateRegistry(candidates=(c_bad_1m,)), reg, now_utc=_NOW, policy=p1m)
@@ -387,6 +387,63 @@ class PromoteBestForecasterTest(unittest.TestCase):
         clock = FakeClock(datetime.fromtimestamp(_NOW, tz=timezone.utc))
         d_cool = promote_best_forecaster(c_store, sched, flog, reg, InMemoryForecasterStore(reg), clock, policy=p1w)
         self.assertEqual(d_cool.outcome, PromotionOutcome.COOLDOWN_ACTIVE)
+
+    def test_warmup_series_auto_graduates_per_horizon(self) -> None:
+        from forecasting.canonical import CanonicalSeriesTarget, PromotionRole
+
+        reg = default_registry()
+        warm_id = "nz_emi/region/West Coast"
+        targets = (
+            CanonicalSeriesTarget(SeriesRef("heatpump", "fleet_total"), "HP", "HP"),
+            CanonicalSeriesTarget(SeriesRef("nz_emi", "total", "NZ"), "NZ", "NZ"),
+            CanonicalSeriesTarget(SeriesRef("nz_emi", "region", "West Coast"), "WC", "WC", promotion_role=PromotionRole.WARMUP),
+        )
+        policy = PromotionPolicy(targets=targets)
+        self.assertEqual(policy.required_series_ids, ("heatpump/fleet_total", "nz_emi/total/NZ"))
+        clock = FakeClock(datetime.fromtimestamp(_NOW, tz=timezone.utc))
+
+        c_immature = CandidateRecord(
+            forecaster_id="seasonal_quantile@1", model_name="seasonal_quantile", model_version="1", params=(),
+            artifact_id=None, artifact_gcs_uri=None, horizon_seconds=3600, target_quantile=0.999,
+            run_id="r-warm", run_mode="verify", spec_sha256=_SHA, subset_start_utc=_START, subset_end_utc=_END,
+            evaluated_at_utc=_NOW - 600,
+            series_scores=(
+                CandidateSeriesScore("heatpump/fleet_total", 4500, 4500, 0.20, 0.0),
+                CandidateSeriesScore("nz_emi/total/NZ", 4500, 4500, 0.10, 0.0),
+                CandidateSeriesScore(warm_id, 500, 500, 0.05, 0.0),
+            ),
+        )
+        d_warm = promote_best_forecaster(
+            InMemoryCandidateRegistryStore(CandidateRegistry(candidates=(c_immature,))),
+            InMemoryForecasterScheduleStore(), InMemoryForecastLogStore(), reg, InMemoryForecasterStore(reg),
+            clock, policy=policy, dry_run=True,
+        )
+        self.assertEqual(d_warm.outcome, PromotionOutcome.DRY_RUN_WOULD_PROMOTE)
+        self.assertEqual((d_warm.graduated_series_ids, d_warm.warmup_series_ids), ((), (warm_id,)))
+        assert d_warm.winner is not None
+        self.assertAlmostEqual(d_warm.winner.mean_normalized_pinball_pct or 0.0, math.sqrt(0.20 * 0.10))
+
+        c_mature = CandidateRecord(
+            forecaster_id="seasonal_quantile@1", model_name="seasonal_quantile", model_version="1", params=(),
+            artifact_id=None, artifact_gcs_uri=None, horizon_seconds=3600, target_quantile=0.999,
+            run_id="r-grad", run_mode="verify", spec_sha256=_SHA, subset_start_utc=_START, subset_end_utc=_END,
+            evaluated_at_utc=_NOW - 600,
+            series_scores=(
+                CandidateSeriesScore("heatpump/fleet_total", 4500, 4500, 0.20, 0.0),
+                CandidateSeriesScore("nz_emi/total/NZ", 4500, 4500, 0.10, 0.0),
+                CandidateSeriesScore(warm_id, 4500, 4500, 0.05, 0.0),
+            ),
+        )
+        c_missing_warm = _cand(model_name="persistence", hp_pinball=0.01, nz_pinball=0.01)
+        d_grad = promote_best_forecaster(
+            InMemoryCandidateRegistryStore(CandidateRegistry(candidates=(c_mature, c_missing_warm))),
+            InMemoryForecasterScheduleStore(), InMemoryForecastLogStore(), reg, InMemoryForecasterStore(reg),
+            clock, policy=policy, dry_run=True,
+        )
+        self.assertEqual((d_grad.graduated_series_ids, d_grad.warmup_series_ids), ((warm_id,), ()))
+        assert d_grad.winner is not None
+        self.assertEqual(d_grad.winner.candidate.model_name, "seasonal_quantile")
+        self.assertAlmostEqual(d_grad.winner.mean_normalized_pinball_pct or 0.0, (0.20 * 0.10 * 0.05) ** (1.0 / 3.0))
 
 
 if __name__ == "__main__":

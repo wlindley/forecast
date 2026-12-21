@@ -3,6 +3,7 @@ from __future__ import annotations
 import pathlib
 import shutil
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Final
@@ -31,6 +32,7 @@ from forecasting.canonical import (
     HORIZON_1M_SECONDS,
     HORIZON_1W_SECONDS,
     CanonicalSeriesTarget,
+    PromotionRole,
     ScheduleRuleError,
     format_pacific_iso,
     require_pacific_weekend,
@@ -72,6 +74,8 @@ class PromotionPolicy:
             raise ValueError("targets must be a non-empty tuple of CanonicalSeriesTarget")
         if len({t.series_id for t in self.targets}) != len(self.targets):
             raise ValueError("targets must have unique series_id values")
+        if not any(t.promotion_role is PromotionRole.GATING for t in self.targets):
+            raise ValueError("targets must include at least one gating CanonicalSeriesTarget")
         require_aligned_span(self.horizon_seconds, "horizon_seconds", allow_zero=False)
         object.__setattr__(self, "target_quantile", require_quantile(self.target_quantile))
         max_abs = require_finite_float(self.max_abstention_rate_pct, "max_abstention_rate_pct")
@@ -89,7 +93,7 @@ class PromotionPolicy:
 
     @property
     def required_series_ids(self) -> tuple[str, ...]:
-        return tuple(target.series_id for target in self.targets)
+        return tuple(target.series_id for target in self.targets if target.promotion_role is PromotionRole.GATING)
 
 
 def default_promotion_policy(
@@ -150,6 +154,8 @@ class PromotionDecision:
     effective_from_utc: int | None
     evaluations: tuple[CandidateEvaluation, ...]
     synced_artifact_id: str | None = None
+    graduated_series_ids: tuple[str, ...] = ()
+    warmup_series_ids: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         rel_pct = None if self.relative_improvement is None else round(self.relative_improvement * 100.0, 4)
@@ -163,14 +169,62 @@ class PromotionDecision:
             "effectiveFromUtc": self.effective_from_utc,
             "effectiveFromPacific": None if self.effective_from_utc is None else format_pacific_iso(self.effective_from_utc),
             "syncedArtifactId": self.synced_artifact_id,
+            "graduatedSeriesIds": list(self.graduated_series_ids),
+            "warmupSeriesIds": list(self.warmup_series_ids),
             "evaluations": [e.to_dict() for e in self.evaluations],
         }
 
 
-def _check_series_scores(cand: CandidateRecord, policy: PromotionPolicy) -> list[str]:
+def _candidate_in_envelope(cand: CandidateRecord, now_utc: int, policy: PromotionPolicy) -> bool:
+    if cand.horizon_seconds != policy.horizon_seconds or cand.target_quantile != policy.target_quantile:
+        return False
+    if policy.max_candidate_age_seconds is not None and now_utc - cand.evaluated_at_utc > policy.max_candidate_age_seconds:
+        return False
+    return True
+
+
+def _is_warmup_graduated(
+    series_id: str, candidates: Sequence[CandidateRecord], now_utc: int, policy: PromotionPolicy,
+) -> bool:
+    for cand in candidates:
+        if not _candidate_in_envelope(cand, now_utc, policy):
+            continue
+        score = cand.scores_by_series.get(series_id)
+        if (
+            score is not None
+            and score.evaluated_slots >= policy.min_evaluated_slots
+            and score.normalized_pinball_pct is not None
+            and score.abstention_rate_pct is not None
+            and score.abstention_rate_pct <= policy.max_abstention_rate_pct
+        ):
+            return True
+    return False
+
+
+def _resolve_effective_gating_targets(
+    candidates: Sequence[CandidateRecord], now_utc: int, policy: PromotionPolicy,
+) -> tuple[tuple[CanonicalSeriesTarget, ...], tuple[str, ...], tuple[str, ...]]:
+    effective: list[CanonicalSeriesTarget] = []
+    graduated: list[str] = []
+    warmup: list[str] = []
+    for target in policy.targets:
+        if target.promotion_role is PromotionRole.GATING:
+            effective.append(target)
+        elif _is_warmup_graduated(target.series_id, candidates, now_utc, policy):
+            effective.append(target)
+            graduated.append(target.series_id)
+        else:
+            warmup.append(target.series_id)
+    return tuple(effective), tuple(graduated), tuple(warmup)
+
+
+def _check_series_scores(
+    cand: CandidateRecord, required_targets: tuple[CanonicalSeriesTarget, ...], policy: PromotionPolicy,
+) -> list[str]:
     reasons: list[str] = []
     by_series = cand.scores_by_series
-    for sid in policy.required_series_ids:
+    for target in required_targets:
+        sid = target.series_id
         score = by_series.get(sid)
         if score is None:
             reasons.append(f"missing series {sid}")
@@ -203,20 +257,23 @@ def _check_resolvability(
     return [] if ok else [f"{cand.model_name!r} cannot predict {horizon_seconds}s: {reason}"]
 
 
-def _source_balanced_score(cand: CandidateRecord, targets: tuple[CanonicalSeriesTarget, ...]) -> float | None:
+def _equal_series_score(cand: CandidateRecord, targets: tuple[CanonicalSeriesTarget, ...]) -> float | None:
     by_series = cand.scores_by_series
-    grouped: dict[str, list[float]] = {}
+    values: list[float] = []
     for target in targets:
         score = by_series.get(target.series_id)
         if score is None or score.normalized_pinball_pct is None:
             return None
-        grouped.setdefault(target.series.source, []).append(max(score.normalized_pinball_pct, _ZERO_SCORE_FLOOR))
-    source_scores = [geometric_mean(vals) for vals in grouped.values()]
-    return geometric_mean(source_scores) if source_scores else None
+        values.append(max(score.normalized_pinball_pct, _ZERO_SCORE_FLOOR))
+    return geometric_mean(values) if values else None
 
 
 def _evaluate_one(
-    cand: CandidateRecord, forecaster_registry: ForecasterRegistry, now_utc: int, policy: PromotionPolicy,
+    cand: CandidateRecord,
+    forecaster_registry: ForecasterRegistry,
+    now_utc: int,
+    policy: PromotionPolicy,
+    effective_targets: tuple[CanonicalSeriesTarget, ...],
 ) -> CandidateEvaluation:
     reasons: list[str] = []
     if cand.horizon_seconds != policy.horizon_seconds:
@@ -225,9 +282,9 @@ def _evaluate_one(
         reasons.append(f"target_quantile {cand.target_quantile} != {policy.target_quantile}")
     if policy.max_candidate_age_seconds is not None and now_utc - cand.evaluated_at_utc > policy.max_candidate_age_seconds:
         reasons.append(f"stale evaluation (age {now_utc - cand.evaluated_at_utc}s > {policy.max_candidate_age_seconds}s)")
-    reasons.extend(_check_series_scores(cand, policy))
+    reasons.extend(_check_series_scores(cand, effective_targets, policy))
     reasons.extend(_check_resolvability(cand, forecaster_registry, policy.horizon_seconds))
-    mean_score = _source_balanced_score(cand, policy.targets)
+    mean_score = _equal_series_score(cand, effective_targets)
     return CandidateEvaluation(cand, not reasons and mean_score is not None, mean_score, tuple(reasons))
 
 
@@ -244,7 +301,8 @@ def evaluate_candidates(
     policy: PromotionPolicy = PromotionPolicy(),
 ) -> tuple[CandidateEvaluation, ...]:
     ts = require_non_neg_int(now_utc, "now_utc")
-    evaluated = [_evaluate_one(cand, forecaster_registry, ts, policy) for cand in registry.candidates]
+    effective_targets, _, _ = _resolve_effective_gating_targets(registry.candidates, ts, policy)
+    evaluated = [_evaluate_one(cand, forecaster_registry, ts, policy, effective_targets) for cand in registry.candidates]
     evaluated.sort(key=_eval_sort_key)
     return tuple(evaluated)
 
@@ -364,19 +422,21 @@ def _select_promotable_winner(
     active_before: ActiveForecasterEntry | None,
     policy: PromotionPolicy,
     now_utc: int,
+    graduated_ids: tuple[str, ...] = (),
+    warmup_ids: tuple[str, ...] = (),
 ) -> tuple[CandidateEvaluation | None, float | None, PromotionDecision | None]:
     eligible = tuple(e for e in evaluations if e.eligible)
     if not eligible:
-        return None, None, PromotionDecision(PromotionOutcome.NO_ELIGIBLE_CANDIDATES, now_utc, active_before, None, None, None, None, evaluations)
+        return None, None, PromotionDecision(PromotionOutcome.NO_ELIGIBLE_CANDIDATES, now_utc, active_before, None, None, None, None, evaluations, graduated_series_ids=graduated_ids, warmup_series_ids=warmup_ids)
     winner = eligible[0]
     if active_before is not None and winner.candidate.forecaster_identity_key == active_before.identity_key:
-        return None, None, PromotionDecision(PromotionOutcome.ALREADY_ACTIVE, now_utc, active_before, winner, None, 0.0, None, evaluations)
+        return None, None, PromotionDecision(PromotionOutcome.ALREADY_ACTIVE, now_utc, active_before, winner, None, 0.0, None, evaluations, graduated_series_ids=graduated_ids, warmup_series_ids=warmup_ids)
     rel_imp, active_is_zero = _compute_relative_improvement(winner, eligible, active_before)
     if active_before is not None and policy.switch_cooldown_seconds > 0:
         if now_utc - active_before.effective_from_utc < policy.switch_cooldown_seconds:
-            return None, None, PromotionDecision(PromotionOutcome.COOLDOWN_ACTIVE, now_utc, active_before, winner, None, rel_imp, None, evaluations)
+            return None, None, PromotionDecision(PromotionOutcome.COOLDOWN_ACTIVE, now_utc, active_before, winner, None, rel_imp, None, evaluations, graduated_series_ids=graduated_ids, warmup_series_ids=warmup_ids)
     if active_is_zero or (rel_imp is not None and rel_imp < policy.min_relative_improvement):
-        return None, None, PromotionDecision(PromotionOutcome.BELOW_IMPROVEMENT_MARGIN, now_utc, active_before, winner, None, rel_imp, None, evaluations)
+        return None, None, PromotionDecision(PromotionOutcome.BELOW_IMPROVEMENT_MARGIN, now_utc, active_before, winner, None, rel_imp, None, evaluations, graduated_series_ids=graduated_ids, warmup_series_ids=warmup_ids)
     return winner, rel_imp, None
 
 
@@ -408,6 +468,20 @@ def _apply_promotion(
     return appended, synced_id
 
 
+def _evaluate_with_graduation(
+    registry: CandidateRegistry,
+    forecaster_registry: ForecasterRegistry,
+    now_utc: int,
+    policy: PromotionPolicy,
+) -> tuple[tuple[CandidateEvaluation, ...], tuple[str, ...], tuple[str, ...]]:
+    effective_targets, graduated_ids, warmup_ids = _resolve_effective_gating_targets(registry.candidates, now_utc, policy)
+    evaluations = tuple(sorted(
+        (_evaluate_one(cand, forecaster_registry, now_utc, policy, effective_targets) for cand in registry.candidates),
+        key=_eval_sort_key,
+    ))
+    return evaluations, graduated_ids, warmup_ids
+
+
 def promote_best_forecaster(
     candidate_store: CandidateRegistryStore, schedule_store: ForecasterScheduleStore,
     forecast_log: ForecastLogStore, forecaster_registry: ForecasterRegistry,
@@ -419,19 +493,20 @@ def promote_best_forecaster(
     active_before = schedule_store.latest(horizon_seconds=policy.horizon_seconds)
     registry = candidate_store.load()
     if registry is None:
-        return PromotionDecision(PromotionOutcome.NO_REGISTRY, now_utc, active_before, None, None, None, None, ())
-    evaluations = evaluate_candidates(registry, forecaster_registry, now_utc=now_utc, policy=policy)
-    winner, rel_imp, noop = _select_promotable_winner(evaluations, active_before, policy, now_utc)
+        warmup_ids = tuple(t.series_id for t in policy.targets if t.promotion_role is PromotionRole.WARMUP)
+        return PromotionDecision(PromotionOutcome.NO_REGISTRY, now_utc, active_before, None, None, None, None, (), warmup_series_ids=warmup_ids)
+    evaluations, graduated_ids, warmup_ids = _evaluate_with_graduation(registry, forecaster_registry, now_utc, policy)
+    winner, rel_imp, noop = _select_promotable_winner(evaluations, active_before, policy, now_utc, graduated_ids, warmup_ids)
     if noop is not None or winner is None:
         assert noop is not None
         return noop
     latest_origin = forecast_log.latest_origin_utc(horizon_seconds=policy.horizon_seconds)
     target_utc = _resolve_effective_from_utc(now_utc, effective_from_utc, active_before, latest_origin)
     if dry_run:
-        return PromotionDecision(PromotionOutcome.DRY_RUN_WOULD_PROMOTE, now_utc, active_before, winner, None, rel_imp, target_utc, evaluations)
+        return PromotionDecision(PromotionOutcome.DRY_RUN_WOULD_PROMOTE, now_utc, active_before, winner, None, rel_imp, target_utc, evaluations, graduated_series_ids=graduated_ids, warmup_series_ids=warmup_ids)
     _validate_target_before_sync(target_utc, active_before, latest_origin)
     appended, synced_id = _apply_promotion(
         winner, rel_imp, target_utc, now_utc, policy.horizon_seconds, schedule_store, forecast_log,
         forecaster_registry, artifact_store, object_store, artifact_bucket_uri,
     )
-    return PromotionDecision(PromotionOutcome.PROMOTED, now_utc, active_before, winner, appended, rel_imp, target_utc, evaluations, synced_id)
+    return PromotionDecision(PromotionOutcome.PROMOTED, now_utc, active_before, winner, appended, rel_imp, target_utc, evaluations, synced_id, graduated_ids, warmup_ids)

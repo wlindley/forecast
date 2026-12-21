@@ -271,11 +271,7 @@ class DuckDbContextLoader(ContextLoader):
             children = self._query_children(con, spec, resolved, as_of_utc, history_spec, spans)
             cohort_size = _cohort_size(con, resolved)
         target = SeriesHistory(resolved, start_utc, as_of_utc, points, covariates=covs)
-        norm = _resolve_normalize_flag(resolved, spec)
-        return ForecastContext(
-            resolved, as_of_utc, spec.timezone, target, children=children, cohort_size=cohort_size,
-            normalize_by_active_entities=norm,
-        )
+        return ForecastContext(resolved, as_of_utc, spec.timezone, target, children, cohort_size, _resolve_normalize_flag(resolved, spec))
 
     def load_actual(self, series: SeriesRef, target_utc: int) -> HistoryPoint | None:
         resolved = self.resolve_series(series)

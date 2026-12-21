@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from enum import Enum
 import re
 from typing import Final
 from zoneinfo import ZoneInfo
@@ -23,6 +24,12 @@ _HORIZON_SLUG_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9_-]{0,15
 
 class ScheduleRuleError(ValueError):
     pass
+
+
+class PromotionRole(str, Enum):
+
+    GATING = "gating"
+    WARMUP = "warmup"
 
 
 @dataclass(frozen=True)
@@ -97,6 +104,7 @@ class CanonicalSeriesTarget:
     label: str
     short_label: str
     normalize_by_active_entities: bool | None = None
+    promotion_role: PromotionRole = PromotionRole.GATING
 
     def __post_init__(self) -> None:
         if not isinstance(self.series, SeriesRef):
@@ -107,6 +115,8 @@ class CanonicalSeriesTarget:
             raise ValueError(
                 f"normalize_by_active_entities must be bool or None, got {self.normalize_by_active_entities!r}"
             )
+        if not isinstance(self.promotion_role, PromotionRole):
+            raise ValueError(f"promotion_role must be PromotionRole, got {self.promotion_role!r}")
 
     @property
     def series_id(self) -> str:

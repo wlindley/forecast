@@ -126,8 +126,7 @@ class TotoForecaster(Forecaster):
             return None
         sorted_q = np.sort(step_q)
         pred_unit, tail_extrap = extrapolate_toto_quantile(sorted_q, request.target_quantile, self._config.tail_df)
-        use_norm = effective_normalize_by_active_entities(self._config.normalize_by_active_entities, context)
-        scale = float(latest.active_entities) if use_norm else 1.0
+        scale = float(latest.active_entities) if effective_normalize_by_active_entities(self._config.normalize_by_active_entities, context) else 1.0
         metadata = _build_toto_metadata(
             self._config, latest, staleness, int(values.size), valid_count, sorted_q, scale, tail_extrap,
         )
