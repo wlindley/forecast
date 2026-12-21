@@ -10,6 +10,7 @@ export type RefreshPhase = "loading" | "ready" | "refreshing" | "reloading" | "e
 export interface RefreshState {
   readonly manifest: SiteManifest | null;
   readonly sections: Readonly<Record<string, SectionSnapshot>>;
+  readonly traces: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   readonly activeSectionId: string;
   readonly phase: RefreshPhase;
   readonly offline: boolean;
@@ -31,7 +32,7 @@ export const DEFAULT_REFRESH_CONFIG: RefreshConfig = {
 };
 
 const INITIAL_STATE: RefreshState = {
-  manifest: null, sections: {}, activeSectionId: "overview",
+  manifest: null, sections: {}, traces: {}, activeSectionId: "overview",
   phase: "loading", offline: false, lastCheckedAtMs: null, lastError: null,
 };
 
@@ -46,6 +47,7 @@ export class RefreshController {
   private inFlight: Promise<void> | null = null;
   private readonly companionPaths = new Map<string, string>();
   private readonly companionInFlight = new Map<string, Promise<void>>();
+  private readonly traceInFlight = new Map<string, Promise<void>>();
   private unsubscribers: (() => void)[] = [];
   private stopped = false;
 
@@ -125,6 +127,23 @@ export class RefreshController {
     return task;
   }
 
+  async loadTraceShard(tracePath: string): Promise<void> {
+    if (this.state.traces[tracePath]) return;
+    const existing = this.traceInFlight.get(tracePath);
+    if (existing) return existing;
+    const task = (async () => {
+      try {
+        const data = await this.client.fetchTrace(tracePath);
+        if (this.stopped) return;
+        this.updateState({ traces: { ...this.state.traces, [tracePath]: data } });
+      } catch {
+        return;
+      }
+    })().finally(() => { this.traceInFlight.delete(tracePath); });
+    this.traceInFlight.set(tracePath, task);
+    return task;
+  }
+
   refreshNow(): Promise<void> {
     if (this.inFlight) return this.inFlight;
     this.inFlight = this.executeRefresh().finally(() => { this.inFlight = null; });
@@ -143,10 +162,10 @@ export class RefreshController {
         this.reloader.requestReload();
         return;
       }
-      const sections = await this.syncChangedSections(prev, next);
+      const { sections, traces } = await this.syncChangedSections(prev, next);
       if (this.stopped) return;
       this.updateState({
-        manifest: next, sections, phase: "ready", offline: false,
+        manifest: next, sections, traces, phase: "ready", offline: false,
         lastCheckedAtMs: this.ports.clock.nowMs(), lastError: null,
       });
       this.applyPendingScrollRestore();
@@ -162,22 +181,31 @@ export class RefreshController {
 
   private async syncChangedSections(
     prev: SiteManifest | null, next: SiteManifest,
-  ): Promise<Readonly<Record<string, SectionSnapshot>>> {
+  ): Promise<{
+    readonly sections: Readonly<Record<string, SectionSnapshot>>;
+    readonly traces: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  }> {
     const prevHashes = new Map<string, string>((prev?.sections ?? []).map((e) => [e.id, e.contentHash]));
     const updated: Record<string, SectionSnapshot> = { ...this.state.sections };
+    const updatedTraces: Record<string, Readonly<Record<string, unknown>>> = { ...this.state.traces };
     const toFetch = next.sections.filter((entry) => this.shouldFetchEntry(entry, prevHashes, updated));
     const fetched = await Promise.all(toFetch.map(async (e) => [e.id, await this.client.fetchSection(e.dataPath)] as const));
     for (const [id, snap] of fetched) updated[id] = snap;
-    if (toFetch.length > 0 && this.companionPaths.size > 0) {
+    if (toFetch.length > 0) {
       const changedIds = new Set(toFetch.map((e) => e.id));
       const compTasks = [...this.companionPaths.entries()]
         .filter(([cid]) => [...changedIds].some((pid) => cid.startsWith(`${pid}_`)))
         .map(async ([cid, path]) => {
           try { updated[cid] = await this.client.fetchSection(path); } catch { return; }
         });
-      await Promise.all(compTasks);
+      const traceTasks = Object.keys(updatedTraces)
+        .filter((tp) => [...changedIds].some((pid) => tp.startsWith(`data/traces/${pid}--`) || tp.startsWith(`data/traces/${pid}_`)))
+        .map(async (tp) => {
+          try { updatedTraces[tp] = await this.client.fetchTrace(tp); } catch { return; }
+        });
+      await Promise.all([...compTasks, ...traceTasks]);
     }
-    return updated;
+    return { sections: updated, traces: updatedTraces };
   }
 
   private shouldFetchEntry(

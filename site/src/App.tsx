@@ -21,6 +21,7 @@ function renderBody(
   onQueryChange: (nextQuery: Readonly<Record<string, string>>) => void,
   onRefresh: () => void,
   onLoadCompanion: (sectionId: string, dataPath: string) => void,
+  onLoadTrace: (tracePath: string) => void,
 ): ReactElement {
   if (!state.manifest) {
     if (state.phase === "error") {
@@ -61,6 +62,8 @@ function renderBody(
       onQueryChange={onQueryChange}
       sections={state.sections}
       onLoadCompanion={onLoadCompanion}
+      traces={state.traces}
+      onLoadTrace={onLoadTrace}
     />
   );
 }
@@ -98,6 +101,9 @@ export function App({ router, controller, registry, ports }: AppProps): ReactEle
   const handleLoadCompanion = (sectionId: string, dataPath: string): void => {
     void controller.loadCompanionSection(sectionId, dataPath);
   };
+  const handleLoadTrace = (tracePath: string): void => {
+    void controller.loadTraceShard(tracePath);
+  };
 
   return (
     <Layout
@@ -112,7 +118,7 @@ export function App({ router, controller, registry, ports }: AppProps): ReactEle
     >
       {renderBody(
         refreshState, registry, timeZone, route.query,
-        handleNavigate, handleQueryChange, handleRefresh, handleLoadCompanion,
+        handleNavigate, handleQueryChange, handleRefresh, handleLoadCompanion, handleLoadTrace,
       )}
     </Layout>
   );

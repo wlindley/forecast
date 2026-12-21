@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { jsonOk, makeFakeFetch } from "../testing/fakes";
 import { makeManifest, makeSectionSnapshot } from "../testing/fixtures";
 import { SchemaValidationError } from "./types";
-import { DataClient, DataFetchError, MANIFEST_PATH, fetchManifest, fetchSection } from "./client";
+import { DataClient, DataFetchError, MANIFEST_PATH, fetchManifest, fetchSection, fetchTrace } from "./client";
 
 const SAMPLE_MANIFEST = makeManifest({ appVersion: "v1" });
 const SAMPLE_SECTION = makeSectionSnapshot();
@@ -44,6 +44,17 @@ describe("DataClient", () => {
 
     const unused = makeFakeFetch({});
     await expect(fetchSection(unused.port, "../secret.json")).rejects.toThrow(DataFetchError);
+    await expect(fetchTrace(unused.port, "data/traces/../escape.json")).rejects.toThrow(DataFetchError);
     expect(unused.calls).toEqual([]);
+  });
+
+  it("fetches valid trace shards and rejects non-object JSON", async () => {
+    const tp = "data/traces/active_model_1h--hp-12345678.json";
+    const fake = makeFakeFetch({ [tp]: jsonOk({ seriesId: "heatpump/fleet_total" }) });
+    const client = new DataClient(fake.port);
+    expect(await client.fetchTrace(tp)).toEqual({ seriesId: "heatpump/fleet_total" });
+
+    const arrFake = makeFakeFetch({ [tp]: jsonOk([1, 2, 3]) });
+    await expect(fetchTrace(arrFake.port, tp)).rejects.toThrow(DataFetchError);
   });
 });

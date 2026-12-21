@@ -14,6 +14,7 @@ import {
   type ActiveModelObjective,
   type ActiveModelPayload,
   type ActiveModelSeriesPayload,
+  type ActiveModelTraceShard,
   type ActiveModelWindowKey,
   type ActiveModelWindowSummary,
   type SectionStatus,
@@ -208,7 +209,24 @@ function parseSeries(raw: unknown): ActiveModelSeriesPayload {
     seriesId: reqStr(o, "seriesId"), source: reqStr(o, "source"), level: reqStr(o, "level"),
     key: optStr(o, "key"), label: reqStr(o, "label"), shortLabel: reqStr(o, "shortLabel"),
     latestActualUtc: optInt(o, "latestActualUtc", 0), referenceMeanActualKw: optFin(o, "referenceMeanActualKw"),
+    ...(o.bucketSeconds === undefined ? {} : { bucketSeconds: reqInt(o, "bucketSeconds", 1) }),
+    ...(o.tracePath === undefined ? {} : { tracePath: reqStr(o, "tracePath") }),
     windows, detail24h: asArr(o.detail24h, "detail24h").map(parseDetailPoint),
+    hourly30d: asArr(o.hourly30d, "hourly30d").map(parseHourlyBucket),
+    exceedances30d, totalExceedances30d, exceedancesTruncated: reqBool(o, "exceedancesTruncated"),
+    ...(forwardOutlook === undefined ? {} : { forwardOutlook }),
+  };
+}
+
+export function parseActiveModelTraceShard(raw: unknown): ActiveModelTraceShard {
+  const o = asObj(raw, "active_model trace shard");
+  const exceedances30d = asArr(o.exceedances30d, "exceedances30d").map(parseExceedance);
+  const totalExceedances30d = reqInt(o, "totalExceedances30d", exceedances30d.length);
+  const forwardOutlook = o.forwardOutlook === undefined || o.forwardOutlook === null ? undefined : parseForwardOutlook(o.forwardOutlook);
+  return {
+    seriesId: reqStr(o, "seriesId"),
+    ...(o.bucketSeconds === undefined ? {} : { bucketSeconds: reqInt(o, "bucketSeconds", 1) }),
+    detail24h: asArr(o.detail24h, "detail24h").map(parseDetailPoint),
     hourly30d: asArr(o.hourly30d, "hourly30d").map(parseHourlyBucket),
     exceedances30d, totalExceedances30d, exceedancesTruncated: reqBool(o, "exceedancesTruncated"),
     ...(forwardOutlook === undefined ? {} : { forwardOutlook }),

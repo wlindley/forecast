@@ -567,6 +567,17 @@ export interface ActiveModelHorizonSummary {
   readonly exceedances30d: number | null;
 }
 
+export interface ActiveModelTraceShard {
+  readonly seriesId: string;
+  readonly bucketSeconds?: number;
+  readonly detail24h: readonly ActiveModelDetailPoint[];
+  readonly hourly30d: readonly ActiveModelHourlyBucket[];
+  readonly exceedances30d: readonly ActiveModelExceedance[];
+  readonly totalExceedances30d: number;
+  readonly exceedancesTruncated: boolean;
+  readonly forwardOutlook?: ActiveModelForwardOutlook | null;
+}
+
 export interface ActiveModelSeriesPayload {
   readonly seriesId: string;
   readonly source: string;
@@ -576,6 +587,8 @@ export interface ActiveModelSeriesPayload {
   readonly shortLabel: string;
   readonly latestActualUtc: number | null;
   readonly referenceMeanActualKw: number | null;
+  readonly bucketSeconds?: number;
+  readonly tracePath?: string;
   readonly windows: Readonly<Record<ActiveModelWindowKey, ActiveModelWindowSummary>>;
   readonly detail24h: readonly ActiveModelDetailPoint[];
   readonly hourly30d: readonly ActiveModelHourlyBucket[];
@@ -733,6 +746,8 @@ export interface ModelsTrace {
   readonly modelAlias: string;
   readonly horizonSeconds: number;
   readonly targetQuantile: number;
+  readonly bucketSeconds?: number;
+  readonly tracePath?: string;
   readonly detailTail: readonly ModelsTraceDetailPoint[];
   readonly hourly: readonly ModelsTraceHourlyBucket[];
   readonly exceedances: readonly ModelsTraceExceedance[];
