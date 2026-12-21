@@ -77,7 +77,15 @@ class CountingContextLoader(ContextLoader):
 def _make_loader(start_utc: int, steps: int) -> InMemoryContextLoader:
     hp_pts = tuple(HistoryPoint(start_utc + i * INTERVAL_SECONDS, 500.0 + (i % 17) * 3.0, 700) for i in range(steps))
     nz_pts = tuple(HistoryPoint(start_utc + i * INTERVAL_SECONDS, 4000.0 + (i % 13) * 10.0, 172) for i in range(steps))
-    return InMemoryContextLoader([InMemorySeriesData(_HP, "UTC", hp_pts), InMemorySeriesData(_NZ, "Pacific/Auckland", nz_pts)])
+    reg_pts = tuple(HistoryPoint(start_utc + i * INTERVAL_SECONDS, 90.0 + (i % 7) * 2.0, 4) for i in range(steps))
+    return InMemoryContextLoader([
+        InMemorySeriesData(
+            t.series,
+            "UTC" if t.series.source == "heatpump" else "Pacific/Auckland",
+            hp_pts if t.series == _HP else (nz_pts if t.series == _NZ else reg_pts),
+        )
+        for t in CANONICAL_BENCHMARK_TARGETS
+    ])
 
 
 def _build_offset(params: dict[str, object], *, include_children: bool) -> Forecaster:
@@ -140,7 +148,7 @@ class ActiveForecasterServiceTest(unittest.TestCase):
         future = ActiveForecasterEntry(_SAT2, "offset@1", "offset_model", "1", params=(("offset_kw", 25.0),), reason="Promote")
         self.assertEqual(svc.switch(future), future)
         self.assertEqual(sched.latest(), future)
-        self.assertEqual((len(svc.targets), svc.horizon_seconds, svc.target_quantile), (2, CANONICAL_HORIZON_SECONDS, 0.999))
+        self.assertEqual((len(svc.targets), svc.horizon_seconds, svc.target_quantile), (len(CANONICAL_BENCHMARK_TARGETS), CANONICAL_HORIZON_SECONDS, 0.999))
         with self.assertRaises(ScheduleRuleError):
             svc.switch(ActiveForecasterEntry(_SAT2, "offset@1b", "offset_model", "1"))
         with self.assertRaises(ValueError):
@@ -148,14 +156,18 @@ class ActiveForecasterServiceTest(unittest.TestCase):
 
     def test_issue_due_forecasts_skips_existing_no_active_and_records_abstentions(self) -> None:
         clock = FakeClock(datetime.fromtimestamp(_SAT1 + 600, tz=timezone.utc))
-        empty = InMemoryContextLoader([InMemorySeriesData(_HP, "UTC", ()), InMemorySeriesData(_NZ, "Pacific/Auckland", ())])
+        empty = InMemoryContextLoader([
+            InMemorySeriesData(t.series, "UTC" if t.series.source == "heatpump" else "Pacific/Auckland", ())
+            for t in CANONICAL_BENCHMARK_TARGETS
+        ])
         sched, flog = InMemoryForecasterScheduleStore(), InMemoryForecastLogStore()
         sched.append(ActiveForecasterEntry(_SAT1, "persistence@1", "persistence", "1"))
         svc = ActiveForecasterService(sched, flog, empty, ForecasterResolver(default_registry()), clock)
+        n = len(CANONICAL_BENCHMARK_TARGETS)
         res = svc.issue_due_forecasts(lookback_minutes=20)
-        self.assertEqual((res.skipped_no_active, res.newly_issued, res.abstained_count), (4, 6, 6))
+        self.assertEqual((res.skipped_no_active, res.newly_issued, res.abstained_count), (2 * n, 3 * n, 3 * n))
         repeat = svc.issue_due_forecasts(lookback_minutes=20)
-        self.assertEqual((repeat.newly_issued, repeat.skipped_existing), (0, 6))
+        self.assertEqual((repeat.newly_issued, repeat.skipped_existing), (0, 3 * n))
 
     def test_issue_due_forecasts_uses_bulk_loader_for_multi_slot_window(self) -> None:
         end_utc = _SAT1 + 3600
