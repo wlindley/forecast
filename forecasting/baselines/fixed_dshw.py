@@ -32,6 +32,7 @@ from forecasting.models import (
     ForecastRequest,
     HistoryPoint,
     HistorySpec,
+    effective_normalize_by_active_entities,
     require_aligned_span,
 )
 
@@ -502,7 +503,7 @@ class FixedDshwForecaster(Forecaster):
         staleness = request.origin_utc - latest.timestamp_utc
         if staleness > self._config.max_staleness_seconds:
             return None
-        use_norm = self._config.normalize_by_active_entities and context.series.level != "per_active_mean"
+        use_norm = effective_normalize_by_active_entities(self._config.normalize_by_active_entities, context)
         extracted = _extract_dense_window(context, self._config, use_norm)
         if extracted is None:
             return None

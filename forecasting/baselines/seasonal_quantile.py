@@ -28,6 +28,7 @@ from forecasting.models import (
     ForecastRequest,
     HistoryPoint,
     HistorySpec,
+    effective_normalize_by_active_entities,
     require_aligned_span,
 )
 
@@ -319,7 +320,7 @@ class SeasonalQuantileForecaster(Forecaster):
         weights, n_eff = _compute_weights(pool, request.origin_utc, self._half_life_days)
         q_adj = request.target_quantile
         predicted_kw, scale_entities = _predict_scaled_quantile(
-            pool, weights, q_adj, context, self._normalize_by_active_entities
+            pool, weights, q_adj, context, effective_normalize_by_active_entities(self._normalize_by_active_entities, context),
         )
         return Forecast(
             series=context.series,

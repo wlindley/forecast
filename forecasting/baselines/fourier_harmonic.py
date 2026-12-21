@@ -32,6 +32,7 @@ from forecasting.models import (
     ForecastRequest,
     HistoryPoint,
     HistorySpec,
+    effective_normalize_by_active_entities,
     require_aligned_span,
 )
 
@@ -179,7 +180,7 @@ def _extract_window(
     take = n - tail_pad
     if take <= 0 or len(dense) < take:
         return None
-    use_norm = cfg.normalize_by_active_entities and context.series.level != "per_active_mean"
+    use_norm = effective_normalize_by_active_entities(cfg.normalize_by_active_entities, context)
     extracted = _extract_values(dense[-take:], use_norm)
     if tail_pad == 0:
         raw = extracted

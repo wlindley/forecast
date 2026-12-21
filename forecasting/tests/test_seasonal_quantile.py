@@ -232,6 +232,11 @@ class SeasonalQuantileForecasterTest(unittest.TestCase):
         assert fc_neg is not None
         self.assertAlmostEqual(fc_neg.predicted_kw, -40.0)
 
+        ctx_no_norm = ForecastContext(ctx.series, ctx.as_of_utc, ctx.timezone, ctx.target, normalize_by_active_entities=False)
+        fc_ctx_disabled = scaled.predict(ctx_no_norm, ForecastRequest(origin_utc=origin, horizon_seconds=3600))
+        assert fc_ctx_disabled is not None
+        self.assertAlmostEqual(fc_ctx_disabled.predicted_kw, 50.0)
+
     def test_recency_weighting_and_finite_sample_adjustment(self) -> None:
         origin = MON_UTC
         target_ts = origin + 3600

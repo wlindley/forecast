@@ -33,6 +33,7 @@ from forecasting.models import (
     ForecasterSpec,
     ForecastRequest,
     HistorySpec,
+    effective_normalize_by_active_entities,
     require_aligned_span,
 )
 
@@ -198,8 +199,9 @@ class TimestralForecaster(Forecaster):
         staleness = request.origin_utc - latest.timestamp_utc
         if staleness > self._config.max_staleness_seconds:
             return None
+        use_norm = effective_normalize_by_active_entities(self._config.normalize_by_active_entities, context)
         grid_start, ctx_vals, valid_count = materialize_context_grid(
-            context, self._config.effective_lookback_steps, self._config.normalize_by_active_entities
+            context, self._config.effective_lookback_steps, use_norm,
         )
         if ctx_vals.size == 0 or valid_count < self._config.min_valid_points:
             return None
@@ -225,7 +227,8 @@ class TimestralForecaster(Forecaster):
         raw_pred, extrap, q50, q95, q99 = extract_target_quantile(
             q_fc, request.target_quantile, tail_method=self._config.tail_method, student_t_df=self._config.student_t_df
         )
-        scale = latest_entities if self._config.normalize_by_active_entities else None
+        use_norm = effective_normalize_by_active_entities(self._config.normalize_by_active_entities, context)
+        scale = latest_entities if use_norm else None
         pred_kw = raw_pred * scale if scale is not None else raw_pred
         meta = _build_metadata(
             self._config, inputs.context_values.size, valid_count, staleness, extrap, scale, q50, q95, q99
