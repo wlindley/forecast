@@ -153,6 +153,10 @@ class NzEmiSource(DataSource):
     def spec(self) -> SourceSpec:
         return NZ_EMI_SPEC
 
+    @property
+    def is_live_configured(self) -> bool:
+        return self._live is not None
+
     def fetch_catalog(self) -> CatalogBatch:
         return nsp_rows_to_catalog(self._hist.fetch_nsp_table())
 

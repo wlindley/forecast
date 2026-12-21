@@ -152,6 +152,20 @@ class PipelineHealthUnitTest(unittest.TestCase):
             self.assertNotIn("bucket_uri", serialized)
             self.assertNotIn("bucketUri", serialized)
 
+    def test_pending_source_summary_distinguishes_pending_from_unhealthy(self) -> None:
+        from forecast_data.models import HierarchyLevel, SourceSpec
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _seed_store(pathlib.Path(tmp), nz_lag_s=24 * 3600, backup_age_s=6 * 3600)
+            ercot_sim = SourceSpec(
+                "ercot_sim", "ERCOT Sim", "UTC", date(2025, 5, 29),
+                hierarchy_levels=(HierarchyLevel("total", "Total", default_key="ERCOT"),),
+                supports_live=True,
+            )
+            analytics = AnalyticsService(store, FakeClock(_NOW), (*default_source_specs(), ercot_sim))
+            snap = build_pipeline_health_snapshot(analytics, live_enabled_sources=frozenset({"heatpump"}), history_days=7)
+            self.assertEqual(snap["status"], "ok")
+            self.assertIn("2/2 active sources healthy (ercot_sim pending)", snap["summary"])
+
     def test_snapshot_uses_single_query_pass_per_source_and_cache_invalidates_on_change(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = pathlib.Path(tmp)

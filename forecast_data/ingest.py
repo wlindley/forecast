@@ -18,7 +18,9 @@ from forecast_common.validation import require_non_neg_int, require_pos_int
 from forecast_data.models import (
     PIPELINE_LOCK_FILENAME, Entity, Observation, SourceBatch, align_5m_floor, clean_batch, to_epoch_utc,
 )
-from forecast_data.sources.base import BackfillUnit, DataSource, PollContext, ReconcileUnit
+from forecast_data.sources.base import (
+    BackfillUnit, DataSource, PollContext, ReconcileUnit, SourceAuthError, SourceNotConfiguredError,
+)
 from forecast_data.state import ReconciliationAudit, StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore, ParquetBackfillWriter
 
@@ -338,17 +340,16 @@ class IngestService:
             committer.flush_all()
         return result
 
-    def backfill(
-        self, source_id: str, start_date: date, end_date: date, *,
-        entity_ids: Sequence[str] | None = None, workers: int | None = None,
-        refresh_catalog: bool = True, compact: bool = True, fail_fast: bool = False,
-        compact_every_rows: int = DEFAULT_COMPACT_EVERY_ROWS,
-    ) -> IngestSummary:
-        src = self.get_source(source_id)
-        eff_workers = src.spec.default_workers if workers is None else workers
-        _validate_backfill_args(eff_workers, compact_every_rows)
+    def _mark_run_failed_if_running(self, run_id: int, detail: str) -> None:
         with advisory_file_lock(self._lock_path()):
-            run_id = self._state.start_ingest_run("backfill", source_id, self._now_epoch())
+            if any(r.run_id == run_id and r.status == "running" for r in self._state.list_ingest_runs()):
+                self._state.finish_ingest_run(run_id, self._now_epoch(), "failed", 0, detail)
+
+    def _execute_backfill(
+        self, src: DataSource, source_id: str, start_date: date, end_date: date,
+        entity_ids: Sequence[str] | None, eff_workers: int, run_id: int,
+        refresh_catalog: bool, compact: bool, fail_fast: bool, compact_every_rows: int,
+    ) -> IngestSummary:
         if refresh_catalog:
             self.refresh_catalog(source_id)
         plan = src.plan_backfill(
@@ -368,6 +369,26 @@ class IngestService:
                 self._store.compact_from_sqlite(only_reconciled=True, prune_sqlite=True)
             skipped = len(plan.units) - len(pending)
             return self._finish_summary(run_id, source_id, "backfill", ok, skipped, plan.failed_count + run_failed, rows)
+
+    def backfill(
+        self, source_id: str, start_date: date, end_date: date, *,
+        entity_ids: Sequence[str] | None = None, workers: int | None = None,
+        refresh_catalog: bool = True, compact: bool = True, fail_fast: bool = False,
+        compact_every_rows: int = DEFAULT_COMPACT_EVERY_ROWS,
+    ) -> IngestSummary:
+        src = self.get_source(source_id)
+        eff_workers = src.spec.default_workers if workers is None else workers
+        _validate_backfill_args(eff_workers, compact_every_rows)
+        with advisory_file_lock(self._lock_path()):
+            run_id = self._state.start_ingest_run("backfill", source_id, self._now_epoch())
+        try:
+            return self._execute_backfill(
+                src, source_id, start_date, end_date, entity_ids, eff_workers,
+                run_id, refresh_catalog, compact, fail_fast, compact_every_rows,
+            )
+        except Exception as exc:
+            self._mark_run_failed_if_running(run_id, str(exc))
+            raise
 
     def _build_poll_context(
         self, source_id: str, now: int, overlap_minutes: int, lookback_minutes: int,
@@ -416,6 +437,11 @@ class IngestService:
             return "skipped"
         try:
             batch = src.fetch_reconcile_unit(unit)
+        except SourceNotConfiguredError:
+            return "skipped"
+        except SourceAuthError as exc:
+            _LOGGER.warning("Reconcile auth error for %s on %s: %s", sid, unit.cursor_key, exc)
+            return "failed"
         except requests.RequestException:
             return "failed"
         if batch is None:
@@ -440,7 +466,7 @@ class IngestService:
         reconciled = skipped = failed = failed_catalogs = 0
         if refresh_catalogs and not self._try_refresh_catalog(src.spec.source_id):
             failed_catalogs = 1
-        if src.spec.supports_reconcile and days_back > 0:
+        if src.spec.supports_reconcile and src.is_reconcile_configured and days_back > 0:
             with self._store.open_backfill_writer() as writer:
                 committer = _DirectReconcileCommitter(self._state, writer, src.spec.source_id, self._lock_path())
                 for unit in src.plan_reconcile(now_dt, days_back):

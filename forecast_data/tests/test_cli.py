@@ -98,6 +98,14 @@ class CliTest(unittest.TestCase):
         self.assertEqual(payload["results"][0]["succeeded_items"], 1)
 
     def test_poll_nz_without_api_key_returns_exit_code_one(self) -> None:
+        skip_code, skip_out, skip_err = self._run(["poll", "--source", "nz_emi", "--skip-if-unconfigured"], env={})
+        self.assertEqual(skip_code, 0, skip_err)
+        payload = json.loads(skip_out)
+        self.assertEqual(payload["results"], [])
+        self.assertEqual(payload["skipped_unconfigured"], ["nz_emi"])
+        with StateDb(self.data_dir / "state.sqlite") as db:
+            self.assertEqual(db.list_ingest_runs(), ())
+
         code, _out, err = self._run(["poll", "--source", "nz_emi"], env={})
         self.assertEqual(code, 1)
         self.assertIn("NZ_EMI_API_KEY", err)

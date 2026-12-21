@@ -6,6 +6,7 @@ from forecast_data.sources.base import (
     PollContext,
     ReconcileUnit,
     SourceAuthError,
+    SourceNotConfiguredError,
 )
 from forecast_data.sources.registry import (
     SourceRegistry,
@@ -23,6 +24,7 @@ __all__ = [
     "PollContext",
     "ReconcileUnit",
     "SourceAuthError",
+    "SourceNotConfiguredError",
     "SourceRegistry",
     "create_default_sources",
     "default_registry",

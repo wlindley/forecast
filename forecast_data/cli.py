@@ -103,6 +103,7 @@ def _build_parser(
     pl.add_argument("--active-within-days", type=int, default=14)
     pl.add_argument("--workers", type=int, default=None)
     pl.add_argument("--entity-id", "--system-id", dest="entity_ids", action="append", default=None)
+    pl.add_argument("--skip-if-unconfigured", action="store_true")
     _add_maintenance_subparsers(sub, source_choices, default_bucket)
     return parser
 
@@ -128,15 +129,23 @@ def _run_backfill(args: argparse.Namespace, svc: IngestService, clock: Clock) ->
 
 def _run_poll(args: argparse.Namespace, svc: IngestService) -> tuple[dict[str, object], int]:
     results = []
+    skipped: list[str] = []
     for sid in _target_sources(args.source, svc):
-        if args.source == "all" and not svc.get_source(sid).spec.supports_live:
+        src = svc.get_source(sid)
+        if args.source == "all" and not src.spec.supports_live:
+            continue
+        if args.skip_if_unconfigured and not src.is_live_configured:
+            skipped.append(sid)
             continue
         results.append(asdict(svc.poll(
             sid, overlap_minutes=args.overlap_minutes, lookback_minutes=args.lookback_minutes,
             active_within_days=args.active_within_days, workers=args.workers, entity_ids=args.entity_ids,
         )))
     failed = sum(int(r["failed_items"]) for r in results)
-    return {"command": "poll", "results": results}, (0 if failed == 0 else 1)
+    payload: dict[str, object] = {"command": "poll", "results": results}
+    if skipped:
+        payload["skipped_unconfigured"] = skipped
+    return payload, (0 if failed == 0 else 1)
 
 
 def _dispatch(

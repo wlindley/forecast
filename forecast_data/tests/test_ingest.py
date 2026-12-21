@@ -342,6 +342,51 @@ class IngestServiceTest(unittest.TestCase):
         self.assertEqual(self.state.fetch_live_observations("grid_sim", unit.start_utc, unit.end_utc), ())
         self.assertTrue(self.store.partition_path("observations", "grid_sim", 2026, 12).is_file())
 
+    def test_backfill_auth_error_marks_run_failed(self) -> None:
+        class _AuthFailSource(FakeDataSource):
+            def fetch_backfill_unit(self, unit: BackfillUnit) -> SourceBatch:
+                del unit
+                raise SourceAuthError("bad creds")
+
+        svc = IngestService(self.state, self.store, self.clock, {"grid_sim": _AuthFailSource()})
+        with self.assertRaises(SourceAuthError):
+            svc.backfill("grid_sim", date(2026, 12, 1), date(2026, 12, 1), fail_fast=True, refresh_catalog=False)
+        runs = self.state.list_ingest_runs()
+        self.assertEqual(runs[0].status, "failed")
+
+        class _PlanFailSource(FakeDataSource):
+            def fetch_catalog(self):
+                raise SourceAuthError("catalog auth fail")
+
+        svc2 = IngestService(self.state, self.store, self.clock, {"grid_sim": _PlanFailSource()})
+        with self.assertRaises(SourceAuthError):
+            svc2.backfill("grid_sim", date(2026, 12, 1), date(2026, 12, 1))
+        self.assertEqual(self.state.list_ingest_runs()[0].status, "failed")
+
+    def test_reconcile_skips_unconfigured_and_isolates_auth_error(self) -> None:
+        class _UnconfSource(FakeDataSource):
+            @property
+            def is_reconcile_configured(self) -> bool:
+                return False
+
+            def fetch_reconcile_unit(self, unit):
+                raise AssertionError("should not fetch")
+
+        class _AuthErrRecSource(FakeDataSource):
+            def fetch_reconcile_unit(self, unit):
+                if unit.trading_date == date(2026, 12, 3):
+                    raise SourceAuthError("expired")
+                return None
+
+        svc = IngestService(
+            self.state, self.store, self.clock,
+            {"unconf": _UnconfSource(source_id="unconf"), "bad": _AuthErrRecSource(source_id="bad"), "ok": FakeDataSource(source_id="ok")},
+        )
+        with self.assertLogs("forecast_data.ingest", level="WARNING"):
+            res = svc.reconcile(days_back=1, refresh_catalogs=False)
+        self.assertEqual((res.reconciled_days, res.failed_days), (1, 1))
+        self.assertIsNone(self.state.get_checkpoint("unconf", "reconcile_day", "2026-12-03"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,6 +12,10 @@ class SourceAuthError(RuntimeError):
     pass
 
 
+class SourceNotConfiguredError(SourceAuthError):
+    pass
+
+
 @dataclass(frozen=True)
 class BackfillUnit:
     cursor_key: str
@@ -77,6 +81,14 @@ class DataSource(ABC):
     @property
     @abstractmethod
     def spec(self) -> SourceSpec: ...
+
+    @property
+    def is_live_configured(self) -> bool:
+        return True
+
+    @property
+    def is_reconcile_configured(self) -> bool:
+        return True
 
     @abstractmethod
     def fetch_catalog(self) -> CatalogBatch: ...
