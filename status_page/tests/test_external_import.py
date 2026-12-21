@@ -203,6 +203,43 @@ class ExternalImportTest(unittest.TestCase):
                     section_id="active_model", store=stale_store, clock=clock, url=url, fetcher=fetcher, max_age_seconds=bad_max
                 )
 
+    def test_import_validates_and_enforces_max_bytes(self) -> None:
+        body = _sample_snapshot_json().encode("utf-8")
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                del format, args
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/api/snapshots/active_model"
+            store = InMemoryHistoryStore()
+            clock = FakeClock(_T1)
+            with self.assertRaises(HttpFetchError):
+                import_external_snapshot(
+                    section_id="active_model", store=store, clock=clock, url=url, max_bytes=len(body) - 1
+                )
+            res = import_external_snapshot(
+                section_id="active_model", store=store, clock=clock, url=url, max_bytes=len(body)
+            )
+            self.assertEqual(res.section_id, "active_model")
+            for bad in (0, -1):
+                with self.assertRaises(ValueError):
+                    import_external_snapshot(
+                        section_id="active_model", store=store, clock=clock, url=url, max_bytes=bad
+                    )
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

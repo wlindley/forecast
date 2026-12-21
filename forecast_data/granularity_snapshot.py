@@ -23,7 +23,7 @@ GRANULARITY_TITLE: Final[str] = "Data Granularity"
 GRANULARITY_FRESHNESS_SECONDS: Final[int] = 36 * 3600
 PUBLIC_FLEET_LEVELS: Final[tuple[str, ...]] = ("fleet_total", "per_active_mean")
 GRANULARITY_WINDOWS: Final[tuple[tuple[str, int], ...]] = (("7d", 7 * 86400), ("30d", 30 * 86400))
-MAX_SNAPSHOT_BYTES: Final[int] = 1_850_000
+MAX_SNAPSHOT_BYTES: Final[int] = 3_800_000
 
 _METRIC_MAP: Final[tuple[tuple[str, str, int], ...]] = (
     ("p50", "p50_kw", 1), ("lf", "load_factor", 3), ("neg", "neg_slot_pct", 1),

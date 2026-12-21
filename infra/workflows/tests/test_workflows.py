@@ -440,6 +440,7 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             self.assertIn("--timeout 90", ph_call)
             dg_call = next(c for c in calls if "--section data_granularity" in c)
             self.assertIn("--timeout 240", dg_call)
+            self.assertIn("--max-bytes 4194304", dg_call)
 
     def test_status_page_fast_subcommand_reuses_in_ci_and_skips_push(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

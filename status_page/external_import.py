@@ -33,12 +33,18 @@ def _load_snapshot_text(
     file_path: Path | None,
     fetcher: HttpFetcher | None,
     timeout_seconds: float,
+    max_bytes: int | None = None,
 ) -> str:
     if (url is None) == (file_path is None):
         raise ValueError("Provide exactly one of url or file_path")
     if url is not None:
         safe_url = validate_loopback_url(url)
-        active_fetcher = fetcher if fetcher is not None else UrllibHttpFetcher()
+        if fetcher is not None:
+            active_fetcher = fetcher
+        elif max_bytes is not None:
+            active_fetcher = UrllibHttpFetcher(max_bytes=max_bytes)
+        else:
+            active_fetcher = UrllibHttpFetcher()
         return active_fetcher.fetch_text(safe_url, timeout_seconds=timeout_seconds)
     assert file_path is not None
     try:
@@ -86,11 +92,16 @@ def import_external_snapshot(
     fetcher: HttpFetcher | None = None,
     timeout_seconds: float = 10.0,
     max_age_seconds: int | None = None,
+    max_bytes: int | None = None,
 ) -> ExternalImportResult:
     safe_id = validate_section_id(section_id)
     if max_age_seconds is not None:
         require_pos_int(max_age_seconds, "max_age_seconds")
-    raw = _load_snapshot_text(url=url, file_path=file_path, fetcher=fetcher, timeout_seconds=timeout_seconds)
+    if max_bytes is not None:
+        require_pos_int(max_bytes, "max_bytes")
+    raw = _load_snapshot_text(
+        url=url, file_path=file_path, fetcher=fetcher, timeout_seconds=timeout_seconds, max_bytes=max_bytes
+    )
     snapshot = _parse_external_snapshot(raw, safe_id)
     now_utc = clock.now_utc()
     _enforce_max_age(snapshot, now_utc, max_age_seconds)
@@ -98,9 +109,5 @@ def import_external_snapshot(
     added = sum(1 for pt in snapshot.history if store.append_history(safe_id, pt))
     store.write_meta(now_utc)
     return ExternalImportResult(
-        section_id=snapshot.section_id,
-        status=snapshot.status,
-        generated_at=snapshot.generated_at,
-        history_added=added,
-        history_skipped=len(snapshot.history) - added,
+        snapshot.section_id, snapshot.status, snapshot.generated_at, added, len(snapshot.history) - added
     )
