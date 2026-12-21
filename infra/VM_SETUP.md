@@ -107,12 +107,24 @@ These interactive/secret steps cannot be automated in the repo script:
    unset EMI_KEY
    ```
 
-3. **Sign `agy` in as `forecast-agent`** (on `agents-vm`):
+3. **Upload optional ERCOT ESR API credentials** (from your laptop — preserves existing `NZ_EMI_API_KEY` in `/etc/forecast-data/env`):
+   ```bash
+   printf "ERCOT API username (email): "; IFS= read -r ERCOT_USER
+   stty -echo; printf "ERCOT API password: "; IFS= read -r ERCOT_PASS; stty echo; echo
+   stty -echo; printf "ERCOT ESR API Primary key: "; IFS= read -r ERCOT_KEY; stty echo; echo
+   printf 'ERCOT_API_USERNAME=%s\nERCOT_API_PASSWORD=%s\nERCOT_ESR_API_SUBSCRIPTION_KEY=%s\n' \
+     "$ERCOT_USER" "$ERCOT_PASS" "$ERCOT_KEY" | \
+     gcloud compute ssh agents-vm --zone=us-west1-c --tunnel-through-iap --ssh-flag="-T" -- \
+       'sudo install -d -m 750 /etc/forecast-data && tmp=$(mktemp) && (sudo cat /etc/forecast-data/env 2>/dev/null || true) | grep -vE "^(ERCOT_API_USERNAME|ERCOT_API_PASSWORD|ERCOT_ESR_API_SUBSCRIPTION_KEY)=" >"$tmp" || true; cat >>"$tmp"; sudo install -o forecast-data -g forecast-data -m 600 "$tmp" /etc/forecast-data/env && rm -f "$tmp"'
+   unset ERCOT_USER ERCOT_PASS ERCOT_KEY
+   ```
+
+4. **Sign `agy` in as `forecast-agent`** (on `agents-vm`):
    ```bash
    sudo -u forecast-agent -i bash -c '~/.local/bin/agy auth login'
    ```
 
-4. **Register the 3 self-hosted GitHub Actions runners** (fetch registration tokens from GitHub Repo Settings → Actions → Runners):
+5. **Register the 3 self-hosted GitHub Actions runners** (fetch registration tokens from GitHub Repo Settings → Actions → Runners):
    - **`forecast-agent`** (label `forecast-agent`): configure in `~forecast-agent/actions-runner/` as `forecast-agent`, install its systemd service (`sudo bash -c 'cd ~forecast-agent/actions-runner && ./svc.sh install forecast-agent && ./svc.sh start'`), then re-run `sudo bash "$REPO_DIR/infra/setup-vm.sh" "$BUCKET"` so `add-agent.sh` attaches the `10-restart.conf` auto-restart drop-in.
    - **`forecast-deploy`** (label `forecast-deploy`): configure in `~forecast-deploy/actions-runner/` as `forecast-deploy`, then install its systemd service (`sudo bash -c 'cd ~forecast-deploy/actions-runner && ./svc.sh install forecast-deploy && ./svc.sh start'`).
    - **`forecast-backtest`** (label `forecast-backtest`): as `forecast-backtest`, run `set -a && source /etc/forecast-backtest/config.env && set +a` before `./config.sh` in `~forecast-backtest/actions-runner/` (or re-run `infra/setup-vm.sh` after registration) so `~/actions-runner/.path` includes classic-snap `gcloud` ahead of `/snap/bin` under `NoNewPrivileges=true`. Do **not** run `./svc.sh install`; instead start the cgroup-bounded unit installed by `setup-vm.sh`:
@@ -120,12 +132,17 @@ These interactive/secret steps cannot be automated in the repo script:
      sudo systemctl enable --now forecast-backtest-runner.service
      ```
 
-5. **Restore data from GCS (or run initial backfill)** (on `agents-vm`):
+6. **Restore data from GCS (or run initial backfill)** (on `agents-vm`):
    ```bash
    sudo systemctl stop forecast-data-poll-nz.timer forecast-data-poll-heatpump.timer \
-     forecast-data-reconcile.timer forecast-data-backup.timer
+     forecast-data-poll-ercot.timer forecast-data-reconcile.timer forecast-data-backup.timer
    sudo -u forecast-data env $(sudo cat /etc/forecast-data/config.env) \
      /opt/forecast-data/venv/bin/python -m forecast_data.cli restore --snapshot latest --catch-up
    sudo systemctl start forecast-data-poll-nz.timer forecast-data-poll-heatpump.timer \
-     forecast-data-reconcile.timer forecast-data-backup.timer
+     forecast-data-poll-ercot.timer forecast-data-reconcile.timer forecast-data-backup.timer
+   ```
+
+   After uploading ERCOT credentials, run the one-time resumable historical backfill (from `2025-05-29` onward, ~20–30 minutes at ERCOT's 30 req/min rate limit):
+   ```bash
+   sudo -u forecast-data bash -c 'set -a && source /etc/forecast-data/config.env && source /etc/forecast-data/env && set +a && /opt/forecast-data/current/venv/bin/python -m forecast_data.cli backfill --source ercot --start 2025-05-29 --workers 1'
    ```

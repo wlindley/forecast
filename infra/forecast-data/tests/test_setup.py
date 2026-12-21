@@ -56,6 +56,7 @@ class SystemdUnitsTest(unittest.TestCase):
         expected = {
             "forecast-data-poll-nz.timer": "*:0/5",
             "forecast-data-poll-heatpump.timer": "*:0/15",
+            "forecast-data-poll-ercot.timer": "*:0/5",
             "forecast-data-forecast.timer": "*:0/5",
             "forecast-data-promote.timer": "Sun *-*-* 17:00:00 America/Los_Angeles",
             "forecast-data-reconcile.timer": "*-*-* 02:30:00 UTC",
@@ -71,14 +72,14 @@ class SystemdUnitsTest(unittest.TestCase):
     def test_setup_enables_every_systemd_timer(self):
         setup_raw = (INFRA_DIR / "setup.sh").read_text(encoding="utf-8")
         timers = sorted(f for f in os.listdir(SYSTEMD_DIR) if f.endswith(".timer"))
-        self.assertGreaterEqual(len(timers), 6)
+        self.assertGreaterEqual(len(timers), 7)
         for timer in timers:
             with self.subTest(timer=timer):
                 self.assertIn(timer, setup_raw)
 
     def test_all_services_enforce_isolation_and_hardening(self):
         services = sorted(f for f in os.listdir(SYSTEMD_DIR) if f.endswith(".service"))
-        self.assertGreaterEqual(len(services), 5)
+        self.assertGreaterEqual(len(services), 6)
         for name in services:
             with self.subTest(service=name):
                 path = os.path.join(SYSTEMD_DIR, name)
@@ -100,6 +101,9 @@ class SystemdUnitsTest(unittest.TestCase):
     def test_nz_poller_skips_when_env_empty_and_web_binds_localhost(self):
         nz = parse_unit(os.path.join(SYSTEMD_DIR, "forecast-data-poll-nz.service"))
         self.assertEqual(nz["Unit"]["ConditionFileNotEmpty"], "/etc/forecast-data/env")
+        ercot = parse_unit(os.path.join(SYSTEMD_DIR, "forecast-data-poll-ercot.service"))
+        self.assertEqual(ercot["Unit"]["ConditionFileNotEmpty"], "/etc/forecast-data/env")
+        self.assertIn("--skip-if-unconfigured", ercot["Service"]["ExecStart"])
         web = parse_unit(os.path.join(SYSTEMD_DIR, "forecast-data-web.service"))
         self.assertIn("--host 127.0.0.1", web["Service"]["ExecStart"])
         self.assertNotIn("0.0.0.0", web["Service"]["ExecStart"])
