@@ -256,7 +256,7 @@ def _cmd_snapshot(
 ) -> int:
     horizon = parse_horizon_seconds(args.horizon)
     snap = build_active_model_snapshot(sched, flog, loader, clock, horizon_seconds=horizon, window_days=args.days)
-    rendered = json.dumps(snap, indent=2) + "\n"
+    rendered = json.dumps(snap, separators=(",", ":")) + "\n"
     if args.out is not None:
         atomic_write_text(args.out, rendered)
         out.write(json.dumps({"command": "snapshot", "horizonSeconds": horizon, "out": str(args.out), "status": snap["status"]}, indent=2) + "\n")

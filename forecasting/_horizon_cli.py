@@ -14,6 +14,7 @@ from forecast_common.clock import Clock
 from forecast_common.files import atomic_write_text
 from forecasting.base import ContextLoader, ForecasterStore
 from forecasting.canonical import (
+    CANONICAL_BENCHMARK_TARGETS,
     CANONICAL_HORIZON_SECONDS,
     CANONICAL_HORIZON_SECONDS_TUPLE,
     format_horizon_slug,
@@ -45,7 +46,7 @@ def _write_horizon_snapshots(
         sched, flog, loader, clock, horizon_seconds=horizon, window_days=30, section_id=sec_id,
     )
     horizon_path = data_dir / "snapshots" / sec_id / "latest.json"
-    atomic_write_text(horizon_path, json.dumps(horizon_snap, indent=2) + "\n")
+    atomic_write_text(horizon_path, json.dumps(horizon_snap, separators=(",", ":")) + "\n")
     out: dict[str, object] = {
         "horizonSnapshotPath": str(horizon_path),
         "snapshotStatus": horizon_snap["status"],
@@ -57,7 +58,7 @@ def _write_horizon_snapshots(
             pt["pointId"] = str(pt["pointId"]).replace(f"-{sec_id}", f"-{ACTIVE_MODEL_SECTION_ID}")
             legacy_snap["history"] = [pt]
         snap_path = args.snapshot_out or (data_dir / "snapshots" / ACTIVE_MODEL_SECTION_ID / "latest.json")
-        atomic_write_text(snap_path, json.dumps(legacy_snap, indent=2) + "\n")
+        atomic_write_text(snap_path, json.dumps(legacy_snap, separators=(",", ":")) + "\n")
         out["snapshotPath"] = str(snap_path)
     return out
 
@@ -78,8 +79,10 @@ def run_horizon_inproc(
         sched, flog, loader, ForecasterResolver(registry, artifact_store), clock, horizon_seconds=horizon,
     )
     boot = svc.ensure_bootstrapped(bootstrap_days=args.bootstrap_days) if args.bootstrap_days > 0 else None
-    latest_h = flog.latest_origin_utc(horizon_seconds=horizon)
-    if args.bootstrap_days > 0 and (boot is not None or latest_h is None):
+    missing_series = any(
+        flog.latest_origin_utc(t.series_id, horizon_seconds=horizon) is None for t in CANONICAL_BENCHMARK_TARGETS
+    )
+    if args.bootstrap_days > 0 and (boot is not None or missing_series):
         summary = replace(svc.backfill(days=args.bootstrap_days, bootstrap=False), bootstrapped_entry=boot)
     else:
         summary = svc.issue_due_forecasts(lookback_minutes=args.lookback_minutes)

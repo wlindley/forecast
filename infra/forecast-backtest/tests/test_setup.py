@@ -213,7 +213,7 @@ class LiveBacktestWorkflowTest(unittest.TestCase):
             "prepare-shards", "run-shard", "merge-shards",
             "status_page import-external",
             '${BT_MODE:-verify}', '${BT_MODELS:-all}',
-            '${BT_SERIES:-heatpump/fleet_total,nz_emi/total/NZ}',
+            '${BT_SERIES:-canonical}',
             'default_horizon="3600"', 'default_horizon="all"',
             '${BT_HORIZON_SECONDS:-${default_horizon}}', '${BT_MC_TRIALS:-0}',
         ):

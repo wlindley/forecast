@@ -264,7 +264,7 @@ class ActiveForecasterService:
         forecasters = {e.effective_from_utc: self._resolver.resolve(e) for _, e in pending}
         loader, resolved = (
             _build_bulk_loader(self._context_loader, target.series, pending[0][0], pending[-1][0], forecasters)
-            if allow_bulk else (self._context_loader, self._context_loader.resolve_series(target.series))
+            if (allow_bulk and len(pending) > 1) else (self._context_loader, self._context_loader.resolve_series(target.series))
         )
         records = [
             _predict_record(
@@ -303,7 +303,7 @@ class ActiveForecasterService:
         mins = require_pos_int(lookback_minutes, "lookback_minutes")
         as_of_utc = align_5m_floor(to_epoch_utc(self._clock.now_utc()))
         start_origin = align_5m_floor(max(0, as_of_utc - mins * 60))
-        return self._issue_for_range(start_origin, as_of_utc, is_backfill=is_backfill, allow_bulk=False)
+        return self._issue_for_range(start_origin, as_of_utc, is_backfill=is_backfill, allow_bulk=True)
 
     def backfill(self, days: int = 30, *, bootstrap: bool = True) -> IssueRunSummary:
         day_count = require_pos_int(days, "days")

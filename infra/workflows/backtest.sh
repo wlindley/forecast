@@ -30,7 +30,7 @@ append_non_push_spec_args() {
   _dst+=(
     --mode "${BT_MODE:-verify}"
     --models "${BT_MODELS:-all}"
-    --series "${BT_SERIES:-heatpump/fleet_total,nz_emi/total/NZ}"
+    --series "${BT_SERIES:-canonical}"
     --horizon-seconds "${BT_HORIZON_SECONDS:-${default_horizon}}"
     --mc-trials "${BT_MC_TRIALS:-0}"
   )
@@ -51,7 +51,7 @@ run_push_passes() {
       "${base_args[@]}"
       --out-dir "${out_dir}/${pass_mode}" --run-id "${run_id}-${pass_mode}"
       --mode "${pass_mode}" --models changed --changed-since "${diff_range}"
-      --series "heatpump/fleet_total,nz_emi/total/NZ" --horizon-seconds 3600 --merge-leaderboard
+      --series "canonical" --horizon-seconds 3600 --merge-leaderboard
     )
     [[ -s ${pass_prev} ]] && args+=(--previous-snapshot "${pass_prev}")
     "${py}" "${args[@]}"
@@ -165,7 +165,7 @@ cmd_prepare() {
   )
   [[ -n ${FORECAST_ARTIFACT_BUCKET:-} ]] && args+=(--artifact-bucket "${FORECAST_ARTIFACT_BUCKET}")
   if [[ ${BT_EVENT_NAME:-} == "push" ]]; then
-    args+=(--changed-since "$(resolve_push_diff_range)" --series "heatpump/fleet_total,nz_emi/total/NZ")
+    args+=(--changed-since "$(resolve_push_diff_range)" --series "canonical")
   else
     append_non_push_spec_args args
   fi

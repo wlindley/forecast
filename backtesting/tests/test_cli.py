@@ -99,6 +99,15 @@ class CliInspectCommandsTest(unittest.TestCase):
         self.assertIn("mstl_block_bootstrap", payload["generators"])
         self.assertIn("pinball_kw", [m["name"] for m in payload["metrics"]])
 
+    def test_parse_series_arg_expands_canonical_and_deduplicates(self) -> None:
+        from backtesting.cli import _parse_series_arg
+        from forecasting.canonical import CANONICAL_BENCHMARK_TARGETS
+
+        expected = tuple(t.series for t in CANONICAL_BENCHMARK_TARGETS)
+        self.assertEqual(_parse_series_arg("canonical"), expected)
+        self.assertEqual(_parse_series_arg("CANONICAL,heatpump/fleet_total"), expected)
+        self.assertEqual(_parse_series_arg("heatpump/fleet_total"), (SeriesRef("heatpump", "fleet_total"),))
+
     def test_list_artifacts_empty_populated_env_default_and_missing_dir_error(self) -> None:
         ecode, _, eerr = _invoke(["list-artifacts"])
         self.assertNotEqual(ecode, 0)

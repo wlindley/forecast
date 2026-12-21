@@ -157,6 +157,17 @@ class ActiveForecasterServiceTest(unittest.TestCase):
         repeat = svc.issue_due_forecasts(lookback_minutes=20)
         self.assertEqual((repeat.newly_issued, repeat.skipped_existing), (0, 6))
 
+    def test_issue_due_forecasts_uses_bulk_loader_for_multi_slot_window(self) -> None:
+        end_utc = _SAT1 + 3600
+        clock = FakeClock(datetime.fromtimestamp(end_utc, tz=timezone.utc))
+        counter = CountingContextLoader(_make_loader(_SAT1 - 7200, 100))
+        sched, flog = InMemoryForecasterScheduleStore(), InMemoryForecastLogStore()
+        sched.append(ActiveForecasterEntry(_SAT1, "persistence@1", "persistence", "1"))
+        svc = ActiveForecasterService(sched, flog, counter, ForecasterResolver(default_registry()), clock)
+        res = svc.issue_due_forecasts(lookback_minutes=60)
+        self.assertGreater(res.newly_issued, len(CANONICAL_BENCHMARK_TARGETS))
+        self.assertEqual(counter.load_context_calls, len(CANONICAL_BENCHMARK_TARGETS))
+
     def test_backfill_bulk_matches_per_slot_bit_for_bit_with_mid_window_switch(self) -> None:
         end_utc = _SUN1 + 3600
         start_data = _SAT1 - 7200
