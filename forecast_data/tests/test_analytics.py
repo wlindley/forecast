@@ -158,9 +158,9 @@ class AnalyticsServiceTest(unittest.TestCase):
         ])
 
     def test_sources_health_catalog_and_empty_queries(self) -> None:
-        self.assertEqual([s.source_id for s in self.svc.list_sources()], ["nz_emi", "heatpump", "caiso_sim"])
+        self.assertEqual([s.source_id for s in self.svc.list_sources()], ["nz_emi", "heatpump", "ercot", "caiso_sim"])
         empty = self.svc.get_health()
-        self.assertEqual(set(empty.sources), {"nz_emi", "heatpump", "caiso_sim"})
+        self.assertEqual(set(empty.sources), {"nz_emi", "heatpump", "ercot", "caiso_sim"})
         q_empty = SeriesQuery("nz_emi", T0, T0 + 3600)
         self.assertEqual(self.svc.get_stats(q_empty).rows[-1].valid_slots, 0)
         self.assertEqual(self.svc.get_profile(q_empty).duration_curve, ())

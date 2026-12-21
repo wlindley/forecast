@@ -14,6 +14,9 @@ from forecast_data.sources.base import (
     BackfillPlan, BackfillUnit, DataSource, PollBatch, PollContext,
     ReconcileUnit, SourceAuthError,
 )
+from forecast_data.sources.ercot import ErcotSource
+from forecast_data.sources.ercot_client import DEFAULT_TOKEN_URL, ErcotClient
+from forecast_data.sources.ercot_common import ErcotCredentials
 from forecast_data.sources.heatpump import HeatpumpClient, HeatpumpSource
 from forecast_data.sources.nz_emi import NzEmiSource, nsp_rows_to_catalog
 from forecast_data.sources.nz_emi_common import Island, NzHierarchyRow, ReconciliationType
@@ -129,11 +132,28 @@ def _build_hpm_source() -> HeatpumpSource:
     return HeatpumpSource(HeatpumpClient(FakeHttpClient(handler=handler)))
 
 
+def _build_ercot_source() -> ErcotSource:
+    fields = [{"name": n} for n in ("AGCExecTime", "DSTFlag", "AGCExecTimeUTC", "SystemDemand", "ESRChargingMW")]
+    rows = [
+        ["2026-11-30T17:59:04", False, "2026-11-30T23:59:04Z", 44.0, -1.0],
+        ["2026-12-01T00:00:04", False, "2026-12-01T06:00:04Z", 45.0, 2.0],
+        ["2026-12-01T12:00:04", False, "2026-12-01T18:00:04Z", 46.0, 3.0],
+    ]
+    body = json.dumps({
+        "_meta": {"totalRecords": len(rows), "pageSize": 100000, "totalPages": 1, "currentPage": 1},
+        "fields": fields,
+        "data": rows,
+    }).encode("utf-8")
+    tok = json.dumps({"id_token": "tok", "expires_in": "3600"}).encode("utf-8")
+    http = FakeHttpClient(handler=lambda _u, _h: body, post_routes={DEFAULT_TOKEN_URL: tok})
+    return ErcotSource(ErcotClient(http, ErcotCredentials("u", "p", "k"), min_request_interval_s=0.0))
+
+
 class DataSourceContractTest(unittest.TestCase):
     def test_all_adapters_conform_to_data_source_contract(self) -> None:
         d1 = date(2026, 12, 1)
         now_dt = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
-        for src in (_build_nz_source(), _build_hpm_source(), SyntheticIsoSource()):
+        for src in (_build_nz_source(), _build_hpm_source(), _build_ercot_source(), SyntheticIsoSource()):
             with self.subTest(source=src.spec.source_id):
                 self.assertIsInstance(src, DataSource)
                 sid = src.spec.source_id
@@ -202,14 +222,15 @@ class DataSourceContractTest(unittest.TestCase):
 
     def test_source_registry_defaults_and_validation(self) -> None:
         reg = default_registry()
-        expected_ids = {"nz_emi", "heatpump"}
+        expected_ids = {"nz_emi", "heatpump", "ercot"}
         spec_ids = [s.source_id for s in default_source_specs()]
         self.assertTrue(expected_ids.issubset(reg.source_ids))
         self.assertEqual(list(reg.source_ids), spec_ids)
         self.assertEqual(len(spec_ids), len(set(spec_ids)))
         workers_by_id = {s.source_id: s.default_workers for s in default_source_specs()}
-        for sid in expected_ids:
-            self.assertEqual(workers_by_id[sid], 4)
+        self.assertEqual(workers_by_id["nz_emi"], 4)
+        self.assertEqual(workers_by_id["heatpump"], 4)
+        self.assertEqual(workers_by_id["ercot"], 1)
         sources = create_default_sources(FakeHttpClient(), {"NZ_EMI_API_KEY": "secret"})
         self.assertEqual(set(sources), set(spec_ids))
         reg.register(SYNTH_SPEC, lambda _h, _e: SyntheticIsoSource())

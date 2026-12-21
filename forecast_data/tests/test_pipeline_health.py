@@ -113,6 +113,14 @@ class PipelineHealthUnitTest(unittest.TestCase):
         self.assertEqual(live_enabled_source_ids(specs, {}), frozenset({"heatpump"}))
         self.assertEqual(live_enabled_source_ids(specs, {"NZ_EMI_API_KEY": "  "}), frozenset({"heatpump"}))
         self.assertEqual(live_enabled_source_ids(specs, {"NZ_EMI_API_KEY": "tok"}), frozenset({"heatpump", "nz_emi"}))
+        partial = {"ERCOT_API_USERNAME": "u"}
+        self.assertEqual(live_enabled_source_ids(specs, partial), frozenset({"heatpump"}))
+        full = {
+            "ERCOT_API_USERNAME": "u",
+            "ERCOT_API_PASSWORD": "p",
+            "ERCOT_ESR_API_SUBSCRIPTION_KEY": "k",
+        }
+        self.assertEqual(live_enabled_source_ids(specs, full), frozenset({"heatpump", "ercot"}))
 
     def test_empty_store_returns_pending_snapshot(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -142,7 +150,10 @@ class PipelineHealthUnitTest(unittest.TestCase):
             self.assertEqual(by_src["nz_emi"]["healthStatus"], "ok")
             self.assertEqual(by_src["nz_emi"]["warnAfterSeconds"], RECONCILED_WARN_AFTER_SECONDS)
             self.assertEqual(by_src["nz_emi"]["staleAfterSeconds"], RECONCILED_STALE_AFTER_SECONDS)
-            self.assertEqual(len(snap["payload"]["dailyCompleteness30d"]), 2)
+            self.assertEqual(by_src["ercot"]["mode"], "reconciled_only")
+            self.assertEqual(by_src["ercot"]["healthStatus"], "pending")
+            self.assertIn("2/2 active sources healthy (ercot pending)", snap["summary"])
+            self.assertEqual(len(snap["payload"]["dailyCompleteness30d"]), len(default_source_specs()))
             self.assertEqual(snap["payload"]["reconciliation"]["sources"][0]["sourceId"], "nz_emi")
             self.assertEqual(snap["payload"]["ingestRuns"]["summary24h"], {"total": 2, "ok": 1, "error": 1, "running": 0})
             self.assertEqual(snap["payload"]["backups"]["latest"]["manifestSha256Prefix"], "abcdef012345")
@@ -164,7 +175,7 @@ class PipelineHealthUnitTest(unittest.TestCase):
             analytics = AnalyticsService(store, FakeClock(_NOW), (*default_source_specs(), ercot_sim))
             snap = build_pipeline_health_snapshot(analytics, live_enabled_sources=frozenset({"heatpump"}), history_days=7)
             self.assertEqual(snap["status"], "ok")
-            self.assertIn("2/2 active sources healthy (ercot_sim pending)", snap["summary"])
+            self.assertIn("2/2 active sources healthy (ercot, ercot_sim pending)", snap["summary"])
 
     def test_snapshot_uses_single_query_pass_per_source_and_cache_invalidates_on_change(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -174,23 +185,24 @@ class PipelineHealthUnitTest(unittest.TestCase):
             clock = FakeClock(_NOW)
             analytics = AnalyticsService(store, clock, default_source_specs())
             cache = PipelineHealthCache()
+            n_src = len(default_source_specs())
 
             first = cache.get_or_build(analytics, live_enabled_sources=frozenset({"heatpump"}))
-            self.assertEqual(store.query_opens, 2)
+            self.assertEqual(store.query_opens, n_src)
             second = cache.get_or_build(analytics, live_enabled_sources=frozenset({"heatpump"}))
-            self.assertEqual(store.query_opens, 2)
+            self.assertEqual(store.query_opens, n_src)
             self.assertEqual(first, second)
 
             clock.advance(INTERVAL_SECONDS)
             cache.get_or_build(analytics, live_enabled_sources=frozenset({"heatpump"}))
-            self.assertEqual(store.query_opens, 4)
+            self.assertEqual(store.query_opens, n_src * 2)
 
             with StateDb(store.state_db_path) as state:
                 state.upsert_observations([
                     Observation(align_5m_floor(_NOW_UTC), "heatpump", "hp1", 15.0, False, Quality.LIVE),
                 ])
             cache.get_or_build(analytics, live_enabled_sources=frozenset({"heatpump"}))
-            self.assertEqual(store.query_opens, 6)
+            self.assertEqual(store.query_opens, n_src * 3)
 
     def test_stale_live_source_and_stale_backup_mark_snapshot_stale(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -231,10 +243,10 @@ class PipelineHealthWebAndCliTest(unittest.TestCase):
                     body = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(body["sectionId"], "pipeline_health")
                 self.assertEqual(body["status"], "ok")
-                self.assertEqual(store.query_opens, 2)
+                self.assertEqual(store.query_opens, len(default_source_specs()))
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/snapshots/pipeline_health") as resp_cached:
                     self.assertEqual(json.loads(resp_cached.read().decode("utf-8")), body)
-                self.assertEqual(store.query_opens, 2)
+                self.assertEqual(store.query_opens, len(default_source_specs()))
                 override_path = snaps_dir / "pipeline_health" / "latest.json"
                 override_path.parent.mkdir(parents=True, exist_ok=True)
                 override_path.write_text(json.dumps({"sectionId": "pipeline_health", "override": True}), encoding="utf-8")
