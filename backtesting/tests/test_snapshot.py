@@ -482,10 +482,23 @@ class ModelsSnapshotTraceTest(unittest.TestCase):
         self.assertEqual((b0["slotCount"], b0["exceedanceCount"], b0["abstainedCount"]), (12, 12, 0))
         self.assertAlmostEqual(b0["actualMinKw"], 800.0, places=5)
         self.assertAlmostEqual(b0["actualMaxKw"], 805.5, places=5)
-        self.assertAlmostEqual(b0["actualMeanKw"], 802.75, places=5)
-        self.assertAlmostEqual(b0["forecastAtMaxActualKw"], 805.5 - 2.1, places=5)
+        self.assertAlmostEqual(b0["actualMeanKw"], 802.8, places=5)
+        self.assertAlmostEqual(b0["forecastAtMaxActualKw"], 803.4, places=5)
+        self.assertEqual(tr["bucketSeconds"], 3600)
         self.assertTrue(all(b["slotCount"] <= 12 for b in tr["hourly"]))
         self.assertEqual(sum(b["abstainedCount"] for b in tr["hourly"]), 40)
+
+        from backtesting.snapshot import split_models_traces
+        slim, shards = split_models_traces(snap)
+        self.assertEqual(len(shards), 1)
+        stub = slim["payload"]["traces"][0]
+        self.assertTrue(stub["tracePath"].startswith("data/traces/models--"))
+        self.assertEqual((stub["detailTail"], stub["hourly"], stub["exceedances"]), ([], [], []))
+        self.assertEqual(stub["totalExceedances"], 300)
+        self.assertTrue(stub["exceedancesTruncated"])
+        slim2, shards2 = split_models_traces(slim)
+        self.assertEqual(shards2, {})
+        self.assertEqual(slim2["payload"]["traces"][0]["tracePath"], stub["tracePath"])
 
     def test_runner_predictions_path_auto_loaded_for_verify_and_monte_carlo(self) -> None:
         loader = make_diurnal_loader(T0, steps=288 * 2)

@@ -94,6 +94,9 @@ class ShardedCliPipelineTest(unittest.TestCase):
             snap1 = json.loads(full_snap.read_text(encoding="utf-8"))
             self.assertEqual({r["modelAlias"] for r in snap1["payload"]["leaderboard"]}, {"persistence", "heavy_model"})
             self.assertEqual({t["modelAlias"] for t in snap1["payload"]["traces"]}, {"persistence", "heavy_model"})
+            for tr in snap1["payload"]["traces"]:
+                self.assertTrue(tr["tracePath"].startswith("data/traces/models_1h--"))
+                self.assertTrue((root / "traces" / tr["tracePath"].split("/")[-1]).is_file())
             self.assertEqual(snap1["payload"]["latestRun"]["failedModels"], [])
 
             partial_shards = root / "partial-shards"
