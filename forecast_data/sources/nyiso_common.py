@@ -138,6 +138,15 @@ def _build_observations(
     )
 
 
+def _open_pal_reader(raw_text: str) -> csv.DictReader[str]:
+    reader = csv.DictReader(io.StringIO(raw_text))
+    fieldnames = tuple(reader.fieldnames or ())
+    missing = [col for col in _REQUIRED_COLUMNS if col not in fieldnames]
+    if missing:
+        raise ValueError(f"NYISO PAL CSV missing required columns: {missing}")
+    return reader
+
+
 def parse_pal_csv(
     raw_text: str,
     *,
@@ -148,27 +157,15 @@ def parse_pal_csv(
     end_utc: int | None = None,
     fill_missing_grid: bool = True,
 ) -> NyisoBatch:
-    reader = csv.DictReader(io.StringIO(raw_text))
-    fieldnames = tuple(reader.fieldnames or ())
-    missing = [col for col in _REQUIRED_COLUMNS if col not in fieldnames]
-    if missing:
-        raise ValueError(f"NYISO PAL CSV missing required columns: {missing}")
+    reader = _open_pal_reader(raw_text)
     grid = nyiso_trading_day_grid_utc(trading_date)
     allowed_zones = tuple(z.name for z in NYISO_ZONES if include_entities is None or z.name in include_entities)
     values = _collect_pal_values(
-        reader,
-        grid_set=frozenset(grid),
-        allowed_set=frozenset(allowed_zones),
-        start_utc=start_utc,
-        end_utc=end_utc,
+        reader, grid_set=frozenset(grid), allowed_set=frozenset(allowed_zones),
+        start_utc=start_utc, end_utc=end_utc,
     )
     obs = _build_observations(
-        values,
-        grid=grid,
-        allowed_zones=allowed_zones,
-        quality=quality,
-        start_utc=start_utc,
-        end_utc=end_utc,
-        fill_missing_grid=fill_missing_grid,
+        values, grid=grid, allowed_zones=allowed_zones, quality=quality,
+        start_utc=start_utc, end_utc=end_utc, fill_missing_grid=fill_missing_grid,
     )
     return NyisoBatch(obs)
