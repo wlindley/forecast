@@ -265,6 +265,50 @@ class SiteBuilderTest(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 validate_bundle(out_dir)
 
+    def _seed_active_model_companions(self, store: InMemoryHistoryStore) -> None:
+        store.save_latest(SectionSnapshot(
+            section_id="active_model", category=SectionCategory.FORECASTING, title="Active Forecaster",
+            generated_at=_T1, status=SectionStatus.OK, summary="root", payload={"horizonSeconds": 3600}, history=(),
+        ))
+        headroom_60 = [{"maxMarginPct": 2.5 if i == 5 else (-10.0 + (i % 4))} for i in range(60)]
+        store.save_latest(SectionSnapshot(
+            section_id="active_model_1h", category=SectionCategory.FORECASTING, title="Active Forecaster (1h)",
+            generated_at=_T1, status=SectionStatus.OK, summary="1h ok",
+            payload={"blendedWindows": {"30d": {"evaluatedSlots": 100, "scoredSlots": 120}}, "headroom30d": [{"maxMarginPct": -3.1234}, {"maxMarginPct": 0.5}]},
+            history=(),
+        ))
+        store.save_latest(SectionSnapshot(
+            section_id="active_model_1w", category=SectionCategory.FORECASTING, title="Active Forecaster (1w)",
+            generated_at=_T1, status=SectionStatus.OK, summary="1w ok",
+            payload={"blendedWindows": {"30d": {"evaluatedSlots": 800, "scoredSlots": 864}}, "headroom30d": headroom_60},
+            history=(),
+        ))
+        store.save_latest(SectionSnapshot(
+            section_id="active_model_1m", category=SectionCategory.FORECASTING, title="Active Forecaster (1m)",
+            generated_at=_T1, status=SectionStatus.OK, summary="1m legacy",
+            payload={"blendedWindows": {"30d": {"coveragePct": 99.5}}}, history=(),
+        ))
+
+    def test_horizon_companions_include_denominators_and_peak_preserving_headroom_spark(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "out"
+            store = InMemoryHistoryStore()
+            self._seed_active_model_companions(store)
+            reg = CollectorRegistry((ExternalSnapshotCollector("active_model", SectionCategory.FORECASTING, "Active Forecaster", "Live."),))
+            builder = SiteBuilder(reg, store, FakeClock(_T1), FakeGitReader(GitMetadata(_SHA, _SHORT, _T0)))
+            builder.build(BuildConfig(repo_dir=Path(tmp), out_dir=out_dir, write_history=False))
+            am_raw = json.loads((out_dir / "data" / "sections" / "active_model.json").read_text(encoding="utf-8"))
+            by_slug = {h["slug"]: h for h in am_raw["payload"]["horizons"]}
+            self.assertEqual((by_slug["1h"]["evaluatedSlots30d"], by_slug["1h"]["scoredSlots30d"]), (100, 120))
+            self.assertEqual(by_slug["1h"]["headroomSpark30d"], [-3.123, 0.5])
+            self.assertEqual((by_slug["1w"]["evaluatedSlots30d"], by_slug["1w"]["scoredSlots30d"]), (800, 864))
+            self.assertEqual(len(by_slug["1w"]["headroomSpark30d"]), 30)
+            self.assertEqual(by_slug["1w"]["headroomSpark30d"][2], 2.5)
+            self.assertIsNone(by_slug["1m"]["evaluatedSlots30d"])
+            self.assertIsNone(by_slug["1m"]["scoredSlots30d"])
+            self.assertEqual(by_slug["1m"]["headroomSpark30d"], [])
+            validate_bundle(out_dir)
+
 
 class ValidateBundleTest(unittest.TestCase):
     def _build_valid(self, out_dir: Path) -> None:

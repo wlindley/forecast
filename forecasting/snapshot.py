@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
+import math
+import statistics
 from typing import Any, Final
 
 from forecast_common import (
@@ -39,6 +41,8 @@ ACTIVE_MODEL_CATEGORY: Final[str] = "forecasting"
 ACTIVE_MODEL_TITLE: Final[str] = "Active Forecaster"
 ACTIVE_MODEL_FRESHNESS_SECONDS: Final[int] = 129600
 MAX_EXCEEDANCE_MARKERS: Final[int] = 250
+MAX_HEADROOM_ENVELOPE_POINTS: Final[int] = 60
+_HEADROOM_BUCKET_SECONDS: Final[int] = 43200
 
 
 def active_model_section_id(horizon_seconds: int) -> str:
@@ -223,6 +227,7 @@ def _build_series_payload(
         "level": target.series.level, "key": target.series.key,
         "label": target.label, "shortLabel": target.short_label,
         "latestActualUtc": latest_actual_utc, "referenceMeanActualKw": windows["30d"].reference_mean_actual_kw,
+        "referenceMeanAbsActualKw": windows["30d"].reference_mean_abs_actual_kw,
         "bucketSeconds": bucket_secs, "windows": {k: _serialize_window(v) for k, v in windows.items()},
         "detail24h": _build_detail_24h(slots, as_of_utc, horizon_seconds),
         "hourly30d": _build_hourly_30d(slots, bucket_secs),
@@ -323,6 +328,54 @@ def _build_history_point(
     }
 
 
+def _accumulate_series_headroom(
+    series: Mapping[str, Any],
+    cutoff_hb: int,
+    margins_by_hb: dict[int, dict[str, float]],
+    exc_by_hb: dict[int, int],
+) -> None:
+    scale = series.get("referenceMeanAbsActualKw")
+    if not isinstance(scale, (int, float)) or isinstance(scale, bool) or not math.isfinite(scale) or scale <= 0.0:
+        return
+    sid = str(series["seriesId"])
+    for b in series.get("hourly30d", ()):
+        actual_max, fc_at_max = b.get("actualMaxKw"), b.get("forecastAtMaxActualKw")
+        if actual_max is None or fc_at_max is None:
+            continue
+        margin_pct = ((float(actual_max) - float(fc_at_max)) / float(scale)) * 100.0
+        if not math.isfinite(margin_pct):
+            continue
+        hb = (int(b["bucketStartUtc"]) // _HEADROOM_BUCKET_SECONDS) * _HEADROOM_BUCKET_SECONDS
+        if hb < cutoff_hb:
+            continue
+        hb_margins = margins_by_hb.setdefault(hb, {})
+        prev = hb_margins.get(sid)
+        hb_margins[sid] = margin_pct if prev is None else max(prev, margin_pct)
+        exc_by_hb[hb] = exc_by_hb.get(hb, 0) + int(b.get("exceedanceCount", 0))
+
+
+def _build_headroom_30d(
+    series_payloads: Sequence[Mapping[str, Any]], as_of_utc: int, window_days: int,
+) -> list[dict[str, Any]]:
+    cutoff_hb = ((as_of_utc - window_days * 86400) // _HEADROOM_BUCKET_SECONDS) * _HEADROOM_BUCKET_SECONDS
+    margins_by_hb: dict[int, dict[str, float]] = {}
+    exc_by_hb: dict[int, int] = {}
+    for series in series_payloads:
+        _accumulate_series_headroom(series, cutoff_hb, margins_by_hb, exc_by_hb)
+    out: list[dict[str, Any]] = []
+    for hb in sorted(margins_by_hb)[-MAX_HEADROOM_ENVELOPE_POINTS:]:
+        vals = list(margins_by_hb[hb].values())
+        out.append({
+            "bucketStartUtc": hb,
+            "minMarginPct": round(min(vals), 3),
+            "medianMarginPct": round(float(statistics.median(vals)), 3),
+            "maxMarginPct": round(max(vals), 3),
+            "exceedanceCount": exc_by_hb.get(hb, 0),
+            "seriesCount": len(vals),
+        })
+    return out
+
+
 def _assemble_snapshot(
     now_dt: datetime, as_of_utc: int, horizon: int, quantile: float, days: int,
     entries: Sequence[ActiveForecasterEntry], active: ActiveForecasterEntry | None,
@@ -337,6 +390,7 @@ def _assemble_snapshot(
         "activeForecaster": None if active is None else _serialize_entry(active),
         "timeline": [_serialize_entry(e) for e in entries],
         "blendedWindows": _build_blended_windows(series_payloads),
+        "headroom30d": _build_headroom_30d(series_payloads, as_of_utc, days),
         "series": list(series_payloads),
     }
     return {

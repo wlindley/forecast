@@ -98,17 +98,43 @@ def _best_balanced_model_alias(rows: Sequence[Any]) -> str | None:
     return best[0]
 
 
+def _downsample_headroom_spark(raw_headroom: Any, *, max_points: int = 30) -> list[float]:
+    if not isinstance(raw_headroom, (list, tuple)) or max_points <= 0:
+        return []
+    vals: list[float] = []
+    for item in raw_headroom:
+        if not isinstance(item, Mapping):
+            continue
+        raw = item.get("maxMarginPct")
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw):
+            vals.append(round(float(raw), 3))
+    n = len(vals)
+    if n <= max_points:
+        return vals
+    return [
+        max(vals[(i * n) // max_points : ((i + 1) * n) // max_points])
+        for i in range(max_points)
+    ]
+
+
+def _active_model_companion_extras(payload: Mapping[str, Any]) -> dict[str, Any]:
+    af = payload.get("activeForecaster")
+    blended = payload.get("blendedWindows")
+    w30 = blended.get("30d") if isinstance(blended, Mapping) else None
+    return {
+        "activeForecasterId": af.get("forecasterId") if isinstance(af, Mapping) else None,
+        "coverage30dPct": w30.get("coveragePct") if isinstance(w30, Mapping) else None,
+        "normalizedPinball30dPct": w30.get("normalizedPinballPct") if isinstance(w30, Mapping) else None,
+        "exceedances30d": w30.get("exceedanceCount") if isinstance(w30, Mapping) else None,
+        "evaluatedSlots30d": w30.get("evaluatedSlots") if isinstance(w30, Mapping) else None,
+        "scoredSlots30d": w30.get("scoredSlots") if isinstance(w30, Mapping) else None,
+        "headroomSpark30d": _downsample_headroom_spark(payload.get("headroom30d"), max_points=30),
+    }
+
+
 def _companion_summary_extras(parent_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
     if parent_id == "active_model":
-        af = payload.get("activeForecaster")
-        blended = payload.get("blendedWindows")
-        w30 = blended.get("30d") if isinstance(blended, Mapping) else None
-        return {
-            "activeForecasterId": af.get("forecasterId") if isinstance(af, Mapping) else None,
-            "coverage30dPct": w30.get("coveragePct") if isinstance(w30, Mapping) else None,
-            "normalizedPinball30dPct": w30.get("normalizedPinballPct") if isinstance(w30, Mapping) else None,
-            "exceedances30d": w30.get("exceedanceCount") if isinstance(w30, Mapping) else None,
-        }
+        return _active_model_companion_extras(payload)
     lb = payload.get("leaderboard")
     rows = lb if isinstance(lb, (list, tuple)) else ()
     aliases = {str(r.get("modelAlias")) for r in rows if isinstance(r, Mapping) and r.get("modelAlias")}
