@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 import importlib
 import pkgutil
 from types import ModuleType
@@ -129,20 +129,22 @@ def _extract_module_registrations(module: ModuleType) -> tuple[ForecasterRegistr
     return tuple(result)
 
 
-def discover_registrations(package: ModuleType) -> tuple[ForecasterRegistration, ...]:
+def _discover_package_modules(package: ModuleType) -> list[tuple[str, str]]:
     pkg_path = getattr(package, "__path__", None)
     if pkg_path is None:
         raise TypeError(f"package must be a Python package with __path__, got {package!r}")
-    modules = sorted(
-        pkgutil.iter_modules(pkg_path, prefix=f"{package.__name__}."),
-        key=lambda info: info.name,
-    )
-    discovered: list[ForecasterRegistration] = []
-    for modinfo in modules:
+    out: list[tuple[str, str]] = []
+    for modinfo in sorted(pkgutil.iter_modules(pkg_path, prefix=f"{package.__name__}."), key=lambda info: info.name):
         leaf = modinfo.name.rsplit(".", 1)[-1]
-        if leaf.startswith("_"):
-            continue
-        module = importlib.import_module(modinfo.name)
+        if not leaf.startswith("_"):
+            out.append((leaf, modinfo.name))
+    return out
+
+
+def discover_registrations(package: ModuleType) -> tuple[ForecasterRegistration, ...]:
+    discovered: list[ForecasterRegistration] = []
+    for _, mod_name in _discover_package_modules(package):
+        module = importlib.import_module(mod_name)
         discovered.extend(_extract_module_registrations(module))
     return tuple(discovered)
 
@@ -156,10 +158,35 @@ def _apply_registration(registry: ForecasterRegistry, registration: ForecasterRe
         registry.register_codec(codec)
 
 
-def default_registry() -> ForecasterRegistry:
+def _register_module(registry: ForecasterRegistry, mod_name: str) -> None:
+    for registration in _extract_module_registrations(importlib.import_module(mod_name)):
+        _apply_registration(registry, registration)
+
+
+def _load_selective(registry: ForecasterRegistry, packages: list[ModuleType], needed: set[str]) -> None:
+    if not needed:
+        return
+    loaded: set[str] = set()
+    all_mods: list[tuple[str, str]] = [pair for pkg in packages for pair in _discover_package_modules(pkg)]
+    for leaf, mod_name in all_mods:
+        if leaf in needed:
+            _register_module(registry, mod_name)
+            loaded.add(mod_name)
+    registered = set(registry.names) | set(registry.trainable_names)
+    if needed.issubset(registered):
+        return
+    for _, mod_name in all_mods:
+        if mod_name not in loaded:
+            _register_module(registry, mod_name)
+
+
+def default_registry(model_names: Collection[str] | None = None) -> ForecasterRegistry:
     registry = ForecasterRegistry()
-    for package_name in _BUILTIN_PACKAGES:
-        package = importlib.import_module(package_name)
+    packages = [importlib.import_module(name) for name in _BUILTIN_PACKAGES]
+    if model_names is not None:
+        _load_selective(registry, packages, set(model_names))
+        return registry
+    for package in packages:
         for registration in discover_registrations(package):
             _apply_registration(registry, registration)
     return registry
