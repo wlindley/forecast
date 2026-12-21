@@ -7,15 +7,11 @@ from typing import Any, Final
 
 from forecast_common.clock import Clock, format_iso_utc
 from forecast_data.analytics import FLEET_MODE_LABELS, AnalyticsService
-from forecast_data.granularity_traces import (
-    MIN_PRIVATE_ACTIVE_ENTITIES,
-    TRACE_STEP_SECONDS,
-    query_level_hourly_traces,
-)
+from forecast_data.granularity_query import query_source_granularity
+from forecast_data.granularity_traces import MIN_PRIVATE_ACTIVE_ENTITIES, TRACE_STEP_SECONDS
 from forecast_data.models import INTERVAL_SECONDS, SourceSpec, align_5m_floor, to_epoch_utc
 from forecast_data.volatility_models import (
     LevelOverviewSummary,
-    LevelSummaryQuery,
     LevelSummaryResult,
     SeriesVolatilityRow,
 )
@@ -111,20 +107,13 @@ def _serialize_level_window(res: LevelSummaryResult, *, min_active: int) -> dict
 def _build_source_block(
     analytics: AnalyticsService, spec: SourceSpec, anchor_utc: int, win_bounds: dict[str, tuple[int, int]]
 ) -> dict[str, Any]:
+    del anchor_utc
     levels = public_levels_for_source(spec)
     min_active = 0 if spec.allow_public_entity_ids else MIN_PRIVATE_ACTIVE_ENTITIES
-    by_win: dict[str, dict[str, LevelSummaryResult]] = {}
-    for wname, (w_start, w_end) in win_bounds.items():
-        if w_start < w_end and levels:
-            res = analytics.get_level_summaries(LevelSummaryQuery(spec.source_id, levels, w_start, w_end))
-            by_win[wname] = {r.level: r for r in res}
-        else:
-            by_win[wname] = {}
-    t_start, t_end = win_bounds["30d"]
-    traces = query_level_hourly_traces(analytics.store, spec, levels, t_start, t_end)
+    by_win, traces = query_source_granularity(analytics.store, spec, levels, win_bounds)
     lvl_items: list[dict[str, Any]] = []
     for lvl in levels:
-        win_data = {w: _serialize_level_window(by_win[w][lvl], min_active=min_active) for w in by_win if lvl in by_win[w]}
+        win_data = {w: _serialize_level_window(by_win[w][lvl], min_active=min_active) for w in ("7d", "30d") if lvl in by_win.get(w, {})}
         guarded = bool(spec.hygiene.guards_for_level(lvl))
         lvl_items.append({"level": lvl, "label": _level_label(spec, lvl), "guarded": guarded, "windows": win_data, "traces": traces.get(lvl, {})})
     return {

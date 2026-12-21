@@ -18,7 +18,7 @@ from forecast_data.volatility_models import (
 from forecast_data.volatility_sql import QueryCon, load_hour_map, summarize_temp_base
 
 
-def _embedded_entity_ids(store: DuckDbParquetStore, spec: SourceSpec, start_utc: int, end_utc: int) -> set[str]:
+def embedded_entity_ids(store: DuckDbParquetStore, spec: SourceSpec, start_utc: int, end_utc: int) -> set[str]:
     if not spec.hierarchy_levels:
         return set()
     zone = ZoneInfo(spec.timezone)
@@ -69,7 +69,7 @@ def _compute_entity_rows(
     *, include_diurnal: bool, chunk_size: int,
 ) -> list[SeriesVolatilityRow]:
     labels = {e.entity_id: e.name for e in store.read_entities(spec.source_id)}
-    embedded = _embedded_entity_ids(store, spec, query.start_utc, query.end_utc)
+    embedded = embedded_entity_ids(store, spec, query.start_utc, query.end_utc)
     ids = [
         str(r[0]) for r in con.execute(
             "SELECT DISTINCT entity_id FROM v_observations WHERE source = ? AND timestamp_utc >= ? AND timestamp_utc < ? ORDER BY entity_id",
