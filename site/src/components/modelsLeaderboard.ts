@@ -61,6 +61,7 @@ export const DEFAULT_SORT_DIR: Readonly<Record<LeaderboardSortKey, SortDirection
 const KNOWN_SERIES_LABELS: Readonly<Record<string, string>> = {
   heatpump: "HP",
   nz_emi: "NZ",
+  nyiso: "NYISO",
   ercot: "ERCOT",
 };
 

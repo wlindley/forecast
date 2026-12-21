@@ -28,6 +28,9 @@ describe("modelsLeaderboard helpers", () => {
     expect(shortSeriesLabel("nz_emi:total:NZ")).toBe("NZ");
     expect(shortSeriesLabel("nz_emi/region/West Coast (Westpower)")).toBe("NZ: West Coast");
     expect(shortSeriesLabel("nz_emi/region/Bay of Islands (Top Energy)")).toBe("NZ: Bay of Islands");
+    expect(shortSeriesLabel("nyiso/total/NYCA")).toBe("NYISO");
+    expect(shortSeriesLabel("nyiso/zone/N.Y.C.")).toBe("NYISO: N.Y.C.");
+    expect(shortSeriesLabel("nyiso/zone/HUD VL")).toBe("NYISO: HUD VL");
     expect(shortSeriesLabel("ercot/zone/NORTH")).toBe("ERCOT: NORTH");
     expect(shortSeriesLabel("uk_grid:demand")).toBe("UK");
   });
