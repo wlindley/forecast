@@ -180,10 +180,11 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             calls = log_file.read_text(encoding="utf-8").splitlines()
             self.assertEqual(calls[0], f"fetch:{root}/status-data")
-            self.assertIn(f"--history-dir {root}/status-data", calls[1])
-            self.assertIn(f"--write-history-dir {root}/status-data-write", calls[1])
-            self.assertEqual(calls[2], "python3:-m status_page validate --out-dir site/dist")
-            self.assertEqual(calls[3], f"push:{root}/status-data-write:Update status-page history (push: abc1234)")
+            self.assertEqual(calls[1], f"fetch:{root}/status-data.active")
+            self.assertIn(f"--history-dir {root}/status-data", calls[2])
+            self.assertIn(f"--write-history-dir {root}/status-data-write", calls[2])
+            self.assertEqual(calls[3], "python3:-m status_page validate --out-dir site/dist")
+            self.assertEqual(calls[4], f"push:{root}/status-data-write:Update status-page history (push: abc1234)")
             self.assertTrue((work / "site" / "dist" / ".nojekyll").is_file())
 
     def test_backtest_resolve_push_diff_range_and_usage(self) -> None:
@@ -460,10 +461,11 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             calls = log_file.read_text(encoding="utf-8").splitlines()
             self.assertEqual(calls[0], f"fetch:{root}/status-data")
-            self.assertIn("--reuse-in-ci", calls[1])
-            self.assertIn("--no-write-history", calls[1])
-            self.assertEqual(calls[2], "python3:-m status_page validate --out-dir site/dist")
-            self.assertEqual(len(calls), 3)
+            self.assertEqual(calls[1], f"fetch:{root}/status-data.active")
+            self.assertIn("--reuse-in-ci", calls[2])
+            self.assertIn("--no-write-history", calls[2])
+            self.assertEqual(calls[3], "python3:-m status_page validate --out-dir site/dist")
+            self.assertEqual(len(calls), 4)
             self.assertTrue((work / "site" / "dist" / ".nojekyll").is_file())
 
     def test_agents_vm_snapshots_active_model_subcommand_collects_only_active_model(self) -> None:
@@ -471,6 +473,7 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             log_file = Path(tmp) / "calls.log"
             harness = (
                 f'fetch_status_data() {{ mkdir -p "$1"; echo "fetch:$1" >> "{log_file}"; }}; '
+                f'push_status_active() {{ echo "push_active:$1:$2" >> "{log_file}"; }}; '
                 f'push_status_data() {{ echo "push:$1:$2" >> "{log_file}"; }}; '
                 f'python3() {{ echo "python3:$*" >> "{log_file}"; }}; '
                 'main active_model'
@@ -480,12 +483,14 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             calls = log_file.read_text(encoding="utf-8").splitlines()
             self.assertEqual(calls[0], f"fetch:{tmp}/status-data")
             self.assertIn("--section active_model", calls[1])
+            self.assertIn(f"--history-dir {tmp}/status-active", calls[1])
             self.assertIn("--max-age-seconds 3600", calls[1])
             self.assertIn("--section active_model_1h", calls[2])
             self.assertIn("--section active_model_1w", calls[3])
             self.assertIn("--section active_model_1m", calls[4])
-            self.assertEqual(calls[5], f"push:{tmp}/status-data:Update active_model status snapshot")
-            self.assertEqual(len(calls), 6)
+            self.assertEqual(calls[5], f"push_active:{tmp}/status-active:Update active_model status snapshot")
+            self.assertEqual(calls[6], f"push:{tmp}/status-data:Update active_model status history")
+            self.assertEqual(len(calls), 7)
 
     def test_tests_sh_reuses_valid_cached_venv_and_rebuilds_on_hash_change(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -27,6 +27,7 @@ build_full() {
   app_version="$(compute_app_version site/dist)"
 
   fetch_status_data "${history_dir}"
+  overlay_status_active "${history_dir}"
   rm -rf "${write_history_dir}"
   mkdir -p "${write_history_dir}"
   python3 -m status_page build \
@@ -51,6 +52,7 @@ build_fast() {
   app_version="$(compute_app_version site/dist)"
 
   fetch_status_data "${history_dir}"
+  overlay_status_active "${history_dir}"
   python3 -m status_page build \
     --repo-dir . \
     --out-dir site/dist \

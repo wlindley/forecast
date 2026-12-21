@@ -195,6 +195,25 @@ class PushHistoryBehaviorTest(unittest.TestCase):
             self.assertIn("failed after 2 attempt", res.stderr)
             self.assertEqual(len(_git_ok(work, "worktree", "list", "--porcelain").split("worktree ")) - 1, 1)
 
+    def test_force_orphan_keeps_single_commit_and_replaces_stale_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bare, work = _init_repo_pair(root)
+            d1, d2 = root / "active1", root / "active2"
+            (d1 / "traces").mkdir(parents=True)
+            (d1 / "traces" / "active_model_1h--old-11111111.json").write_text('{"v":1}\n', encoding="utf-8")
+            r1 = _run_push("--repo-dir", str(work), "--history-dir", str(d1), "--branch", "status-active", "--force-orphan")
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertEqual(_git_ok(bare, "rev-list", "--count", "status-active"), "1")
+
+            (d2 / "traces").mkdir(parents=True)
+            (d2 / "traces" / "active_model_1h--new-22222222.json").write_text('{"v":2}\n', encoding="utf-8")
+            r2 = _run_push("--repo-dir", str(work), "--history-dir", str(d2), "--branch", "status-active", "--force-orphan")
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertEqual(_git_ok(bare, "rev-list", "--count", "status-active"), "1")
+            tree = _git_ok(bare, "ls-tree", "-r", "--name-only", "status-active").splitlines()
+            self.assertEqual(tree, ["traces/active_model_1h--new-22222222.json"])
+
 
 if __name__ == "__main__":
     unittest.main()

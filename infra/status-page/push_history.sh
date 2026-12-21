@@ -13,6 +13,7 @@ RETRY_DELAY=1
 COMMIT_MESSAGE="Update status-page history"
 AUTHOR_NAME="github-actions[bot]"
 AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+FORCE_ORPHAN=0
 
 WORKTREE_DIR=""
 TMP_ORPHAN_BRANCH=""
@@ -24,6 +25,7 @@ usage() {
 usage: push_history.sh --history-dir <dir> [--repo-dir <dir>] [--branch <name>]
                        [--remote <name>] [--max-retries <n>] [--retry-delay <sec>]
                        [--message <msg>] [--author-name <name>] [--author-email <email>]
+                       [--force-orphan]
 EOF
 }
 
@@ -39,6 +41,7 @@ parse_args() {
       --message) COMMIT_MESSAGE=${2:-}; shift 2 ;;
       --author-name) AUTHOR_NAME=${2:-}; shift 2 ;;
       --author-email) AUTHOR_EMAIL=${2:-}; shift 2 ;;
+      --force-orphan) FORCE_ORPHAN=1; shift ;;
       -h|--help) usage; exit 0 ;;
       *) log "error: unknown argument '$1'"; usage; exit 2 ;;
     esac
@@ -79,7 +82,7 @@ cleanup_worktree() {
 
 prepare_worktree() {
   WORKTREE_DIR=$(mktemp -d)
-  if git -C "${REPO_DIR}" ls-remote --exit-code --heads "${REMOTE}" "${BRANCH}" >/dev/null 2>&1; then
+  if [[ ${FORCE_ORPHAN} -eq 0 ]] && git -C "${REPO_DIR}" ls-remote --exit-code --heads "${REMOTE}" "${BRANCH}" >/dev/null 2>&1; then
     git -C "${REPO_DIR}" fetch --depth 1 "${REMOTE}" "refs/heads/${BRANCH}" >/dev/null 2>&1
     git -C "${REPO_DIR}" worktree add --detach "${WORKTREE_DIR}" FETCH_HEAD >/dev/null 2>&1
     return 0
@@ -105,7 +108,11 @@ commit_and_push() {
     -c "user.name=${AUTHOR_NAME}" \
     -c "user.email=${AUTHOR_EMAIL}" \
     commit -m "${COMMIT_MESSAGE}" >/dev/null
-  git -C "${WORKTREE_DIR}" push "${REMOTE}" "HEAD:refs/heads/${BRANCH}" >/dev/null 2>&1
+  if [[ ${FORCE_ORPHAN} -eq 1 ]]; then
+    git -C "${WORKTREE_DIR}" push --force "${REMOTE}" "HEAD:refs/heads/${BRANCH}" >/dev/null 2>&1
+  else
+    git -C "${WORKTREE_DIR}" push "${REMOTE}" "HEAD:refs/heads/${BRANCH}" >/dev/null 2>&1
+  fi
 }
 
 main() {

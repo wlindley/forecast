@@ -46,3 +46,33 @@ push_status_data() {
     --remote "${remote}" \
     --message "${message}"
 }
+
+push_status_active() {
+  local active_dir=$1
+  local message=$2
+  local repo_dir=${3:-.}
+  local branch=${4:-status-active}
+  local remote=${5:-origin}
+
+  bash infra/status-page/push_history.sh \
+    --repo-dir "${repo_dir}" \
+    --history-dir "${active_dir}" \
+    --branch "${branch}" \
+    --remote "${remote}" \
+    --message "${message}" \
+    --force-orphan
+}
+
+overlay_status_active() {
+  local dest_dir=$1
+  local repo_dir=${2:-.}
+  local remote=${3:-origin}
+  local branch=${4:-status-active}
+  local tmp_dir="${dest_dir}.active"
+
+  fetch_status_data "${tmp_dir}" "${repo_dir}" "${remote}" "${branch}"
+  if [[ -n $(find "${tmp_dir}" -mindepth 1 -print -quit 2>/dev/null) ]]; then
+    python3 -m status_page merge-history --src "${tmp_dir}" --dst "${dest_dir}" >/dev/null
+  fi
+  rm -rf "${tmp_dir}"
+}
