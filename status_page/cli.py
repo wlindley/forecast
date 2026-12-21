@@ -97,6 +97,12 @@ def _add_import_external_subparser(sub: argparse._SubParsersAction[argparse.Argu
         default=None,
         help="Optional maximum allowed snapshot age in seconds.",
     )
+    p.add_argument(
+        "--max-bytes",
+        type=int,
+        default=None,
+        help="Optional maximum HTTP response size in bytes.",
+    )
 
 
 def _add_collect_ops_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -183,6 +189,7 @@ def _run_import_external(
         fetcher=http_fetcher,
         timeout_seconds=args.timeout,
         max_age_seconds=args.max_age_seconds,
+        max_bytes=args.max_bytes,
     )
     out.write(
         f"Imported {res.section_id} (status={res.status.value}, "

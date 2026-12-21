@@ -23,7 +23,7 @@ GRANULARITY_TITLE: Final[str] = "Data Granularity"
 GRANULARITY_FRESHNESS_SECONDS: Final[int] = 36 * 3600
 PUBLIC_FLEET_LEVELS: Final[tuple[str, ...]] = ("fleet_total", "per_active_mean")
 GRANULARITY_WINDOWS: Final[tuple[tuple[str, int], ...]] = (("7d", 7 * 86400), ("30d", 30 * 86400))
-MAX_SNAPSHOT_BYTES: Final[int] = 1_850_000
+MAX_SNAPSHOT_BYTES: Final[int] = 3_800_000
 
 _METRIC_MAP: Final[tuple[tuple[str, str, int], ...]] = (
     ("p50", "p50_kw", 1), ("lf", "load_factor", 3), ("neg", "neg_slot_pct", 1),
@@ -123,17 +123,45 @@ def _build_source_block(
     }
 
 
-def _enforce_size_budget(snapshot: dict[str, Any]) -> None:
-    encoded = json.dumps(snapshot, allow_nan=False, separators=(",", ":")).encode("utf-8")
-    if len(encoded) <= MAX_SNAPSHOT_BYTES:
+def _encoded_size(snapshot: dict[str, Any]) -> int:
+    return len(json.dumps(snapshot, allow_nan=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _entity_trace_priority(rows_30d: list[dict[str, Any]]) -> dict[str, tuple[int, int, float]]:
+    out: dict[str, tuple[int, int, float]] = {}
+    for r in rows_30d:
+        p50 = r.get("p50")
+        comp = r.get("comp")
+        p50_val = float(p50) if isinstance(p50, (int, float)) else -1.0
+        comp_val = float(comp) if isinstance(comp, (int, float)) else 0.0
+        not_emb = 0 if r.get("emb") else 1
+        eligible = 1 if (not_emb and comp_val >= 90.0 and p50_val > 0.0) else 0
+        out[str(r["key"])] = (not_emb, eligible, p50_val)
+    return out
+
+
+def _enforce_size_budget(snapshot: dict[str, Any], *, max_bytes: int = MAX_SNAPSHOT_BYTES) -> None:
+    current = _encoded_size(snapshot)
+    if current <= max_bytes:
         return
+    candidates: list[tuple[tuple[int, int, float], str, dict[str, Any], int]] = []
     for src in snapshot["payload"]["sources"]:
         for lvl in src["levels"]:
             if lvl["level"] != "entity":
                 continue
-            rows_30d = (lvl["windows"].get("30d") or {}).get("rows") or []
-            emb_keys = {r["key"] for r in rows_30d if r.get("emb")}
-            lvl["traces"] = {k: v for k, v in lvl["traces"].items() if k not in emb_keys}
+            prio_map = _entity_trace_priority((lvl["windows"].get("30d") or {}).get("rows") or [])
+            for key, trace in lvl["traces"].items():
+                cost = len(json.dumps({key: trace}, allow_nan=False, separators=(",", ":")).encode("utf-8")) - 1
+                candidates.append((prio_map.get(key, (0, 0, -1.0)), key, lvl["traces"], cost))
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    for _, key, traces, cost in candidates:
+        if current <= max_bytes:
+            break
+        traces.pop(key, None)
+        current -= cost
+    while candidates and _encoded_size(snapshot) > max_bytes:
+        _, key, traces, _ = candidates.pop(0)
+        traces.pop(key, None)
 
 
 def _window_fingerprints(analytics: AnalyticsService, start_utc: int, end_utc: int) -> tuple[object, ...]:
