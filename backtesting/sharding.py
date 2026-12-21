@@ -22,6 +22,7 @@ from backtesting.engine import (
 )
 from backtesting.incremental import IncrementalPlan
 from backtesting.runner import PREDICTION_CSV_COLUMNS, compute_spec_sha256
+from backtesting.snapshot import TRACES_FILENAME, load_traces_file, write_traces_file
 from backtesting.specs import ExperimentSpec, ModelCandidateSpec, ModelKind
 
 SHARD_PLAN_SCHEMA_VERSION: Final[int] = 1
@@ -238,6 +239,7 @@ class ShardMergeResult:
     failed_shards: tuple[str, ...] = ()
     missing_models: tuple[str, ...] = ()
     trained_artifact_ids: tuple[str, ...] = ()
+    traces_path: Path | None = None
 
     @property
     def is_partial(self) -> bool:
@@ -481,14 +483,28 @@ def _merge_skipped_models(
     return tuple(merged.values())
 
 
+def _merge_shard_traces(shard_dirs: list[Path], out_path: Path) -> Path | None:
+    trace_files = [d / TRACES_FILENAME for d in shard_dirs]
+    if not trace_files or not all(p.is_file() for p in trace_files):
+        return None
+    merged: list[dict[str, Any]] = []
+    for path in trace_files:
+        items = load_traces_file(path)
+        if items is not None:
+            merged.extend(items)
+    merged.sort(key=lambda r: (str(r["seriesId"]), str(r["modelAlias"]), int(r["horizonSeconds"]), float(r["targetQuantile"])))
+    return write_traces_file(merged, out_path)
+
+
 def _write_merged_result(
     pass_plan: PassPlan, loaded: list[tuple[BacktestRunResult, Path]], out_path: Path,
-) -> tuple[BacktestRunResult, tuple[str, ...]]:
+) -> tuple[BacktestRunResult, tuple[str, ...], Path | None]:
     out_path.mkdir(parents=True, exist_ok=True)
     present_dirs = [sdir for _, sdir in loaded]
     all_rows = [row for res, _ in loaded for row in res.results]
     ordered_rows = _order_merged_results(pass_plan.spec, all_rows)
-    pred_path = _concat_prediction_csvs(present_dirs, out_path / "predictions.csv")
+    traces_path = _merge_shard_traces(present_dirs, out_path / TRACES_FILENAME)
+    pred_path = None if traces_path is not None else _concat_prediction_csvs(present_dirs, out_path / "predictions.csv")
     trained_ids = _copy_shard_trained_artifacts(present_dirs, all_rows, out_path)
     merged = BacktestRunResult(
         run_id=pass_plan.run_id,
@@ -501,7 +517,7 @@ def _write_merged_result(
         skipped_models=_merge_skipped_models(pass_plan, loaded),
     )
     atomic_write_text(out_path / "run_result.json", json.dumps(merged.to_dict(), indent=2, sort_keys=True) + "\n")
-    return merged, trained_ids
+    return merged, trained_ids, traces_path
 
 
 def merge_pass_results(
@@ -519,11 +535,12 @@ def merge_pass_results(
     expected_slices = {(m.alias, s.canonical_id) for m in pass_plan.spec.models for s in pass_plan.spec.series}
     if not allow_partial and seen_slices != expected_slices:
         raise ValueError("Merged shards do not cover parent spec slices exactly")
-    merged, trained_ids = _write_merged_result(pass_plan, loaded, Path(out_dir))
+    merged, trained_ids, traces_path = _write_merged_result(pass_plan, loaded, Path(out_dir))
     return ShardMergeResult(
         run_result=merged,
         completed_shards=tuple(shard.shard_id for shard, _ in present),
         failed_shards=failed_shards,
         missing_models=missing_models,
         trained_artifact_ids=trained_ids,
+        traces_path=traces_path,
     )

@@ -28,6 +28,7 @@ MODELS_FRESHNESS_SECONDS: Final[int] = 7 * 86400
 MAX_EXCEEDANCE_MARKERS: Final[int] = 250
 MAX_RECENT_RUNS: Final[int] = 20
 MAX_DETAIL_POINTS: Final[int] = 288
+TRACES_FILENAME: Final[str] = "traces.json"
 
 __all__ = [
     "MAX_DETAIL_POINTS",
@@ -38,10 +39,14 @@ __all__ = [
     "MODELS_SCHEMA_VERSION",
     "MODELS_SECTION_ID",
     "MODELS_TITLE",
+    "TRACES_FILENAME",
     "build_models_snapshot",
+    "extract_traces_from_csv",
     "format_run_markdown",
+    "load_traces_file",
     "models_section_id",
     "write_models_snapshot",
+    "write_traces_file",
 ]
 
 
@@ -534,6 +539,29 @@ def _extract_traces_from_csv(path: Path | None) -> list[dict[str, Any]]:
     return [accumulators[k].to_dict(k) for k in sorted(accumulators)]
 
 
+def extract_traces_from_csv(path: Path | str | None) -> list[dict[str, Any]]:
+    resolved = None if path is None else Path(path)
+    return _extract_traces_from_csv(resolved)
+
+
+def write_traces_file(traces: Sequence[Mapping[str, Any]], out_path: Path | str) -> Path:
+    target = Path(out_path)
+    atomic_write_text(target, json.dumps(list(traces), separators=(",", ":"), allow_nan=False) + "\n")
+    return target
+
+
+def load_traces_file(path: Path | str | None) -> list[dict[str, Any]] | None:
+    if path is None:
+        return None
+    target = Path(path)
+    if not target.is_file():
+        return None
+    raw = json.loads(target.read_text(encoding="utf-8"))
+    if not isinstance(raw, list) or any(not isinstance(item, Mapping) for item in raw):
+        raise ValueError(f"Invalid traces JSON list in {target}")
+    return [dict(item) for item in raw]
+
+
 def _validate_snapshot_inputs(
     run_result: object, clock: object, previous_snapshot: object, merge_leaderboard: object,
 ) -> datetime:
@@ -718,32 +746,40 @@ def _build_snapshot_payload(
     return payload
 
 
+def _resolve_raw_traces(
+    precomputed_traces: Sequence[Mapping[str, Any]] | None,
+    predictions_csv_path: Path | str | None,
+    run_result: BacktestRunResult,
+) -> list[dict[str, Any]]:
+    if precomputed_traces is not None:
+        return [dict(t) for t in precomputed_traces]
+    return _extract_traces_from_csv(_resolve_predictions_path(predictions_csv_path, run_result))
+
+
 def build_models_snapshot(
     run_result: BacktestRunResult, clock: Clock, *,
     predictions_csv_path: Path | str | None = None,
+    precomputed_traces: Sequence[Mapping[str, Any]] | None = None,
     previous_snapshot: Mapping[str, Any] | None = None, merge_leaderboard: bool = False,
     failed_models: Sequence[str] = (), section_id: str = MODELS_SECTION_ID,
 ) -> dict[str, Any]:
     now_dt = _validate_snapshot_inputs(run_result, clock, previous_snapshot, merge_leaderboard)
     sorted_results = sorted(run_result.results, key=_leaderboard_sort_key)
     failed_tuple = tuple(dict.fromkeys(str(m) for m in failed_models if str(m).strip()))
+    raw_traces = _resolve_raw_traces(precomputed_traces, predictions_csv_path, run_result)
     series_ids, leaderboard, traces = _merge_snapshot_tables(
         run_result, previous_snapshot, _series_ids_for_run(run_result),
-        [_serialize_leaderboard_entry(r, run_result) for r in sorted_results],
-        _extract_traces_from_csv(_resolve_predictions_path(predictions_csv_path, run_result)),
+        [_serialize_leaderboard_entry(r, run_result) for r in sorted_results], raw_traces,
         merge_leaderboard=merge_leaderboard, failed_models=failed_tuple,
     )
     summary = _build_summary_text(run_result, leaderboard)
     if failed_tuple:
         summary = f"{summary} · partial ({len(failed_tuple)} failed)"
-    payload = _build_snapshot_payload(
-        run_result, series_ids, sorted_results, leaderboard, traces, previous_snapshot, failed_tuple,
-    )
+    payload = _build_snapshot_payload(run_result, series_ids, sorted_results, leaderboard, traces, previous_snapshot, failed_tuple)
     slug = format_horizon_slug(run_result.spec.horizons_seconds[0]) if len(run_result.spec.horizons_seconds) == 1 else ""
     title = MODELS_TITLE if section_id == MODELS_SECTION_ID or not slug else f"{MODELS_TITLE} ({slug})"
     return {
-        "schemaVersion": MODELS_SCHEMA_VERSION, "sectionId": section_id,
-        "category": MODELS_CATEGORY, "title": title,
+        "schemaVersion": MODELS_SCHEMA_VERSION, "sectionId": section_id, "category": MODELS_CATEGORY, "title": title,
         "generatedAt": format_iso_utc(now_dt), "status": "ok" if leaderboard else "pending",
         "freshnessMaxAgeSeconds": MODELS_FRESHNESS_SECONDS, "summary": summary,
         "payload": payload, "history": [_build_history_point(run_result, now_dt, leaderboard, section_id)],

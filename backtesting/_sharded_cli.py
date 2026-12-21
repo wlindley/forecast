@@ -37,10 +37,14 @@ from backtesting.sharding import (
 )
 from backtesting.slice_bundle import bundle_artifacts_dir, export_slice_bundle, load_slice_bundle
 from backtesting.snapshot import (
+    TRACES_FILENAME,
     build_models_snapshot,
+    extract_traces_from_csv,
     format_run_markdown,
+    load_traces_file,
     models_section_id,
     write_models_snapshot,
+    write_traces_file,
 )
 from backtesting.specs import ExperimentSpec, RunMode
 from backtesting.staging import StagingConfig, open_bounded_duckdb_loader
@@ -252,6 +256,7 @@ def run_single_shard(args: argparse.Namespace, deps: Any) -> int:
         metric_registry=deps.metric_registry, forecaster_store=store, clock=deps.clock,
     )
     res = runner.run(shard.spec, run_id=f"{run_plan.run_id}-{shard.shard_id}", out_dir=args.out_dir)
+    write_traces_file(extract_traces_from_csv(res.predictions_path), args.out_dir / TRACES_FILENAME)
     if args.as_json:
         out_data = {
             "run_id": res.run_id, "shard_id": shard.shard_id, "pass_name": shard.pass_name,
@@ -316,6 +321,7 @@ def _load_optional_json(path: Path | None) -> Mapping[str, Any] | None:
 
 def _write_per_horizon_snapshot(
     args: argparse.Namespace, deps: Any, pass_plan: PassPlan, merge_res: ShardMergeResult,
+    precomputed_traces: Sequence[Mapping[str, Any]] | None = None,
 ) -> None:
     if args.snapshot_dir is None or len(pass_plan.spec.horizons_seconds) != 1:
         return
@@ -326,7 +332,8 @@ def _write_per_horizon_snapshot(
         else (args.previous_snapshot_dir / f"{sec_id}.json" if args.previous_snapshot_dir is not None else None)
     )
     snap = build_models_snapshot(
-        merge_res.run_result, deps.clock, previous_snapshot=_load_optional_json(prev_file),
+        merge_res.run_result, deps.clock, precomputed_traces=precomputed_traces,
+        previous_snapshot=_load_optional_json(prev_file),
         merge_leaderboard=pass_plan.merge_leaderboard or bool(args.merge_leaderboard),
         failed_models=merge_res.missing_models, section_id=sec_id,
     )
@@ -340,11 +347,12 @@ def _finalize_merged_pass(
     artifact_bucket: str | None, forecaster_store: LocalForecasterStore | None, obj_store: ObjectStore | None,
 ) -> tuple[Mapping[str, Any] | None, CandidatePublishSummary | None]:
     _sync_trained_artifacts_to_store(pass_out, merge_res.trained_artifact_ids, forecaster_store)
-    _write_per_horizon_snapshot(args, deps, pass_plan, merge_res)
+    precomputed = load_traces_file(merge_res.traces_path)
+    _write_per_horizon_snapshot(args, deps, pass_plan, merge_res, precomputed_traces=precomputed)
     next_prev = prev_snap
     if args.snapshot_out is not None and write_legacy_snapshot:
         snap = build_models_snapshot(
-            merge_res.run_result, deps.clock, previous_snapshot=prev_snap,
+            merge_res.run_result, deps.clock, precomputed_traces=precomputed, previous_snapshot=prev_snap,
             merge_leaderboard=pass_plan.merge_leaderboard or bool(args.merge_leaderboard),
             failed_models=merge_res.missing_models,
         )
