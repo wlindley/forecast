@@ -10,6 +10,7 @@ WorkingDirectory=/opt/forecast-data/current
 EnvironmentFile=/etc/forecast-data/config.env
 EnvironmentFile=-/etc/forecast-data/env
 ExecStart=/opt/forecast-data/current/venv/bin/python -m forecasting.cli run --bootstrap-days 30 --lookback-minutes 60
+TimeoutStartSec=240s
 MemoryMax=1536M
 NoNewPrivileges=true
 PrivateTmp=true
