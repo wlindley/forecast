@@ -309,18 +309,18 @@ class AnalyticsServiceTest(unittest.TestCase):
         t_day2 = to_epoch_utc(datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc))
         with StateDb(self.store.state_db_path) as db:
             db.replace_entity_hierarchy("nz_emi", [
-                HierarchyEntry("nz_emi", "OTA2201", "region", "Auckland", date(2020, 1, 1), date(2026, 12, 1)),
-                HierarchyEntry("nz_emi", "OTA2201", "region", "AucklandMetro", date(2026, 12, 2)),
+                HierarchyEntry("nz_emi", "OTA2201", "network", "Auckland", date(2020, 1, 1), date(2026, 12, 1)),
+                HierarchyEntry("nz_emi", "OTA2201", "network", "AucklandMetro", date(2026, 12, 2)),
             ])
         self.store.write_observations([
             Observation(t_day1, "nz_emi", "OTA2201", 100.0, False, Quality.RECONCILED),
             Observation(t_day2, "nz_emi", "OTA2201", 200.0, False, Quality.RECONCILED),
         ])
-        res = self.svc.get_series(SeriesQuery("nz_emi", t_day1, t_day2 + 300, level="region", keys=("Auckland", "AucklandMetro")))
+        res = self.svc.get_series(SeriesQuery("nz_emi", t_day1, t_day2 + 300, level="network", keys=("Auckland", "AucklandMetro")))
         by_key = {s.key: [(p.timestamp_utc, p.load_kw) for p in s.points] for s in res.series}
         self.assertEqual(by_key, {"Auckland": [(t_day1, 100.0)], "AucklandMetro": [(t_day2, 200.0)]})
 
-        plan = self.svc.explain_series(SeriesQuery("nz_emi", t_day1, t_day2 + 300, level="region", keys=("Auckland",)))
+        plan = self.svc.explain_series(SeriesQuery("nz_emi", t_day1, t_day2 + 300, level="network", keys=("Auckland",)))
         self.assertTrue(plan)
         self.assertNotIn("WINDOW", plan)
 
@@ -416,7 +416,7 @@ class AnalyticsServiceTest(unittest.TestCase):
         hier = [
             HierarchyEntry("nz_emi", f"P{i:03d}", lvl, grp, date(2026, 1, 1))
             for i in range(55)
-            for lvl, grp in (("total", "NZ"), ("island", "NI"), ("region", "Auckland"))
+            for lvl, grp in (("total", "NZ"), ("island", "NI"), ("region", "Auckland"), ("network", "VECT"))
         ]
         with StateDb(self.store.state_db_path) as db:
             db.replace_entity_hierarchy("nz_emi", hier)
@@ -428,9 +428,11 @@ class AnalyticsServiceTest(unittest.TestCase):
         tot = self.svc.get_series(SeriesQuery("nz_emi", t_drop, t_ok + 300, level="total", resolution="5m")).series[0].points
         isl = self.svc.get_series(SeriesQuery("nz_emi", t_drop, t_ok + 300, level="island", keys=("NI",), resolution="5m")).series[0].points
         reg = self.svc.get_series(SeriesQuery("nz_emi", t_drop, t_ok + 300, level="region", keys=("Auckland",), resolution="5m")).series[0].points
+        net = self.svc.get_series(SeriesQuery("nz_emi", t_drop, t_ok + 300, level="network", keys=("VECT",), resolution="5m")).series[0].points
         self.assertEqual([(p.load_kw, p.active_entities) for p in tot], [(None, 10.0), (5000.0, 50.0)])
         self.assertEqual([(p.load_kw, p.active_entities) for p in isl], [(None, 10.0), (5000.0, 50.0)])
-        self.assertEqual([(p.load_kw, p.active_entities) for p in reg], [(1000.0, 10.0), (5000.0, 50.0)])
+        self.assertEqual([(p.load_kw, p.active_entities) for p in reg], [(None, 10.0), (5000.0, 50.0)])
+        self.assertEqual([(p.load_kw, p.active_entities) for p in net], [(1000.0, 10.0), (5000.0, 50.0)])
 
     def test_readiness_caches_healthy_db_and_invalidates_on_change(self) -> None:
         with StateDb(self.store.state_db_path):
