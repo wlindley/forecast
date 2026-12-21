@@ -6,3 +6,4 @@
 {"metrics":{"claudeWeeklyUsedPct":0.0,"estimatedUsd30d":764.2147,"geminiWeeklyUsedPct":63.7,"runs24h":44,"successRate7dPct":87.3,"tokens7d":33308236},"pointId":"2026-12-18-ops_harness","timestamp":"2026-12-18T01:58:39.721521Z"}
 {"metrics":{"claudeWeeklyUsedPct":0.0,"estimatedUsd30d":768.5875,"geminiWeeklyUsedPct":65.9,"runs24h":12,"successRate7dPct":86.8,"tokens7d":26883135},"pointId":"2026-12-19-ops_harness","timestamp":"2026-12-19T02:49:47.490302Z"}
 {"metrics":{"claudeWeeklyUsedPct":26.4,"estimatedUsd30d":788.3698,"geminiWeeklyUsedPct":9.5,"runs24h":16,"successRate7dPct":86.6,"tokens7d":18218737},"pointId":"2026-12-20-ops_harness","timestamp":"2026-12-20T15:48:31.893983Z"}
+{"metrics":{"claudeWeeklyUsedPct":26.4,"estimatedUsd30d":788.5147,"geminiWeeklyUsedPct":15.9,"runs24h":19,"successRate7dPct":88.5,"tokens7d":12466655},"pointId":"2026-12-21-ops_harness","timestamp":"2026-12-21T00:57:43.179138Z"}
