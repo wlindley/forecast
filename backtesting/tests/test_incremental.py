@@ -209,15 +209,15 @@ class PlanIncrementalRunTest(unittest.TestCase):
         )
         plan_mod = plan_incremental_run(
             RunMode.VERIFY, reg, covered, series_ids=CANONICAL_SERIES,
-            changed_files=("forecasting/baselines/seasonal_quantile.py",),
+            changed_files=("forecasting/baselines/chronos2.py",),
             repo_root=REPO_ROOT,
         )
-        self.assertEqual([s.spec.name for s in plan_mod.selected], ["seasonal_quantile"])
+        self.assertEqual([s.spec.name for s in plan_mod.selected], ["chronos2_small"])
         self.assertEqual(plan_mod.selected[0].reasons, ("source_modified",))
-        self.assertEqual(plan_mod.selected[0].source_path, "forecasting/baselines/seasonal_quantile.py")
-        self.assertEqual(plan_mod.skipped_models, tuple(n for n in direct_names if n != "seasonal_quantile"))
+        self.assertEqual(plan_mod.selected[0].source_path, "forecasting/baselines/chronos2.py")
+        self.assertEqual(plan_mod.skipped_models, tuple(n for n in direct_names if n != "chronos2_small"))
         self.assertEqual(plan_mod.pinned_window, (W1_START, W1_END))
-        self.assertEqual(plan_mod.to_dict()["selected"][0]["name"], "seasonal_quantile")
+        self.assertEqual(plan_mod.to_dict()["selected"][0]["name"], "chronos2_small")
 
         bumped_reg = ForecasterRegistry()
         bumped_reg.register(_VersionedPersistence().spec, lambda _p: _VersionedPersistence())
@@ -240,6 +240,129 @@ class PlanIncrementalRunTest(unittest.TestCase):
         self.assertEqual([s.spec.name for s in plan_win.selected], ["persistence"])
         self.assertEqual(plan_win.selected[0].reasons, ("window_mismatch",))
         self.assertEqual(plan_win.pinned_window, (W2_START, W2_END))
+
+    def test_heavy_helper_edits_stay_isolated_to_owning_model(self) -> None:
+        reg = default_registry()
+        covered = CandidateRegistry(
+            updated_at_utc=W1_END,
+            candidates=tuple(_make_record(name) for name in reg.names),
+        )
+        cases = (
+            ("forecasting/baselines/_chronos2_runtime.py", "chronos2_small"),
+            ("forecasting/baselines/_flowstate_math.py", "flowstate_r1"),
+            ("forecasting/baselines/_timestral_backend.py", "timestral_28m"),
+            ("forecasting/baselines/_toto_math.py", "toto_2_22m"),
+        )
+        for changed_path, expected_model in cases:
+            with self.subTest(changed_path=changed_path):
+                plan = plan_incremental_run(
+                    RunMode.VERIFY, reg, covered, series_ids=CANONICAL_SERIES,
+                    changed_files=(changed_path, "forecasting/tests/test_flowstate.py", "README.md"),
+                    repo_root=REPO_ROOT,
+                )
+                self.assertEqual([s.spec.name for s in plan.selected], [expected_model])
+                self.assertEqual(plan.selected[0].reasons, ("source_modified",))
+
+    def test_fast_baseline_and_helper_edits_cascade_to_fast_tier_only(self) -> None:
+        from forecasting import ComputeTier
+
+        reg = default_registry()
+        covered = CandidateRegistry(
+            updated_at_utc=W1_END,
+            candidates=tuple(_make_record(name) for name in reg.names),
+        )
+        fast_names = {s.name for s in reg.specs if s.compute_tier is ComputeTier.FAST}
+        heavy_names = {s.name for s in reg.specs if s.compute_tier is ComputeTier.HEAVY}
+        cases = (
+            ("forecasting/baselines/seasonal_quantile.py", "seasonal_quantile"),
+            ("forecasting/baselines/_hedge_eval.py", "pinball_hedge_ensemble"),
+            ("forecasting/baselines/_evt_residuals.py", "evt_pot_residual"),
+        )
+        for changed_path, direct_name in cases:
+            with self.subTest(changed_path=changed_path):
+                plan = plan_incremental_run(
+                    RunMode.VERIFY, reg, covered, series_ids=CANONICAL_SERIES,
+                    changed_files=(changed_path,), repo_root=REPO_ROOT,
+                )
+                by_name = {s.spec.name: s.reasons for s in plan.selected}
+                self.assertEqual(set(by_name), fast_names)
+                self.assertEqual(set(plan.skipped_models), heavy_names)
+                self.assertEqual(by_name[direct_name], ("source_modified",))
+                for peer in fast_names - {direct_name}:
+                    self.assertEqual(by_name[peer], ("shared_source_modified",))
+
+    def test_shared_runtime_edits_fail_closed_to_all_models(self) -> None:
+        reg = default_registry()
+        covered = CandidateRegistry(
+            updated_at_utc=W1_END,
+            candidates=tuple(_make_record(name) for name in reg.names),
+        )
+        shared_paths = (
+            "forecasting/data_adapter.py",
+            "forecasting/models.py",
+            "forecasting/baselines/_tail_math.py",
+            "forecast_data/sources/nz_emi.py",
+            "backtesting/engine.py",
+            "forecasting/baselines/_unknown_helper.py",
+        )
+        for changed_path in shared_paths:
+            with self.subTest(changed_path=changed_path):
+                plan = plan_incremental_run(
+                    RunMode.VERIFY, reg, covered, series_ids=CANONICAL_SERIES,
+                    changed_files=(changed_path,), repo_root=REPO_ROOT,
+                )
+                self.assertEqual({s.spec.name for s in plan.selected}, set(reg.names))
+                self.assertEqual(plan.skipped_models, ())
+                self.assertTrue(all(s.reasons == ("shared_source_modified",) for s in plan.selected))
+
+        plan_mixed = plan_incremental_run(
+            RunMode.VERIFY, reg, covered, series_ids=CANONICAL_SERIES,
+            changed_files=("forecasting/data_adapter.py", "forecasting/baselines/knn_trajectory_analog.py"),
+            repo_root=REPO_ROOT,
+        )
+        by_name = {s.spec.name: s.reasons for s in plan_mixed.selected}
+        self.assertEqual(set(by_name), set(reg.names))
+        self.assertEqual(by_name["knn_trajectory_analog"], ("source_modified", "shared_source_modified"))
+        self.assertEqual(by_name["pinball_hedge_ensemble"], ("shared_source_modified",))
+        self.assertEqual(by_name["chronos2_small"], ("shared_source_modified",))
+
+    def test_ignored_ops_files_and_cross_kind_edits_skip_cleanly(self) -> None:
+        reg = default_registry()
+        covered = CandidateRegistry(
+            updated_at_utc=W1_END,
+            candidates=tuple(_make_record(name) for name in reg.names),
+        )
+        plan_ignored = plan_incremental_run(
+            RunMode.VERIFY, reg, covered, series_ids=CANONICAL_SERIES,
+            changed_files=(
+                "forecasting/cli.py",
+                "forecasting/snapshot.py",
+                "forecasting/__init__.py",
+                "forecasting/tests/test_models.py",
+                "backtesting/tests/test_incremental.py",
+                "site/src/app.ts",
+                "infra/workflows/backtest.sh",
+            ),
+            repo_root=REPO_ROOT,
+        )
+        self.assertTrue(plan_ignored.is_empty)
+
+        treg = build_test_registry()
+        with_art = CandidateRegistry(
+            updated_at_utc=W1_END,
+            candidates=(_make_record("persistence"), _make_record("quantile_margin", artifact_id="qm-art-1")),
+        )
+        plan_cross = plan_incremental_run(
+            RunMode.TRAIN_AND_VERIFY, treg, with_art, series_ids=CANONICAL_SERIES,
+            changed_files=("forecasting/baselines/persistence.py",), repo_root=REPO_ROOT,
+        )
+        self.assertTrue(plan_cross.is_empty)
+        plan_shared_train = plan_incremental_run(
+            RunMode.TRAIN_AND_VERIFY, treg, with_art, series_ids=CANONICAL_SERIES,
+            changed_files=("forecasting/data_adapter.py",), repo_root=REPO_ROOT,
+        )
+        self.assertEqual([s.spec.name for s in plan_shared_train.selected], ["quantile_margin"])
+        self.assertEqual(plan_shared_train.selected[0].reasons, ("shared_source_modified",))
 
     def test_trainable_mode_pins_to_canonical_window_and_validates_errors(self) -> None:
         empty_train = plan_incremental_run(
