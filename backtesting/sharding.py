@@ -11,7 +11,7 @@ import tempfile
 from typing import Any, Final
 
 from forecast_common.files import atomic_write_text
-from forecast_common.validation import require_non_empty_str, validate_path_id
+from forecast_common.validation import require_non_empty_str, require_pos_int, validate_path_id
 from forecasting import ComputeTier, ForecasterRegistry, ForecasterStore, default_registry
 
 from backtesting.engine import (
@@ -26,6 +26,8 @@ from backtesting.specs import ExperimentSpec, ModelCandidateSpec, ModelKind
 
 SHARD_PLAN_SCHEMA_VERSION: Final[int] = 1
 FAST_SHARD_BASE_ID: Final[str] = "fast-baselines"
+MAX_FAST_MODELS_PER_SHARD: Final[int] = 4
+MAX_HEAVY_SERIES_PER_SHARD: Final[int] = 3
 
 _SHARD_KEYS = frozenset({"shard_id", "pass_name", "spec", "compute_tier"})
 _PASS_REQ_KEYS = frozenset({"pass_name", "run_id", "spec", "merge_leaderboard", "incremental_plan", "shards"})
@@ -34,6 +36,8 @@ _RUN_PLAN_KEYS = frozenset({"schema_version", "run_id", "event_name", "passes"})
 
 __all__ = [
     "FAST_SHARD_BASE_ID",
+    "MAX_FAST_MODELS_PER_SHARD",
+    "MAX_HEAVY_SERIES_PER_SHARD",
     "SHARD_PLAN_SCHEMA_VERSION",
     "PassPlan",
     "ShardMergeResult",
@@ -289,35 +293,61 @@ def partition_compatible_models(
     return tuple(compatible), tuple(skipped)
 
 
+def _build_fast_shards(
+    spec: ExperimentSpec, pass_name: str, fast_models: list[ModelCandidateSpec], max_models: int,
+) -> list[ShardSpec]:
+    if not fast_models:
+        return []
+    if len(fast_models) <= max_models:
+        return [ShardSpec(_shard_id_for(pass_name, FAST_SHARD_BASE_ID), pass_name, replace(spec, models=tuple(fast_models)), ComputeTier.FAST)]
+    shards: list[ShardSpec] = []
+    for idx, start in enumerate(range(0, len(fast_models), max_models), start=1):
+        chunk = tuple(fast_models[start : start + max_models])
+        shards.append(ShardSpec(_shard_id_for(pass_name, f"{FAST_SHARD_BASE_ID}-{idx}"), pass_name, replace(spec, models=chunk), ComputeTier.FAST))
+    return shards
+
+
+def _build_heavy_shards(
+    spec: ExperimentSpec, pass_name: str, cand: ModelCandidateSpec, max_series: int,
+) -> list[ShardSpec]:
+    if cand.kind is ModelKind.TRAINABLE or len(spec.series) <= max_series:
+        return [ShardSpec(_shard_id_for(pass_name, cand.alias), pass_name, replace(spec, models=(cand,)), ComputeTier.HEAVY)]
+    shards: list[ShardSpec] = []
+    for idx, start in enumerate(range(0, len(spec.series), max_series), start=1):
+        s_chunk = spec.series[start : start + max_series]
+        shards.append(ShardSpec(_shard_id_for(pass_name, f"{cand.alias}-s{idx}"), pass_name, replace(spec, models=(cand,), series=s_chunk), ComputeTier.HEAVY))
+    return shards
+
+
 def plan_shards(
     spec: ExperimentSpec,
     forecaster_registry: ForecasterRegistry | None = None,
     *,
     pass_name: str = "main",
     forecaster_store: ForecasterStore | None = None,
+    max_fast_models_per_shard: int = MAX_FAST_MODELS_PER_SHARD,
+    max_heavy_series_per_shard: int = MAX_HEAVY_SERIES_PER_SHARD,
 ) -> tuple[ShardSpec, ...]:
     if not isinstance(spec, ExperimentSpec):
         raise TypeError(f"spec must be ExperimentSpec, got {type(spec).__name__}")
     validate_path_id(pass_name, "pass_name", max_len=64)
+    fast_cap = require_pos_int(max_fast_models_per_shard, "max_fast_models_per_shard")
+    series_cap = require_pos_int(max_heavy_series_per_shard, "max_heavy_series_per_shard")
     reg = forecaster_registry if forecaster_registry is not None else default_registry()
     fast_models: list[ModelCandidateSpec] = []
     heavy_models: list[ModelCandidateSpec] = []
     for cand in spec.models:
         tier = resolve_candidate_compute_tier(cand, reg, forecaster_store)
         (heavy_models if tier is ComputeTier.HEAVY else fast_models).append(cand)
-    shards: list[ShardSpec] = []
-    if fast_models:
-        fast_spec = replace(spec, models=tuple(fast_models))
-        shards.append(ShardSpec(_shard_id_for(pass_name, FAST_SHARD_BASE_ID), pass_name, fast_spec, ComputeTier.FAST))
+    shards = _build_fast_shards(spec, pass_name, fast_models, fast_cap)
     for cand in heavy_models:
-        heavy_spec = replace(spec, models=(cand,))
-        shards.append(ShardSpec(_shard_id_for(pass_name, cand.alias), pass_name, heavy_spec, ComputeTier.HEAVY))
+        shards.extend(_build_heavy_shards(spec, pass_name, cand, series_cap))
     return tuple(shards)
 
 
-def _specs_match_except_models(parent: ExperimentSpec, shard_spec: ExperimentSpec) -> bool:
-    p_dict = {k: v for k, v in parent.to_dict().items() if k != "models"}
-    s_dict = {k: v for k, v in shard_spec.to_dict().items() if k != "models"}
+def _specs_match_except_models_and_series(parent: ExperimentSpec, shard_spec: ExperimentSpec) -> bool:
+    p_dict = {k: v for k, v in parent.to_dict().items() if k not in ("models", "series")}
+    s_dict = {k: v for k, v in shard_spec.to_dict().items() if k not in ("models", "series")}
     return p_dict == s_dict
 
 
@@ -325,20 +355,25 @@ def _load_and_validate_shard(
     pass_plan: PassPlan,
     shard: ShardSpec,
     shard_dir: Path,
-    seen_aliases: set[str],
+    seen_slices: set[tuple[str, str]],
 ) -> tuple[BacktestRunResult, Path]:
     result_path = shard_dir / "run_result.json"
     result = BacktestRunResult.from_dict(json.loads(result_path.read_text(encoding="utf-8")))
-    if not _specs_match_except_models(pass_plan.spec, result.spec):
+    if not _specs_match_except_models_and_series(pass_plan.spec, result.spec):
         raise ValueError(f"Shard {shard.shard_id!r} spec fields do not match parent pass spec")
     expected_aliases = tuple(m.alias for m in shard.spec.models)
     actual_aliases = tuple(m.alias for m in result.spec.models)
     if actual_aliases != expected_aliases:
         raise ValueError(f"Shard {shard.shard_id!r} models {actual_aliases!r} != expected {expected_aliases!r}")
+    expected_series = tuple(s.canonical_id for s in shard.spec.series)
+    actual_series = tuple(s.canonical_id for s in result.spec.series)
+    if actual_series != expected_series:
+        raise ValueError(f"Shard {shard.shard_id!r} series {actual_series!r} != expected {expected_series!r}")
     for alias in actual_aliases:
-        if alias in seen_aliases:
-            raise ValueError(f"Duplicate model alias across shards: {alias!r}")
-        seen_aliases.add(alias)
+        for sid in actual_series:
+            if (alias, sid) in seen_slices:
+                raise ValueError(f"Duplicate model/series slice across shards: ({alias!r}, {sid!r})")
+            seen_slices.add((alias, sid))
     for row in result.results:
         if row.model_alias not in expected_aliases:
             raise ValueError(f"Shard {shard.shard_id!r} returned unexpected result for {row.model_alias!r}")
@@ -367,7 +402,7 @@ def _collect_present_shards(
         raise ValueError(f"Missing shard outputs for pass {pass_plan.pass_name!r}: {failed}")
     if not present:
         raise ValueError(f"No shard outputs available to merge for pass {pass_plan.pass_name!r}")
-    return present, tuple(failed), tuple(missing_models)
+    return present, tuple(failed), tuple(dict.fromkeys(missing_models))
 
 
 def _concat_prediction_csvs(shard_dirs: list[Path], out_path: Path) -> Path | None:
@@ -479,10 +514,11 @@ def merge_pass_results(
     if not isinstance(pass_plan, PassPlan):
         raise TypeError(f"pass_plan must be PassPlan, got {type(pass_plan).__name__}")
     present, failed_shards, missing_models = _collect_present_shards(pass_plan, shard_dirs, allow_partial=allow_partial)
-    seen_aliases: set[str] = set()
-    loaded = [_load_and_validate_shard(pass_plan, shard, sdir, seen_aliases) for shard, sdir in present]
-    if not allow_partial and seen_aliases != {m.alias for m in pass_plan.spec.models}:
-        raise ValueError("Merged shards do not cover parent spec models exactly")
+    seen_slices: set[tuple[str, str]] = set()
+    loaded = [_load_and_validate_shard(pass_plan, shard, sdir, seen_slices) for shard, sdir in present]
+    expected_slices = {(m.alias, s.canonical_id) for m in pass_plan.spec.models for s in pass_plan.spec.series}
+    if not allow_partial and seen_slices != expected_slices:
+        raise ValueError("Merged shards do not cover parent spec slices exactly")
     merged, trained_ids = _write_merged_result(pass_plan, loaded, Path(out_dir))
     return ShardMergeResult(
         run_result=merged,
