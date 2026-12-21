@@ -261,6 +261,15 @@ class WebAppTest(unittest.TestCase):
         self.assertEqual(r_bad.status_code, 500)
         self.assertIn("corrupt", r_bad.json()["error"].lower())
 
+        traces_dir = self.snapshots_dir / "traces"
+        traces_dir.mkdir()
+        (traces_dir / "active_model_1h--hp-12345678.json").write_text('{"seriesId":"heatpump/fleet_total"}', encoding="utf-8")
+        r_tr = requests.get(f"{self.base_url}/api/snapshots/traces/active_model_1h--hp-12345678.json", timeout=5)
+        self.assertEqual(r_tr.status_code, 200)
+        self.assertEqual(r_tr.json(), {"seriesId": "heatpump/fleet_total"})
+        self.assertEqual(requests.get(f"{self.base_url}/api/snapshots/traces/active_model_1h--missing-12345678.json", timeout=5).status_code, 404)
+        self.assertEqual(requests.get(f"{self.base_url}/api/snapshots/traces/bad_name.json", timeout=5).status_code, 400)
+
     def test_unhandled_error_returns_500_json_nan_sanitized_and_explicit_window_skips_bounds(self) -> None:
         from forecast_data.analytics import LivenessSummary, NamedSeries, SeriesPoint, SeriesResponse
 

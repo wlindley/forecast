@@ -12,6 +12,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
+from forecast_common import validate_trace_filename
 from forecast_data.analytics import EXTENDED_STATS_WINDOWS, AnalyticsService, SeriesQuery, StatsResponse
 from forecast_data.granularity_snapshot import GRANULARITY_SECTION_ID, build_granularity_snapshot
 from forecast_data.models import INTERVAL_SECONDS, align_5m_ceil, align_5m_floor, to_epoch_utc
@@ -27,6 +28,7 @@ RANGE_PRESETS: dict[str, int] = dict(EXTENDED_STATS_WINDOWS)
 SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024
 _SNAPSHOT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _SNAPSHOT_PREFIX = "/api/snapshots/"
+_TRACE_SNAPSHOT_PREFIX = "/api/snapshots/traces/"
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -141,26 +143,37 @@ def _stats_to_dict(resp: StatsResponse) -> dict[str, object]:
     return {"source": resp.source, "series_key": resp.series_key, "anchor_utc": resp.anchor_utc, "rows": rows}
 
 
-def _load_snapshot_payload(snapshots_dir: pathlib.Path | None, raw_slug: str) -> dict[str, object] | None:
-    slug = unquote(raw_slug)
-    if not _SNAPSHOT_SLUG_RE.fullmatch(slug):
-        raise ValueError(f"Invalid snapshot section slug: {slug!r}")
+def _read_bounded_json_object(
+    snapshots_dir: pathlib.Path | None, rel_path: pathlib.Path, label: str,
+) -> dict[str, object] | None:
     if snapshots_dir is None:
         return None
-    target = (snapshots_dir / slug / "latest.json").resolve()
+    target = (snapshots_dir / rel_path).resolve()
     if not target.is_relative_to(snapshots_dir) or not target.is_file():
         return None
     with target.open("rb") as fh:
         raw = fh.read(SNAPSHOT_MAX_BYTES + 1)
     if len(raw) > SNAPSHOT_MAX_BYTES:
-        raise RuntimeError(f"Snapshot {slug!r} exceeds size limit of {SNAPSHOT_MAX_BYTES} bytes")
+        raise RuntimeError(f"Snapshot {label!r} exceeds size limit of {SNAPSHOT_MAX_BYTES} bytes")
     try:
         parsed = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Corrupt snapshot JSON for {slug!r}: {exc}") from exc
+        raise RuntimeError(f"Corrupt snapshot JSON for {label!r}: {exc}") from exc
     if not isinstance(parsed, dict):
-        raise RuntimeError(f"Corrupt snapshot JSON for {slug!r}: expected object")
+        raise RuntimeError(f"Corrupt snapshot JSON for {label!r}: expected object")
     return parsed
+
+
+def _load_snapshot_payload(snapshots_dir: pathlib.Path | None, raw_slug: str) -> dict[str, object] | None:
+    slug = unquote(raw_slug)
+    if not _SNAPSHOT_SLUG_RE.fullmatch(slug):
+        raise ValueError(f"Invalid snapshot section slug: {slug!r}")
+    return _read_bounded_json_object(snapshots_dir, pathlib.Path(slug) / "latest.json", slug)
+
+
+def _load_trace_payload(snapshots_dir: pathlib.Path | None, raw_name: str) -> dict[str, object] | None:
+    fname = validate_trace_filename(unquote(raw_name))
+    return _read_bounded_json_object(snapshots_dir, pathlib.Path("traces") / fname, fname)
 
 
 def _parse_bins(params: dict[str, list[str]]) -> int:
@@ -207,6 +220,8 @@ def _dispatch_api(
     snapshots_dir: pathlib.Path | None = None, live_enabled_sources: frozenset[str] | None = None,
     pipeline_health_cache: PipelineHealthCache | None = None,
 ) -> dict[str, object] | None:
+    if path.startswith(_TRACE_SNAPSHOT_PREFIX):
+        return _load_trace_payload(snapshots_dir, path[len(_TRACE_SNAPSHOT_PREFIX):])
     if path.startswith(_SNAPSHOT_PREFIX):
         return _resolve_snapshot_api(path[len(_SNAPSHOT_PREFIX):], analytics, snapshots_dir, live_enabled_sources, pipeline_health_cache)
     if path == "/api/sources":
