@@ -288,6 +288,30 @@ class DuckDbContextLoaderCoreTest(unittest.TestCase):
         self.assertIs(nz_ctx.normalize_by_active_entities, False)
         self.assertEqual(nz_ctx.target.points[-1], HistoryPoint(T0 + 900, None, 0))
 
+    def test_load_contexts_batch_matches_load_context_across_sources_and_regions(self) -> None:
+        with StateDb(self.store.state_db_path) as db:
+            db.replace_entity_hierarchy("nz_emi", [
+                *[HierarchyEntry("nz_emi", f"W{i}", "region", "West Coast", date(2020, 1, 1)) for i in range(4)],
+                *[HierarchyEntry("nz_emi", f"M{i}", "region", "Marlborough", date(2020, 1, 1)) for i in range(3)],
+                *[HierarchyEntry("nz_emi", f"W{i}", "total", "NZ", date(2020, 1, 1)) for i in range(4)],
+                *[HierarchyEntry("nz_emi", f"M{i}", "total", "NZ", date(2020, 1, 1)) for i in range(3)],
+            ])
+        obs = [Observation(T0 + s * 300, "nz_emi", f"W{i}", 10.0 + s, False, Quality.RECONCILED) for s in range(3) for i in range(4)]
+        obs += [Observation(T0 + s * 300, "nz_emi", f"M{i}", 20.0 + s, False, Quality.RECONCILED) for s in range(4) for i in range(3)]
+        obs.append(Observation(T0 + 900, "nz_emi", "W0", 13.0, False, Quality.RECONCILED))
+        obs += [Observation(T0 + s * 300, "heatpump", "HP1", 2.0 + s, False, Quality.RECONCILED) for s in range(4)]
+        self.store.write_observations(obs)
+        refs = (
+            SeriesRef("heatpump", "fleet_total"),
+            SeriesRef("nz_emi", "total"),
+            SeriesRef("nz_emi", "region", "West Coast"),
+            SeriesRef("nz_emi", "region", "Marlborough"),
+        )
+        batch = self.loader.load_contexts_batch(refs, T0 + 900, HistorySpec(1200))
+        for ref in refs:
+            expected = self.loader.load_context(ref, T0 + 900, HistorySpec(1200))
+            self.assertEqual(batch[expected.series], expected)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -68,6 +68,15 @@ class ContextLoader(ABC):
     @abstractmethod
     def load_context(self, series: SeriesRef, as_of_utc: int, history_spec: HistorySpec) -> ForecastContext: ...
 
+    def load_contexts_batch(
+        self, series_list: Sequence[SeriesRef], as_of_utc: int, history_spec: HistorySpec,
+    ) -> dict[SeriesRef, ForecastContext]:
+        out: dict[SeriesRef, ForecastContext] = {}
+        for ref in series_list:
+            ctx = self.load_context(ref, as_of_utc, history_spec)
+            out[ctx.series] = ctx
+        return out
+
     @abstractmethod
     def load_actual(self, series: SeriesRef, target_utc: int) -> HistoryPoint | None: ...
 

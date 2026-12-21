@@ -23,7 +23,7 @@ from forecasting.canonical import (
     CanonicalSeriesTarget,
     format_horizon_slug,
 )
-from forecasting.models import HistorySpec, require_aligned_span, require_quantile
+from forecasting.models import ForecastContext, HistorySpec, require_aligned_span, require_quantile
 from forecasting.scoring import EvaluatedSlot, WindowScoreSummary, compute_trailing_windows, evaluate_slots
 
 ACTIVE_MODEL_SCHEMA_VERSION: Final[int] = 1
@@ -191,12 +191,11 @@ def _build_forward_outlook(
 
 
 def _build_series_payload(
-    target: CanonicalSeriesTarget, forecast_log: ForecastLogStore, context_loader: ContextLoader,
+    target: CanonicalSeriesTarget, forecast_log: ForecastLogStore, ctx: ForecastContext,
     as_of_utc: int, window_days: int, horizon_seconds: int, target_quantile: float,
 ) -> dict[str, Any]:
     window_seconds = window_days * 86400
     start_target = as_of_utc - window_seconds + INTERVAL_SECONDS
-    ctx = context_loader.load_context(target.series, as_of_utc, HistorySpec(lookback_seconds=window_seconds))
     actuals_by_ts = {pt.timestamp_utc: pt.load_kw for pt in ctx.target.points}
     latest_actual_utc = max((ts for ts, val in actuals_by_ts.items() if val is not None), default=None)
     records = forecast_log.read_by_target_range(
@@ -318,18 +317,15 @@ def build_active_model_snapshot(
     target_tuple = tuple(targets)
     if not target_tuple or not all(isinstance(t, CanonicalSeriesTarget) for t in target_tuple):
         raise ValueError("targets must be a non-empty sequence of CanonicalSeriesTarget")
-    horizon = require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False)
-    quantile = require_quantile(target_quantile)
-    days = require_pos_int(window_days, "window_days")
-    now_dt = require_utc(clock.now_utc(), "clock.now_utc()")
+    horizon, quantile = require_aligned_span(horizon_seconds, "horizon_seconds", allow_zero=False), require_quantile(target_quantile)
+    days, now_dt = require_pos_int(window_days, "window_days"), require_utc(clock.now_utc(), "clock.now_utc()")
     as_of_utc = align_5m_floor(to_epoch_utc(now_dt))
+    contexts = context_loader.load_contexts_batch([t.series for t in target_tuple], as_of_utc, HistorySpec(days * 86400))
     series_payloads = [
-        _build_series_payload(t, forecast_log, context_loader, as_of_utc, days, horizon, quantile)
+        _build_series_payload(t, forecast_log, contexts[context_loader.resolve_series(t.series)], as_of_utc, days, horizon, quantile)
         for t in target_tuple
     ]
     return _assemble_snapshot(
-        now_dt, as_of_utc, horizon, quantile, days,
-        schedule_store.list_entries(horizon_seconds=horizon),
-        schedule_store.active_at(as_of_utc, horizon_seconds=horizon),
-        series_payloads, section_id=section_id,
+        now_dt, as_of_utc, horizon, quantile, days, schedule_store.list_entries(horizon_seconds=horizon),
+        schedule_store.active_at(as_of_utc, horizon_seconds=horizon), series_payloads, section_id=section_id,
     )

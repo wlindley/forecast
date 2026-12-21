@@ -82,6 +82,28 @@ def _target_obs_sql(
     return f"{guarded_sql} ORDER BY timestamp_utc", guarded_params
 
 
+def _batch_hier_obs_sql(
+    spec: SourceSpec, level: str, start_utc: int, end_utc: int, hier_spans: Sequence[ResolvedHierarchySpan],
+) -> tuple[str, list[object]]:
+    if not hier_spans:
+        return "SELECT 0 AS timestamp_utc, '' AS group_key, NULL AS load_kw, 0 AS active_entities WHERE FALSE", []
+    scan_start = _obs_scan_start(spec, level, start_utc)
+    join_sql, ent_where, ent_params = hier_join_clauses(hier_spans, scan_start, end_utc, keyed=True)
+    agg_sql = (
+        "SELECT o.timestamp_utc, h.group_key, SUM(o.load_kw) FILTER (WHERE NOT o.is_missing) AS load_kw, "
+        "COUNT(DISTINCT o.entity_id) FILTER (WHERE NOT o.is_missing) AS active_entities "
+        f"FROM v_observations o {join_sql} "
+        f"WHERE o.source = ? AND o.timestamp_utc >= ? AND o.timestamp_utc < ? {ent_where}"
+        "GROUP BY o.timestamp_utc, h.group_key"
+    )
+    params: list[object] = [spec.source_id, scan_start, end_utc, *ent_params]
+    guards = spec.hygiene.guards_for_level(level)
+    guarded_sql, guarded_params = wrap_guarded_5m_sql(
+        agg_sql, params, guards, start_utc, end_utc, include_group_key=True, interval_seconds=INTERVAL_SECONDS,
+    )
+    return f"{guarded_sql} ORDER BY group_key, timestamp_utc", guarded_params
+
+
 def _target_cov_sql(
     spec: SourceSpec, ref: SeriesRef, cov_name: str, agg: str, start_utc: int, end_utc: int,
     hier_spans: Sequence[ResolvedHierarchySpan],
@@ -272,6 +294,90 @@ class DuckDbContextLoader(ContextLoader):
             cohort_size = _cohort_size(con, resolved)
         target = SeriesHistory(resolved, start_utc, as_of_utc, points, covariates=covs)
         return ForecastContext(resolved, as_of_utc, spec.timezone, target, children, cohort_size, _resolve_normalize_flag(resolved, spec))
+
+    def _load_one_on_con(
+        self, con: duckdb.DuckDBPyConnection, spec: SourceSpec, resolved: SeriesRef,
+        as_of_utc: int, start_utc: int, end_utc: int, win_start: int, history_spec: HistorySpec,
+    ) -> ForecastContext:
+        spans = self._prepare_hier_spans(con, spec, resolved, win_start, end_utc)
+        points = self._query_points(con, spec, resolved, start_utc, end_utc, spans)
+        covs = self._query_covariates(con, spec, resolved, history_spec.covariates, start_utc, end_utc, spans)
+        children = self._query_children(con, spec, resolved, as_of_utc, history_spec, spans)
+        cohort_size = _cohort_size(con, resolved)
+        target = SeriesHistory(resolved, start_utc, as_of_utc, points, covariates=covs)
+        return ForecastContext(resolved, as_of_utc, spec.timezone, target, children, cohort_size, _resolve_normalize_flag(resolved, spec))
+
+    def _load_keyed_level_batch(
+        self, con: duckdb.DuckDBPyConnection, spec: SourceSpec, refs: Sequence[SeriesRef],
+        as_of_utc: int, start_utc: int, end_utc: int, win_start: int,
+    ) -> dict[SeriesRef, ForecastContext]:
+        level = refs[0].level
+        keys = tuple(r.key for r in refs if r.key is not None)
+        by_key: dict[str, list[HistoryPoint]] = {k: [] for k in keys}
+        if start_utc < end_utc and keys:
+            spans = self._store.prepare_hierarchy_map(
+                con, spec.source_id, level, tz=spec.timezone, start_utc=win_start, end_utc=end_utc, keys=keys,
+            )
+            sql, params = _batch_hier_obs_sql(spec, level, start_utc, end_utc, spans)
+            for row in con.execute(sql, params).fetchall():
+                pt = HistoryPoint(int(row[0]), None, 0) if row[2] is None else HistoryPoint(int(row[0]), float(row[2]), int(row[3]))
+                by_key.setdefault(str(row[1]), []).append(pt)
+        return {
+            ref: ForecastContext(
+                ref, as_of_utc, spec.timezone,
+                SeriesHistory(ref, start_utc, as_of_utc, tuple(by_key.get(ref.key or "", ()))),
+                normalize_by_active_entities=_resolve_normalize_flag(ref, spec),
+            )
+            for ref in refs
+        }
+
+    def _load_source_batch(
+        self, spec: SourceSpec, refs: Sequence[SeriesRef], as_of_utc: int, history_spec: HistorySpec,
+    ) -> dict[SeriesRef, ForecastContext]:
+        for cov in history_spec.covariates:
+            if cov not in spec.covariate_map:
+                raise ValueError(f"Unsupported covariate {cov!r} for source {spec.source_id!r}")
+        start_utc, end_utc = history_window_bounds(as_of_utc, history_spec.lookback_seconds)
+        child_lb = history_spec.effective_children_lookback_seconds
+        win_start = min(_obs_scan_start(spec, r.level, start_utc) for r in refs)
+        if history_spec.include_children and child_lb > 0 and any(r.level != "entity" for r in refs):
+            win_start = min(win_start, history_window_bounds(as_of_utc, child_lb)[0])
+        can_batch_hier = not history_spec.covariates and not history_spec.include_children
+        by_level: dict[str, list[SeriesRef]] = defaultdict(list)
+        for ref in refs:
+            by_level[ref.level].append(ref)
+        out: dict[SeriesRef, ForecastContext] = {}
+        with self._store.open_query_connection(
+            source=spec.source_id, start_utc=win_start, end_utc=end_utc,
+            include_covariates=bool(history_spec.covariates),
+            include_dimensions=any(r.level == "fixed_cohort" for r in refs),
+        ) as raw_con:
+            con = cast(duckdb.DuckDBPyConnection, raw_con)
+            for level, group in by_level.items():
+                is_keyed = level in spec.hierarchy_level_map and spec.hierarchy_level_map[level].default_key is None
+                if can_batch_hier and is_keyed and len(group) > 1:
+                    out.update(self._load_keyed_level_batch(con, spec, group, as_of_utc, start_utc, end_utc, win_start))
+                else:
+                    for ref in group:
+                        out[ref] = self._load_one_on_con(con, spec, ref, as_of_utc, start_utc, end_utc, win_start, history_spec)
+        return out
+
+    def load_contexts_batch(
+        self, series_list: Sequence[SeriesRef], as_of_utc: int, history_spec: HistorySpec,
+    ) -> dict[SeriesRef, ForecastContext]:
+        if not isinstance(history_spec, HistorySpec):
+            raise TypeError(f"history_spec must be HistorySpec, got {type(history_spec).__name__}")
+        grouped: dict[str, list[SeriesRef]] = defaultdict(list)
+        seen: set[SeriesRef] = set()
+        for ref in series_list:
+            resolved = self.resolve_series(ref)
+            if resolved not in seen:
+                seen.add(resolved)
+                grouped[resolved.source].append(resolved)
+        out: dict[SeriesRef, ForecastContext] = {}
+        for source_id, refs in grouped.items():
+            out.update(self._load_source_batch(self._get_spec(source_id), refs, as_of_utc, history_spec))
+        return out
 
     def load_actual(self, series: SeriesRef, target_utc: int) -> HistoryPoint | None:
         resolved = self.resolve_series(series)
