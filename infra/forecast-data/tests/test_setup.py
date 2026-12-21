@@ -56,6 +56,7 @@ class SystemdUnitsTest(unittest.TestCase):
         expected = {
             "forecast-data-poll-nz.timer": "*:0/5",
             "forecast-data-poll-heatpump.timer": "*:0/15",
+            "forecast-data-poll-nyiso.timer": "*:0/5",
             "forecast-data-forecast.timer": "*:0/5",
             "forecast-data-promote.timer": "Sun *-*-* 17:00:00 America/Los_Angeles",
             "forecast-data-reconcile.timer": "*-*-* 02:30:00 UTC",
@@ -68,10 +69,14 @@ class SystemdUnitsTest(unittest.TestCase):
                 target_service = unit["Timer"]["Unit"]
                 self.assertTrue(os.path.isfile(os.path.join(SYSTEMD_DIR, target_service)))
 
+    def test_nyiso_service_has_no_secret_file_condition(self):
+        raw = (SYSTEMD_DIR / "forecast-data-poll-nyiso.service").read_text(encoding="utf-8")
+        self.assertNotIn("ConditionFileNotEmpty", raw)
+
     def test_setup_enables_every_systemd_timer(self):
         setup_raw = (INFRA_DIR / "setup.sh").read_text(encoding="utf-8")
         timers = sorted(f for f in os.listdir(SYSTEMD_DIR) if f.endswith(".timer"))
-        self.assertGreaterEqual(len(timers), 6)
+        self.assertGreaterEqual(len(timers), 7)
         for timer in timers:
             with self.subTest(timer=timer):
                 self.assertIn(timer, setup_raw)

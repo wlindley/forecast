@@ -123,9 +123,15 @@ These interactive/secret steps cannot be automated in the repo script:
 5. **Restore data from GCS (or run initial backfill)** (on `agents-vm`):
    ```bash
    sudo systemctl stop forecast-data-poll-nz.timer forecast-data-poll-heatpump.timer \
-     forecast-data-reconcile.timer forecast-data-backup.timer
+     forecast-data-poll-nyiso.timer forecast-data-reconcile.timer forecast-data-backup.timer
    sudo -u forecast-data env $(sudo cat /etc/forecast-data/config.env) \
      /opt/forecast-data/venv/bin/python -m forecast_data.cli restore --snapshot latest --catch-up
    sudo systemctl start forecast-data-poll-nz.timer forecast-data-poll-heatpump.timer \
-     forecast-data-reconcile.timer forecast-data-backup.timer
+     forecast-data-poll-nyiso.timer forecast-data-reconcile.timer forecast-data-backup.timer
+   ```
+
+   For NYISO initial load (run the live poll **first** so `nyiso`'s `latest_utc` is current and does not pin the shared Data Granularity anchor to `2024-01-01` during backfill):
+   ```bash
+   sudo -u forecast-data bash -c 'set -a && source /etc/forecast-data/config.env && set +a && /opt/forecast-data/current/venv/bin/python -m forecast_data.cli poll --source nyiso --overlap-minutes 15'
+   sudo -u forecast-data bash -c 'set -a && source /etc/forecast-data/config.env && set +a && /opt/forecast-data/current/venv/bin/python -m forecast_data.cli backfill --source nyiso --start 2024-01-01 --workers 4'
    ```

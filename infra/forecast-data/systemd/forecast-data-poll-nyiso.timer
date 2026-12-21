@@ -1,0 +1,11 @@
+[Unit]
+Description=Run NYISO live load poller every 5 minutes
+
+[Timer]
+OnCalendar=*:0/5
+RandomizedDelaySec=15s
+Persistent=false
+Unit=forecast-data-poll-nyiso.service
+
+[Install]
+WantedBy=timers.target
