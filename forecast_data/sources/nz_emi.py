@@ -42,15 +42,22 @@ NZ_EMI_MIN_LOAD_KW = -2_000_000.0
 NZ_EMI_MAX_LOAD_KW = 2_000_000.0
 NZ_EMI_MIN_COVERAGE_RATIO = 0.85
 NZ_EMI_MIN_REFERENCE_ENTITIES = 50
+NZ_EMI_MIN_REGION_REFERENCE_ENTITIES = 2
 NZ_EMI_LOAD_CLEANER = LoadBoundsCleaner(min_load_kw=NZ_EMI_MIN_LOAD_KW, max_load_kw=NZ_EMI_MAX_LOAD_KW)
 NZ_EMI_COVERAGE_GUARD = TrailingCoverageGuard(
     levels=("total", "island"),
     min_coverage_ratio=NZ_EMI_MIN_COVERAGE_RATIO,
     min_reference_entities=NZ_EMI_MIN_REFERENCE_ENTITIES,
 )
+NZ_EMI_REGION_COVERAGE_GUARD = TrailingCoverageGuard(
+    levels=("region",),
+    min_coverage_ratio=NZ_EMI_MIN_COVERAGE_RATIO,
+    min_reference_entities=NZ_EMI_MIN_REGION_REFERENCE_ENTITIES,
+    rule_name="region_trailing_coverage",
+)
 NZ_EMI_HYGIENE = SourceHygienePolicy(
     observation_cleaners=(NZ_EMI_LOAD_CLEANER,),
-    series_guards=(NZ_EMI_COVERAGE_GUARD,),
+    series_guards=(NZ_EMI_COVERAGE_GUARD, NZ_EMI_REGION_COVERAGE_GUARD),
 )
 
 NZ_EMI_SPEC = SourceSpec(
@@ -75,6 +82,7 @@ NZ_EMI_SPEC = SourceSpec(
     supports_live=True,
     supports_reconcile=True,
     allow_public_entity_ids=True,
+    default_normalize_by_active_entities=False,
     default_workers=4,
     attribution="New Zealand Electricity Authority (EMI)",
     hygiene=NZ_EMI_HYGIENE,

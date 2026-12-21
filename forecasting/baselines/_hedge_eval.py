@@ -907,7 +907,10 @@ def slice_context_causal(context: ForecastContext, as_of_utc: int, lookback_seco
     start_utc = max(0, as_of_utc + INTERVAL_SECONDS - lookback_seconds)
     target = _slice_history(context.target, start_utc, as_of_utc)
     children = tuple(_slice_history(ch, start_utc, as_of_utc) for ch in context.children)
-    return ForecastContext(context.series, as_of_utc, context.timezone, target, children, context.cohort_size)
+    return ForecastContext(
+        context.series, as_of_utc, context.timezone, target, children, context.cohort_size,
+        normalize_by_active_entities=context.normalize_by_active_entities,
+    )
 
 
 def eval_generic_member(

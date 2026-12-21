@@ -130,7 +130,10 @@ def _build_bulk_loader(
     bulk_end = max_origin + INTERVAL_SECONDS
     bulk_lb = min(bulk_end, (max_origin - min_origin) + max_lb) if max_lb > 0 else 0
     ctx = context_loader.load_context(series, max_origin, HistorySpec(bulk_lb, covariates=covs))
-    rec = InMemorySeriesData(ctx.series, ctx.timezone, ctx.target.points, ctx.target.covariates, cohort_size=ctx.cohort_size)
+    rec = InMemorySeriesData(
+        ctx.series, ctx.timezone, ctx.target.points, ctx.target.covariates,
+        cohort_size=ctx.cohort_size, normalize_by_active_entities=ctx.normalize_by_active_entities,
+    )
     return InMemoryContextLoader([rec]), ctx.series
 
 

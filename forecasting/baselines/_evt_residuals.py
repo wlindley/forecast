@@ -33,7 +33,10 @@ def _slice_context(context: ForecastContext, as_of_utc: int, history_spec: Histo
     target = _slice_series_history(context.target, as_of_utc, history_spec.lookback_seconds)
     child_lb = history_spec.effective_children_lookback_seconds
     children = tuple(_slice_series_history(c, as_of_utc, child_lb) for c in context.children) if context.children else ()
-    return ForecastContext(context.series, as_of_utc, context.timezone, target, children, context.cohort_size)
+    return ForecastContext(
+        context.series, as_of_utc, context.timezone, target, children, context.cohort_size,
+        normalize_by_active_entities=context.normalize_by_active_entities,
+    )
 
 
 def _persistence_causal_residuals(

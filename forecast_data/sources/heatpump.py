@@ -85,6 +85,7 @@ HEATPUMP_SPEC = SourceSpec(
     supports_fleet_modes=True,
     supports_live=True,
     supports_reconcile=True,
+    default_normalize_by_active_entities=True,
     default_workers=4,
     attribution="HeatpumpMonitor.org / OpenEnergyMonitor",
     hygiene=HEATPUMP_HYGIENE,

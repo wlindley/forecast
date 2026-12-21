@@ -265,6 +265,7 @@ class SourceSpec:
     supports_live: bool = False
     supports_reconcile: bool = False
     allow_public_entity_ids: bool = False
+    default_normalize_by_active_entities: bool = False
     default_workers: int = 1
     attribution: str = ""
     hygiene: SourceHygienePolicy = SourceHygienePolicy()
@@ -276,7 +277,10 @@ class SourceSpec:
         _require_date(self.earliest_date, "earliest_date")
         require_non_empty_str(self.entity_level_label, "entity_level_label")
         require_pos_int(self.default_workers, "default_workers")
-        for flag in ("supports_fleet_modes", "supports_live", "supports_reconcile", "allow_public_entity_ids"):
+        for flag in (
+            "supports_fleet_modes", "supports_live", "supports_reconcile",
+            "allow_public_entity_ids", "default_normalize_by_active_entities",
+        ):
             if not isinstance(getattr(self, flag), bool):
                 raise ValueError(f"{flag} must be bool")
         if len({c.name for c in self.covariates}) != len(self.covariates):
