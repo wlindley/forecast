@@ -21,7 +21,7 @@ from issue_agent.agy_runner import AgyRunner, make_subprocess_exec, subprocess_e
 from issue_agent.app_token import DEFAULT_KEY_PATH, AppConfig, TokenCache
 from issue_agent.boundaries import (
     AgentRunner, EnvFactory, ManualStepSource, MonotonicClock, RunResult,
-    ShepherdPRSource, ThreadSource, WorkspaceFactory,
+    ShepherdPRSource, SubprocessExec, ThreadSource, WorkspaceFactory,
 )
 from issue_agent.github_source import GitHubSource, gh, make_gh_runner
 from issue_agent.manual_step_github import GitHubManualStepClient
@@ -50,6 +50,7 @@ DEFAULT_LOG_DIR = Path.home() / "logs" / "agent-runs"
 DEFAULT_MAX_WORKERS = 2
 DEFAULT_POLL_INTERVAL_S = 30.0
 DEFAULT_PICKUP_WINDOW_S = 45 * 60.0
+DEFAULT_VERIFIER_TIMEOUT_S = 10 * 60
 _DEFAULT_CLOCK = SystemClock()
 _TOKEN_ENV_KEYS = frozenset({"GH_TOKEN", "GITHUB_TOKEN"})
 
@@ -482,6 +483,14 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+def build_verifier_runner(
+    agy_exec: SubprocessExec,
+    chains: ModelChains,
+    timeout_s: int = DEFAULT_VERIFIER_TIMEOUT_S,
+) -> FallbackRunner:
+    return FallbackRunner(AgyRunner(agy_exec, timeout_s=require_pos_int(timeout_s, "timeout_s")), chains.heavy)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     env_factory: EnvFactory | None = None
@@ -502,7 +511,7 @@ def main(argv: list[str] | None = None) -> int:
         shepherd_runner,
         trust,
     )
-    verifier = ManualStepVerifier(manual_step_gh, runner, trust)
+    verifier = ManualStepVerifier(manual_step_gh, build_verifier_runner(agy_exec, chains), trust)
     workspace = GitCloneWorkspace(args.cwd, env_factory=env_factory)
     return dispatch(
         source, runner, trust, args.cwd, args.log_dir,
