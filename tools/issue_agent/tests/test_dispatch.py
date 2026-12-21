@@ -591,6 +591,23 @@ class ManualStepDispatchTest(unittest.TestCase):
             self.assertIn("RuntimeError", out.getvalue())
             self.assertNotIn("secret gh error", out.getvalue())
 
+    def test_build_verifier_runner_enforces_shorter_timeout(self) -> None:
+        from issue_agent.dispatch import DEFAULT_VERIFIER_TIMEOUT_S, build_verifier_runner
+        from issue_agent.model_policy import ModelChains
+        from issue_agent.tests.fakes import FakeExec
+
+        self.assertEqual(DEFAULT_VERIFIER_TIMEOUT_S, 600)
+        fake = FakeExec(stdout='{"status": "SUCCESS"}\n')
+        chains = ModelChains(("m1",), ("m1",))
+        res = build_verifier_runner(fake, chains).run("verify", "/w")
+        self.assertTrue(res.ok)
+        argv, cwd, timeout = fake.calls[0]
+        self.assertEqual(cwd, "/w")
+        self.assertEqual(timeout, 630)
+        self.assertIn("600s", argv)
+        with self.assertRaises(ValueError):
+            build_verifier_runner(fake, chains, timeout_s=0)
+
 
 if __name__ == "__main__":
     unittest.main()
