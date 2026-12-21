@@ -64,24 +64,21 @@ class NyisoCommonTest(unittest.TestCase):
             _row("11/02/2025 01:00:00", "EDT", "N.Y.C.", "61761", "4259.8"),
             _row("11/02/2025 01:00:00", "EST", "N.Y.C.", "61761", "4107.1"),
         ])
-        fb_batch = parse_pal_csv(
-            fb_raw, trading_date=fall_back, quality=Quality.RECONCILED,
-            include_entities=frozenset({"N.Y.C."}),
-        )
+        fb_batch = parse_pal_csv(fb_raw, trading_date=fall_back, quality=Quality.RECONCILED, include_entities=frozenset({"N.Y.C."}))
         self.assertEqual(len(fb_batch.observations), 300)
         fb_by_ts = {o.timestamp_utc: o for o in fb_batch.observations}
-        self.assertAlmostEqual(fb_by_ts[to_epoch_utc(datetime(2025, 11, 2, 5, 0, tzinfo=timezone.utc))].load_kw, 4_259_800.0)
-        self.assertAlmostEqual(fb_by_ts[to_epoch_utc(datetime(2025, 11, 2, 6, 0, tzinfo=timezone.utc))].load_kw, 4_107_100.0)
+        edt_kw = fb_by_ts[to_epoch_utc(datetime(2025, 11, 2, 5, 0, tzinfo=timezone.utc))].load_kw
+        est_kw = fb_by_ts[to_epoch_utc(datetime(2025, 11, 2, 6, 0, tzinfo=timezone.utc))].load_kw
+        assert edt_kw is not None and est_kw is not None
+        self.assertAlmostEqual(edt_kw, 4_259_800.0)
+        self.assertAlmostEqual(est_kw, 4_107_100.0)
 
         spring = date(2025, 3, 9)
         sp_raw = HEADER + "".join([
             _row("03/09/2025 01:55:00", "EST", "N.Y.C.", "61761", "4656.0"),
             _row("03/09/2025 03:00:00", "EDT", "N.Y.C.", "61761", "4632.0"),
         ])
-        sp_batch = parse_pal_csv(
-            sp_raw, trading_date=spring, quality=Quality.RECONCILED,
-            include_entities=frozenset({"N.Y.C."}),
-        )
+        sp_batch = parse_pal_csv(sp_raw, trading_date=spring, quality=Quality.RECONCILED, include_entities=frozenset({"N.Y.C."}))
         self.assertEqual(len(sp_batch.observations), 276)
 
     def test_parse_pal_csv_drops_off_grid_rtd_cam_timestamps(self) -> None:
