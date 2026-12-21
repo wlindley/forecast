@@ -31,7 +31,7 @@ on:
       series:
         description: "Comma-separated series refs (source/level[/key] or source:level[:key])"
         required: false
-        default: "heatpump/fleet_total,nz_emi/total/NZ"
+        default: "canonical"
         type: string
       start_date:
         description: "UTC ISO start date (YYYY-MM-DD)"
