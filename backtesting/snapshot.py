@@ -83,11 +83,31 @@ def _leaderboard_sort_key(res: SeriesModelResult) -> tuple[str, int, float, bool
     )
 
 
+def _geomean_wql(values: Sequence[float]) -> float:
+    if any(v <= 0.0 for v in values):
+        return 0.0
+    return math.exp(sum(math.log(v) for v in values) / len(values))
+
+
 def _best_result(sorted_results: Sequence[SeriesModelResult]) -> SeriesModelResult | None:
     if not sorted_results:
         return None
+    by_alias: dict[str, dict[str, list[float]]] = {}
+    for res in sorted_results:
+        wql = res.overall.normalized_pinball_pct
+        if wql is not None and math.isfinite(wql) and wql >= 0.0:
+            by_alias.setdefault(res.model_alias, {}).setdefault(res.series.canonical_id, []).append(wql)
+    if by_alias:
+        max_s = max(len(m) for m in by_alias.values())
+        winner_alias = min(
+            (a for a, m in by_alias.items() if len(m) == max_s),
+            key=lambda a: (_geomean_wql([sum(vs) / len(vs) for vs in by_alias[a].values()]), a),
+        )
+        pool = [r for r in sorted_results if r.model_alias == winner_alias]
+    else:
+        pool = list(sorted_results)
     return min(
-        sorted_results,
+        pool,
         key=lambda r: (
             r.overall.normalized_pinball_pct is None,
             0.0 if r.overall.normalized_pinball_pct is None else r.overall.normalized_pinball_pct,
@@ -261,17 +281,40 @@ def _opt_rank_metric(row: Mapping[str, Any], key: str) -> tuple[bool, float]:
     return (True, 0.0)
 
 
-def _best_leaderboard_row(rows: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+def _opt_float(row: Mapping[str, Any], key: str) -> float | None:
+    raw = row.get(key)
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw):
+        return float(raw)
+    return None
+
+
+def _best_balanced_leaderboard_model(
+    rows: Sequence[Mapping[str, Any]],
+) -> tuple[str, float | None, float | None] | None:
     if not rows:
         return None
-    return min(
-        rows,
-        key=lambda r: (
-            *_opt_rank_metric(r, "normalizedPinballPct"),
-            *_opt_rank_metric(r, "meanPinballKw"),
-            str(r["seriesId"]), int(r["horizonSeconds"]), float(r["targetQuantile"]), str(r["modelAlias"]),
-        ),
-    )
+    wql_by: dict[str, dict[str, list[float]]] = {}
+    cov_by: dict[str, dict[str, list[float]]] = {}
+    for r in rows:
+        alias, sid = str(r["modelAlias"]), str(r["seriesId"])
+        wql, cov = _opt_float(r, "normalizedPinballPct"), _opt_float(r, "coveragePct")
+        if wql is not None and wql >= 0.0:
+            wql_by.setdefault(alias, {}).setdefault(sid, []).append(wql)
+        if cov is not None:
+            cov_by.setdefault(alias, {}).setdefault(sid, []).append(cov)
+    if wql_by:
+        max_s = max(len(m) for m in wql_by.values())
+        alias = min(
+            (a for a, m in wql_by.items() if len(m) == max_s),
+            key=lambda a: (_geomean_wql([sum(vs) / len(vs) for vs in wql_by[a].values()]), a),
+        )
+        best_wql: float | None = _geomean_wql([sum(vs) / len(vs) for vs in wql_by[alias].values()])
+    else:
+        best_row = min(rows, key=lambda r: (*_opt_rank_metric(r, "meanPinballKw"), str(r["modelAlias"])))
+        alias, best_wql = str(best_row["modelAlias"]), None
+    c_map = cov_by.get(alias, {})
+    avg_cov = (sum(sum(vs) / len(vs) for vs in c_map.values()) / len(c_map)) if c_map else None
+    return alias, best_wql, avg_cov
 
 
 def _build_history_point(
@@ -292,16 +335,16 @@ def _build_history_point(
 def _build_summary_text(
     run_result: BacktestRunResult, leaderboard: Sequence[Mapping[str, Any]],
 ) -> str:
-    best = _best_leaderboard_row(leaderboard)
+    best = _best_balanced_leaderboard_model(leaderboard)
     if best is None:
         return f"Run {run_result.run_id} ({run_result.spec.mode.value}): no evaluated results."
+    alias, wql, cov = best
     model_count = len({str(r["modelAlias"]) for r in leaderboard})
-    wql, cov = best.get("normalizedPinballPct"), best.get("coveragePct")
-    wql_str = "n/a" if wql is None else f"{float(wql):.3f}%"
-    cov_str = "n/a" if cov is None else f"{float(cov):.1f}%"
+    wql_str = "n/a" if wql is None else f"{wql:.3f}%"
+    cov_str = "n/a" if cov is None else f"{cov:.1f}%"
     return (
         f"Run {run_result.run_id} ({run_result.spec.mode.value}) · "
-        f"{model_count} models · best: {best['modelAlias']} (wQL {wql_str}, cov {cov_str})"
+        f"{model_count} models · best: {alias} (wQL {wql_str}, cov {cov_str})"
     )
 
 
