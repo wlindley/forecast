@@ -574,6 +574,20 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
         self.assertEqual(err_res.returncode, 1)
         self.assertIn("::error::Qualitative code review failed: 0/10 · judge failed", err_res.stdout)
 
+    def test_backtest_sh_prunes_old_runs_and_preserves_current(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = Path(tmp) / "runs"
+            runs.mkdir()
+            for idx, name in enumerate(("r1", "r2", "r3", "r4", "r5")):
+                d = runs / name
+                d.mkdir()
+                ts = 1_700_000_000 + idx * 100
+                os.utime(d, (ts, ts))
+            res = _source_run(BACKTEST_SH, f'prune_old_runs "{runs}" 3 "r1"')
+            self.assertEqual(res.returncode, 0, res.stderr)
+            remaining = sorted(p.name for p in runs.iterdir())
+            self.assertEqual(remaining, ["r1", "r4", "r5"])
+
 
 if __name__ == "__main__":
     unittest.main()

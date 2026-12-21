@@ -299,32 +299,34 @@ def _merge_chunk_context(
                 bucket[cpt.timestamp_utc] = cpt
 
 
-def _load_chunked_series_record(
+def _load_chunked_series_records(
     loader: ContextLoader,
-    resolved: SeriesRef,
+    resolved_list: Sequence[SeriesRef],
     plan: ExportWindowPlan,
     staging_config: StagingConfig,
-) -> InMemorySeriesData:
-    points_by_ts: dict[int, HistoryPoint] = {}
-    cov_by_name: dict[str, dict[int, CovariatePoint]] = {c: {} for c in plan.covariates}
-    tz_name: str | None = None
-    cohort_size: int | None = None
-    normalize_flag: bool | None = None
+) -> list[InMemorySeriesData]:
+    points_by_ref: dict[SeriesRef, dict[int, HistoryPoint]] = {r: {} for r in resolved_list}
+    cov_by_ref: dict[SeriesRef, dict[str, dict[int, CovariatePoint]]] = {
+        r: {c: {} for c in plan.covariates} for r in resolved_list
+    }
+    meta_by_ref: dict[SeriesRef, tuple[str, int | None, bool | None]] = {}
     cur = plan.export_start_utc
     while cur <= plan.export_end_utc:
         chunk_end = min(cur + staging_config.chunk_seconds - INTERVAL_SECONDS, plan.export_end_utc)
         lb = chunk_end - cur + INTERVAL_SECONDS
-        ctx = loader.load_context(resolved, as_of_utc=chunk_end, history_spec=HistorySpec(lb, plan.covariates))
-        tz_name, cohort_size, normalize_flag = ctx.timezone, ctx.cohort_size, ctx.normalize_by_active_entities
-        _merge_chunk_context(ctx.target.points, ctx.target.covariates, plan, points_by_ts, cov_by_name)
+        batch = loader.load_contexts_batch(resolved_list, as_of_utc=chunk_end, history_spec=HistorySpec(lb, plan.covariates))
+        for ref in resolved_list:
+            ctx = batch[ref]
+            meta_by_ref[ref] = (ctx.timezone, ctx.cohort_size, ctx.normalize_by_active_entities)
+            _merge_chunk_context(ctx.target.points, ctx.target.covariates, plan, points_by_ref[ref], cov_by_ref[ref])
         cur = chunk_end + INTERVAL_SECONDS
-    assert tz_name is not None
-    ordered_pts = tuple(points_by_ts[ts] for ts in sorted(points_by_ts))
-    ordered_covs = tuple((c, tuple(cov_by_name[c][ts] for ts in sorted(cov_by_name[c]))) for c in sorted(cov_by_name))
-    return InMemorySeriesData(
-        resolved, tz_name, points=ordered_pts, covariates=ordered_covs,
-        cohort_size=cohort_size, normalize_by_active_entities=normalize_flag,
-    )
+    out: list[InMemorySeriesData] = []
+    for ref in resolved_list:
+        tz_name, cohort_size, normalize_flag = meta_by_ref[ref]
+        pts = tuple(points_by_ref[ref][ts] for ts in sorted(points_by_ref[ref]))
+        covs = tuple((c, tuple(cov_by_ref[ref][c][ts] for ts in sorted(cov_by_ref[ref][c]))) for c in sorted(cov_by_ref[ref]))
+        out.append(InMemorySeriesData(ref, tz_name, points=pts, covariates=covs, cohort_size=cohort_size, normalize_by_active_entities=normalize_flag))
+    return out
 
 
 def _serialize_series_record(rec: InMemorySeriesData) -> dict[str, Any]:
@@ -371,7 +373,7 @@ def _copy_bundled_artifacts(
 def _export_records_and_defaults(
     source_loader: ContextLoader, plan: ExportWindowPlan, staging_config: StagingConfig,
 ) -> tuple[list[InMemorySeriesData], list[list[str]]]:
-    records: list[InMemorySeriesData] = []
+    resolved_list: list[SeriesRef] = []
     seen_resolved: set[str] = set()
     default_keys: list[list[str]] = []
     for ref in plan.series:
@@ -380,7 +382,8 @@ def _export_records_and_defaults(
             default_keys.append([ref.source, ref.level, resolved.key])
         if resolved.canonical_id not in seen_resolved:
             seen_resolved.add(resolved.canonical_id)
-            records.append(_load_chunked_series_record(source_loader, resolved, plan, staging_config))
+            resolved_list.append(resolved)
+    records = _load_chunked_series_records(source_loader, resolved_list, plan, staging_config)
     return records, default_keys
 
 

@@ -76,6 +76,7 @@ class ShardedCliPipelineTest(unittest.TestCase):
                     reg=reg, clock=clock,
                 )
                 self.assertEqual(rc, 0, rerr)
+                self.assertTrue((shards_dir / sid / "traces.json").is_file())
 
             full_snap = root / "full-snap.json"
             mc, mout, merr = _invoke(
@@ -88,8 +89,11 @@ class ShardedCliPipelineTest(unittest.TestCase):
             )
             self.assertEqual(mc, 0, merr)
             self.assertTrue(json.loads(mout)["has_results"])
+            self.assertTrue((root / "merged-full" / "traces.json").is_file())
+            self.assertFalse((root / "merged-full" / "predictions.csv").exists())
             snap1 = json.loads(full_snap.read_text(encoding="utf-8"))
             self.assertEqual({r["modelAlias"] for r in snap1["payload"]["leaderboard"]}, {"persistence", "heavy_model"})
+            self.assertEqual({t["modelAlias"] for t in snap1["payload"]["traces"]}, {"persistence", "heavy_model"})
             self.assertEqual(snap1["payload"]["latestRun"]["failedModels"], [])
 
             partial_shards = root / "partial-shards"

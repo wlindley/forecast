@@ -178,6 +178,23 @@ cmd_prepare() {
   printf 'bundle_dir=%s\nhas_shards=%s\nmatrix=%s\n' "${bundle_dir}" "${has_shards}" "${matrix}" >> "${GITHUB_OUTPUT}"
 }
 
+prune_old_runs() {
+  local runs_dir=$1 keep=${2:-3} current_id=${3:-} kept=0 dir
+  [[ -d ${runs_dir} ]] || return 0
+  if [[ -n ${current_id} && -d "${runs_dir}/${current_id}" ]]; then
+    kept=1
+  fi
+  while IFS= read -r dir; do
+    [[ -n ${dir} ]] || continue
+    [[ -n ${current_id} && "$(basename "${dir}")" == "${current_id}" ]] && continue
+    if [[ ${kept} -lt ${keep} ]]; then
+      kept=$((kept + 1))
+    else
+      rm -rf "${dir}"
+    fi
+  done < <(find "${runs_dir}" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -rn | awk '{sub(/^[^ ]+ /, ""); print}')
+}
+
 cmd_evaluate() {
   local bundle_dir="${BT_BUNDLE_DIR:-${RUNNER_TEMP}/slice-bundle}"
   local shard_id="${BT_SHARD_ID:?BT_SHARD_ID is required}"
@@ -186,6 +203,7 @@ cmd_evaluate() {
   mkdir -p "${out_dir}"
   pip install --quiet -r requirements.txt
   python3 -m backtesting run-shard --bundle-dir "${bundle_dir}" --shard-id "${shard_id}" --out-dir "${out_dir}"
+  [[ -s "${out_dir}/traces.json" ]] && rm -f "${out_dir}/predictions.csv"
   printf 'out_dir=%s\n' "${out_dir}" >> "${GITHUB_OUTPUT}"
 }
 
@@ -228,6 +246,7 @@ cmd_merge_publish() {
   if [[ ${has_results} == "true" ]]; then
     SNAP_DIR="${snap_dir}" SUMMARY_MD="${summary_md}" cmd_publish
   fi
+  prune_old_runs "${FORECAST_BACKTEST_DIR}/runs" "${BT_KEEP_RUNS:-3}" "${run_id}"
   [[ -s ${summary_md} ]] && cat "${summary_md}" >> "${GITHUB_STEP_SUMMARY}"
   printf 'out_dir=%s\nhas_results=%s\n' "${out_dir}" "${has_results}" >> "${GITHUB_OUTPUT}"
 }

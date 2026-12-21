@@ -334,6 +334,45 @@ class ShardMergeTest(unittest.TestCase):
             merged = merge_pass_results(pass_plan, {shards[0].shard_id: sdir}, root / "merged")
             self.assertEqual({s.model_alias for s in merged.run_result.skipped_models}, {"flowstate_r1", "diurnal_ratio"})
 
+    def test_fast_model_chunking_heavy_series_batching_and_trainable_guard(self) -> None:
+        reg = _build_tiered_registry()
+        loader = _make_loader(T0, 4 * 288)
+        clock = FakeClock(datetime(2026, 1, 10, tzinfo=timezone.utc))
+        spec = ExperimentSpec(
+            "scale_shards", RunMode.VERIFY,
+            (
+                ModelCandidateSpec("persistence", "persistence", ModelKind.DIRECT),
+                ModelCandidateSpec("fast_two", "fast_two", ModelKind.DIRECT),
+                ModelCandidateSpec("heavy_a", "heavy_a", ModelKind.DIRECT),
+            ),
+            (SERIES_HP, SERIES_NZ),
+            HistorySubset(T0 + 86400, T0 + 3 * 86400),
+            WalkForwardPolicy("expanding", 86400, origin_stride_seconds=3600),
+        )
+        shards = plan_shards(spec, reg, max_fast_models_per_shard=1, max_heavy_series_per_shard=1)
+        self.assertEqual([s.shard_id for s in shards], ["fast-baselines-1", "fast-baselines-2", "heavy_a-s1", "heavy_a-s2"])
+        train_spec = replace(
+            spec, mode=RunMode.TRAIN_AND_VERIFY,
+            models=(ModelCandidateSpec("quantile_margin", "quantile_margin", ModelKind.TRAINABLE),),
+        )
+        t_shards = plan_shards(train_spec, reg, max_heavy_series_per_shard=1)
+        self.assertEqual([s.shard_id for s in t_shards], [FAST_SHARD_BASE_ID])
+        self.assertEqual(t_shards[0].spec.series, (SERIES_HP, SERIES_NZ))
+
+        pass_plan = PassPlan("main", "gha-scale", spec, False, None, shards)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mono = BacktestRunner(loader, forecaster_registry=reg, clock=clock).run(spec, run_id="gha-scale", out_dir=root / "mono")
+            sdirs: dict[str, Path] = {}
+            for shard in shards:
+                sdir = root / shard.shard_id
+                BacktestRunner(loader, forecaster_registry=reg, clock=clock).run(shard.spec, run_id=f"gha-{shard.shard_id}", out_dir=sdir)
+                sdirs[shard.shard_id] = sdir
+            merged = merge_pass_results(pass_plan, sdirs, root / "merged")
+            self.assertEqual(_normalize_result(merged.run_result.to_dict()), _normalize_result(mono.to_dict()))
+            partial = merge_pass_results(pass_plan, {k: v for k, v in sdirs.items() if k != "heavy_a-s2"}, root / "partial", allow_partial=True)
+            self.assertEqual(partial.missing_models, ("heavy_a",))
+
 
 if __name__ == "__main__":
     unittest.main()
