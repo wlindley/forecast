@@ -1,7 +1,7 @@
 import type { LocationHashPort } from "../boundaries/browser";
 import { SECTION_ID_RE } from "../data/types";
 
-export const DEFAULT_SECTION_ID = "overview";
+export const DEFAULT_SECTION_ID = "forecast";
 
 export interface ParsedRoute {
   readonly sectionId: string;

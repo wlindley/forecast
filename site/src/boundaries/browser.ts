@@ -58,6 +58,16 @@ export interface LocationHashPort {
   subscribe(listener: (hash: string) => void): () => void;
 }
 
+export type ThemeMode = "light" | "dark";
+
+export interface ThemePort {
+  prefersDark(): boolean;
+  subscribeSystem(listener: (dark: boolean) => void): () => void;
+  applyTheme(theme: ThemeMode): void;
+  readSaved(): ThemeMode | null;
+  writeSaved(theme: ThemeMode): void;
+}
+
 export interface BrowserPorts {
   readonly fetch: FetchPort;
   readonly timers: TimerPort;
@@ -68,7 +78,10 @@ export interface BrowserPorts {
   readonly reload: ReloadPort;
   readonly interaction: InteractionPort;
   readonly locationHash: LocationHashPort;
+  readonly theme?: ThemePort;
 }
+
+const DEFAULT_THEME_STORAGE_KEY = "forecast_status_theme_v1";
 
 function createSafeSessionStorage(): StoragePort {
   const safeCall = <T,>(fn: () => T, fallback: T): T => {
@@ -82,6 +95,41 @@ function createSafeSessionStorage(): StoragePort {
     getItem: (key) => safeCall(() => window.sessionStorage.getItem(key), null),
     setItem: (key, value) => safeCall(() => window.sessionStorage.setItem(key, value), undefined),
     removeItem: (key) => safeCall(() => window.sessionStorage.removeItem(key), undefined),
+  };
+}
+
+function createBrowserThemePort(storageKey = DEFAULT_THEME_STORAGE_KEY): ThemePort {
+  const getMedia = (): MediaQueryList | null =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-color-scheme: dark)")
+      : null;
+  return {
+    prefersDark: () => getMedia()?.matches ?? false,
+    subscribeSystem: (listener) => {
+      const media = getMedia();
+      if (!media) return () => {};
+      const onChange = (event: MediaQueryListEvent) => listener(event.matches);
+      media.addEventListener("change", onChange);
+      return () => media.removeEventListener("change", onChange);
+    },
+    applyTheme: (theme) => {
+      if (typeof document !== "undefined") document.documentElement.dataset.theme = theme;
+    },
+    readSaved: () => {
+      try {
+        const val = window.localStorage.getItem(storageKey);
+        return val === "light" || val === "dark" ? val : null;
+      } catch {
+        return null;
+      }
+    },
+    writeSaved: (theme) => {
+      try {
+        window.localStorage.setItem(storageKey, theme);
+      } catch {
+        return;
+      }
+    },
   };
 }
 
@@ -136,5 +184,6 @@ export function createBrowserPorts(): BrowserPorts {
         return () => window.removeEventListener("hashchange", onHash);
       },
     },
+    theme: createBrowserThemePort(),
   };
 }

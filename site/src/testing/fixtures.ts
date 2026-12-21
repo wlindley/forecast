@@ -152,7 +152,6 @@ function makeLeaderboardEntry(
       modelAlias: "margin_v2", seriesId: "heatpump:fleet_total", horizonSeconds: 3600, targetQuantile: 0.999,
       artifactId: "nightly-margin_v2-20261211", trainedAsOfUtc: MODELS_RUN_COMPLETED_UTC - 3600,
       trainedAsOfPacific: "2026-12-11T11:00:00-08:00",
-      gcsUri: "gs://forecast-artifacts/models/nightly-margin_v2-20261211.tar.gz",
     },
     monteCarlo: null,
     ...overrides,
@@ -176,7 +175,7 @@ export function makeSampleModelsPayload(overrides: Partial<ModelsPayload> = {}):
       savedArtifact: {
         modelAlias: "margin_v2", seriesId: "nz_emi:total:NZ", horizonSeconds: 14400, targetQuantile: 0.999,
         artifactId: "nightly-margin_v2-nz", trainedAsOfUtc: MODELS_RUN_COMPLETED_UTC - 3600,
-        trainedAsOfPacific: "2026-12-11T11:00:00-08:00", gcsUri: null,
+        trainedAsOfPacific: "2026-12-11T11:00:00-08:00",
       },
     }),
   ];

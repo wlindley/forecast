@@ -1,13 +1,9 @@
-import { ActiveModelPage } from "./ActiveModelPage";
-import { CodeQualityPage } from "./CodeQualityPage";
-import { CodeReviewPage } from "./CodeReviewPage";
-import { DataGranularityPage } from "./DataGranularityPage";
-import { ModelsPage } from "./ModelsPage";
-import { OpsHarnessPage } from "./OpsHarnessPage";
-import { OverviewPage } from "./OverviewPage";
-import { PipelineHealthPage } from "./PipelineHealthPage";
-import type { PageComponent, PageDefinition } from "./pageProps";
-import { SectionPlaceholderPage } from "./SectionPlaceholderPage";
+import { DataPage } from "./DataPage";
+import { ForecastPage } from "./ForecastPage";
+import { OpsPage } from "./OpsPage";
+import { QualityPage } from "./QualityPage";
+import type { ViewPageComponent, ViewPageDefinition } from "./pageProps";
+import { DEFAULT_VIEW_ID, type ViewId } from "../state/viewRoutes";
 
 export class DuplicatePageError extends Error {
   constructor(sectionId: string) {
@@ -16,43 +12,39 @@ export class DuplicatePageError extends Error {
   }
 }
 
-export class PageRegistry {
-  private readonly pages = new Map<string, PageComponent>();
-  private readonly fallback: PageComponent;
+export class ViewRegistry {
+  private readonly views = new Map<ViewId, ViewPageComponent>();
+  private readonly fallback: ViewPageComponent;
 
   constructor(
-    definitions: readonly PageDefinition[] = [],
-    fallback: PageComponent = SectionPlaceholderPage,
+    definitions: readonly ViewPageDefinition[] = [],
+    fallback: ViewPageComponent = ForecastPage,
   ) {
     this.fallback = fallback;
     for (const def of definitions) this.register(def);
   }
 
-  register(definition: PageDefinition): void {
-    if (this.pages.has(definition.sectionId)) {
-      throw new DuplicatePageError(definition.sectionId);
+  register(definition: ViewPageDefinition): void {
+    if (this.views.has(definition.viewId)) {
+      throw new DuplicatePageError(definition.viewId);
     }
-    this.pages.set(definition.sectionId, definition.Component);
+    this.views.set(definition.viewId, definition.Component);
   }
 
-  resolve(sectionId: string): PageComponent {
-    return this.pages.get(sectionId) ?? this.fallback;
+  resolve(viewId: ViewId): ViewPageComponent {
+    return this.views.get(viewId) ?? this.views.get(DEFAULT_VIEW_ID) ?? this.fallback;
   }
 
-  registeredIds(): readonly string[] {
-    return [...this.pages.keys()];
+  registeredIds(): readonly ViewId[] {
+    return [...this.views.keys()];
   }
 }
 
-export function createDefaultPageRegistry(): PageRegistry {
-  return new PageRegistry([
-    { sectionId: "overview", Component: OverviewPage },
-    { sectionId: "active_model", Component: ActiveModelPage },
-    { sectionId: "models", Component: ModelsPage },
-    { sectionId: "pipeline_health", Component: PipelineHealthPage },
-    { sectionId: "code_quality", Component: CodeQualityPage },
-    { sectionId: "code_review", Component: CodeReviewPage },
-    { sectionId: "ops_harness", Component: OpsHarnessPage },
-    { sectionId: "data_granularity", Component: DataGranularityPage },
+export function createDefaultViewRegistry(): ViewRegistry {
+  return new ViewRegistry([
+    { viewId: "forecast", Component: ForecastPage },
+    { viewId: "data", Component: DataPage },
+    { viewId: "quality", Component: QualityPage },
+    { viewId: "ops", Component: OpsPage },
   ]);
 }
