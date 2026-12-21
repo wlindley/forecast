@@ -16,6 +16,7 @@ from forecast_data.models import Entity, HierarchyEntry, Observation, Quality
 from forecast_data.state import StateDb
 from forecasting import (
     ArtifactProvenance,
+    ComputeTier,
     ForecasterRegistry,
     GcsCandidateRegistryStore,
     LocalForecasterStore,
@@ -27,7 +28,13 @@ from status_page.models import SectionSnapshot
 
 from backtesting import RunLock, compute_spec_sha256, load_experiment_spec
 from backtesting.cli import main
-from backtesting.tests.fixtures import T0, RecordingObjectStore, build_fast_direct_registry, build_test_registry
+from backtesting.tests.fixtures import (
+    T0,
+    QuantileMarginForecaster,
+    RecordingObjectStore,
+    build_fast_direct_registry,
+    build_test_registry,
+)
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 SMOKE_PRESET = REPO_ROOT / "backtesting" / "presets" / "canonical_smoke.yaml"
@@ -471,6 +478,8 @@ class CliRunEndToEndTest(unittest.TestCase):
             summary_md = root / "summary.md"
 
             fast_reg = build_fast_direct_registry()
+            heavy_stub = QuantileMarginForecaster(5.0, name="heavy_stub", compute_tier=ComputeTier.HEAVY)
+            fast_reg.register(heavy_stub.spec, lambda _p: heavy_stub)
             c1, out1, err1 = _invoke(
                 [
                     "run", "--mode", "verify", "--models", "all",
@@ -528,7 +537,7 @@ class CliRunEndToEndTest(unittest.TestCase):
             )
             self.assertEqual(c2, 0, err2)
             p2 = json.loads(out2)
-            self.assertEqual({r["model_alias"] for r in p2["results"]}, {"seasonal_quantile"})
+            self.assertEqual({r["model_alias"] for r in p2["results"]}, {"persistence", "seasonal_quantile"})
             self.assertEqual(p2["incremental"]["pinned_start_utc"], T0)
             self.assertEqual(p2["incremental"]["pinned_end_utc"], T0 + 6 * 86400)
             parsed_snap2 = SectionSnapshot.from_dict(json.loads(snap2.read_text(encoding="utf-8")))
