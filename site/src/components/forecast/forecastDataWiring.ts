@@ -24,10 +24,9 @@ import {
   type PhoneForecastTab,
 } from "./forecastState";
 import { resolveCompareSeriesId, resolveCompareSeriesIds } from "./compareModel";
-import type { ForecastWindow } from "./headroomModel";
+import { isSeriesScored, type ForecastWindow } from "./headroomModel";
 import {
   buildForecastLeaderboard,
-  findPersistenceWqlPct,
   resolveComparePair,
   sortForecastLeaderboard,
   type ForecastModelRow,
@@ -53,34 +52,11 @@ export interface ForecastViewModel {
   readonly compareSeriesId: string | null;
   readonly traceA: ModelsTrace | null;
   readonly traceB: ModelsTrace | null;
-  readonly persistenceWqlPct: number | null;
-  readonly persistenceByTs: ReadonlyMap<number, number>;
   readonly inspectedModel: ForecastModelRow | null;
   readonly inspectExplicit: boolean;
   readonly pendingActiveTraces: readonly string[];
   readonly pendingSparkTraces: readonly string[];
   readonly pendingCompareTraces: readonly string[];
-}
-
-function buildPersistenceMap(
-  modelsData: ModelsPayload | null,
-  seriesId: string,
-  traces: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
-): ReadonlyMap<number, number> {
-  const out = new Map<number, number>();
-  if (!modelsData || !seriesId) return out;
-  const raw = modelsData.traces.find(
-    (t) => t.seriesId === seriesId && t.modelAlias.toLowerCase().includes("persistence"),
-  );
-  if (!raw) return out;
-  const hydrated = hydrateModelsTrace(raw, traces);
-  for (const p of hydrated.detailTail) {
-    if (p.forecastKw !== null) out.set(p.tsUtc, p.forecastKw);
-  }
-  for (const b of hydrated.hourly) {
-    if (b.forecastAtMaxActualKw !== null) out.set(b.bucketStartUtc, b.forecastAtMaxActualKw);
-  }
-  return out;
 }
 
 function resolveInspectedModel(
@@ -98,14 +74,17 @@ function resolveInspectedModel(
 function collectPendingActiveTraces(
   activeData: ActiveModelPayload | null,
   mode: ActiveForecastMode,
+  win: ForecastWindow,
   selectedSeriesIds: readonly string[],
   singleSeriesId: string,
   traces: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
 ): readonly string[] {
   if (!activeData) return [];
-  const targetIds = mode === "single" ? (singleSeriesId ? [singleSeriesId] : []) : selectedSeriesIds;
-  return activeData.series
-    .filter((s) => targetIds.includes(s.seriesId) && Boolean(s.tracePath) && !traces[s.tracePath!])
+  const targets = mode === "blended"
+    ? activeData.series.filter((s) => isSeriesScored(s, win))
+    : activeData.series.filter((s) => (mode === "single" ? s.seriesId === singleSeriesId : selectedSeriesIds.includes(s.seriesId)));
+  return targets
+    .filter((s) => Boolean(s.tracePath) && !traces[s.tracePath!])
     .map((s) => s.tracePath!);
 }
 
@@ -207,7 +186,8 @@ export function buildForecastViewModel(
   const hydratedSeries = (hz.activeState.data?.series ?? []).map((s) => hydrateActiveSeries(s, traces));
   const allSeriesIds = hydratedSeries.map((s) => s.seriesId);
   const mode = resolveActiveMode(query.mode);
-  const selectedSeriesIds = resolveMultiSeriesSelection(query.series, allSeriesIds);
+  const win = resolveForecastWindow(query.win, hydratedSeries.some((s) => s.detail24h.length > 0));
+  const selectedSeriesIds = resolveMultiSeriesSelection(query.series, hydratedSeries, win);
   const singleSeriesId = resolveSingleSeriesId(query.single, allSeriesIds) ?? "";
   const activeChampId = hz.activeState.data?.activeForecaster?.forecasterId ?? hz.activeCard.activeForecasterId;
   const { canonicalRows, rows } = buildLeaderboardSlices(hz.modelsState.data, activeChampId, sortKey, sortDir);
@@ -215,12 +195,9 @@ export function buildForecastViewModel(
   const { model: inspectedModel, explicit: inspectExplicit } = resolveInspectedModel(query.inspect, canonicalRows);
   return {
     ...hz, ...cmp, mode, phoneTab: resolvePhoneTab(query.ftab),
-    win: resolveForecastWindow(query.win, hydratedSeries.some((s) => s.detail24h.length > 0)),
-    hydratedSeries, selectedSeriesIds, singleSeriesId, rows,
-    persistenceWqlPct: findPersistenceWqlPct(canonicalRows),
-    persistenceByTs: buildPersistenceMap(hz.modelsState.data, singleSeriesId, traces),
+    win, hydratedSeries, selectedSeriesIds, singleSeriesId, rows,
     inspectedModel, inspectExplicit,
-    pendingActiveTraces: collectPendingActiveTraces(hz.activeState.data, mode, selectedSeriesIds, singleSeriesId, traces),
+    pendingActiveTraces: collectPendingActiveTraces(hz.activeState.data, mode, win, selectedSeriesIds, singleSeriesId, traces),
     pendingSparkTraces: collectPendingSparkTraces(hz.cards, hz.horizon, sections, traces),
   };
 }

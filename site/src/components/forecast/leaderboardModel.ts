@@ -213,8 +213,3 @@ export function resolveComparePair(
     : (legB && valid.has(legB) && legB !== rawA ? legB : fallbackB);
   return [rawA, rawB];
 }
-
-export function findPersistenceWqlPct(rows: readonly ForecastModelRow[]): number | null {
-  const pers = rows.find((r) => r.modelAlias.toLowerCase().includes("persistence") || r.modelName.toLowerCase().includes("persistence"));
-  return pers?.normalizedPinballPct ?? null;
-}

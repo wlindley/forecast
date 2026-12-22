@@ -22,7 +22,6 @@ export interface SingleSeriesChartProps {
   readonly horizonSeconds: number;
   readonly seriesLabel: string;
   readonly win: ForecastWindow;
-  readonly showPersistence: boolean;
   readonly showOutlook: boolean;
   readonly scrubIndex: number;
   readonly timeZone?: string;
@@ -60,7 +59,6 @@ function SingleReadout({ point, seriesLabel }: { readonly point: SingleSeriesPoi
         <div className="readout-l2">
           <span className="ro-act">Actual {formatPowerKw(point.actualKw)}</span>
           <span className="ro-q">q99.9 {formatPowerKw(point.forecastKw)}</span>
-          {point.persistenceKw !== null && <span className="fc-ro-muted">Pers {formatPowerKw(point.persistenceKw)}</span>}
           {diff !== null && (
             <span className={isBreach ? "ro-breach" : "ro-margin"}>
               {isBreach ? `▲ Breach +${formatPowerKw(diff)}` : `Headroom ${formatPowerKw(-diff)}`}
@@ -72,12 +70,12 @@ function SingleReadout({ point, seriesLabel }: { readonly point: SingleSeriesPoi
   );
 }
 
-function nativeScale(model: SingleSeriesModel, showPersistence: boolean, showOutlook: boolean) {
+function nativeScale(model: SingleSeriesModel, showOutlook: boolean) {
   const pts = model.points;
   const outlook = showOutlook ? model.outlookPoints : [];
   const startUtc = pts[0].tsUtc;
   const endUtc = outlook.length > 0 ? Math.max(pts[pts.length - 1].tsUtc, outlook[outlook.length - 1].tsUtc) : pts[pts.length - 1].tsUtc;
-  const vals = [...pts.flatMap((p) => [p.actualKw, p.actualMinKw, p.forecastKw, showPersistence ? p.persistenceKw : null]), ...outlook.map((o) => o.forecastKw)].filter((v): v is number => v !== null && Number.isFinite(v));
+  const vals = [...pts.flatMap((p) => [p.actualKw, p.actualMinKw, p.forecastKw]), ...outlook.map((o) => o.forecastKw)].filter((v): v is number => v !== null && Number.isFinite(v));
   const yTicks = computeNiceTicks(Math.min(...vals), Math.max(...vals), 5);
   const minY = yTicks[0];
   const spanY = Math.max(1e-6, yTicks[yTicks.length - 1] - minY);
@@ -104,7 +102,7 @@ function NativeLoadAxes({ s, unit, scale, win, timeZone }: { readonly s: ReturnT
   );
 }
 
-function NativeLoadSvg({ model, s, markers, activeIdx, win, showPersistence, timeZone }: { readonly model: SingleSeriesModel; readonly s: ReturnType<typeof nativeScale>; readonly markers: readonly ChartSwitchMarker[]; readonly activeIdx: number; readonly win: ForecastWindow; readonly showPersistence: boolean; readonly timeZone?: string }): ReactElement {
+function NativeLoadSvg({ model, s, markers, activeIdx, win, timeZone }: { readonly model: SingleSeriesModel; readonly s: ReturnType<typeof nativeScale>; readonly markers: readonly ChartSwitchMarker[]; readonly activeIdx: number; readonly win: ForecastWindow; readonly timeZone?: string }): ReactElement {
   const pts = model.points;
   const active = pts[activeIdx];
   const ax = s.xOf(active.tsUtc);
@@ -117,7 +115,6 @@ function NativeLoadSvg({ model, s, markers, activeIdx, win, showPersistence, tim
     <svg viewBox={`0 0 ${SVG_W} ${SVG_H}`} role="img" aria-label={`Native ${model.scale.unit} Actual vs q99.9 forecast`}>
       <NativeLoadAxes s={s} unit={model.scale.unit} scale={model.scale} win={win} timeZone={timeZone} />
       {bandPoly && <polygon points={bandPoly} fill="var(--accent-bg)" opacity="0.65" />}
-      {showPersistence && <path d={buildLine(pts, (p) => p.persistenceKw, s.xOf, s.yOf)} fill="none" stroke="var(--baseline)" strokeWidth="1.5" strokeDasharray="4 3" />}
       {ribbons.map((d, idx) => <path key={idx} d={d} fill="var(--err)" fillOpacity="0.22" data-breach-ribbon="1" />)}
       <path d={buildLine(pts, (p) => p.actualKw, s.xOf, s.yOf)} fill="none" stroke="var(--actual-stroke)" strokeWidth="1.8" />
       <path d={buildLine(pts, (p) => p.forecastKw, s.xOf, s.yOf)} fill="none" stroke="var(--accent)" strokeWidth="2.1" strokeDasharray="6 3" />
@@ -176,10 +173,10 @@ function PinballSubChart({ points, markers, activeIdx, onScrubIndex, onScrubLock
   );
 }
 
-export function SingleSeriesChart({ model, timeline, horizonSeconds, seriesLabel, win, showPersistence, showOutlook, scrubIndex, timeZone, onScrubIndex, onScrubLockChange }: SingleSeriesChartProps): ReactElement {
+export function SingleSeriesChart({ model, timeline, horizonSeconds, seriesLabel, win, showOutlook, scrubIndex, timeZone, onScrubIndex, onScrubLockChange }: SingleSeriesChartProps): ReactElement {
   if (model.points.length === 0) return <div className="fc-status-note">Loading native load trace for {seriesLabel}…</div>;
   const activeIdx = Math.max(0, Math.min(model.points.length - 1, scrubIndex));
-  const s = nativeScale(model, showPersistence, showOutlook);
+  const s = nativeScale(model, showOutlook);
   const plotW = SVG_W - PAD_L - PAD_R;
   const loadMarkers = buildSwitchMarkers(timeline, horizonSeconds, [s.startUtc, s.endUtc], PAD_L, plotW, timeZone);
   const pinballMarkers = buildSwitchMarkers(timeline, horizonSeconds, model.points.map((p) => p.tsUtc), PAD_L, plotW, timeZone);
@@ -187,12 +184,11 @@ export function SingleSeriesChart({ model, timeline, horizonSeconds, seriesLabel
     <div data-chart-mode="single">
       <SingleReadout point={model.points[activeIdx]} seriesLabel={seriesLabel} />
       <ScrubPlotSurface pointCount={model.points.length} padLeft={PAD_L} padRight={PAD_R} viewBoxWidth={SVG_W} activeIndex={activeIdx} onScrubIndex={onScrubIndex} onScrubLockChange={onScrubLockChange} ariaLabel={`${seriesLabel} native load scrub surface`}>
-        <NativeLoadSvg model={model} s={s} markers={loadMarkers} activeIdx={activeIdx} win={win} showPersistence={showPersistence} timeZone={timeZone} />
+        <NativeLoadSvg model={model} s={s} markers={loadMarkers} activeIdx={activeIdx} win={win} timeZone={timeZone} />
       </ScrubPlotSurface>
       <div className="fc-chart-legend">
         <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--actual" />Actual</span>
         <span className="fc-legend-item"><span className="fc-legend-line" />q99.9 Forecast</span>
-        {showPersistence && <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--median" />Persistence</span>}
         {showOutlook && <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--outlook" />Outlook</span>}
         <span className="fc-legend-item"><span className="fc-legend-band--breach" />Exceedance (Actual &gt; q99.9)</span>
         {loadMarkers.length > 0 && <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--switch" />Model switch</span>}

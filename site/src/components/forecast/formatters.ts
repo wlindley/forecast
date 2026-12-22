@@ -88,13 +88,6 @@ export function formatBreachRatio(
   return compact ? `${b}b / ${formatInt(slots)}` : `${b} breaches / ${formatInt(slots)}`;
 }
 
-export function formatPersistenceDelta(deltaPct: number | null): string {
-  if (deltaPct === null || !Number.isFinite(deltaPct)) return "Equal-weighted suite";
-  if (deltaPct > 0) return `+${deltaPct.toFixed(1)}% worse vs pers.`;
-  if (deltaPct < 0) return `${deltaPct.toFixed(1)}% better vs pers.`;
-  return "0.0% vs pers.";
-}
-
 export function formatDurationSec(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return "—";
   if (seconds < 60) return `${seconds.toFixed(1)}s`;

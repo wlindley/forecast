@@ -4,7 +4,6 @@ import { makeSectionSnapshot } from "../../testing/fixtures";
 import {
   formatBreachRatio,
   formatMarginPct,
-  formatPersistenceDelta,
   formatPowerKw,
   inferAbstainedSlots,
   pickPowerScale,
@@ -275,27 +274,24 @@ describe("signed-load-safe headroom engine", () => {
     });
     const payload = makeActivePayload([s1, s2]);
     const env = buildBlendedEnvelope(payload, [s1, s2], "30d");
-    const kpis = buildSuiteKpis(payload, [s1, s2], [s1.seriesId, s2.seriesId], env, "30d", 0.08);
+    const kpis = buildSuiteKpis(payload, [s1, s2], [s1.seriesId, s2.seriesId], env, "30d");
     expect(kpis.totalBreaches).toBe(22);
     expect(kpis.totalSlots).toBe(17280);
     expect(kpis.worstSeries?.shortLabel).toBe("ERCOT");
-    expect(kpis.deltaVsPersistencePct).not.toBeNull();
-    expect(kpis.deltaVsPersistencePct!).toBeLessThan(0);
+    expect(kpis.geoMeanWqlPct).toBeCloseTo(Math.sqrt(0.036 * 0.05), 5);
 
     const multi = buildMultiSeriesTimeline([s1, s2], [s1.seriesId, s2.seriesId], "30d", BASE_UTC);
     expect(multi.timestamps.length).toBeGreaterThan(0);
     expect(multi.seriesMeta).toHaveLength(2);
     expect(multi.contributions[1].peakLoadKw).toBe(41_000_000);
 
-    const persMap = new Map<number, number>([[BASE_UTC - 3600, 990]]);
-    const single = buildSingleSeriesModel(s1, "24h", BASE_UTC, 0.999, false, persMap);
+    const single = buildSingleSeriesModel(s1, "24h", BASE_UTC, 0.999, false);
     expect(single.points).toHaveLength(2);
-    expect(single.points[0].persistenceKw).toBe(990);
     expect(single.points[1].isBreach).toBe(true);
     expect(single.points[1].shortfallKw).toBeGreaterThan(0);
   });
 
-  it("formats abstention-aware breach ratios and persistence delta labels clearly", () => {
+  it("formats abstention-aware breach ratios clearly", () => {
     expect(inferAbstainedSlots(7958, 74)).toBe(7884);
     expect(inferAbstainedSlots(74, 7958)).toBe(7884);
     expect(inferAbstainedSlots(8640, 8640)).toBe(0);
@@ -307,11 +303,6 @@ describe("signed-load-safe headroom engine", () => {
     expect(formatBreachRatio(4, 7958, 7884, true)).toBe("4b · 7,884 abst / 7,958");
     expect(formatBreachRatio(4, null, 7884)).toBe("4 breaches · 7,884 abst.");
     expect(formatBreachRatio(4, null, 7884, true)).toBe("4b · 7,884 abst");
-
-    expect(formatPersistenceDelta(1602)).toBe("+1602.0% worse vs pers.");
-    expect(formatPersistenceDelta(-38)).toBe("-38.0% better vs pers.");
-    expect(formatPersistenceDelta(0)).toBe("0.0% vs pers.");
-    expect(formatPersistenceDelta(null)).toBe("Equal-weighted suite");
   });
 
   it("resolves horizon sparklines from summary -> companion headroom30d -> client hourly30d", () => {
