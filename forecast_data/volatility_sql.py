@@ -69,10 +69,14 @@ def _clamp_r2(val: object) -> float | None:
 def load_hour_map(con: QueryCon, tz: str, start_utc: int, end_utc: int) -> None:
     zone = ZoneInfo(tz)
     first_hr = (start_utc // 3600) * 3600
-    rows = [(hr, datetime.fromtimestamp(hr, tz=timezone.utc).astimezone(zone).hour) for hr in range(first_hr, end_utc, 3600)]
+    hours = list(range(first_hr, end_utc, 3600))
     con.execute("CREATE OR REPLACE TEMP TABLE _hour_map (hour_epoch BIGINT, local_hour TINYINT)")
-    if rows:
-        con.executemany("INSERT INTO _hour_map VALUES (?, ?)", rows)
+    if hours:
+        local_hours = [datetime.fromtimestamp(hr, tz=timezone.utc).astimezone(zone).hour for hr in hours]
+        con.execute(
+            "INSERT INTO _hour_map SELECT UNNEST(CAST(? AS BIGINT[])), UNNEST(CAST(? AS TINYINT[]))",
+            [hours, local_hours],
+        )
 
 
 def _assemble_rows(

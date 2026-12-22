@@ -15,14 +15,43 @@ from forecasting import (
     CANONICAL_TARGET_QUANTILE,
     CandidateRecord,
     CandidateRegistry,
+    ComputeTier,
     ForecasterRegistry,
+    ForecasterSpec,
     require_aligned_span,
 )
 
 from backtesting.specs import ModelCandidateSpec, ModelKind, RunMode
 
 _DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[1]
-_ALLOWED_REASONS = frozenset({"missing_from_candidates", "window_mismatch", "source_modified"})
+_ALLOWED_REASONS = frozenset({
+    "missing_from_candidates",
+    "window_mismatch",
+    "source_modified",
+    "shared_source_modified",
+})
+_RUNTIME_PACKAGE_PREFIXES = ("forecasting/", "backtesting/", "forecast_data/", "forecast_common/")
+_IGNORED_RUNTIME_FILES = frozenset({
+    "forecasting/__init__.py",
+    "forecasting/__main__.py",
+    "forecasting/_horizon_cli.py",
+    "forecasting/artifact_store.py",
+    "forecasting/baselines/__init__.py",
+    "forecasting/boundaries/__init__.py",
+    "forecasting/boundaries/stores.py",
+    "forecasting/candidate_store.py",
+    "forecasting/cli.py",
+    "forecasting/forecast_log.py",
+    "forecasting/promotion.py",
+    "forecasting/runner.py",
+    "forecasting/schedule_store.py",
+    "forecasting/snapshot.py",
+    "forecasting/sqlite_schema.py",
+})
+_BASELINE_HELPER_PREFIX_MODELS: dict[str, str] = {
+    "_evt_": "evt_pot_residual",
+    "_hedge_": "pinball_hedge_ensemble",
+}
 
 __all__ = [
     "IncrementalPlan",
@@ -262,29 +291,115 @@ def _covered_model_keys(
     return any_window, pinned_window
 
 
+@dataclass(frozen=True)
+class _ModelOwnershipIndex:
+
+    by_src: dict[str, set[tuple[ModelKind, str]]]
+    by_dir_stem: dict[tuple[str, str], set[tuple[ModelKind, str]]]
+    by_name: dict[str, set[tuple[ModelKind, str]]]
+    tier_by_key: dict[tuple[ModelKind, str], ComputeTier]
+    src_by_key: dict[tuple[ModelKind, str], str | None]
+
+
+@dataclass(frozen=True)
+class _ChangeImpact:
+
+    direct_models: frozenset[str]
+    fast_cascade: bool
+    shared_all: bool
+    source_by_model: dict[str, str | None]
+
+
+def _build_ownership_index(reg: ForecasterRegistry, root: Path) -> _ModelOwnershipIndex:
+    by_src: dict[str, set[tuple[ModelKind, str]]] = {}
+    by_dir_stem: dict[tuple[str, str], set[tuple[ModelKind, str]]] = {}
+    by_name: dict[str, set[tuple[ModelKind, str]]] = {}
+    tier_by_key: dict[tuple[ModelKind, str], ComputeTier] = {}
+    src_by_key: dict[tuple[ModelKind, str], str | None] = {}
+    for model_kind, specs in ((ModelKind.DIRECT, reg.specs), (ModelKind.TRAINABLE, reg.trainable_specs)):
+        for spec in specs:
+            key = (model_kind, spec.name)
+            src = resolve_model_source_path(reg, spec.name, model_kind, root)
+            tier_by_key[key] = spec.compute_tier
+            src_by_key[key] = src
+            by_name.setdefault(spec.name, set()).add(key)
+            if src is None:
+                continue
+            by_src.setdefault(src, set()).add(key)
+            posix = PurePosixPath(src)
+            if posix.suffix == ".py" and not posix.stem.startswith("_"):
+                by_dir_stem.setdefault((posix.parent.as_posix(), posix.stem), set()).add(key)
+    return _ModelOwnershipIndex(by_src, by_dir_stem, by_name, tier_by_key, src_by_key)
+
+
+def _match_private_helper(path: str, index: _ModelOwnershipIndex) -> set[tuple[ModelKind, str]]:
+    posix = PurePosixPath(path)
+    filename = posix.name
+    if not filename.endswith(".py") or not filename.startswith("_") or filename.startswith("__"):
+        return set()
+    parent = posix.parent.as_posix()
+    if parent == "forecasting/baselines":
+        for prefix, model_name in _BASELINE_HELPER_PREFIX_MODELS.items():
+            if filename.startswith(prefix) and model_name in index.by_name:
+                return set(index.by_name[model_name])
+    matches = [
+        keys for (p_dir, stem), keys in index.by_dir_stem.items()
+        if p_dir == parent and filename.startswith(f"_{stem}_")
+    ]
+    return set(matches[0]) if len(matches) == 1 else set()
+
+
+def _is_ignored_changed_path(path: str) -> bool:
+    if not path.endswith(".py"):
+        return True
+    if not path.startswith(_RUNTIME_PACKAGE_PREFIXES):
+        return True
+    return "/tests/" in f"/{path}" or path in _IGNORED_RUNTIME_FILES
+
+
+def _classify_changed_files(
+    reg: ForecasterRegistry, kind: ModelKind, changed_set: frozenset[str], root: Path,
+) -> _ChangeImpact:
+    if not changed_set:
+        return _ChangeImpact(frozenset(), False, False, {})
+    index = _build_ownership_index(reg, root)
+    directly_modified: set[tuple[ModelKind, str]] = set()
+    shared_all = False
+    for path in changed_set:
+        matched = index.by_src.get(path) or _match_private_helper(path, index)
+        if matched:
+            directly_modified.update(matched)
+        elif not _is_ignored_changed_path(path):
+            shared_all = True
+    direct_models = frozenset(name for k, name in directly_modified if k is kind)
+    fast_cascade = any(index.tier_by_key[key] is ComputeTier.FAST for key in directly_modified if key[0] is kind)
+    source_by_model = {name: src for (k, name), src in index.src_by_key.items() if k is kind}
+    return _ChangeImpact(direct_models, fast_cascade, shared_all, source_by_model)
+
+
 def _select_model_if_needed(
-    forecaster_registry: ForecasterRegistry,
-    name: str,
-    version: str,
+    spec: ForecasterSpec,
     kind: ModelKind,
     *,
     any_cov: set[tuple[str, str]],
     pin_cov: set[tuple[str, str]],
-    changed_set: frozenset[str],
-    root: Path,
+    impact: _ChangeImpact,
 ) -> SelectedModelReason | None:
-    key = (name, version)
+    key = (spec.name, spec.version)
     reasons: list[str] = []
     if key not in any_cov:
         reasons.append("missing_from_candidates")
     elif key not in pin_cov:
         reasons.append("window_mismatch")
-    src = resolve_model_source_path(forecaster_registry, name, kind, root) if changed_set else None
-    if src is not None and src in changed_set:
+    is_direct = spec.name in impact.direct_models
+    if is_direct:
         reasons.append("source_modified")
+    if impact.shared_all or (impact.fast_cascade and spec.compute_tier is ComputeTier.FAST and not is_direct):
+        reasons.append("shared_source_modified")
     if not reasons:
         return None
-    return SelectedModelReason(ModelCandidateSpec(name, name, kind), version, tuple(reasons), src)
+    src = impact.source_by_model.get(spec.name)
+    return SelectedModelReason(ModelCandidateSpec(spec.name, spec.name, kind), spec.version, tuple(reasons), src)
 
 
 def _validate_plan_inputs(
@@ -312,6 +427,7 @@ def _partition_incremental_models(
     any_cov: set[tuple[str, str]], pin_cov: set[tuple[str, str]], changed_set: frozenset[str], root: Path,
 ) -> tuple[tuple[SelectedModelReason, ...], tuple[str, ...], tuple[tuple[str, str], ...]]:
     specs = reg.trainable_specs if kind is ModelKind.TRAINABLE else reg.specs
+    impact = _classify_changed_files(reg, kind, changed_set, root)
     selected: list[SelectedModelReason] = []
     skipped: list[str] = []
     incompatible: list[tuple[str, str]] = []
@@ -320,9 +436,7 @@ def _partition_incremental_models(
         if not ok:
             incompatible.append((spec.name, reason or "incompatible horizon"))
             continue
-        picked = _select_model_if_needed(
-            reg, spec.name, spec.version, kind, any_cov=any_cov, pin_cov=pin_cov, changed_set=changed_set, root=root,
-        )
+        picked = _select_model_if_needed(spec, kind, any_cov=any_cov, pin_cov=pin_cov, impact=impact)
         (selected.append(picked) if picked is not None else skipped.append(spec.name))
     return tuple(selected), tuple(skipped), tuple(incompatible)
 
