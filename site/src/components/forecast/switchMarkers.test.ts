@@ -72,10 +72,23 @@ describe("SwitchMarkerLines", () => {
     expect(html).toContain('stroke="var(--warn)"');
     expect(html).toContain('stroke-dasharray="4 3"');
     expect(html).toContain('y="29"');
-    expect(html).toContain('y="40"');
+    expect(html).toContain('y="41"');
     expect(html).toContain('x="676"');
     expect(html).toContain('text-anchor="end"');
     expect(html).toContain("<title>Switch to alpha</title>");
+  });
+
+  it("staggers long switch labels separated by >80px whose bounding boxes still overlap near the right edge", () => {
+    const markers = [
+      { key: "1-kalman", x: 540, label: "fixed_kalman_seasonal@1", tooltip: "Switch to kalman" },
+      { key: "2-knn", x: 685, label: "knn_trajectory_analog@1", tooltip: "Switch to knn" },
+    ];
+    const html = renderToStaticMarkup(
+      createElement("svg", null, createElement(SwitchMarkerLines, { markers, topY: 18, bottomY: 202, rightX: 706, showLabels: true })),
+    );
+    expect(html).toContain('y="29"');
+    expect(html).toContain('y="41"');
+    expect(html).toContain('text-anchor="end"');
   });
 
   it("omits text labels when showLabels is false and renders nothing for empty markers", () => {
