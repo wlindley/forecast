@@ -189,6 +189,20 @@ class RecordsAndSpecsTest(unittest.TestCase):
         self.assertIn("GcsCliObjectStore", forecast_data.__all__)
         self.assertTrue(issubclass(forecast_data.GcsCliObjectStore, forecast_data.ObjectStore))
 
+    def test_source_spec_last_completed_local_date(self) -> None:
+        ny_spec = SourceSpec("nyiso", "NYISO", "America/New_York", date(2001, 5, 26))
+        utc_spec = SourceSpec("heatpump", "HP", "UTC", date(2020, 1, 1))
+        nz_spec = SourceSpec("nz_emi", "NZ", "Pacific/Auckland", date(2020, 9, 10))
+        t_early_utc = datetime(2026, 12, 22, 3, 35, tzinfo=timezone.utc)
+        self.assertEqual(ny_spec.last_completed_local_date(t_early_utc), date(2026, 12, 20))
+        self.assertEqual(utc_spec.last_completed_local_date(t_early_utc), date(2026, 12, 21))
+        self.assertEqual(nz_spec.last_completed_local_date(t_early_utc), date(2026, 12, 21))
+        t_nz_next_day = datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc)
+        self.assertEqual(nz_spec.last_completed_local_date(t_nz_next_day), date(2026, 12, 21))
+        self.assertEqual(utc_spec.last_completed_local_date(t_nz_next_day), date(2026, 12, 20))
+        with self.assertRaises(ValueError):
+            ny_spec.last_completed_local_date(datetime(2026, 12, 22, 3, 35))
+
 
 if __name__ == "__main__":
     unittest.main()
