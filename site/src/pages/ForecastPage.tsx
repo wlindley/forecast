@@ -23,19 +23,37 @@ function SectionStateCard({ title, phase, message }: { readonly title: string; r
   );
 }
 
+function collectPendingCompanions(
+  vm: ForecastViewModel,
+  sections: ViewPageProps["sections"],
+): readonly string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (id: string | null, path: string | null): void => {
+    if (!id || !path || sections[id] || seen.has(id)) return;
+    seen.add(id);
+    out.push(`${id}=${path}`);
+  };
+  for (const card of vm.cards) add(card.preloadActiveId, card.preloadActivePath);
+  add(vm.activeCard.activeCompanionId, vm.activeCard.activeCompanionPath);
+  add(vm.activeCard.modelsCompanionId, vm.activeCard.modelsCompanionPath);
+  return out;
+}
+
 function useForecastSideEffects(
   vm: ForecastViewModel,
   sections: ViewPageProps["sections"],
   onLoadCompanion: ViewPageProps["onLoadCompanion"],
   onLoadTrace: ViewPageProps["onLoadTrace"],
 ): void {
-  const { activeCompanionId: aId, activeCompanionPath: aPath, modelsCompanionId: mId, modelsCompanionPath: mPath } = vm.activeCard;
-  const needA = Boolean(aId && aPath && !sections[aId]);
-  const needM = Boolean(mId && mPath && !sections[mId]);
+  const companionKey = collectPendingCompanions(vm, sections).join("|");
   useEffect(() => {
-    if (needA && aId && aPath) onLoadCompanion(aId, aPath);
-    if (needM && mId && mPath) onLoadCompanion(mId, mPath);
-  }, [aId, aPath, mId, mPath, needA, needM, onLoadCompanion]);
+    if (!companionKey) return;
+    for (const item of companionKey.split("|")) {
+      const eq = item.indexOf("=");
+      if (eq > 0) onLoadCompanion(item.slice(0, eq), item.slice(eq + 1));
+    }
+  }, [companionKey, onLoadCompanion]);
   const traceKey = [...vm.pendingActiveTraces, ...vm.pendingCompareTraces].join("|");
   useEffect(() => {
     if (!traceKey) return;
@@ -111,14 +129,11 @@ export function ForecastPage({ sections, traces, query, nowMs, timeZone, onNavig
 
   const handleSelectHorizon = (slug: HorizonSlug): void => {
     onQueryChange({ horizon: slug });
-    const card = vm.cards.find((c) => c.slug === slug);
-    if (card?.activeCompanionId && card.activeCompanionPath && !sections[card.activeCompanionId]) onLoadCompanion(card.activeCompanionId, card.activeCompanionPath);
-    if (card?.modelsCompanionId && card.modelsCompanionPath && !sections[card.modelsCompanionId]) onLoadCompanion(card.modelsCompanionId, card.modelsCompanionPath);
+    const c = vm.cards.find((card) => card.slug === slug);
+    if (c?.activeCompanionId && c.activeCompanionPath && !sections[c.activeCompanionId]) onLoadCompanion(c.activeCompanionId, c.activeCompanionPath);
+    if (c?.modelsCompanionId && c.modelsCompanionPath && !sections[c.modelsCompanionId]) onLoadCompanion(c.modelsCompanionId, c.modelsCompanionPath);
   };
-  const handleSort = (k: LeaderboardSortKey): void => {
-    if (k === sortKey) setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
-    else { setSortKey(k); setSortDir(DEFAULT_SORT_DIR[k]); }
-  };
+  const handleSort = (k: LeaderboardSortKey): void => (k === sortKey ? setSortDir((p) => (p === "asc" ? "desc" : "asc")) : (setSortKey(k), setSortDir(DEFAULT_SORT_DIR[k])));
   const handleSetCompareA = (alias: string): void => onQueryChange({ cmpA: alias, cmpB: (alias === vm.compareB ? vm.compareA : vm.compareB) ?? null, cmp: null });
   const handleSetCompareB = (alias: string): void => onQueryChange({ cmpA: (alias === vm.compareA ? vm.compareB : vm.compareA) ?? null, cmpB: alias, cmp: null });
   return (

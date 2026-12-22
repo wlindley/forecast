@@ -10,7 +10,8 @@ import type {
 } from "../../data/types";
 import { parseActiveModelPayload, parseActiveModelTraceShard } from "../../data/activeModelValidator";
 import { parseModelsPayload, parseModelsTrace } from "../../data/modelsValidator";
-import type { ForecastWindow } from "./headroomModel";
+import { inferAbstainedSlots } from "./formatters";
+import { resolveHorizonSparkline, type ForecastWindow } from "./headroomModel";
 
 export const CANONICAL_HORIZONS = ["1h", "1w", "1m"] as const;
 export type HorizonSlug = (typeof CANONICAL_HORIZONS)[number];
@@ -32,8 +33,11 @@ export interface HorizonCardView {
   readonly coveragePct: number | null;
   readonly breaches: number | null;
   readonly slots: number | null;
+  readonly abstainedSlots: number;
   readonly headroomSpark: readonly number[];
   readonly generatedAt: string | null;
+  readonly preloadActiveId: string | null;
+  readonly preloadActivePath: string | null;
   readonly activeCompanionId: string | null;
   readonly activeCompanionPath: string | null;
   readonly modelsCompanionId: string | null;
@@ -133,15 +137,16 @@ export function resolveSingleSeriesId(querySingle: string | undefined, allSeries
   return querySingle && allSeriesIds.includes(querySingle) ? querySingle : allSeriesIds[0];
 }
 
-function horizonSparkFromPayload(payload: ActiveModelPayload | null): readonly number[] {
-  if (!payload?.headroom30d || payload.headroom30d.length === 0) return [];
-  const vals = payload.headroom30d.map((p) => p.maxMarginPct);
-  if (vals.length <= 30) return vals;
-  const out: number[] = [];
-  for (let i = 0; i < vals.length; i += 2) {
-    out.push(i + 1 < vals.length ? Math.max(vals[i], vals[i + 1]) : vals[i]);
-  }
-  return out.slice(-30);
+function resolveCardSpark(
+  summarySpark: readonly number[] | undefined,
+  primary: ActiveModelPayload | null,
+  fallback: ActiveModelPayload | null,
+  traces: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
+): readonly number[] {
+  const hydratedPrimary = primary ? primary.series.map((s) => hydrateActiveSeries(s, traces)) : undefined;
+  const spark = resolveHorizonSparkline(summarySpark, primary, hydratedPrimary);
+  if (spark.length >= 2 || !fallback || fallback === primary) return spark;
+  return resolveHorizonSparkline(undefined, fallback, fallback.series.map((s) => hydrateActiveSeries(s, traces)));
 }
 
 function companionRef(
@@ -157,25 +162,51 @@ function companionRef(
   };
 }
 
+function preloadActiveRef(
+  summary: { readonly sectionId: string; readonly dataPath: string } | undefined,
+  slug: HorizonSlug,
+): { readonly id: string | null; readonly path: string | null } {
+  const id = summary?.sectionId ?? `active_model_${slug}`;
+  const path = summary?.dataPath ?? `data/sections/active_model_${slug}.json`;
+  return id === "active_model" ? { id: null, path: null } : { id, path };
+}
+
+function resolveCardSlots(
+  aSum: ActiveModelHorizonSummary | undefined,
+  payload: ActiveModelPayload | null,
+): { readonly slots: number | null; readonly abstainedSlots: number } {
+  const w30 = payload?.blendedWindows?.["30d"];
+  const scored = aSum?.scoredSlots30d ?? w30?.scoredSlots ?? null;
+  const evaluated = aSum?.evaluatedSlots30d ?? w30?.evaluatedSlots ?? null;
+  const slots = scored !== null && evaluated !== null ? Math.max(scored, evaluated) : (scored ?? evaluated);
+  const seriesAbst = payload ? payload.series.reduce((acc, s) => acc + s.windows["30d"].abstainedSlots, 0) : 0;
+  return { slots, abstainedSlots: inferAbstainedSlots(scored, evaluated) || seriesAbst };
+}
+
 function buildHorizonCard(
   slug: HorizonSlug,
   payload: ActiveModelPayload | null,
+  fallbackPayload: ActiveModelPayload | null,
   aSum: ActiveModelHorizonSummary | undefined,
   mSum: ModelsHorizonSummary | undefined,
   isPrimary: boolean,
+  traces: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
 ): HorizonCardView {
   const w30 = payload?.blendedWindows?.["30d"];
   const aRef = companionRef(isPrimary, aSum, "active_model", slug);
   const mRef = companionRef(isPrimary, mSum, "models", slug);
+  const preloadRef = preloadActiveRef(aSum, slug);
+  const { slots, abstainedSlots } = resolveCardSlots(aSum, payload);
   return {
     slug, label: aSum?.label ?? mSum?.label ?? slug, status: aSum?.status ?? (payload ? "ok" : "pending"),
     activeForecasterId: aSum?.activeForecasterId ?? payload?.activeForecaster?.forecasterId ?? null,
     wqlPct: aSum?.normalizedPinball30dPct ?? w30?.normalizedPinballPct ?? null,
     coveragePct: aSum?.coverage30dPct ?? w30?.coveragePct ?? null,
     breaches: aSum?.exceedances30d ?? w30?.exceedanceCount ?? null,
-    slots: aSum?.scoredSlots30d ?? aSum?.evaluatedSlots30d ?? w30?.scoredSlots ?? w30?.evaluatedSlots ?? null,
-    headroomSpark: aSum?.headroomSpark30d?.length ? aSum.headroomSpark30d : horizonSparkFromPayload(payload),
+    slots, abstainedSlots,
+    headroomSpark: resolveCardSpark(aSum?.headroomSpark30d, payload, fallbackPayload, traces),
     generatedAt: aSum?.generatedAt ?? null,
+    preloadActiveId: preloadRef.id, preloadActivePath: preloadRef.path,
     activeCompanionId: aRef.id, activeCompanionPath: aRef.path,
     modelsCompanionId: mRef.id, modelsCompanionPath: mRef.path,
   };
@@ -185,6 +216,7 @@ export function buildHorizonDeckViews(
   primaryActive: ActiveModelPayload | null,
   primaryModels: ModelsPayload | null,
   sections: Readonly<Record<string, SectionSnapshot>>,
+  traces: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {},
 ): readonly HorizonCardView[] {
   const primarySlug = resolveHorizonSlug(primaryActive?.horizonSlug ?? primaryModels?.horizonSlug, "1h");
   const activeBySlug = new Map((primaryActive?.horizons ?? []).map((h) => [h.slug, h]));
@@ -193,7 +225,8 @@ export function buildHorizonDeckViews(
     const aSum = activeBySlug.get(slug);
     const companionId = aSum?.sectionId ?? `active_model_${slug}`;
     const isPrimary = slug === primarySlug;
-    const loaded = isPrimary ? primaryActive : parseActiveModelState(sections[companionId]).data;
-    return buildHorizonCard(slug, loaded, aSum, modelsBySlug.get(slug), isPrimary);
+    const companionData = sections[companionId] ? parseActiveModelState(sections[companionId]).data : null;
+    const loaded = companionData ?? (isPrimary ? primaryActive : null);
+    return buildHorizonCard(slug, loaded, isPrimary ? primaryActive : null, aSum, modelsBySlug.get(slug), isPrimary, traces);
   });
 }

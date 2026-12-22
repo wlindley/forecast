@@ -11,6 +11,7 @@ import {
   makeSectionSnapshot,
   MODELS_RUN_COMPLETED_UTC,
 } from "../testing/fixtures";
+import { buildForecastViewModel } from "../components/forecast/forecastDataWiring";
 import { ForecastPage } from "./ForecastPage";
 import type { ViewPageProps } from "./pageProps";
 
@@ -294,5 +295,85 @@ describe("ForecastPage production view", () => {
     const errHtml = renderToStaticMarkup(<ForecastPage {...makeProps({}, badSections)} />);
     expect(errHtml).toContain('data-view-page="forecast"');
     expect(errHtml).toContain('data-section-state="error"');
+  });
+
+  it("hydrates horizon deck sparklines from companion headroom30d and hourly30d when headroomSpark30d is empty", () => {
+    const base = makeRichActivePayload(true);
+    const parentNoSparks: ActiveModelPayload = {
+      ...base,
+      horizons: base.horizons!.map((h) => ({ ...h, status: "ok" as const, headroomSpark30d: [] })),
+    };
+    const comp1w = makeRichActivePayload(true);
+    const comp1m = makeRichActivePayload(false);
+    const sections: Record<string, SectionSnapshot> = {
+      active_model: makeSectionSnapshot({ sectionId: "active_model", category: "forecasting", payload: parentNoSparks as unknown as Readonly<Record<string, unknown>> }),
+      active_model_1w: makeSectionSnapshot({ sectionId: "active_model_1w", category: "forecasting", payload: comp1w as unknown as Readonly<Record<string, unknown>> }),
+      active_model_1m: makeSectionSnapshot({ sectionId: "active_model_1m", category: "forecasting", payload: comp1m as unknown as Readonly<Record<string, unknown>> }),
+      models: makeSectionSnapshot({ sectionId: "models", category: "forecasting", payload: makeSampleMonteCarloModelsPayload() as unknown as Readonly<Record<string, unknown>> }),
+    };
+    const html = renderToStaticMarkup(<ForecastPage {...makeProps({}, sections)} />);
+    expect(html).not.toContain("Awaiting headroom series");
+    expect(html).toContain('class="forecast-sticky-bar fc-phone-only"');
+    expect(html).toContain('class="is-clickable');
+    expect(html).toContain("Headroom Margin · 30d");
+    expect(html).not.toContain("Headroom Margin (Actual");
+  });
+
+  it("renders abstention-aware coverage/breach pairing and explicit persistence delta wording", () => {
+    const base = makeRichActivePayload(true);
+    const warmupSeries: ActiveModelSeriesPayload = {
+      ...base.series[0],
+      seriesId: "nz_emi:king_country",
+      shortLabel: "NZ:KC",
+      windows: {
+        ...base.series[0].windows,
+        "30d": { ...base.series[0].windows["30d"], scoredSlots: 7958, evaluatedSlots: 74, abstainedSlots: 7884, exceedanceCount: 4, coveragePct: 0.88, normalizedPinballPct: 0.9 },
+      },
+    };
+    const activeWithAbst: ActiveModelPayload = {
+      ...base,
+      series: [warmupSeries, base.series[1], base.series[2]],
+      blendedWindows: {
+        ...base.blendedWindows!,
+        "30d": { ...base.blendedWindows!["30d"], coveragePct: 20.89, normalizedPinballPct: 0.9, exceedanceCount: 7634, scoredSlots: 72544, evaluatedSlots: 15155 },
+      },
+      horizons: [{ ...base.horizons![0], coverage30dPct: 20.89, exceedances30d: 7634, scoredSlots30d: 72544, evaluatedSlots30d: 15155 }, base.horizons![1], base.horizons![2]],
+    };
+    const sections: Record<string, SectionSnapshot> = {
+      active_model: makeSectionSnapshot({ sectionId: "active_model", category: "forecasting", payload: activeWithAbst as unknown as Readonly<Record<string, unknown>> }),
+      models: makeSectionSnapshot({ sectionId: "models", category: "forecasting", payload: makeSampleMonteCarloModelsPayload() as unknown as Readonly<Record<string, unknown>> }),
+    };
+    const html = renderToStaticMarkup(<ForecastPage {...makeProps({}, sections)} />);
+    expect(html).toContain("4 breaches · 7,884 abst. / 7,958");
+    expect(html).toContain("7,634 breaches · 57,389 abst. / 72,544");
+    expect(html).toContain("7,634b · 57,389 abst / 72,544");
+    expect(html).toContain("worse vs pers.");
+  });
+
+  it("keeps Blended readout seriesCount matched to selected series chips and Compare B stable across sorts", () => {
+    const base = makeRichActivePayload(true);
+    const s4 = makeSeries("caiso:total", "CAISO", "CAISO Total", 28_000, 1);
+    const fourSeriesPayload: ActiveModelPayload = { ...base, series: [...base.series, s4] };
+    const baseModels = makeSampleMonteCarloModelsPayload();
+    const fastWeak = { ...baseModels.leaderboard[0], modelAlias: "fast_weak", modelName: "fast_weak", normalizedPinballPct: 0.4, pinballSkillScore: 0.99, fitSeconds: 0.01, predictSeconds: 0.01 };
+    const strongB = { ...baseModels.leaderboard[0], modelAlias: "runner_up", modelName: "runner_up", normalizedPinballPct: 0.035, pinballSkillScore: 0.35, fitSeconds: 9, predictSeconds: 1 };
+    const sections: Record<string, SectionSnapshot> = {
+      active_model: makeSectionSnapshot({ sectionId: "active_model", category: "forecasting", payload: fourSeriesPayload as unknown as Readonly<Record<string, unknown>> }),
+      models: makeSectionSnapshot({ sectionId: "models", category: "forecasting", payload: { ...baseModels, leaderboard: [...baseModels.leaderboard, fastWeak, strongB] } as unknown as Readonly<Record<string, unknown>> }),
+    };
+    const html2 = renderToStaticMarkup(<ForecastPage {...makeProps({ series: "heatpump:fleet_total,nz_emi:total:NZ" }, sections)} />);
+    expect(html2).toContain("(2 series)");
+    expect(html2).not.toContain("(4 series)");
+    const html3 = renderToStaticMarkup(<ForecastPage {...makeProps({ series: "heatpump:fleet_total,nz_emi:total:NZ,ercot:total" }, sections)} />);
+    expect(html3).toContain("(3 series)");
+
+    const vmWql = buildForecastViewModel(sections, {}, {}, "normalizedPinballPct", "asc");
+    const vmTime = buildForecastViewModel(sections, {}, {}, "runtimeSeconds", "asc");
+    const vmSkill = buildForecastViewModel(sections, {}, {}, "pinballSkillScore", "desc");
+    expect(vmTime.rows[0].modelAlias).toBe("fast_weak");
+    expect(vmSkill.rows[0].modelAlias).toBe("fast_weak");
+    expect([vmWql.compareA, vmWql.compareB]).toEqual(["margin_v2", "runner_up"]);
+    expect([vmTime.compareA, vmTime.compareB]).toEqual(["margin_v2", "runner_up"]);
+    expect([vmSkill.compareA, vmSkill.compareB]).toEqual(["margin_v2", "runner_up"]);
   });
 });

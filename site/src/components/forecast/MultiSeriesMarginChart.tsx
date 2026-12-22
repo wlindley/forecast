@@ -26,7 +26,7 @@ function MultiReadout({ tsUtc, slotValues }: { readonly tsUtc: number; readonly 
   return (
     <div className="readout-bar" data-multi-readout="1">
       <div className="readout-lines">
-        <div className="readout-l1">{formatUtcIso(tsUtc)} · Multi-Series Margin (Actual − q99.9) / mean(|Actual|) · 0% = Breach Ceiling</div>
+        <div className="readout-l1" title="Multi-Series Margin = (Actual − q99.9) / mean(|Actual|) · 0% = Breach Ceiling">{formatUtcIso(tsUtc)} · Multi-Series Margin · 0% ceiling</div>
         <div className="readout-l2">
           {slotValues.map((v) => (
             <span key={v.seriesId} className="fc-ro-item">
@@ -108,7 +108,7 @@ export function ContributionStrip({ contributions, onJumpToSingle }: { readonly 
           <div key={c.seriesId} className="contrib-pill">
             <div className="fc-contrib-left">
               <div className="fc-contrib-name"><span className="chip-dot" style={{ background: c.color }} /><span className="fc-trunc" title={c.label}>{c.shortLabel}</span></div>
-              <div className="fc-contrib-meta">Peak {formatPowerKw(c.peakLoadKw)} · wQL {formatWqlPct(c.wqlPct)} · <span className={tone !== "ok" ? `bkpi-s ${tone}` : ""}>{formatBreachRatio(c.breaches, c.slots)}</span></div>
+              <div className="fc-contrib-meta">Peak {formatPowerKw(c.peakLoadKw)} · wQL {formatWqlPct(c.wqlPct)} · <span className={tone !== "ok" ? `bkpi-s ${tone}` : ""}>{formatBreachRatio(c.breaches, c.slots, c.abstainedSlots, true)}</span></div>
             </div>
             <button type="button" className="contrib-jump" onClick={() => onJumpToSingle(c.seriesId)}>Single →</button>
           </div>

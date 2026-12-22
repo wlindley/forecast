@@ -3,7 +3,7 @@ import type { ActiveModelPayload, ActiveModelSeriesPayload } from "../../data/ty
 import { FullscreenModal } from "../FullscreenModal";
 import { seriesColorForIndex } from "../modelsTraceModel";
 import { BlendedEnvelopeChart } from "./BlendedEnvelopeChart";
-import { coverageTone, formatBreachRatio, formatCovPct, formatHorizonTitle, formatMarginPct, formatWqlPct } from "./formatters";
+import { coverageTone, formatBreachRatio, formatCovPct, formatHorizonTitle, formatMarginPct, formatPersistenceDelta, formatWqlPct } from "./formatters";
 import type { ActiveForecastMode, HorizonSlug } from "./forecastState";
 import {
   buildBlendedEnvelope,
@@ -41,14 +41,13 @@ function SuiteKpiHeader({ kpis }: { readonly kpis: SuiteKpiSummary }): ReactElem
   const wf = kpis.worstSeries;
   const wfTone = coverageTone(wf?.coveragePct);
   const tightTone = kpis.tightestMarginPct !== null && kpis.tightestMarginPct > 0 ? "err" : "ok";
-  const deltaStr = kpis.deltaVsPersistencePct !== null
-    ? `${kpis.deltaVsPersistencePct > 0 ? "+" : ""}${kpis.deltaVsPersistencePct.toFixed(1)}% vs pers.`
-    : "Equal-weighted suite";
+  const deltaStr = formatPersistenceDelta(kpis.deltaVsPersistencePct);
+  const deltaTone = kpis.deltaVsPersistencePct === null ? "" : (kpis.deltaVsPersistencePct <= 0 ? " ok" : " warn");
   return (
     <div className="blended-kpi-strip" data-suite-kpis="1">
-      <div className="bkpi"><div className="bkpi-k">Suite GeoMean wQL</div><div className="bkpi-v">{formatWqlPct(kpis.geoMeanWqlPct)}</div><div className={`bkpi-s${kpis.deltaVsPersistencePct !== null && kpis.deltaVsPersistencePct <= 0 ? " ok" : ""}`}>{deltaStr}</div></div>
-      <div className="bkpi"><div className="bkpi-k">Pooled Coverage</div><div className="bkpi-v">{formatCovPct(kpis.pooledCoveragePct)}</div><div className="bkpi-s">{formatBreachRatio(kpis.totalBreaches, kpis.totalSlots)}</div></div>
-      <div className={`bkpi${wfTone === "err" ? " err" : wfTone === "warn" ? " warn" : ""}`}><div className="bkpi-k">Worst-Series Floor</div><div className="bkpi-v">{wf ? `${wf.shortLabel} ${formatCovPct(wf.coveragePct)}` : "—"}</div><div className={`bkpi-s${wfTone === "err" || wfTone === "warn" ? ` ${wfTone}` : ""}`}>{wf ? formatBreachRatio(wf.breaches, wf.slots) : "—"}</div></div>
+      <div className="bkpi"><div className="bkpi-k">Suite GeoMean wQL</div><div className="bkpi-v">{formatWqlPct(kpis.geoMeanWqlPct)}</div><div className={`bkpi-s${deltaTone}`}>{deltaStr}</div></div>
+      <div className="bkpi"><div className="bkpi-k">Pooled Coverage</div><div className="bkpi-v">{formatCovPct(kpis.pooledCoveragePct)}</div><div className="bkpi-s">{formatBreachRatio(kpis.totalBreaches, kpis.totalSlots, kpis.totalAbstainedSlots)}</div></div>
+      <div className={`bkpi${wfTone === "err" ? " err" : wfTone === "warn" ? " warn" : ""}`}><div className="bkpi-k">Worst-Series Floor</div><div className="bkpi-v">{wf ? `${wf.shortLabel} ${formatCovPct(wf.coveragePct)}` : "—"}</div><div className={`bkpi-s${wfTone === "err" || wfTone === "warn" ? ` ${wfTone}` : ""}`}>{wf ? formatBreachRatio(wf.breaches, wf.slots, wf.abstainedSlots) : "—"}</div></div>
       <div className={`bkpi${tightTone === "err" ? " err" : ""}`}><div className="bkpi-k">Tightest Headroom</div><div className="bkpi-v">{formatMarginPct(kpis.tightestMarginPct)}</div><div className={`bkpi-s ${tightTone}`}>{kpis.tightestMarginPct !== null && kpis.tightestMarginPct > 0 ? "Peak breach" : "Max margin"}{kpis.tightestSeriesLabel ? ` (${kpis.tightestSeriesLabel})` : ""}</div></div>
     </div>
   );
@@ -139,7 +138,7 @@ function ActiveChartContent({
   if (props.mode === "blended") {
     return (
       <>
-        <BlendedEnvelopeChart buckets={buildBlendedEnvelope(props.payload, props.hydratedSeries, props.win)} win={props.win} scrubIndex={scrubIdx} timeZone={props.timeZone} onScrubIndex={onScrubIdx} onScrubLockChange={props.onScrubLockChange} />
+        <BlendedEnvelopeChart buckets={buildBlendedEnvelope(props.payload, activeMulti, props.win)} win={props.win} scrubIndex={scrubIdx} timeZone={props.timeZone} onScrubIndex={onScrubIdx} onScrubLockChange={props.onScrubLockChange} />
         <ContributionStrip contributions={buildSeriesContributions(activeMulti, allIds, props.win)} onJumpToSingle={props.onJumpToSingle} />
       </>
     );

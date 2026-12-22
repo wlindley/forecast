@@ -77,7 +77,7 @@ function CompareReadout({ point, seriesId, modelA, modelB }: { readonly point: C
   return (
     <div className="readout-bar" data-compare-readout="1">
       <div className="readout-lines">
-        <div className="readout-l1">{formatUtcIso(point.tsUtc)} · {shortSeriesLabel(seriesId)} · ● {modelA} breach · ◆ {modelB} breach</div>
+        <div className="readout-l1" title={`● ${modelA} breach · ◆ ${modelB} breach`}>{formatUtcIso(point.tsUtc)} · {shortSeriesLabel(seriesId)} · ● A · ◆ B</div>
         <div className="readout-l2">
           <span className="ro-act">Act {formatPowerKw(point.actualKw)}</span>
           <span className="ro-q">A {formatPowerKw(point.forecastAKw)}{diffA !== null && <span className={diffA > 0 ? "ro-breach" : "ro-margin"}>{diffA > 0 ? ` (● +${formatPowerKw(diffA)})` : ` (+${formatPowerKw(-diffA)})`}</span>}</span>
