@@ -110,6 +110,7 @@ install_systemd() {
   done
   systemctl daemon-reload
   for unit in forecast-data-poll-nz.timer forecast-data-poll-heatpump.timer \
+              forecast-data-poll-nyiso.timer \
               forecast-data-forecast.timer forecast-data-promote.timer \
               forecast-data-reconcile.timer forecast-data-backup.timer; do
     systemctl enable --now "${unit}"

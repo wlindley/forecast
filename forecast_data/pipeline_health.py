@@ -261,10 +261,13 @@ def _build_summary_text(
     healthy = sum(1 for s in sources if s["healthStatus"] == "ok")
     stale_ids = [str(s["sourceId"]) for s in sources if s["healthStatus"] == "stale"]
     warn_ids = [str(s["sourceId"]) for s in sources if s["healthStatus"] == "warn"]
+    pending_ids = [str(s["sourceId"]) for s in sources if s["healthStatus"] == "pending"]
     if stale_ids:
         src_part = f"{len(stale_ids)}/{len(sources)} sources stale ({', '.join(stale_ids)})"
     elif warn_ids:
         src_part = f"{healthy}/{len(sources)} sources healthy ({', '.join(warn_ids)} lagging)"
+    elif pending_ids:
+        src_part = f"{healthy}/{len(sources)} sources healthy ({', '.join(pending_ids)} pending)"
     else:
         src_part = f"{healthy}/{len(sources)} sources healthy"
     latest = backups["latest"]

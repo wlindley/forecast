@@ -552,6 +552,15 @@ export interface ActiveModelBlendedWindow {
   readonly maxShortfallKw: number | null;
 }
 
+export interface ActiveModelHeadroomPoint {
+  readonly bucketStartUtc: number;
+  readonly minMarginPct: number;
+  readonly medianMarginPct: number;
+  readonly maxMarginPct: number;
+  readonly exceedanceCount: number;
+  readonly seriesCount: number;
+}
+
 export interface ActiveModelHorizonSummary {
   readonly slug: string;
   readonly horizonSeconds: number;
@@ -565,6 +574,9 @@ export interface ActiveModelHorizonSummary {
   readonly coverage30dPct: number | null;
   readonly normalizedPinball30dPct: number | null;
   readonly exceedances30d: number | null;
+  readonly evaluatedSlots30d?: number | null;
+  readonly scoredSlots30d?: number | null;
+  readonly headroomSpark30d?: readonly number[];
 }
 
 export interface ActiveModelTraceShard {
@@ -587,6 +599,7 @@ export interface ActiveModelSeriesPayload {
   readonly shortLabel: string;
   readonly latestActualUtc: number | null;
   readonly referenceMeanActualKw: number | null;
+  readonly referenceMeanAbsActualKw?: number | null;
   readonly bucketSeconds?: number;
   readonly tracePath?: string;
   readonly windows: Readonly<Record<ActiveModelWindowKey, ActiveModelWindowSummary>>;
@@ -611,6 +624,7 @@ export interface ActiveModelPayload {
   readonly timeline: readonly ActiveForecasterTimelineEntry[];
   readonly blendedWindows?: Readonly<Record<ActiveModelWindowKey, ActiveModelBlendedWindow>>;
   readonly horizons?: readonly ActiveModelHorizonSummary[];
+  readonly headroom30d?: readonly ActiveModelHeadroomPoint[];
   readonly series: readonly ActiveModelSeriesPayload[];
 }
 
@@ -628,7 +642,6 @@ export interface ModelsSavedArtifact {
   readonly artifactId: string;
   readonly trainedAsOfUtc: number;
   readonly trainedAsOfPacific: string;
-  readonly gcsUri: string | null;
 }
 
 export interface ModelsMetricQuantiles {

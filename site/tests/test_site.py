@@ -169,6 +169,22 @@ def _seed_and_build_contract_bundle(tmp_dir: Path, history_dir: Path, bundle_dir
     )
 
 
+def _assert_bundle_privacy_and_headroom(bundle_dir: Path) -> None:
+    models_path = bundle_dir / "data" / "sections" / "models.json"
+    if models_path.is_file():
+        raw_models = models_path.read_text(encoding="utf-8")
+        if "gs://" in raw_models:
+            raise AssertionError("Built models.json must not contain gs:// URIs")
+    active_path = bundle_dir / "data" / "sections" / "active_model.json"
+    if active_path.is_file():
+        import json
+
+        active_payload = json.loads(active_path.read_text(encoding="utf-8")).get("payload", {})
+        headroom = active_payload.get("headroom30d")
+        if headroom is not None and not isinstance(headroom, list):
+            raise AssertionError("active_model.json headroom30d must be a list when present")
+
+
 class SiteBuildAndTestSuite(unittest.TestCase):
     _toolchain: NodeToolchain
 
@@ -190,6 +206,7 @@ class SiteBuildAndTestSuite(unittest.TestCase):
                 tsc_fut.result()
                 seed_fut.result()
             self.assertTrue((bundle_dir / "data" / "manifest.json").is_file())
+            _assert_bundle_privacy_and_headroom(bundle_dir)
             env["STATUS_PAGE_CONTRACT_DIR"] = str(bundle_dir)
             vitest = _run_checked([npm, "--prefix", str(_SITE_DIR), "test"], cwd=_REPO_ROOT, env=env, label="vitest")
             self.assertEqual(vitest.returncode, 0)

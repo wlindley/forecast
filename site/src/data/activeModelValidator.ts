@@ -9,6 +9,7 @@ import {
   type ActiveModelForwardBucket,
   type ActiveModelForwardOutlook,
   type ActiveModelForwardPoint,
+  type ActiveModelHeadroomPoint,
   type ActiveModelHorizonSummary,
   type ActiveModelHourlyBucket,
   type ActiveModelObjective,
@@ -184,6 +185,27 @@ function parseBlendedWindow(raw: unknown, expectedKey: ActiveModelWindowKey): Ac
   };
 }
 
+function parseHeadroomPoint(raw: unknown): ActiveModelHeadroomPoint {
+  const o = asObj(raw, "headroom30d point");
+  return {
+    bucketStartUtc: reqInt(o, "bucketStartUtc", 0),
+    minMarginPct: reqFin(o, "minMarginPct"),
+    medianMarginPct: reqFin(o, "medianMarginPct"),
+    maxMarginPct: reqFin(o, "maxMarginPct"),
+    exceedanceCount: reqInt(o, "exceedanceCount", 0),
+    seriesCount: reqInt(o, "seriesCount", 1),
+  };
+}
+
+function parseHeadroomSpark(raw: unknown): readonly number[] {
+  return asArr(raw, "headroomSpark30d").map((item, idx) => {
+    if (typeof item !== "number" || !Number.isFinite(item)) {
+      throw new SchemaValidationError(`headroomSpark30d[${idx}] must be a finite number`);
+    }
+    return item;
+  });
+}
+
 function parseHorizonSummary(raw: unknown): ActiveModelHorizonSummary {
   const o = asObj(raw, "horizons entry");
   const status = reqStr(o, "status") as SectionStatus;
@@ -194,6 +216,9 @@ function parseHorizonSummary(raw: unknown): ActiveModelHorizonSummary {
     generatedAt: reqStr(o, "generatedAt"), summary: reqStr(o, "summary", true),
     activeForecasterId: optStr(o, "activeForecasterId"), coverage30dPct: optFin(o, "coverage30dPct", 0, 100),
     normalizedPinball30dPct: optFin(o, "normalizedPinball30dPct", 0), exceedances30d: optInt(o, "exceedances30d", 0),
+    ...(o.evaluatedSlots30d === undefined ? {} : { evaluatedSlots30d: optInt(o, "evaluatedSlots30d", 0) }),
+    ...(o.scoredSlots30d === undefined ? {} : { scoredSlots30d: optInt(o, "scoredSlots30d", 0) }),
+    ...(o.headroomSpark30d === undefined ? {} : { headroomSpark30d: parseHeadroomSpark(o.headroomSpark30d) }),
   };
 }
 
@@ -209,6 +234,7 @@ function parseSeries(raw: unknown): ActiveModelSeriesPayload {
     seriesId: reqStr(o, "seriesId"), source: reqStr(o, "source"), level: reqStr(o, "level"),
     key: optStr(o, "key"), label: reqStr(o, "label"), shortLabel: reqStr(o, "shortLabel"),
     latestActualUtc: optInt(o, "latestActualUtc", 0), referenceMeanActualKw: optFin(o, "referenceMeanActualKw"),
+    ...(o.referenceMeanAbsActualKw === undefined ? {} : { referenceMeanAbsActualKw: optFin(o, "referenceMeanAbsActualKw", 0) }),
     ...(o.bucketSeconds === undefined ? {} : { bucketSeconds: reqInt(o, "bucketSeconds", 1) }),
     ...(o.tracePath === undefined ? {} : { tracePath: reqStr(o, "tracePath") }),
     windows, detail24h: asArr(o.detail24h, "detail24h").map(parseDetailPoint),
@@ -246,6 +272,10 @@ export function parseActiveModelPayload(raw: unknown): ActiveModelPayload {
     }
   }
   const horizons = o.horizons === undefined ? undefined : asArr(o.horizons, "horizons").map(parseHorizonSummary);
+  const headroom30d =
+    o.headroom30d === undefined || o.headroom30d === null
+      ? undefined
+      : asArr(o.headroom30d, "headroom30d").map(parseHeadroomPoint);
   return {
     schemaVersion: reqInt(o, "schemaVersion", 1), timezone: reqStr(o, "timezone"),
     horizonSeconds: reqInt(o, "horizonSeconds", 1),
@@ -256,6 +286,7 @@ export function parseActiveModelPayload(raw: unknown): ActiveModelPayload {
     timeline: asArr(o.timeline, "timeline").map(parseEntry),
     ...(blendedWindows === undefined ? {} : { blendedWindows }),
     ...(horizons === undefined ? {} : { horizons }),
+    ...(headroom30d === undefined ? {} : { headroom30d }),
     series: asArr(o.series, "series").map(parseSeries),
   };
 }

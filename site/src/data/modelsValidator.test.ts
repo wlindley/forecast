@@ -16,8 +16,9 @@ describe("parseModelsPayload", () => {
     expect(trainVerify.schemaVersion).toBe(1);
     expect(trainVerify.latestRun.mode).toBe("train_and_verify");
     expect(trainVerify.leaderboard).toHaveLength(3);
-    expect(trainVerify.leaderboard[0].savedArtifact?.gcsUri).toContain("gs://");
-    expect(trainVerify.leaderboard[2].savedArtifact?.gcsUri).toBeNull();
+    expect(trainVerify.leaderboard[0].savedArtifact?.artifactId).toBe("nightly-margin_v2-20261211");
+    expect("gcsUri" in (trainVerify.leaderboard[0].savedArtifact as object)).toBe(false);
+    expect("gcsUri" in (trainVerify.leaderboard[2].savedArtifact as object)).toBe(false);
     expect(trainVerify.traces).toHaveLength(1);
     expect(trainVerify.recentRuns).toHaveLength(2);
 
@@ -39,6 +40,16 @@ describe("parseModelsPayload", () => {
     expect(mc.monteCarloDistributions).toHaveLength(2);
     expect(mc.monteCarloDistributions[0].slaPassRatePct).toBe(95.0);
     expect(mc.leaderboard[0].monteCarlo?.trialCount).toBe(20);
+  });
+
+  it("ignores and strips legacy gcsUri on cached snapshots", () => {
+    const legacy = cloneJson(makeSampleModelsPayload());
+    (((legacy.leaderboard as Record<string, unknown>[])[0]).savedArtifact as Record<string, unknown>).gcsUri =
+      "gs://private-bucket/models/legacy.tar.gz";
+    const parsed = parseModelsPayload(legacy);
+    expect(parsed.leaderboard[0].savedArtifact?.artifactId).toBe("nightly-margin_v2-20261211");
+    expect("gcsUri" in (parsed.leaderboard[0].savedArtifact as object)).toBe(false);
+    expect(JSON.stringify(parsed)).not.toContain("gs://");
   });
 
   it("accepts nullable metrics (e.g. 0 evaluated slots or 0 valid MC trials) and negative skill/bias", () => {
@@ -82,7 +93,7 @@ describe("parseModelsPayload", () => {
     expect(() => parseModelsPayload(infRmse)).toThrow(SchemaValidationError);
   });
 
-  it("rejects out-of-range quantiles/coverage, bad timestamps, bad gcsUri, and bad trace truncation", () => {
+  it("rejects out-of-range quantiles/coverage, bad timestamps, and bad trace truncation", () => {
     const badQuantile = cloneJson(makeSampleModelsPayload());
     (badQuantile.latestRun as Record<string, unknown>).targetQuantiles = [1.0];
     expect(() => parseModelsPayload(badQuantile)).toThrow(SchemaValidationError);
@@ -90,10 +101,6 @@ describe("parseModelsPayload", () => {
     const badCov = cloneJson(makeSampleModelsPayload());
     ((badCov.leaderboard as Record<string, unknown>[])[0]).coveragePct = 101;
     expect(() => parseModelsPayload(badCov)).toThrow(SchemaValidationError);
-
-    const badGcs = cloneJson(makeSampleModelsPayload());
-    (((badGcs.leaderboard as Record<string, unknown>[])[0]).savedArtifact as Record<string, unknown>).gcsUri = "https://example.com/model";
-    expect(() => parseModelsPayload(badGcs)).toThrow(SchemaValidationError);
 
     const badTimeOrder = cloneJson(makeSampleModelsPayload());
     (badTimeOrder.latestRun as Record<string, unknown>).completedUtc =

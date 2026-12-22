@@ -92,7 +92,7 @@ class WebAppTest(unittest.TestCase):
     def test_sources_health_and_entities_endpoints(self) -> None:
         r_src = requests.get(f"{self.base_url}/api/sources", timeout=5)
         self.assertEqual(r_src.status_code, 200)
-        self.assertEqual([s["source_id"] for s in r_src.json()["sources"]], ["nz_emi", "heatpump", "caiso_sim"])
+        self.assertEqual([s["source_id"] for s in r_src.json()["sources"]], ["nz_emi", "heatpump", "nyiso", "caiso_sim"])
 
         r_health = requests.get(f"{self.base_url}/api/health", timeout=5)
         self.assertEqual(r_health.status_code, 200)

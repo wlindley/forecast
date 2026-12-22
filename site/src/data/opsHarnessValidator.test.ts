@@ -171,4 +171,25 @@ describe("parseOpsHarnessPayload", () => {
     ((badQuota.spendAndQuota as Record<string, unknown>).quota as Record<string, unknown>).claudeWeeklyUsedPct = 150;
     expect(() => parseOpsHarnessPayload(badQuota)).toThrow(SchemaValidationError);
   });
+
+  it("parses optional healthStatus and alerts and rejects invalid values", () => {
+    const legacy = parseOpsHarnessPayload(makeSampleOpsHarnessPayload());
+    expect(legacy.healthStatus).toBeUndefined();
+    expect(legacy.alerts).toBeUndefined();
+
+    const withAlerts = makeSampleOpsHarnessPayload();
+    withAlerts.healthStatus = "warn";
+    withAlerts.alerts = ["claude_weekly_quota_high"];
+    const parsed = parseOpsHarnessPayload(withAlerts);
+    expect(parsed.healthStatus).toBe("warn");
+    expect(parsed.alerts).toEqual(["claude_weekly_quota_high"]);
+
+    const badStatus = makeSampleOpsHarnessPayload();
+    badStatus.healthStatus = "critical";
+    expect(() => parseOpsHarnessPayload(badStatus)).toThrow(SchemaValidationError);
+
+    const badAlerts = makeSampleOpsHarnessPayload();
+    badAlerts.alerts = [""];
+    expect(() => parseOpsHarnessPayload(badAlerts)).toThrow(SchemaValidationError);
+  });
 });

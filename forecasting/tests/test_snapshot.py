@@ -17,7 +17,9 @@ from forecasting.snapshot import (
     ACTIVE_MODEL_FRESHNESS_SECONDS,
     ACTIVE_MODEL_SECTION_ID,
     MAX_EXCEEDANCE_MARKERS,
+    MAX_HEADROOM_ENVELOPE_POINTS,
     build_active_model_snapshot,
+    split_active_model_traces,
 )
 from status_page.models import SectionSnapshot, SectionStatus
 
@@ -190,6 +192,82 @@ class ActiveModelSnapshotTest(unittest.TestCase):
         self.assertEqual(slim_hp["forwardOutlook"]["buckets"], [])
         shard_name = slim_hp["tracePath"].split("/")[-1]
         self.assertEqual(len(shards[shard_name]["forwardOutlook"]["buckets"]), 2)
+
+    def _build_signed_headroom_snapshot(self) -> dict[str, object]:
+        as_of = (_AS_OF // 43200) * 43200
+        clock = FakeClock(datetime.fromtimestamp(as_of, tz=timezone.utc))
+        sched = InMemoryForecasterScheduleStore()
+        e1 = ActiveForecasterEntry(_SAT1, "persistence@1", "persistence", "1", recorded_at_utc=_SAT1)
+        sched.append(e1)
+        hp_pts: list[HistoryPoint] = []
+        nz_pts: list[HistoryPoint] = []
+        recs: list[IssuedForecastRecord] = []
+        for idx, offset_h in enumerate((22, 18, 8, 4)):
+            ts = as_of - offset_h * 3600
+            orig = ts - CANONICAL_HORIZON_SECONDS
+            hp_act = -100.0 if idx % 2 == 0 else 100.0
+            hp_pred = hp_act - 5.0 if idx == 3 else hp_act + 10.0
+            hp_pts.append(HistoryPoint(ts, hp_act, 100))
+            recs.append(IssuedForecastRecord(_HP.canonical_id, orig, CANONICAL_HORIZON_SECONDS, 0.999, e1.forecaster_id, "persistence", "1", hp_pred, orig))
+            nz_pts.append(HistoryPoint(ts, 500.0, 100))
+            recs.append(IssuedForecastRecord(_NZ.canonical_id, orig, CANONICAL_HORIZON_SECONDS, 0.999, e1.forecaster_id, "persistence", "1", 525.0, orig))
+        flog = InMemoryForecastLogStore()
+        flog.record_many(recs)
+        loader = InMemoryContextLoader([InMemorySeriesData(_HP, "UTC", tuple(hp_pts)), InMemorySeriesData(_NZ, "Pacific/Auckland", tuple(nz_pts))])
+        return build_active_model_snapshot(sched, flog, loader, clock, targets=CANONICAL_BENCHMARK_TARGETS[:2])
+
+    def test_signed_series_reference_mean_abs_and_headroom30d_envelope(self) -> None:
+        snap = self._build_signed_headroom_snapshot()
+        payload = snap["payload"]
+        assert isinstance(payload, dict)
+        by_id = {s["seriesId"]: s for s in payload["series"]}
+        self.assertAlmostEqual(by_id[_HP.canonical_id]["referenceMeanActualKw"], 0.0, places=6)
+        self.assertAlmostEqual(by_id[_HP.canonical_id]["referenceMeanAbsActualKw"], 100.0, places=6)
+        self.assertAlmostEqual(by_id[_NZ.canonical_id]["referenceMeanAbsActualKw"], 500.0, places=6)
+        headroom = payload["headroom30d"]
+        self.assertEqual(len(headroom), 2)
+        self.assertLess(headroom[0]["bucketStartUtc"], headroom[1]["bucketStartUtc"])
+        self.assertEqual(headroom[0]["seriesCount"], 2)
+        self.assertEqual(headroom[0]["exceedanceCount"], 0)
+        self.assertAlmostEqual(headroom[0]["minMarginPct"], -10.0, places=3)
+        self.assertAlmostEqual(headroom[0]["medianMarginPct"], -7.5, places=3)
+        self.assertAlmostEqual(headroom[0]["maxMarginPct"], -5.0, places=3)
+        self.assertEqual(headroom[1]["exceedanceCount"], 1)
+        self.assertAlmostEqual(headroom[1]["minMarginPct"], -5.0, places=3)
+        self.assertAlmostEqual(headroom[1]["medianMarginPct"], 0.0, places=3)
+        self.assertAlmostEqual(headroom[1]["maxMarginPct"], 5.0, places=3)
+        slim, _ = split_active_model_traces(snap)
+        self.assertEqual(slim["payload"]["headroom30d"], headroom)
+        slim_hp = next(s for s in slim["payload"]["series"] if s["seriesId"] == _HP.canonical_id)
+        self.assertAlmostEqual(slim_hp["referenceMeanAbsActualKw"], 100.0, places=6)
+
+    def test_headroom30d_caps_at_60_buckets_and_skips_zero_scale_series(self) -> None:
+        as_of = (_AS_OF // 43200) * 43200
+        clock = FakeClock(datetime.fromtimestamp(as_of, tz=timezone.utc))
+        sched = InMemoryForecasterScheduleStore()
+        e1 = ActiveForecasterEntry(_SAT1, "persistence@1", "persistence", "1", recorded_at_utc=_SAT1)
+        sched.append(e1)
+        hp_pts: list[HistoryPoint] = []
+        nz_pts: list[HistoryPoint] = []
+        recs: list[IssuedForecastRecord] = []
+        for idx in range(65):
+            ts = as_of - idx * 43200
+            orig = ts - CANONICAL_HORIZON_SECONDS
+            hp_pts.append(HistoryPoint(ts, 0.0, 100))
+            recs.append(IssuedForecastRecord(_HP.canonical_id, orig, CANONICAL_HORIZON_SECONDS, 0.999, e1.forecaster_id, "persistence", "1", 10.0, orig))
+            nz_pts.append(HistoryPoint(ts, 200.0, 100))
+            recs.append(IssuedForecastRecord(_NZ.canonical_id, orig, CANONICAL_HORIZON_SECONDS, 0.999, e1.forecaster_id, "persistence", "1", 210.0, orig))
+        flog = InMemoryForecastLogStore()
+        flog.record_many(recs)
+        loader = InMemoryContextLoader([
+            InMemorySeriesData(_HP, "UTC", tuple(reversed(hp_pts))),
+            InMemorySeriesData(_NZ, "Pacific/Auckland", tuple(reversed(nz_pts))),
+        ])
+        snap = build_active_model_snapshot(sched, flog, loader, clock, targets=CANONICAL_BENCHMARK_TARGETS[:2], window_days=35)
+        headroom = snap["payload"]["headroom30d"]
+        self.assertEqual(len(headroom), MAX_HEADROOM_ENVELOPE_POINTS)
+        self.assertTrue(all(pt["seriesCount"] == 1 for pt in headroom))
+        self.assertTrue(all(pt["maxMarginPct"] == -5.0 for pt in headroom))
 
 
 if __name__ == "__main__":

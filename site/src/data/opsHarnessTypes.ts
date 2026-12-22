@@ -138,6 +138,9 @@ export interface OpsWorkflowHealthItem {
   readonly htmlUrl: string | null;
 }
 
+export const OPS_HEALTH_STATUSES = ["pending", "ok", "warn", "error"] as const;
+export type OpsHealthStatus = (typeof OPS_HEALTH_STATUSES)[number];
+
 export interface OpsHarnessPayload {
   readonly schemaVersion: number;
   readonly repository: string;
@@ -148,4 +151,6 @@ export interface OpsHarnessPayload {
   readonly spendAndQuota: OpsSpendAndQuotaPayload;
   readonly autoDeploy: OpsAutoDeployPayload;
   readonly workflowHealth: readonly OpsWorkflowHealthItem[];
+  readonly healthStatus?: OpsHealthStatus;
+  readonly alerts?: readonly string[];
 }

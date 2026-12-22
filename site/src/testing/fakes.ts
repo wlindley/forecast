@@ -4,6 +4,8 @@ import type {
   FetchResponseLike,
   LocationHashPort,
   ScrollPosition,
+  ThemeMode,
+  ThemePort,
   TimerHandle,
 } from "../boundaries/browser";
 
@@ -51,6 +53,44 @@ export class FakeLocationHash implements LocationHashPort {
   }
 }
 
+export class FakeThemePort implements ThemePort {
+  private systemDark: boolean;
+  private saved: ThemeMode | null;
+  private readonly listeners = new Set<(dark: boolean) => void>();
+  readonly applied: ThemeMode[] = [];
+
+  constructor(initialDark = false, initialSaved: ThemeMode | null = null) {
+    this.systemDark = initialDark;
+    this.saved = initialSaved;
+  }
+
+  prefersDark(): boolean {
+    return this.systemDark;
+  }
+
+  subscribeSystem(listener: (dark: boolean) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  applyTheme(theme: ThemeMode): void {
+    this.applied.push(theme);
+  }
+
+  readSaved(): ThemeMode | null {
+    return this.saved;
+  }
+
+  writeSaved(theme: ThemeMode): void {
+    this.saved = theme;
+  }
+
+  setSystemDark(dark: boolean): void {
+    this.systemDark = dark;
+    for (const listener of this.listeners) listener(dark);
+  }
+}
+
 interface ScheduledTask {
   readonly id: TimerHandle;
   readonly callback: () => void;
@@ -72,6 +112,7 @@ export class FakeBrowserEnv {
   private readonly visListeners = new Set<(hidden: boolean) => void>();
   private readonly interactListeners = new Set<() => void>();
   private readonly locationHashPort = new FakeLocationHash("#/");
+  readonly themePort = new FakeThemePort();
   private scrollPos: ScrollPosition = { x: 0, y: 0 };
   readonly storageMap = new Map<string, string>();
   readonly scrollCalls: ScrollPosition[] = [];
@@ -122,6 +163,7 @@ export class FakeBrowserEnv {
         },
       },
       locationHash: this.locationHashPort,
+      theme: this.themePort,
     };
   }
 

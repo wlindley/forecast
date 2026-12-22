@@ -177,7 +177,7 @@ class ModelsSnapshotCoreTest(unittest.TestCase):
         self.assertEqual(art_hp["modelAlias"], "margin_a")
         self.assertEqual(art_hp["seriesId"], f"{SERIES_HP.canonical_id},{SERIES_NZ.canonical_id}")
         self.assertTrue(art_hp["artifactId"].startswith("nightly-margin_a-joint2-"))
-        self.assertIsNone(art_hp["gcsUri"])
+        self.assertNotIn("gcsUri", art_hp)
 
     def test_monte_carlo_emits_structured_distributions(self) -> None:
         loader = make_diurnal_loader(T0, steps=288 * 2)
@@ -368,6 +368,8 @@ class ModelsSnapshotCoreTest(unittest.TestCase):
             raw = out_path.read_text(encoding="utf-8")
             self.assertNotIn("NaN", raw)
             self.assertNotIn("Infinity", raw)
+            self.assertNotIn("gcsUri", raw)
+            self.assertNotIn("gs://", raw)
             self.assertEqual(len(raw.splitlines()), 1)
             parsed = SectionSnapshot.from_dict(json.loads(raw))
             self.assertEqual(parsed.section_id, "models")
@@ -713,6 +715,37 @@ class ModelsSnapshotMergeAndMarkdownTest(unittest.TestCase):
         self.assertEqual(snap["payload"]["latestRun"]["skippedModels"], expected)
         md = format_run_markdown(run)
         self.assertIn("Skipped (incompatible): `flowstate_r1` (604800s: exceeds cap)", md)
+
+    def test_merge_and_carry_forward_strip_legacy_gcs_uri(self) -> None:
+        clock = FakeClock(_NOW)
+        subset = _base_subset(96)
+        spec_old = ExperimentSpec(
+            name="old", mode=RunMode.VERIFY, models=(ModelCandidateSpec("legacy_m", "persistence", ModelKind.DIRECT),),
+            series=(SERIES,), subset=subset, walk_forward=_base_wf(),
+        )
+        run_old = BacktestRunResult("r-old", spec_old, compute_spec_sha256(spec_old), T0, T0 + 10, (
+            SeriesModelResult(
+                "legacy_m", "persistence", "1", ModelKind.DIRECT, SERIES, 3600, 0.999, _make_summary(0.5),
+                saved_artifact=SavedArtifactRecord("legacy_m", SERIES.canonical_id, 3600, 0.999, "art-old", T0, None),
+            ),
+        ))
+        legacy_prev = json.loads(json.dumps(build_models_snapshot(run_old, clock)))
+        legacy_prev["payload"]["leaderboard"][0]["savedArtifact"]["gcsUri"] = "gs://private-bucket/old"
+        spec_new = ExperimentSpec(
+            name="new", mode=RunMode.VERIFY, models=(ModelCandidateSpec("fresh_m", "persistence", ModelKind.DIRECT),),
+            series=(SERIES,), subset=subset, walk_forward=_base_wf(),
+        )
+        run_new = BacktestRunResult("r-new", spec_new, compute_spec_sha256(spec_new), T0 + 20, T0 + 30, (
+            SeriesModelResult("fresh_m", "persistence", "1", ModelKind.DIRECT, SERIES, 3600, 0.999, _make_summary(0.4)),
+        ))
+        merged = build_models_snapshot(run_new, clock, previous_snapshot=legacy_prev, merge_leaderboard=True)
+        carried = build_models_snapshot(run_new, clock, previous_snapshot=legacy_prev, failed_models=("legacy_m",))
+        for snap in (merged, carried):
+            raw = json.dumps(snap, allow_nan=False)
+            self.assertNotIn("gcsUri", raw)
+            self.assertNotIn("gs://", raw)
+            legacy_row = next(r for r in snap["payload"]["leaderboard"] if r["modelAlias"] == "legacy_m")
+            self.assertEqual(legacy_row["savedArtifact"]["artifactId"], "art-old")
 
 
 if __name__ == "__main__":

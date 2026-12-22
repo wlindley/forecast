@@ -15,15 +15,11 @@ const SHA256_RE = /^[0-9a-f]{64}$/;
 
 function parseSavedArtifact(raw: unknown): ModelsSavedArtifact {
   const o = asObj(raw, "savedArtifact");
-  const gcsUri = optStr(o, "gcsUri");
-  if (gcsUri !== null && (!gcsUri.startsWith("gs://") || gcsUri.slice(5).replace(/^\/+|\/+$/g, "") === "")) {
-    throw new SchemaValidationError("gcsUri must be a valid gs://<bucket>/... URI or null");
-  }
   return {
     modelAlias: reqStr(o, "modelAlias"), seriesId: reqStr(o, "seriesId"),
     horizonSeconds: reqInt(o, "horizonSeconds", 1), targetQuantile: reqUnitOpen(o, "targetQuantile"),
     artifactId: reqStr(o, "artifactId"), trainedAsOfUtc: reqInt(o, "trainedAsOfUtc", 0),
-    trainedAsOfPacific: reqIso(o, "trainedAsOfPacific"), gcsUri,
+    trainedAsOfPacific: reqIso(o, "trainedAsOfPacific"),
   };
 }
 

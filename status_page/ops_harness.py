@@ -42,6 +42,8 @@ CORE_WORKFLOWS: Final[tuple[tuple[str, str], ...]] = (
     ("mutation-testing.yml", "Mutation Testing"),
     ("agy-smoke.yml", "Agy Smoke"),
 )
+CLAUDE_QUOTA_WARN_PCT: Final[float] = 75.0
+_FAILURE_CONCLUSIONS: Final[frozenset[str]] = frozenset({"failure", "timed_out", "action_required"})
 
 
 @dataclass(frozen=True)
@@ -323,6 +325,33 @@ def _summarize_workflow(
     }
 
 
+def _evaluate_ops_alerts(
+    quota: OpsQuotaSnapshot | None,
+    workflow_items: Sequence[dict[str, Any]],
+) -> tuple[SectionStatus, str, list[str]]:
+    alerts: list[str] = []
+    failed_wfs = [
+        str(w["workflowFile"])
+        for w in workflow_items
+        if bool(w.get("available")) and w.get("latestConclusion") in _FAILURE_CONCLUSIONS
+    ]
+    for wf in failed_wfs:
+        alerts.append(f"workflow_failure:{wf}")
+    quota_warn = False
+    if quota is not None:
+        if quota.claude_weekly_used_pct is not None and quota.claude_weekly_used_pct >= CLAUDE_QUOTA_WARN_PCT:
+            quota_warn = True
+            alerts.append("claude_weekly_quota_high")
+        if quota.claude_five_hour_used_pct is not None and quota.claude_five_hour_used_pct >= CLAUDE_QUOTA_WARN_PCT:
+            quota_warn = True
+            alerts.append("claude_5h_quota_high")
+    if failed_wfs:
+        return SectionStatus.ERROR, "error", alerts
+    if quota_warn:
+        return SectionStatus.STALE, "warn", alerts
+    return SectionStatus.OK, "ok", alerts
+
+
 def _derive_status_and_summary(
     agent_runs: Sequence[AgentRunRecord],
     cr_spend: Sequence[CodeReviewSpendRecord],
@@ -331,19 +360,19 @@ def _derive_status_and_summary(
     workflow_items: Sequence[dict[str, Any]],
     agent_7d: dict[str, Any],
     spend_30d: dict[str, Any],
-) -> tuple[SectionStatus, str]:
+) -> tuple[SectionStatus, str, list[str], str]:
     any_wf = any(bool(w["available"]) for w in workflow_items)
     if not agent_runs and not cr_spend and quota is None and release is None and not any_wf:
-        return SectionStatus.PENDING, "Awaiting initial Ops & Harness operational telemetry."
+        return SectionStatus.PENDING, "pending", [], "Awaiting initial Ops & Harness operational telemetry."
+    status, health_status, alerts = _evaluate_ops_alerts(quota, workflow_items)
     runs_7d = int(agent_7d["totalRuns"])
     rate_7d = agent_7d["successRatePct"]
     rate_str = "n/a" if rate_7d is None else f"{rate_7d:.1f}%"
     usd_30d = float(spend_30d["estimatedUsd"])
     rel_str = release.sha[:7] if release is not None else "n/a"
-    return (
-        SectionStatus.OK,
-        f"7d runs: {runs_7d} ({rate_str} ok) · 30d est. ${usd_30d:.2f} · Deploy {rel_str}",
-    )
+    base = f"7d runs: {runs_7d} ({rate_str} ok) · 30d est. ${usd_30d:.2f} · Deploy {rel_str}"
+    summary = base if not alerts else f"{base} · Alerts: {', '.join(alerts)}"
+    return status, health_status, alerts, summary
 
 
 def _build_history_point(
@@ -390,11 +419,12 @@ def _assemble_ops_snapshot(
     throughput = _build_agent_throughput(agent_runs, cutoffs, now, primary_models)
     spend_windows = _build_spend_windows(agent_runs, cr_spend, cutoffs)
     wf_health = [_summarize_workflow(wf, label, wf_map[wf]) for wf, label in CORE_WORKFLOWS]
-    status, summary = _derive_status_and_summary(
+    status, health_status, alerts, summary = _derive_status_and_summary(
         agent_runs, cr_spend, quota, release, wf_health, throughput["windows"]["7d"], spend_windows["30d"],
     )
     payload: dict[str, Any] = {
         "schemaVersion": OPS_HARNESS_SCHEMA_VERSION, "repository": repository,
+        "healthStatus": health_status, "alerts": alerts,
         "spendBasis": "estimated_api_equivalent_usd", "rateTableVersion": RATE_TABLE_VERSION,
         "rateTable": rate_table_dict(), "agentThroughput": throughput,
         "spendAndQuota": {"windows": spend_windows, "quota": _serialize_quota(quota)},

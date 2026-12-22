@@ -88,12 +88,16 @@ class OpsHarnessAggregationTest(unittest.TestCase):
         snap = build_ops_harness_snapshot(FakeOpsDataReader(), FakeClock(_NOW))
         self.assertEqual(snap.section_id, "ops_harness")
         self.assertEqual(snap.status, SectionStatus.PENDING)
+        self.assertEqual(snap.payload["healthStatus"], "pending")
+        self.assertEqual(snap.payload["alerts"], ())
         self.assertEqual(snap.history, ())
         self.assertEqual(len(snap.payload["workflowHealth"]), len(CORE_WORKFLOWS))
 
     def test_aggregates_throughput_spend_quota_deploy_and_workflows(self) -> None:
         snap = build_ops_harness_snapshot(_sample_reader(), FakeClock(_NOW))
         self.assertEqual(snap.status, SectionStatus.OK)
+        self.assertEqual(snap.payload["healthStatus"], "ok")
+        self.assertEqual(snap.payload["alerts"], ())
         self.assertEqual(len(snap.history), 1)
         roundtrip = SectionSnapshot.from_dict(snap.to_dict())
         self.assertEqual(roundtrip.section_id, "ops_harness")
@@ -123,6 +127,56 @@ class OpsHarnessAggregationTest(unittest.TestCase):
         self.assertEqual(deploy["release"]["shortSha"], "abcdef0")
         self.assertEqual(deploy["passRate30dPct"], 50.0)
         self.assertEqual(deploy["failureCount30d"], 1)
+
+    def _wf_run(self, workflow_file: str, conclusion: str) -> WorkflowRunRecord:
+        return WorkflowRunRecord(
+            999, workflow_file, "completed", conclusion,
+            _NOW - timedelta(minutes=10), _NOW - timedelta(minutes=9), 60,
+            "push", "https://github.com/wlindley/forecast/actions/runs/999",
+        )
+
+    def test_escalates_latest_workflow_or_deploy_failure_to_error(self) -> None:
+        for wf_file, conclusion in (("status-page.yml", "failure"), ("deploy.yml", "timed_out")):
+            reader = FakeOpsDataReader(
+                quota=OpsQuotaSnapshot(20.0, 10.0, 5.0, 1.0),
+                workflow_runs={wf_file: (self._wf_run(wf_file, conclusion),)},
+            )
+            snap = build_ops_harness_snapshot(reader, FakeClock(_NOW))
+            self.assertEqual(snap.status, SectionStatus.ERROR)
+            self.assertEqual(snap.payload["healthStatus"], "error")
+            self.assertEqual(snap.payload["alerts"], (f"workflow_failure:{wf_file}",))
+            self.assertEqual(snap.to_dict()["payload"]["alerts"], [f"workflow_failure:{wf_file}"])
+            self.assertIn(wf_file, snap.summary)
+
+    def test_escalates_claude_weekly_or_5h_quota_warning_to_stale(self) -> None:
+        passing = {"deploy.yml": (self._wf_run("deploy.yml", "success"),)}
+        weekly = build_ops_harness_snapshot(
+            FakeOpsDataReader(quota=OpsQuotaSnapshot(75.0, 12.0, 10.0, 5.0), workflow_runs=passing),
+            FakeClock(_NOW),
+        )
+        self.assertEqual(weekly.status, SectionStatus.STALE)
+        self.assertEqual(weekly.payload["healthStatus"], "warn")
+        self.assertEqual(weekly.payload["alerts"], ("claude_weekly_quota_high",))
+        five_hour = build_ops_harness_snapshot(
+            FakeOpsDataReader(quota=OpsQuotaSnapshot(40.0, 78.4, 10.0, 5.0), workflow_runs=passing),
+            FakeClock(_NOW),
+        )
+        self.assertEqual(five_hour.status, SectionStatus.STALE)
+        self.assertEqual(five_hour.payload["healthStatus"], "warn")
+        self.assertEqual(five_hour.payload["alerts"], ("claude_5h_quota_high",))
+
+    def test_workflow_failure_takes_priority_over_claude_quota_warning(self) -> None:
+        reader = FakeOpsDataReader(
+            quota=OpsQuotaSnapshot(82.0, 76.5, 10.0, 5.0),
+            workflow_runs={"deploy.yml": (self._wf_run("deploy.yml", "failure"),)},
+        )
+        snap = build_ops_harness_snapshot(reader, FakeClock(_NOW))
+        self.assertEqual(snap.status, SectionStatus.ERROR)
+        self.assertEqual(snap.payload["healthStatus"], "error")
+        self.assertEqual(
+            snap.payload["alerts"],
+            ("workflow_failure:deploy.yml", "claude_weekly_quota_high", "claude_5h_quota_high"),
+        )
 
 
 class LiveOpsDataReaderAndCliTest(unittest.TestCase):
