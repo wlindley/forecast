@@ -11,7 +11,7 @@ import type {
 import { parseActiveModelPayload, parseActiveModelTraceShard } from "../../data/activeModelValidator";
 import { parseModelsPayload, parseModelsTrace } from "../../data/modelsValidator";
 import { inferAbstainedSlots } from "./formatters";
-import { resolveHorizonSparkline, type ForecastWindow } from "./headroomModel";
+import { isSeriesScored, resolveHorizonSparkline, type ForecastWindow } from "./headroomModel";
 
 export const CANONICAL_HORIZONS = ["1h", "1w", "1m"] as const;
 export type HorizonSlug = (typeof CANONICAL_HORIZONS)[number];
@@ -117,19 +117,28 @@ export function hydrateModelsTrace(
 
 export function resolveMultiSeriesSelection(
   querySeries: string | undefined,
-  allSeriesIds: readonly string[],
+  allSeries: readonly ActiveModelSeriesPayload[],
+  win: ForecastWindow = "30d",
 ): readonly string[] {
-  if (allSeriesIds.length === 0) return [];
-  const valid = new Set(allSeriesIds);
+  if (allSeries.length === 0) return [];
+  const allIds = allSeries.map((s) => s.seriesId);
+  const valid = new Set(allIds);
   const parsed = (querySeries ?? "")
     .split(",").map((s) => s.trim())
-    .filter((id, idx, arr) => id.length > 0 && valid.has(id) && arr.indexOf(id) === idx)
-    .slice(0, 5);
-  if (parsed.length >= Math.min(2, allSeriesIds.length)) return parsed;
-  for (const id of allSeriesIds.slice(0, Math.min(3, allSeriesIds.length))) {
-    if (!parsed.includes(id) && parsed.length < Math.min(3, allSeriesIds.length)) parsed.push(id);
+    .filter((id, idx, arr) => id.length > 0 && valid.has(id) && arr.indexOf(id) === idx);
+  const minCount = Math.min(2, allIds.length);
+  if (parsed.length >= minCount) return parsed;
+  const scoredIds = allSeries.filter((s) => isSeriesScored(s, win)).map((s) => s.seriesId);
+  const target = scoredIds.length > 0 ? Math.min(5, Math.max(minCount, scoredIds.length)) : Math.min(3, allIds.length);
+  const out = [...parsed];
+  for (const id of scoredIds) {
+    if (!out.includes(id) && out.length < target) out.push(id);
   }
-  return parsed;
+  const fallbackTarget = scoredIds.length > 0 ? minCount : target;
+  for (const id of allIds) {
+    if (!out.includes(id) && out.length < fallbackTarget) out.push(id);
+  }
+  return out;
 }
 
 export function resolveSingleSeriesId(querySingle: string | undefined, allSeriesIds: readonly string[]): string | null {

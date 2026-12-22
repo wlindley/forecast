@@ -64,7 +64,7 @@ function useForecastSideEffects(
 function toggleSeriesId(current: readonly string[], seriesId: string, allCount: number): string {
   const minSel = Math.min(2, allCount);
   if (current.includes(seriesId)) return (current.length > minSel ? current.filter((id) => id !== seriesId) : current).join(",");
-  return (current.length < 5 ? [...current, seriesId] : current).join(",");
+  return [...current, seriesId].join(",");
 }
 
 function ActivePanelSlot({ vm, timeZone, onQueryChange, onScrubLockChange }: { readonly vm: ForecastViewModel; readonly timeZone?: string; readonly onQueryChange: ViewPageProps["onQueryChange"]; readonly onScrubLockChange?: ViewPageProps["onScrubLockChange"] }): ReactElement {
@@ -78,6 +78,7 @@ function ActivePanelSlot({ vm, timeZone, onQueryChange, onScrubLockChange }: { r
       persistenceByTs={vm.persistenceByTs} loadingTraces={vm.pendingActiveTraces.length > 0} timeZone={timeZone}
       onModeChange={(mode) => onQueryChange({ mode })} onWindowChange={(win) => onQueryChange({ win })}
       onToggleSeries={(id) => onQueryChange({ series: toggleSeriesId(vm.selectedSeriesIds, id, vm.hydratedSeries.length) })}
+      onSelectSeriesIds={(ids) => onQueryChange({ series: ids.join(",") })}
       onSelectSingleSeries={(single) => onQueryChange({ single })} onJumpToSingle={(single) => onQueryChange({ mode: "single", single })}
       onScrubLockChange={onScrubLockChange}
     />

@@ -114,6 +114,11 @@ export function resolveSeriesScale(series: ActiveModelSeriesPayload): number | n
   return meanAbsFromPoints(series);
 }
 
+export function isSeriesScored(s: ActiveModelSeriesPayload, win: ForecastWindow): boolean {
+  const w = s.windows[win];
+  return w.scoredSlots > 0 || w.evaluatedSlots > 0 || s.hourly30d.length > 0 || s.detail24h.length > 0;
+}
+
 function meanAbsFromPoints(series: ActiveModelSeriesPayload): number | null {
   let sum = 0;
   let count = 0;

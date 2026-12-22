@@ -238,7 +238,14 @@ describe("ForecastPage production view", () => {
     expect(html).toContain("7b / 25,920");
     expect(html).toContain("14 breaches");
     expect(html).toContain('data-chart-mode="blended"');
-    expect(html).toContain("0% q99.9 BREACH CEILING");
+    expect(html).toContain('data-blended-wql-line="1"');
+    expect(html).toContain('data-breach-bars="1"');
+    expect(html).toContain("SIMULTANEOUS SERIES BREACHING q99.9");
+    expect(html).toContain('data-persistence-baseline="1"');
+    expect(html).toContain("Persistence Baseline");
+    expect(html).toContain('data-suite-scope-bar="1"');
+    expect(html).toContain("Suite: 3/3 scored");
+    expect(html).not.toContain('data-multi-picker="1"');
     expect(html).toContain('data-suite-kpis="1"');
     expect(html).toContain('data-forecast-leaderboard="1"');
     expect(html).toContain('data-phone-compare-banner="1"');
@@ -315,7 +322,7 @@ describe("ForecastPage production view", () => {
     expect(html).not.toContain("Awaiting headroom series");
     expect(html).toContain('class="forecast-sticky-bar fc-phone-only"');
     expect(html).toContain('class="is-clickable');
-    expect(html).toContain("Headroom Margin · 30d");
+    expect(html).toContain("Suite GeoMean wQL · 30d");
     expect(html).not.toContain("Headroom Margin (Actual");
   });
 
@@ -376,29 +383,66 @@ describe("ForecastPage production view", () => {
     expect(vmPresent.pendingSparkTraces).toEqual([]);
   });
 
-  it("keeps Blended readout seriesCount matched to selected series chips and Compare B stable across sorts", () => {
+  it("includes all scored series in Blended mode, hydrates all scored traces, lifts Multi-Series 5-cap, and labels warming series", () => {
     const base = makeRichActivePayload(true);
-    const s4 = makeSeries("caiso:total", "CAISO", "CAISO Total", 28_000, 1);
-    const fourSeriesPayload: ActiveModelPayload = { ...base, series: [...base.series, s4] };
+    const extraScored = Array.from({ length: 4 }, (_, i) => ({
+      ...makeSeries(`region:s${i}`, `R${i}`, `Region ${i}`, 12_000 + i * 1000, i % 2),
+      tracePath: `data/traces/scored_${i}.json`,
+    }));
+    const warmingSeries: ActiveModelSeriesPayload[] = Array.from({ length: 2 }, (_, i) => ({
+      ...makeSeries(`warm:w${i}`, `W${i}`, `Warming ${i}`, 5000, 0),
+      windows: {
+        "1h": makeWin("1h", 0, 0, 0, 0),
+        "24h": makeWin("24h", 0, 0, 0, 0),
+        "30d": makeWin("30d", 0, 0, 0, 0),
+      },
+      detail24h: [],
+      hourly30d: [],
+      tracePath: `data/traces/warm_${i}.json`,
+    }));
+    const nineSeriesPayload: ActiveModelPayload = {
+      ...base,
+      series: [
+        ...base.series.map((s, idx) => ({ ...s, tracePath: `data/traces/base_${idx}.json` })),
+        ...extraScored,
+        ...warmingSeries,
+      ],
+    };
     const baseModels = makeSampleMonteCarloModelsPayload();
     const fastWeak = { ...baseModels.leaderboard[0], modelAlias: "fast_weak", modelName: "fast_weak", normalizedPinballPct: 0.4, pinballSkillScore: 0.99, fitSeconds: 0.01, predictSeconds: 0.01 };
     const strongB = { ...baseModels.leaderboard[0], modelAlias: "runner_up", modelName: "runner_up", normalizedPinballPct: 0.035, pinballSkillScore: 0.35, fitSeconds: 9, predictSeconds: 1 };
     const sections: Record<string, SectionSnapshot> = {
-      active_model: makeSectionSnapshot({ sectionId: "active_model", category: "forecasting", payload: fourSeriesPayload as unknown as Readonly<Record<string, unknown>> }),
+      active_model: makeSectionSnapshot({ sectionId: "active_model", category: "forecasting", payload: nineSeriesPayload as unknown as Readonly<Record<string, unknown>> }),
       models: makeSectionSnapshot({ sectionId: "models", category: "forecasting", payload: { ...baseModels, leaderboard: [...baseModels.leaderboard, fastWeak, strongB] } as unknown as Readonly<Record<string, unknown>> }),
     };
-    const html2 = renderToStaticMarkup(<ForecastPage {...makeProps({ series: "heatpump:fleet_total,nz_emi:total:NZ" }, sections)} />);
-    expect(html2).toContain("(2 series)");
-    expect(html2).not.toContain("(4 series)");
-    const html3 = renderToStaticMarkup(<ForecastPage {...makeProps({ series: "heatpump:fleet_total,nz_emi:total:NZ,ercot:total" }, sections)} />);
-    expect(html3).toContain("(3 series)");
 
-    const vmWql = buildForecastViewModel(sections, {}, {}, "normalizedPinballPct", "asc");
+    const vmBlended = buildForecastViewModel(sections, {}, { mode: "blended" }, "normalizedPinballPct", "asc");
+    expect(vmBlended.pendingActiveTraces).toHaveLength(7);
+    expect(vmBlended.pendingActiveTraces).not.toContain("data/traces/warm_0.json");
+    expect(vmBlended.pendingActiveTraces).not.toContain("data/traces/warm_1.json");
+
+    const blendedHtml = renderToStaticMarkup(<ForecastPage {...makeProps({ mode: "blended", series: "heatpump:fleet_total,nz_emi:total:NZ" }, sections)} />);
+    expect(blendedHtml).toContain("Suite: 7/9 scored");
+    expect(blendedHtml).toContain("2 warming up");
+    expect(blendedHtml).toContain("7 / 7");
+    expect(blendedHtml).toContain("(warming)");
+
+    const allSevenIds = nineSeriesPayload.series.slice(0, 7).map((s) => s.seriesId).join(",");
+    const multiAllHtml = renderToStaticMarkup(<ForecastPage {...makeProps({ mode: "multi", series: allSevenIds }, sections)} />);
+    expect(multiAllHtml).toContain('data-multi-picker="1"');
+    expect(multiAllHtml).toContain("Series (7/7 scored)");
+    expect(multiAllHtml).toContain("Awaiting matured forecasts for this horizon");
+    expect(multiAllHtml).not.toContain("Select all");
+
+    const multiDefaultHtml = renderToStaticMarkup(<ForecastPage {...makeProps({ mode: "multi" }, sections)} />);
+    expect(multiDefaultHtml).toContain("Series (5/7 scored)");
+    expect(multiDefaultHtml).toContain("Select all");
+
     const vmTime = buildForecastViewModel(sections, {}, {}, "runtimeSeconds", "asc");
     const vmSkill = buildForecastViewModel(sections, {}, {}, "pinballSkillScore", "desc");
     expect(vmTime.rows[0].modelAlias).toBe("fast_weak");
     expect(vmSkill.rows[0].modelAlias).toBe("fast_weak");
-    expect([vmWql.compareA, vmWql.compareB]).toEqual(["margin_v2", "runner_up"]);
+    expect([vmBlended.compareA, vmBlended.compareB]).toEqual(["margin_v2", "runner_up"]);
     expect([vmTime.compareA, vmTime.compareB]).toEqual(["margin_v2", "runner_up"]);
     expect([vmSkill.compareA, vmSkill.compareB]).toEqual(["margin_v2", "runner_up"]);
   });
@@ -471,10 +515,12 @@ describe("ForecastPage model switch markers", () => {
 
     const envStart = blendedHtml.indexOf('data-chart-mode="blended"');
     const envSvg = blendedHtml.slice(envStart, blendedHtml.indexOf("</svg>", envStart) + 6);
-    expect(envSvg).toContain('data-breach-fill="1"');
+    expect(envSvg).toContain('data-blended-wql-line="1"');
+    expect(envSvg).toContain('data-breach-bars="1"');
     expect((envSvg.match(/<circle\b/g) ?? []).length).toBe(1);
-    expect(blendedHtml).toContain('class="fc-legend-band--breach"');
-    expect(blendedHtml).toContain("Overshoot (&gt; 0%)");
+    expect(blendedHtml).toContain('class="fc-legend-bar"');
+    expect(blendedHtml).toContain("Isolated (1)");
+    expect(blendedHtml).toContain("Systemic (2+)");
 
     const multiHtml = renderToStaticMarkup(
       <ForecastPage {...makeProps({ mode: "multi", win: "24h", series: "heatpump:fleet_total,nz_emi:total:NZ" })} />,
