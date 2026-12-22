@@ -206,7 +206,7 @@ function ModuleInspectorDagHops({ pkgName, node, onJumpDag }: { readonly pkgName
 function JudgeHealthDrawer({ health, onNavigate }: { readonly health: CodeReviewJudgeHealth; readonly onNavigate: (viewId: ViewId, query?: Readonly<Record<string, string>>) => void }): ReactElement {
   return (
     <details className="tier3">
-      <summary><span>Judge Health Telemetry ({health.activeModelId})</span><span className="mono">rubric v{health.rubricVersion} · <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
+      <summary><span>Judge Health Telemetry ({health.activeModelId})</span><span className="tier3-meta mono">rubric v{health.rubricVersion} · <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
       <div className="tier3-body">
         <div className="insp-kv-grid">
           <div className="insp-kv"><div className="insp-k">Citation Grounding</div><div className="insp-v">{health.citationGroundingPct !== null ? `${health.citationGroundingPct.toFixed(1)}%` : "—"}</div></div>

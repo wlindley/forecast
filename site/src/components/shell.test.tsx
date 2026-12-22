@@ -77,6 +77,8 @@ describe("Frozen shared shell primitives", () => {
     );
     expect(fsHtml).toContain('data-fullscreen-modal="1"');
     expect(fsHtml).toContain('tabindex="-1"');
+    expect(fsHtml).toContain('class="pill pill--muted desktop-only">Fullscreen</span>');
+    expect(fsHtml).toContain('<span class="desktop-only">(Esc)</span>');
     expect(fsHtml).toContain("Blended Headroom");
     expect(fsHtml).toContain("30d · 1h");
     expect(fsHtml).toContain("Expanded SVG");

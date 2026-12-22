@@ -158,7 +158,8 @@ describe("formatters physical power scaling", () => {
     expect(pickPowerScale([500, 2_000_000]).unit).toBe("GW");
     expect(formatMarginPct(1.35)).toBe("+1.35%");
     expect(formatMarginPct(-4.2)).toBe("-4.20%");
-    expect(formatBreachRatio(3, 8640)).toBe("3 / 8,640");
+    expect(formatBreachRatio(3, 8640)).toBe("3 breaches / 8,640");
+    expect(formatBreachRatio(3, 8640, 0, true)).toBe("3b / 8,640");
     expect(formatBreachRatio(3, null)).toBe("3 breaches");
   });
 });
@@ -300,7 +301,8 @@ describe("signed-load-safe headroom engine", () => {
     expect(inferAbstainedSlots(8640, 8640)).toBe(0);
     expect(inferAbstainedSlots(null, 8640)).toBe(0);
 
-    expect(formatBreachRatio(4, 7958, 0)).toBe("4 / 7,958");
+    expect(formatBreachRatio(4, 7958, 0)).toBe("4 breaches / 7,958");
+    expect(formatBreachRatio(2644, 8307, 0, true)).toBe("2,644b / 8,307");
     expect(formatBreachRatio(4, 7958, 7884)).toBe("4 breaches · 7,884 abst. / 7,958");
     expect(formatBreachRatio(4, 7958, 7884, true)).toBe("4b · 7,884 abst / 7,958");
     expect(formatBreachRatio(4, null, 7884)).toBe("4 breaches · 7,884 abst.");

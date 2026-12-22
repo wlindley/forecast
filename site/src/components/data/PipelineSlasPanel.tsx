@@ -224,7 +224,7 @@ function FeedRowsCard({ data, selectedId, onSelect }: { readonly data: PipelineH
 function IngestRunsDrawer({ ingestRuns, timeZone }: { readonly ingestRuns: PipelineIngestRunsPayload; readonly timeZone?: string }): ReactElement {
   return (
     <details className="tier3">
-      <summary><span>Ingest Run Log ({ingestRuns.recent.length} recent)</span><span className="mono">24h {ingestRuns.summary24h.ok}/{ingestRuns.summary24h.total} ok · <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
+      <summary><span>Ingest Run Log ({ingestRuns.recent.length} recent)</span><span className="tier3-meta mono">24h {ingestRuns.summary24h.ok}/{ingestRuns.summary24h.total} ok · <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
       <div className="tier3-body">
         {ingestRuns.recent.length === 0 ? <p className="meta">No ingest runs recorded yet.</p> : (
           <div className="qtable-wrap">
@@ -251,7 +251,7 @@ function IngestRunsDrawer({ ingestRuns, timeZone }: { readonly ingestRuns: Pipel
 function ParityAuditDrawer({ reconciliation, timeZone }: { readonly reconciliation: PipelineReconciliationPayload; readonly timeZone?: string }): ReactElement {
   return (
     <details className="tier3">
-      <summary><span>Parity Audit ({reconciliation.recentAudits.length} audits)</span><span className="mono">{reconciliation.sources.length} source(s) · <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
+      <summary><span>Parity Audit ({reconciliation.recentAudits.length} audits)</span><span className="tier3-meta mono">{reconciliation.sources.length} source(s) · <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
       <div className="tier3-body">
         {reconciliation.recentAudits.length === 0 ? <p className="meta">No reconciliation audit rows recorded yet.</p> : (
           <div className="qtable-wrap">
@@ -278,7 +278,7 @@ function ParityAuditDrawer({ reconciliation, timeZone }: { readonly reconciliati
 function BackupHistoryDrawer({ backups, timeZone }: { readonly backups: PipelineBackupsPayload; readonly timeZone?: string }): ReactElement {
   return (
     <details className="tier3">
-      <summary><span>Backup History ({backups.recent.length} snapshots)</span><span className="mono">{backups.totalCount} total · <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
+      <summary><span>Backup History ({backups.recent.length} snapshots)</span><span className="tier3-meta mono">{backups.totalCount} total · <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
       <div className="tier3-body">
         {backups.recent.length === 0 ? <p className="meta">No backup snapshots recorded yet.</p> : (
           <div className="qtable-wrap">

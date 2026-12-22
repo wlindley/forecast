@@ -54,7 +54,7 @@ function useForecastSideEffects(
       if (eq > 0) onLoadCompanion(item.slice(0, eq), item.slice(eq + 1));
     }
   }, [companionKey, onLoadCompanion]);
-  const traceKey = [...vm.pendingActiveTraces, ...vm.pendingCompareTraces].join("|");
+  const traceKey = [...new Set([...vm.pendingActiveTraces, ...vm.pendingSparkTraces, ...vm.pendingCompareTraces])].join("|");
   useEffect(() => {
     if (!traceKey) return;
     for (const tp of traceKey.split("|")) onLoadTrace(tp);

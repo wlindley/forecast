@@ -214,7 +214,7 @@ function BuildHistoryDrawer({ manifest, overviewHistory, timeZone }: { readonly 
   const recent = [...overviewHistory].reverse().slice(0, 15);
   return (
     <details className="tier3">
-      <summary><span>Recent Build History &amp; Commit Metadata</span><span className="mono">{manifest.gitShortSha} · {manifest.trigger} · <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
+      <summary><span>Recent Build History &amp; Commit Metadata</span><span className="tier3-meta mono">{manifest.gitShortSha} · {manifest.trigger} · <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
       <div className="tier3-body">
         <div className="insp-kv-grid">
           <div className="insp-kv"><div className="insp-k">Git Commit</div><div className="insp-v" title={manifest.gitSha}>{manifest.gitShortSha}</div></div>
@@ -232,7 +232,7 @@ function RecentAgentRunsDrawer({ data, timeZone }: { readonly data: OpsHarnessPa
   const runs = data.agentThroughput.recentRuns;
   return (
     <details className="tier3">
-      <summary><span>Recent Agent Runs ({runs.length})</span><span className="mono">Sanitized metadata only · <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
+      <summary><span>Recent Agent Runs ({runs.length})</span><span className="tier3-meta mono">Sanitized metadata only · <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
       <div className="tier3-body">
         {runs.length === 0 ? <p className="meta">No recent agent runs recorded.</p> : (
           <div className="qtable-wrap">

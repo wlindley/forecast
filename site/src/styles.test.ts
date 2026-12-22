@@ -175,6 +175,12 @@ describe("Swiss Editorial dual-theme CSS contract", () => {
     expect(STYLES_CSS).toMatch(/\.tier3-chev\s*\{[^}]*transition\s*:\s*transform/);
     expect(STYLES_CSS).toMatch(/details\[open\]\s*>\s*summary\s+\.tier3-chev\s*\{\s*transform\s*:\s*rotate\(180deg\)\s*;/);
     expect(STYLES_CSS).toMatch(/\.nowrap-inline\s*\{\s*white-space\s*:\s*nowrap\s*;/);
+    expect(STYLES_CSS).toMatch(/\.tier3-meta\s*\{[^}]*white-space\s*:\s*nowrap\s*;/);
+    expect(STYLES_CSS).toMatch(/\.tier3\s*>\s*summary\s*\{[^}]*flex-wrap\s*:\s*wrap\s*;/);
+    expect(STYLES_CSS).toMatch(/\.fs-title-wrap\s*\{[^}]*flex-direction\s*:\s*column\s*;[^}]*flex\s*:\s*1\s*;/);
+    expect(STYLES_CSS).toMatch(/\.kpi-sub\s*\{[^}]*white-space\s*:\s*normal\s*;[^}]*overflow-wrap\s*:\s*break-word\s*;/);
+    expect(STYLES_CSS).toMatch(/\.bkpi-s\s*\{[^}]*white-space\s*:\s*normal\s*;[^}]*overflow-wrap\s*:\s*break-word\s*;/);
+    expect(STYLES_CSS).toMatch(/@container\s*\(max-width:\s*440px\)\s*\{[\s\S]*?\.bar-label\s*\{[^}]*text-align\s*:\s*left\s*;[^}]*width\s*:\s*auto\s*;[^}]*flex\s*:\s*1 1 auto\s*;/);
     expect(domainsCss).toMatch(/\.ro-ref\s*\{[^}]*color\s*:\s*var\(--series-0\)/);
     expect(domainsCss).toMatch(/\.ro-tgt\s*\{[^}]*color\s*:\s*var\(--series-1\)/);
     expect(domainsCss).toMatch(/\.dag-modal-scroll\s*\{[^}]*overflow\s*:\s*auto/);

@@ -40,13 +40,13 @@ function FullscreenHeader({
 }: Pick<FullscreenModalProps, "title" | "subtitle" | "onClose">): ReactElement {
   return (
     <div className="fs-header">
+      <span className="pill pill--muted desktop-only">Fullscreen</span>
       <div className="fs-title-wrap">
-        <span className="pill pill--accent">Fullscreen</span>
         <strong className="fs-title">{title}</strong>
         {subtitle && <span className="fs-subtitle">{subtitle}</span>}
       </div>
       <button type="button" className="expand-btn" onClick={onClose} aria-label="Exit fullscreen">
-        ✕ Close (Esc)
+        ✕ Close <span className="desktop-only">(Esc)</span>
       </button>
     </div>
   );
