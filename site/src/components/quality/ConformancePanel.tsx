@@ -250,7 +250,7 @@ export function ConformancePanel({
       <MutationTestingCard data={cq} timeZone={timeZone} />
       {cr && (
         <details className="tier3">
-          <summary><span>Advisory LLM Judge Health</span><span className="nowrap-inline"><span className={`pill ${cr.judgeHealth.quotaCapped ? "pill--warn" : "pill--ok"}`}>{cr.judgeHealth.quotaCapped ? "▲ Paused (≥75% cap)" : "✓ Ready"}</span> <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
+          <summary><span>Advisory LLM Judge Health</span><span className="tier3-meta"><span className={`pill ${cr.judgeHealth.quotaCapped ? "pill--warn" : "pill--ok"}`}>{cr.judgeHealth.quotaCapped ? "▲ Paused (≥75% cap)" : "✓ Ready"}</span> <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
           <div className="tier3-body">
             <p className="meta">Nightly on main only (never gates PRs). Pauses automatically when Claude weekly quota reaches &ge;75%.</p>
             <button type="button" className="cross-link-btn" onClick={() => onNavigate("ops", { tab: "spend" })}><span>Inspect Claude Quota Gauge &amp; Spend</span><span className="nowrap-inline">Ops &amp; Spend →</span></button>

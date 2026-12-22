@@ -58,6 +58,7 @@ export interface ForecastViewModel {
   readonly inspectedModel: ForecastModelRow | null;
   readonly inspectExplicit: boolean;
   readonly pendingActiveTraces: readonly string[];
+  readonly pendingSparkTraces: readonly string[];
   readonly pendingCompareTraces: readonly string[];
 }
 
@@ -106,6 +107,28 @@ function collectPendingActiveTraces(
   return activeData.series
     .filter((s) => targetIds.includes(s.seriesId) && Boolean(s.tracePath) && !traces[s.tracePath!])
     .map((s) => s.tracePath!);
+}
+
+function collectPendingSparkTraces(
+  cards: readonly HorizonCardView[],
+  activeHorizon: HorizonSlug,
+  sections: Readonly<Record<string, SectionSnapshot>>,
+  traces: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
+): readonly string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const card of cards) {
+    if (card.slug === activeHorizon || card.headroomSpark.length >= 2) continue;
+    const compId = card.activeCompanionId ?? card.preloadActiveId ?? "active_model";
+    const comp = sections[compId] ? parseActiveModelState(sections[compId]).data : null;
+    if (!comp || (comp.headroom30d?.length ?? 0) >= 2) continue;
+    const path = comp.series.find((s) => Boolean(s.tracePath))?.tracePath;
+    if (path && !traces[path] && !seen.has(path)) {
+      seen.add(path);
+      out.push(path);
+    }
+  }
+  return out;
 }
 
 function collectPendingCompareTraces(
@@ -198,5 +221,6 @@ export function buildForecastViewModel(
     persistenceByTs: buildPersistenceMap(hz.modelsState.data, singleSeriesId, traces),
     inspectedModel, inspectExplicit,
     pendingActiveTraces: collectPendingActiveTraces(hz.activeState.data, mode, selectedSeriesIds, singleSeriesId, traces),
+    pendingSparkTraces: collectPendingSparkTraces(hz.cards, hz.horizon, sections, traces),
   };
 }

@@ -57,7 +57,7 @@ function LeaderboardRow({ row, baselineWql, selected, isA, isB, onSelect, onSetA
         </div>
       </td>
       <td className="r"><div className="fc-wql-cell"><strong className="mono">{formatWqlPct(row.normalizedPinballPct)}</strong><div className="fc-delta-track"><div className={`fc-delta-fill${isPers ? " fc-delta-fill--muted" : ""}`} style={{ width: `${barPct}%` }} /></div></div></td>
-      <td className="r"><div className="fc-cov-stack mono"><span className={`fc-cov-pct${tone !== "muted" ? ` fc-cov-pct--${tone}` : ""}`}>{formatCovPct(row.coveragePct)}</span><span className="fc-cov-denom">({formatBreachRatio(row.exceedanceCount, row.evaluatedSlots)})</span></div></td>
+      <td className="r"><div className="fc-cov-stack mono"><span className={`fc-cov-pct${tone !== "muted" ? ` fc-cov-pct--${tone}` : ""}`}>{formatCovPct(row.coveragePct)}</span><span className="fc-cov-denom">({formatBreachRatio(row.exceedanceCount, row.evaluatedSlots, undefined, true)})</span></div></td>
       <td><CompareSlotCell alias={row.modelAlias} isA={isA} isB={isB} onSetA={onSetA} onSetB={onSetB} /></td>
       <td className="r mono">{row.pinballSkillScore !== null ? `${row.pinballSkillScore > 0 ? "+" : ""}${(row.pinballSkillScore * 100).toFixed(1)}%` : "—"}</td>
       <td className="r mono">{row.abstentionRatePct !== null ? `${row.abstentionRatePct.toFixed(2)}% (${formatInt(row.abstainedSlots)})` : "—"}</td>

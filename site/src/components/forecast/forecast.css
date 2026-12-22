@@ -213,6 +213,8 @@
   font-variant-numeric: tabular-nums;
   font-size: 0.68rem;
   color: var(--muted);
+  line-height: 1.3;
+  overflow-wrap: break-word;
 }
 
 .fc-pinball-head {
@@ -393,6 +395,7 @@
 .fc-sm-cov {
   display: inline-flex;
   align-items: baseline;
+  flex-wrap: wrap;
   gap: 4px;
 }
 

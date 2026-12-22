@@ -235,7 +235,7 @@ describe("ForecastPage production view", () => {
     expect(html).toContain('data-horizon-card="1h"');
     expect(html).toContain('data-horizon-card="1w"');
     expect(html).toContain('data-horizon-card="1m"');
-    expect(html).toContain("7 / 25,920");
+    expect(html).toContain("7b / 25,920");
     expect(html).toContain("14 breaches");
     expect(html).toContain('data-chart-mode="blended"');
     expect(html).toContain("0% q99.9 BREACH CEILING");
@@ -344,10 +344,36 @@ describe("ForecastPage production view", () => {
       models: makeSectionSnapshot({ sectionId: "models", category: "forecasting", payload: makeSampleMonteCarloModelsPayload() as unknown as Readonly<Record<string, unknown>> }),
     };
     const html = renderToStaticMarkup(<ForecastPage {...makeProps({}, sections)} />);
-    expect(html).toContain("4 breaches · 7,884 abst. / 7,958");
-    expect(html).toContain("7,634 breaches · 57,389 abst. / 72,544");
+    expect(html).toContain("4b · 7,884 abst / 7,958");
     expect(html).toContain("7,634b · 57,389 abst / 72,544");
+    expect(html).toContain("4b / 8,640");
     expect(html).toContain("worse vs pers.");
+  });
+
+  it("requests 1 fallback trace shard per non-active horizon when headroomSpark30d and headroom30d are empty, and 0 when present", () => {
+    const base = makeRichActivePayload(false);
+    const slimSeries = (prefix: string) => base.series.map((s, idx) => ({
+      ...s, detail24h: [], hourly30d: [], tracePath: `data/traces/${prefix}_s${idx}.json`,
+    }));
+    const comp1w: ActiveModelPayload = { ...base, horizonSlug: "1w", horizonSeconds: 604800, series: slimSeries("1w") };
+    const comp1m: ActiveModelPayload = { ...base, horizonSlug: "1m", horizonSeconds: 2592000, series: slimSeries("1m") };
+    const parentNoSparks: ActiveModelPayload = { ...base, horizons: base.horizons!.map((h) => ({ ...h, status: "ok" as const, headroomSpark30d: [] })) };
+    const mkSnap = (id: string, payload: unknown) => makeSectionSnapshot({ sectionId: id, category: "forecasting", payload: payload as Readonly<Record<string, unknown>> });
+    const sectionsEmpty = { active_model: mkSnap("active_model", parentNoSparks), active_model_1w: mkSnap("active_model_1w", comp1w), active_model_1m: mkSnap("active_model_1m", comp1m) };
+
+    const vmBefore = buildForecastViewModel(sectionsEmpty, {}, {}, "normalizedPinballPct", "asc");
+    expect(vmBefore.pendingSparkTraces).toEqual(["data/traces/1w_s0.json", "data/traces/1m_s0.json"]);
+
+    const shard = { seriesId: base.series[0].seriesId, bucketSeconds: 3600, detail24h: [], hourly30d: base.series[0].hourly30d, exceedances30d: [], totalExceedances30d: 0, exceedancesTruncated: false };
+    const loadedTraces = { "data/traces/1w_s0.json": shard, "data/traces/1m_s0.json": shard };
+    const vmAfter = buildForecastViewModel(sectionsEmpty, loadedTraces, {}, "normalizedPinballPct", "asc");
+    expect(vmAfter.pendingSparkTraces).toEqual([]);
+    expect(vmAfter.cards.every((c) => c.headroomSpark.length >= 2)).toBe(true);
+
+    const parentWithSparks: ActiveModelPayload = { ...base, horizons: base.horizons!.map((h) => ({ ...h, status: "ok" as const, headroomSpark30d: [-3.2, -1.1, 0.4] })) };
+    const sectionsPresent = { ...sectionsEmpty, active_model: mkSnap("active_model", parentWithSparks) };
+    const vmPresent = buildForecastViewModel(sectionsPresent, {}, {}, "normalizedPinballPct", "asc");
+    expect(vmPresent.pendingSparkTraces).toEqual([]);
   });
 
   it("keeps Blended readout seriesCount matched to selected series chips and Compare B stable across sorts", () => {

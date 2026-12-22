@@ -84,7 +84,8 @@ export function formatBreachRatio(
     const head = compact ? `${b}b · ${abst} abst` : `${b} breaches · ${abst} abst.`;
     return hasSlots ? `${head} / ${formatInt(slots)}` : head;
   }
-  return hasSlots ? `${b} / ${formatInt(slots)}` : `${b} breaches`;
+  if (!hasSlots) return `${b} breaches`;
+  return compact ? `${b}b / ${formatInt(slots)}` : `${b} breaches / ${formatInt(slots)}`;
 }
 
 export function formatPersistenceDelta(deltaPct: number | null): string {
