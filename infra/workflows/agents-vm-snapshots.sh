@@ -14,15 +14,22 @@ check_db_readiness() {
   fi
 }
 
+import_active_model_section() {
+  local sec=$1 history_dir=$2 max_age=$3
+  local timeout=${ACTIVE_MODEL_TIMEOUT_SECONDS:-30}
+  python3 -m status_page import-external \
+    --section "${sec}" \
+    --url "http://127.0.0.1:8080/api/snapshots/${sec}" \
+    --history-dir "${history_dir}" \
+    --timeout "${timeout}" \
+    --max-age-seconds "${max_age}"
+}
+
 collect_horizon_active_models() {
   local history_dir=$1 max_age=$2 slug sec
   for slug in 1h 1w 1m; do
     sec="active_model_${slug}"
-    if ! python3 -m status_page import-external \
-      --section "${sec}" \
-      --url "http://127.0.0.1:8080/api/snapshots/${sec}" \
-      --history-dir "${history_dir}" \
-      --max-age-seconds "${max_age}"; then
+    if ! import_active_model_section "${sec}" "${history_dir}" "${max_age}"; then
       echo "Warning: skipped optional horizon snapshot ${sec}" >&2
     fi
   done
@@ -70,13 +77,7 @@ collect_sections() {
   local failed=()
 
   check_db_readiness || failed+=("db_readiness")
-  if ! python3 -m status_page import-external \
-    --section active_model \
-    --url http://127.0.0.1:8080/api/snapshots/active_model \
-    --history-dir "${active_dir}" \
-    --max-age-seconds "${max_age}"; then
-    failed+=("active_model")
-  fi
+  import_active_model_section active_model "${active_dir}" "${max_age}" || failed+=("active_model")
   collect_horizon_active_models "${active_dir}" "${max_age}"
   if ! collect_pipeline_health "${history_dir}"; then
     failed+=("pipeline_health")
@@ -98,11 +99,7 @@ collect_active_model() {
   local active_dir=$1
   local max_age=${ACTIVE_MODEL_MAX_AGE_SECONDS:-3600}
 
-  python3 -m status_page import-external \
-    --section active_model \
-    --url http://127.0.0.1:8080/api/snapshots/active_model \
-    --history-dir "${active_dir}" \
-    --max-age-seconds "${max_age}"
+  import_active_model_section active_model "${active_dir}" "${max_age}"
   collect_horizon_active_models "${active_dir}" "${max_age}"
 }
 
