@@ -22,6 +22,7 @@ from forecasting.canonical import (
     ScheduleRuleError,
     canonical_horizon_by_seconds,
     canonical_horizon_by_slug,
+    canonical_target_by_id,
     format_horizon_slug,
     format_pacific_iso,
     is_pacific_weekend,
@@ -67,17 +68,32 @@ class CanonicalConstantsTest(unittest.TestCase):
         self.assertEqual(format_horizon_slug(7200), "2h")
         self.assertEqual(format_horizon_slug(900), "15m")
         self.assertEqual(CANONICAL_TARGET_QUANTILE, 0.999)
-        self.assertEqual(len(CANONICAL_BENCHMARK_TARGETS), 9)
-        hp, nz, *regions = CANONICAL_BENCHMARK_TARGETS
+        self.assertEqual(len(CANONICAL_BENCHMARK_TARGETS), 15)
+
+    def test_canonical_benchmark_targets_composition(self) -> None:
+        hp, nz, *rest = CANONICAL_BENCHMARK_TARGETS
+        nz_regions, nyiso_targets = rest[:7], rest[7:]
         self.assertEqual(hp.series, SeriesRef("heatpump", "fleet_total"))
         self.assertEqual(hp.series_id, "heatpump/fleet_total")
         self.assertEqual((hp.normalize_by_active_entities, hp.promotion_role), (True, PromotionRole.GATING))
         self.assertEqual(nz.series, SeriesRef("nz_emi", "total", key="NZ"))
         self.assertEqual(nz.series_id, "nz_emi/total/NZ")
         self.assertEqual((nz.normalize_by_active_entities, nz.promotion_role), (False, PromotionRole.GATING))
-        self.assertEqual(len(regions), 7)
-        self.assertTrue(all(r.series.source == "nz_emi" and r.series.level == "region" for r in regions))
-        self.assertTrue(all(r.normalize_by_active_entities is False and r.promotion_role is PromotionRole.WARMUP for r in regions))
+        self.assertEqual(len(nz_regions), 7)
+        self.assertTrue(all(r.series.source == "nz_emi" and r.series.level == "region" for r in nz_regions))
+        self.assertTrue(all(r.normalize_by_active_entities is False and r.promotion_role is PromotionRole.WARMUP for r in nz_regions))
+        expected_nyiso = (
+            "nyiso/total/NYCA",
+            "nyiso/zone/N.Y.C.",
+            "nyiso/zone/LONGIL",
+            "nyiso/zone/WEST",
+            "nyiso/zone/NORTH",
+            "nyiso/zone/CAPITL",
+        )
+        self.assertEqual(tuple(t.series_id for t in nyiso_targets), expected_nyiso)
+        self.assertTrue(all(t.normalize_by_active_entities is False and t.promotion_role is PromotionRole.WARMUP for t in nyiso_targets))
+        self.assertIsNotNone(canonical_target_by_id("nyiso/total/NYCA"))
+        self.assertIsNotNone(canonical_target_by_id("nyiso/zone/N.Y.C."))
 
     def test_canonical_horizon_and_series_target_reject_invalid_fields(self) -> None:
         with self.assertRaises(ValueError):
