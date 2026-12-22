@@ -200,4 +200,51 @@ describe("DataPage & dataModels", () => {
     expect(css).not.toMatch(/\brgba?\(/i);
     expect(css).not.toMatch(/\/\*/);
   });
+
+  it("renders all 3 sources in SourceSummaryDeck and exposes source selectors in Explorer", () => {
+    const ph = makeSamplePipelineHealthPayload();
+    const sources = ph.sources as Record<string, unknown>[];
+    sources.push({
+      ...sources[1],
+      sourceId: "nyiso",
+      displayName: "NYISO (5m Real-Time Load)",
+      entityCount: 11,
+    });
+    const gran = makeSampleGranularityPayload(2);
+    (gran.sources as Record<string, unknown>[]).push({
+      sourceId: "nyiso",
+      displayName: "NYISO (5m Real-Time Load)",
+      timezone: "America/New_York",
+      attribution: "NYISO",
+      allowPublicEntityIds: true,
+      defaultLevel: "zone",
+      levels: [{
+        level: "zone",
+        label: "Load Zone",
+        guarded: false,
+        windows: {
+          "30d": {
+            overview: { total: 1, eligible: 1, incomplete: 0, negP50: 0, embedded: 0, metrics: { p50: [5500000, 5500000, 5500000] } },
+            rows: [{ key: "N.Y.C.", label: "New York City (Zone J)", emb: false, actMin: 1, actMax: 1, min: 3800000, p50: 5500000, comp: 100, r1hUp: 9.2 }],
+          },
+        },
+        traces: { "N.Y.C.": [5000000, 5500000, 6100000, 5600000] },
+      }],
+    });
+    const sections = {
+      pipeline_health: makeSectionSnapshot({ sectionId: "pipeline_health", category: "pipeline", title: "Pipeline Health", payload: ph }),
+      data_granularity: makeSectionSnapshot({ sectionId: "data_granularity", category: "data", title: "Data Granularity", payload: gran }),
+    };
+    const slasHtml = renderToStaticMarkup(<DataPage {...makeProps({ sections, query: { tab: "slas" } })} />);
+    const deckStart = slasHtml.indexOf('data-source-summary-deck="1"');
+    expect(deckStart).toBeGreaterThan(-1);
+    const deckSlice = slasHtml.slice(deckStart, slasHtml.indexOf("</div>", slasHtml.indexOf("NYISO (5m Real-Time Load)", deckStart)));
+    expect(deckSlice).toContain("HeatpumpMonitor.org");
+    expect(deckSlice).toContain("NYISO (5m Real-Time Load)");
+    const expHtml = renderToStaticMarkup(<DataPage {...makeProps({ sections, query: { tab: "explorer", source: "nyiso" } })} />);
+    expect(expHtml).toContain('aria-label="Reference source"');
+    expect(expHtml).toContain('aria-label="Target source"');
+    expect(expHtml).toContain('value="nyiso"');
+    expect(expHtml).toContain("New York City (Zone J)");
+  });
 });
