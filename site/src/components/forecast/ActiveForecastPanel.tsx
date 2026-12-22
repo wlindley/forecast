@@ -5,6 +5,7 @@ import { seriesColorForIndex } from "../modelsTraceModel";
 import { BlendedWqlChart } from "./BlendedWqlChart";
 import { coverageTone, formatBreachRatio, formatCovPct, formatHorizonTitle, formatMarginPct, formatWqlPct } from "./formatters";
 import type { ActiveForecastMode, HorizonSlug } from "./forecastState";
+import { ForwardOutlookChart } from "./ForwardOutlookChart";
 import {
   buildBlendedEnvelope,
   buildMultiSeriesTimeline,
@@ -16,6 +17,7 @@ import {
   type SuiteKpiSummary,
 } from "./headroomModel";
 import { ContributionStrip, MultiSeriesMarginChart } from "./MultiSeriesMarginChart";
+import { buildForwardOutlookModel } from "./outlookModel";
 import { SingleSeriesChart } from "./SingleSeriesChart";
 import { buildBlendedWqlBuckets } from "./wqlModel";
 
@@ -52,6 +54,13 @@ function SuiteKpiHeader({ kpis }: { readonly kpis: SuiteKpiSummary }): ReactElem
   );
 }
 
+function modeLabel(mode: ActiveForecastMode, horizon: HorizonSlug): string {
+  if (mode === "blended") return "Blended";
+  if (mode === "multi") return "Multi-Series";
+  if (mode === "single") return "Single";
+  return `+${horizon} Outlook`;
+}
+
 function ActiveToolbar({
   horizon, mode, win, hasDetail24h, onModeChange, onWindowChange, onExpand,
 }: {
@@ -64,9 +73,9 @@ function ActiveToolbar({
       <div className="fc-row-grow">
         <span className="card-title">Active Forecast · {formatHorizonTitle(horizon)}</span>
         <div className="seg-group" role="tablist" aria-label="Active forecast view mode">
-          {(["blended", "multi", "single"] as const).map((m) => (
+          {(["blended", "multi", "single", "outlook"] as const).map((m) => (
             <button key={m} type="button" role="tab" aria-selected={mode === m} className={`seg-btn${mode === m ? " active" : ""}`} onClick={() => onModeChange(m)}>
-              {m === "blended" ? "Blended" : m === "multi" ? "Multi-Series" : "Single"}
+              {modeLabel(m, horizon)}
             </button>
           ))}
         </div>
@@ -83,10 +92,10 @@ function ActiveToolbar({
 }
 
 function SingleSeriesPicker({
-  allSeries, singleSeriesId, showOutlook, onSelectSingleSeries, onToggleOutlook,
+  allSeries, singleSeriesId, horizon, showOutlook, onSelectSingleSeries, onToggleOutlook,
 }: {
   readonly allSeries: readonly ActiveModelSeriesPayload[]; readonly singleSeriesId: string;
-  readonly showOutlook: boolean;
+  readonly horizon: HorizonSlug; readonly showOutlook: boolean;
   readonly onSelectSingleSeries: (id: string) => void; readonly onToggleOutlook: () => void;
 }): ReactElement {
   return (
@@ -95,7 +104,7 @@ function SingleSeriesPicker({
       <select className="select-clean fc-select-series" aria-label="Single load series" value={singleSeriesId} onChange={(e) => onSelectSingleSeries(e.target.value)}>
         {allSeries.map((s) => <option key={s.seriesId} value={s.seriesId}>{s.label}</option>)}
       </select>
-      <button type="button" className={`chip-toggle${showOutlook ? " active" : ""}`} aria-pressed={showOutlook} onClick={onToggleOutlook}>+Outlook</button>
+      <button type="button" className={`chip-toggle${showOutlook ? " active" : ""}`} aria-pressed={showOutlook} onClick={onToggleOutlook}>{`+${horizon} Outlook`}</button>
     </div>
   );
 }
@@ -126,24 +135,29 @@ function SuiteScopeBar({
   );
 }
 
-function MultiSeriesPicker({ allSeries, win, selectedSeriesIds, onToggleSeries, onSelectSeriesIds }: {
+function MultiSeriesPicker({ allSeries, win, mode, selectedSeriesIds, onToggleSeries, onSelectSeriesIds }: {
   readonly allSeries: readonly ActiveModelSeriesPayload[]; readonly win: ForecastWindow;
+  readonly mode: "multi" | "outlook";
   readonly selectedSeriesIds: readonly string[]; readonly onToggleSeries: (id: string) => void;
   readonly onSelectSeriesIds: (ids: readonly string[]) => void;
 }): ReactElement {
   const scoredIds = allSeries.filter((s) => isSeriesScored(s, win)).map((s) => s.seriesId);
+  const selectAllIds = mode === "outlook" ? allSeries.map((s) => s.seriesId) : scoredIds;
   const atMin = selectedSeriesIds.length <= Math.min(2, allSeries.length);
+  const label = mode === "outlook"
+    ? `Series (${selectedSeriesIds.length}/${allSeries.length})`
+    : `Series (${selectedSeriesIds.length}/${scoredIds.length} scored)`;
   return (
     <div className="series-picker-bar" role="group" aria-label="Series multi-select" data-multi-picker="1">
-      <span className="filter-label">{`Series (${selectedSeriesIds.length}/${scoredIds.length} scored)`}</span>
-      {scoredIds.length > selectedSeriesIds.length && (
-        <button type="button" className="btn-link fc-select-all-btn" onClick={() => onSelectSeriesIds(scoredIds)}>Select all</button>
+      <span className="filter-label">{label}</span>
+      {selectAllIds.length > selectedSeriesIds.length && (
+        <button type="button" className="btn-link fc-select-all-btn" onClick={() => onSelectSeriesIds(selectAllIds)}>Select all</button>
       )}
       {allSeries.map((s, idx) => {
         const active = selectedSeriesIds.includes(s.seriesId);
         const scored = isSeriesScored(s, win);
         return (
-          <button key={s.seriesId} type="button" className={`chip-toggle${active ? " active" : ""}${!scored ? " fc-chip-warming" : ""}`} aria-pressed={active} disabled={active && atMin} title={scored ? s.label : "Awaiting matured forecasts for this horizon"} onClick={() => onToggleSeries(s.seriesId)}>
+          <button key={s.seriesId} type="button" className={`chip-toggle${active ? " active" : ""}${!scored ? " fc-chip-warming" : ""}`} aria-pressed={active} disabled={active && atMin} title={scored ? s.label : (mode === "outlook" ? `${s.label} · Projected forward outlook (warming)` : "Awaiting matured forecasts for this horizon")} onClick={() => onToggleSeries(s.seriesId)}>
             <span className="chip-dot" style={{ background: seriesColorForIndex(idx) }} />
             <span>{s.shortLabel}</span>
             {!scored && <span className="fc-warming-tag">(warming)</span>}
@@ -179,6 +193,11 @@ function ActiveChartContent({
       <MultiSeriesMarginChart timeline={buildMultiSeriesTimeline(activeMulti, allIds, props.win, props.payload.asOfUtc)} forecasterTimeline={props.payload.timeline} horizonSeconds={props.payload.horizonSeconds} win={props.win} scrubIndex={scrubIdx} timeZone={props.timeZone} onScrubIndex={onScrubIdx} onScrubLockChange={props.onScrubLockChange} onJumpToSingle={props.onJumpToSingle} />
     );
   }
+  if (props.mode === "outlook") {
+    return (
+      <ForwardOutlookChart model={buildForwardOutlookModel(activeMulti, allIds, props.win, props.payload.asOfUtc)} timeline={props.payload.timeline} horizon={props.horizon} horizonSeconds={props.payload.horizonSeconds} win={props.win} scrubIndex={scrubIdx} timeZone={props.timeZone} onScrubIndex={onScrubIdx} onScrubLockChange={props.onScrubLockChange} onJumpToSingle={props.onJumpToSingle} />
+    );
+  }
   return (
     <SingleSeriesChart model={buildSingleSeriesModel(single, props.win, props.payload.asOfUtc, props.payload.targetQuantile, showOutlook)} timeline={props.payload.timeline} horizonSeconds={props.payload.horizonSeconds} seriesLabel={single.label} win={props.win} showOutlook={showOutlook} scrubIndex={scrubIdx} timeZone={props.timeZone} onScrubIndex={onScrubIdx} onScrubLockChange={props.onScrubLockChange} />
   );
@@ -199,13 +218,13 @@ export function ActiveForecastPanel(props: ActiveForecastPanelProps): ReactEleme
       <ActiveToolbar horizon={props.horizon} mode={props.mode} win={props.win} hasDetail24h={props.hydratedSeries.some((s) => s.detail24h.length > 0)} onModeChange={props.onModeChange} onWindowChange={props.onWindowChange} onExpand={() => setExpanded(true)} />
       <SuiteKpiHeader kpis={kpis} />
       {props.mode === "single"
-        ? <SingleSeriesPicker allSeries={props.hydratedSeries} singleSeriesId={singleId} showOutlook={showOutlook} onSelectSingleSeries={props.onSelectSingleSeries} onToggleOutlook={() => setShowOutlook((v) => !v)} />
-        : props.mode === "multi"
-          ? <MultiSeriesPicker allSeries={props.hydratedSeries} win={props.win} selectedSeriesIds={props.selectedSeriesIds} onToggleSeries={props.onToggleSeries} onSelectSeriesIds={props.onSelectSeriesIds} />
+        ? <SingleSeriesPicker allSeries={props.hydratedSeries} singleSeriesId={singleId} horizon={props.horizon} showOutlook={showOutlook} onSelectSingleSeries={props.onSelectSingleSeries} onToggleOutlook={() => setShowOutlook((v) => !v)} />
+        : (props.mode === "multi" || props.mode === "outlook")
+          ? <MultiSeriesPicker allSeries={props.hydratedSeries} win={props.win} mode={props.mode} selectedSeriesIds={props.selectedSeriesIds} onToggleSeries={props.onToggleSeries} onSelectSeriesIds={props.onSelectSeriesIds} />
           : <SuiteScopeBar allSeries={props.hydratedSeries} win={props.win} onJumpToSingle={props.onJumpToSingle} />}
       {props.loadingTraces && <div className="fc-status-note">Hydrating trace shards…</div>}
       {body}
-      <FullscreenModal open={expanded} title={`Active Forecast · ${formatHorizonTitle(props.horizon)} (${props.mode})`} subtitle={`${props.payload.activeForecaster?.forecasterId ?? "Champion"} · ${props.win}`} onClose={() => setExpanded(false)}>
+      <FullscreenModal open={expanded} title={`Active Forecast · ${formatHorizonTitle(props.horizon)} (${modeLabel(props.mode, props.horizon)})`} subtitle={`${props.payload.activeForecaster?.forecasterId ?? "Champion"} · ${props.win}`} onClose={() => setExpanded(false)}>
         <div className="chart-card">{body}</div>
       </FullscreenModal>
     </section>

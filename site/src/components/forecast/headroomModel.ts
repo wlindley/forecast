@@ -91,9 +91,18 @@ export interface SingleSeriesPoint {
   readonly excessKw: number;
 }
 
+export interface SingleOutlookPoint {
+  readonly tsUtc: number;
+  readonly forecastKw: number;
+  readonly forecastMinKw: number | null;
+  readonly forecastMeanKw: number | null;
+  readonly forecasterId: string | null;
+}
+
 export interface SingleSeriesModel {
   readonly points: readonly SingleSeriesPoint[];
-  readonly outlookPoints: readonly { readonly tsUtc: number; readonly forecastKw: number }[];
+  readonly outlookPoints: readonly SingleOutlookPoint[];
+  readonly asOfUtc: number;
   readonly scale: PowerScale;
   readonly hasDetail24h: boolean;
 }
@@ -453,12 +462,19 @@ function buildSingleHourlyPoints(
     }));
 }
 
-function extractOutlook(series: ActiveModelSeriesPayload): readonly { readonly tsUtc: number; readonly forecastKw: number }[] {
+function extractOutlook(series: ActiveModelSeriesPayload): readonly SingleOutlookPoint[] {
   const outlook = series.forwardOutlook;
   if (!outlook) return [];
-  if (outlook.points.length > 0) return outlook.points.map((p) => ({ tsUtc: p.tsUtc, forecastKw: p.forecastKw }));
+  if (outlook.points.length > 0) {
+    return outlook.points.map((p) => ({
+      tsUtc: p.tsUtc, forecastKw: p.forecastKw, forecastMinKw: null, forecastMeanKw: null, forecasterId: p.forecasterId,
+    }));
+  }
   const half = Math.round((outlook.resolutionSeconds || 3600) / 2);
-  return outlook.buckets.map((b) => ({ tsUtc: b.bucketStartUtc + half, forecastKw: b.forecastMaxKw }));
+  return outlook.buckets.map((b) => ({
+    tsUtc: b.bucketStartUtc + half, forecastKw: b.forecastMaxKw,
+    forecastMinKw: b.forecastMinKw, forecastMeanKw: b.forecastMeanKw, forecasterId: b.forecasterId,
+  }));
 }
 
 export function buildSingleSeriesModel(
@@ -474,6 +490,9 @@ export function buildSingleSeriesModel(
     ? buildSingleDetailPoints(series, startUtc, asOfUtc, tau)
     : buildSingleHourlyPoints(series, startUtc, asOfUtc, tau);
   const outlookPoints = showOutlook ? extractOutlook(series) : [];
-  const allVals = [...points.flatMap((p) => [p.actualKw, p.actualMinKw, p.forecastKw]), ...outlookPoints.map((o) => o.forecastKw)];
-  return { points, outlookPoints, scale: pickPowerScale(allVals), hasDetail24h };
+  const allVals = [
+    ...points.flatMap((p) => [p.actualKw, p.actualMinKw, p.forecastKw]),
+    ...outlookPoints.flatMap((o) => [o.forecastKw, o.forecastMinKw]),
+  ];
+  return { points, outlookPoints, asOfUtc, scale: pickPowerScale(allVals), hasDetail24h };
 }
