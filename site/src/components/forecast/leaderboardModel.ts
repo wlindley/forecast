@@ -7,12 +7,11 @@ import type {
 } from "../../data/types";
 import { DEFAULT_SORT_DIR, shortSeriesLabel, type LeaderboardSortKey, type SortDirection } from "../modelsLeaderboard";
 
-export type ForecastSortKey = LeaderboardSortKey | "overForecastPct" | "maxExceedancePct";
+export type ForecastSortKey = LeaderboardSortKey | "overForecastPct";
 
 export const FORECAST_DEFAULT_SORT_DIR: Readonly<Record<ForecastSortKey, SortDirection>> = {
   ...DEFAULT_SORT_DIR,
   overForecastPct: "asc",
-  maxExceedancePct: "asc",
 };
 
 export interface ForecastSeriesBreakdown {
@@ -22,8 +21,6 @@ export interface ForecastSeriesBreakdown {
   readonly normalizedPinballPct: number | null;
   readonly meanPinballKw: number | null;
   readonly overForecastPct: number | null;
-  readonly maxExceedancePct: number | null;
-  readonly exceedanceLossSharePct: number | null;
   readonly exceedanceCount: number;
   readonly evaluatedSlots: number;
   readonly abstainedSlots: number;
@@ -39,8 +36,6 @@ export interface ForecastModelRow {
   readonly pinballSkillScore: number | null;
   readonly coveragePct: number | null;
   readonly overForecastPct: number | null;
-  readonly maxExceedancePct: number | null;
-  readonly exceedanceLossSharePct: number | null;
   readonly exceedanceCount: number;
   readonly evaluatedSlots: number;
   readonly abstainedSlots: number;
@@ -63,11 +58,6 @@ function meanOf(values: readonly (number | null)[]): number | null {
   return valid.length === 0 ? null : valid.reduce((acc, v) => acc + v, 0) / valid.length;
 }
 
-function maxOf(values: readonly (number | null)[]): number | null {
-  const valid = values.filter((v): v is number => v !== null && Number.isFinite(v));
-  return valid.length === 0 ? null : Math.max(...valid);
-}
-
 function geoMeanOf(values: readonly (number | null)[]): number | null {
   const valid = values.filter((v): v is number => v !== null && Number.isFinite(v) && v >= 0);
   if (valid.length === 0) return null;
@@ -86,19 +76,6 @@ function entryOverForecastPct(e: ModelsLeaderboardEntry): number | null {
   const scale = entryScaleKw(e);
   if (scale === null || e.meanExcessKw === null || !Number.isFinite(e.meanExcessKw)) return null;
   return (e.meanExcessKw / scale) * 100;
-}
-
-function entryMaxExceedancePct(e: ModelsLeaderboardEntry): number | null {
-  const scale = entryScaleKw(e);
-  if (scale === null || e.maxShortfallKw === null || !Number.isFinite(e.maxShortfallKw)) return null;
-  return (e.maxShortfallKw / scale) * 100;
-}
-
-function entryExceedanceLossSharePct(e: ModelsLeaderboardEntry): number | null {
-  if (e.meanPinballKw === null || e.meanShortfallKw === null) return null;
-  if (!Number.isFinite(e.meanPinballKw) || !Number.isFinite(e.meanShortfallKw) || e.meanPinballKw <= 0) return null;
-  const pct = ((e.targetQuantile * e.meanShortfallKw) / e.meanPinballKw) * 100;
-  return Math.max(0, Math.min(100, pct));
 }
 
 function equalWeightedBySeries(
@@ -128,8 +105,6 @@ function groupBreakdown(entries: readonly ModelsLeaderboardEntry[]): readonly Fo
     normalizedPinballPct: meanOf(items.map((i) => i.normalizedPinballPct)),
     meanPinballKw: meanOf(items.map((i) => i.meanPinballKw)),
     overForecastPct: meanOf(items.map(entryOverForecastPct)),
-    maxExceedancePct: maxOf(items.map(entryMaxExceedancePct)),
-    exceedanceLossSharePct: meanOf(items.map(entryExceedanceLossSharePct)),
     exceedanceCount: items.reduce((a, i) => a + i.exceedanceCount, 0),
     evaluatedSlots: items.reduce((a, i) => a + i.evaluatedSlots, 0),
     abstainedSlots: items.reduce((a, i) => a + i.abstainedSlots, 0),
@@ -204,8 +179,6 @@ function buildRow(
     pinballSkillScore: equalWeightedBySeries(entries, (e) => e.pinballSkillScore),
     coveragePct,
     overForecastPct: equalWeightedBySeries(entries, entryOverForecastPct),
-    maxExceedancePct: equalWeightedBySeries(entries, entryMaxExceedancePct, maxOf),
-    exceedanceLossSharePct: equalWeightedBySeries(entries, entryExceedanceLossSharePct),
     exceedanceCount: entries.reduce((a, e) => a + e.exceedanceCount, 0), evaluatedSlots,
     abstainedSlots: entries.reduce((a, e) => a + e.abstainedSlots, 0),
     totalSlots: entries.reduce((a, e) => a + e.totalSlots, 0),

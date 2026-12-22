@@ -28,8 +28,8 @@ function DossierSummarySection({ model, horizon, isCompareA, isCompareB, onSetCo
       <div className="insp-kv-grid" style={{ marginTop: "8px" }}>
         <div className="insp-kv"><div className="insp-k">GeoMean wQL</div><div className="insp-v">{formatWqlPct(model.normalizedPinballPct)}</div></div>
         <div className="insp-kv"><div className="insp-k">Coverage (b/N)</div><div className="insp-v">{formatCovPct(model.coveragePct)} ({formatBreachRatio(model.exceedanceCount, model.evaluatedSlots)})</div></div>
-        <div className="insp-kv"><div className="insp-k">Over-Fcst · Max Exc</div><div className="insp-v">{model.overForecastPct !== null ? `+${model.overForecastPct.toFixed(1)}%` : "—"} · {model.maxExceedancePct !== null ? `${model.maxExceedancePct.toFixed(1)}%` : "—"}</div></div>
-        <div className="insp-kv"><div className="insp-k">Exc Loss · Time</div><div className="insp-v">{model.exceedanceLossSharePct !== null ? `${Math.round(model.exceedanceLossSharePct)}% exc` : "—"} · {formatDurationSec(model.runtimeSeconds)}</div></div>
+        <div className="insp-kv"><div className="insp-k">Over-Fcst %</div><div className="insp-v">{model.overForecastPct !== null ? `+${model.overForecastPct.toFixed(1)}%` : "—"}</div></div>
+        <div className="insp-kv"><div className="insp-k">Runtime</div><div className="insp-v">{formatDurationSec(model.runtimeSeconds)}</div></div>
       </div>
       <div className="fc-dossier-note">{model.modelName}@{model.modelVersion} ({model.modelKind}) · {formatHorizonTitle(horizon)}{model.monteCarlo ? ` · MC SLA ${model.monteCarlo.slaPassCount}/${model.monteCarlo.trialCount} (${model.monteCarlo.slaPassRatePct.toFixed(1)}%)` : ""}</div>
     </div>
@@ -45,7 +45,7 @@ function DossierSeriesList({ model }: { readonly model: ForecastModelRow }): Rea
       </div>
       {model.seriesBreakdown.map((s) => {
         const tone = coverageTone(s.coveragePct);
-        const tip = `${s.seriesId}${s.overForecastPct !== null ? ` · Over-Fcst +${s.overForecastPct.toFixed(1)}%` : ""}${s.maxExceedancePct !== null ? ` · Max Exc ${s.maxExceedancePct.toFixed(1)}%` : ""}`;
+        const tip = `${s.seriesId}${s.overForecastPct !== null ? ` · Over-Fcst +${s.overForecastPct.toFixed(1)}%` : ""}`;
         return (
           <div key={s.seriesId} className="fc-series-row">
             <span className="mono fc-trunc" title={tip}>{s.shortLabel}</span>

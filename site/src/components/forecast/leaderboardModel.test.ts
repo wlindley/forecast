@@ -42,32 +42,25 @@ function makeEntry(overrides: Partial<ModelsLeaderboardEntry>): ModelsLeaderboar
   };
 }
 
-describe("buildForecastLeaderboard over-forecast and exceedance metrics", () => {
-  it("derives scale-free Over-Fcst %, worst-series Max Exc %, and Exceedance Loss Share %", () => {
+describe("buildForecastLeaderboard over-forecast metric", () => {
+  it("derives scale-free Over-Fcst % and sorts by it", () => {
     const entries = [
-      makeEntry({ modelAlias: "conservative", seriesId: "heatpump/fleet_total", meanPinballKw: 0.5, normalizedPinballPct: 0.05, meanExcessKw: 400, meanShortfallKw: 0.1, maxShortfallKw: 100 }),
-      makeEntry({ modelAlias: "conservative", seriesId: "nz_emi/total/NZ", meanPinballKw: 500, normalizedPinballPct: 0.05, meanExcessKw: 200_000, meanShortfallKw: 100, maxShortfallKw: 300_000 }),
-      makeEntry({ modelAlias: "tight", seriesId: "heatpump/fleet_total", meanPinballKw: 1.0, normalizedPinballPct: 0.1, meanExcessKw: 50, meanShortfallKw: 0.95, maxShortfallKw: 600 }),
+      makeEntry({ modelAlias: "conservative", seriesId: "heatpump/fleet_total", meanPinballKw: 0.5, normalizedPinballPct: 0.05, meanExcessKw: 400 }),
+      makeEntry({ modelAlias: "conservative", seriesId: "nz_emi/total/NZ", meanPinballKw: 500, normalizedPinballPct: 0.05, meanExcessKw: 200_000 }),
+      makeEntry({ modelAlias: "tight", seriesId: "heatpump/fleet_total", meanPinballKw: 1.0, normalizedPinballPct: 0.1, meanExcessKw: 50 }),
     ];
     const rows = buildForecastLeaderboard(entries, undefined, "conservative");
     const cons = rows.find((r) => r.modelAlias === "conservative")!;
     const tight = rows.find((r) => r.modelAlias === "tight")!;
 
     expect(cons.overForecastPct).toBeCloseTo(30, 5);
-    expect(cons.maxExceedancePct).toBeCloseTo(30, 5);
-    expect(cons.exceedanceLossSharePct).toBeCloseTo(19.98, 2);
-
     expect(tight.overForecastPct).toBeCloseTo(5, 5);
-    expect(tight.maxExceedancePct).toBeCloseTo(60, 5);
-    expect(tight.exceedanceLossSharePct).toBeCloseTo(94.905, 2);
 
     const byOver = sortForecastLeaderboard(rows, "overForecastPct", "asc");
     expect(byOver.map((r) => r.modelAlias)).toEqual(["tight", "conservative"]);
-    const byMaxExc = sortForecastLeaderboard(rows, "maxExceedancePct", "asc");
-    expect(byMaxExc.map((r) => r.modelAlias)).toEqual(["conservative", "tight"]);
   });
 
-  it("renders Over-Fcst %, exceedance loss share, and Max Exc % columns in ForecastLeaderboard", () => {
+  it("renders Over-Fcst % without Max Exc % or exceedance loss share in ForecastLeaderboard", () => {
     const rows = buildForecastLeaderboard(
       [makeEntry({ modelAlias: "chronos", meanPinballKw: 0.5, normalizedPinballPct: 0.05, meanExcessKw: 223, meanShortfallKw: 0.095, maxShortfallKw: 178 })],
       undefined,
@@ -90,9 +83,8 @@ describe("buildForecastLeaderboard over-forecast and exceedance metrics", () => 
       }),
     );
     expect(html).toContain("Over-Fcst %");
-    expect(html).toContain("Max Exc %");
     expect(html).toContain("+22.3%");
-    expect(html).toContain("19% exc");
-    expect(html).toContain("17.8%");
+    expect(html).not.toContain("Max Exc %");
+    expect(html).not.toContain("% exc");
   });
 });
