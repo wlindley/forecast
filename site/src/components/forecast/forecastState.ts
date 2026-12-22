@@ -15,7 +15,7 @@ import { isSeriesScored, resolveHorizonSparkline, type ForecastWindow } from "./
 
 export const CANONICAL_HORIZONS = ["1h", "1w", "1m"] as const;
 export type HorizonSlug = (typeof CANONICAL_HORIZONS)[number];
-export type ActiveForecastMode = "blended" | "multi" | "single";
+export type ActiveForecastMode = "blended" | "multi" | "single" | "outlook";
 export type PhoneForecastTab = "active" | "leaderboard" | "compare";
 
 export interface ParsedSectionState<T> {
@@ -49,7 +49,7 @@ export function resolveHorizonSlug(raw: string | undefined, fallback: HorizonSlu
 }
 
 export function resolveActiveMode(raw: string | undefined): ActiveForecastMode {
-  return raw === "multi" || raw === "single" || raw === "blended" ? raw : "blended";
+  return raw === "multi" || raw === "single" || raw === "outlook" || raw === "blended" ? raw : "blended";
 }
 
 export function resolvePhoneTab(raw: string | undefined): PhoneForecastTab {
