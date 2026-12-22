@@ -60,21 +60,26 @@ function SelectField({
 }
 
 function ExplorerSelectFields({
+  sources,
   refSource,
   tgtSource,
   rows,
   selection,
   onUpdate,
 }: {
+  readonly sources: readonly GranularitySourceBlock[];
   readonly refSource: GranularitySourceBlock | null;
   readonly tgtSource: GranularitySourceBlock | null;
   readonly rows: readonly GranularitySeriesRow[];
   readonly selection: GranularitySelection;
   readonly onUpdate: (patch: Partial<GranularitySelection>) => void;
 }): ReactElement {
+  const sourceOpts = sources.map((s) => ({ value: s.sourceId, label: s.displayName }));
   return (
     <>
-      {refSource && <SelectField label={`Ref (${refSource.displayName})`} ariaLabel="Reference level" value={selection.refLevel} options={refSource.levels.map((l) => ({ value: l.level, label: l.label }))} onChange={(refLevel) => onUpdate({ refLevel })} />}
+      {sources.length > 1 && <SelectField label="Ref Source" ariaLabel="Reference source" value={selection.refSrc} options={sourceOpts} onChange={(refSrc) => onUpdate({ refSrc })} />}
+      {refSource && <SelectField label="Ref Level" ariaLabel="Reference level" value={selection.refLevel} options={refSource.levels.map((l) => ({ value: l.level, label: l.label }))} onChange={(refLevel) => onUpdate({ refLevel })} />}
+      {sources.length > 1 && <SelectField label="Source" ariaLabel="Target source" value={selection.src} options={sourceOpts} onChange={(src) => onUpdate({ src })} />}
       {tgtSource && <SelectField label="Granularity" ariaLabel="Target granularity" value={selection.level} options={tgtSource.levels.map((l) => ({ value: l.level, label: l.label }))} onChange={(level) => onUpdate({ level })} />}
       {rows.length > 0 && <SelectField label="Entity" ariaLabel="Target series" value={selection.key} options={rows.map((r) => ({ value: r.key, label: `${r.label}${r.emb ? " (emb)" : ""}` }))} onChange={(key) => onUpdate({ key })} />}
     </>
@@ -285,8 +290,23 @@ function SeriesDossierBody({ row, hasTrace }: { readonly row: GranularitySeriesR
   );
 }
 
-function nextSelectionPatch(selection: GranularitySelection, patch: Partial<GranularitySelection>, tgtSource: GranularitySourceBlock | null): GranularitySelection {
+function nextSelectionPatch(
+  selection: GranularitySelection,
+  patch: Partial<GranularitySelection>,
+  sources: readonly GranularitySourceBlock[],
+  tgtSource: GranularitySourceBlock | null,
+): GranularitySelection {
   const next: GranularitySelection = { ...selection, ...patch };
+  if (patch.refSrc !== undefined && patch.refLevel === undefined) {
+    const nextRef = sources.find((s) => s.sourceId === patch.refSrc) ?? null;
+    const refLevel = nextRef?.levels.find((l) => l.level === nextRef.defaultLevel)?.level ?? nextRef?.levels[0]?.level ?? "";
+    return { ...next, refLevel };
+  }
+  if (patch.src !== undefined && patch.level === undefined) {
+    const nextTgt = sources.find((s) => s.sourceId === patch.src) ?? null;
+    const nextLvl = nextTgt?.levels.find((l) => l.level === nextTgt.defaultLevel) ?? nextTgt?.levels[0] ?? null;
+    return { ...next, level: nextLvl?.level ?? "", key: defaultNodeKey(nextLvl, next.win) };
+  }
   if (patch.level !== undefined && patch.key === undefined && tgtSource) {
     const nextLvl = tgtSource.levels.find((l) => l.level === patch.level) ?? null;
     return { ...next, key: defaultNodeKey(nextLvl, next.win) };
@@ -344,8 +364,8 @@ export function GranularityExplorerPanel({
   const { refSource, tgtSource, refLevelBlock, tgtLevelBlock, selection, fallbackNotice } = resolveGranularityView(data, normalizeExplorerQuery(query));
   const rows = tgtLevelBlock?.windows[selection.win]?.rows ?? [];
   const selectedRow = rows.find((r) => r.key === selection.key) ?? rows[0] ?? null;
-  const handleUpdate = (patch: Partial<GranularitySelection>): void => onQueryChange({ ...selectionToQuery(nextSelectionPatch(selection, patch, tgtSource)), tab: "explorer" });
-  const controls = <><ExplorerSelectFields refSource={refSource} tgtSource={tgtSource} rows={rows} selection={selection} onUpdate={handleUpdate} /><ExplorerSegmentedFields selection={selection} onUpdate={handleUpdate} /></>;
+  const handleUpdate = (patch: Partial<GranularitySelection>): void => onQueryChange({ ...selectionToQuery(nextSelectionPatch(selection, patch, data.sources, tgtSource)), tab: "explorer" });
+  const controls = <><ExplorerSelectFields sources={data.sources} refSource={refSource} tgtSource={tgtSource} rows={rows} selection={selection} onUpdate={handleUpdate} /><ExplorerSegmentedFields selection={selection} onUpdate={handleUpdate} /></>;
   const attrs = data.sources.map((s) => s.attribution).filter(Boolean).join(" · ");
   return (
     <div className="stack">

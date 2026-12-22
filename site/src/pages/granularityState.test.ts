@@ -89,6 +89,40 @@ function makeGranularityPayload(): Record<string, unknown> {
           },
         ],
       },
+      {
+        sourceId: "nyiso",
+        displayName: "NYISO (5m Real-Time Load)",
+        timezone: "America/New_York",
+        attribution: "NYISO",
+        allowPublicEntityIds: true,
+        defaultLevel: "zone",
+        levels: [
+          {
+            level: "total",
+            label: "NYCA Total",
+            guarded: true,
+            windows: {
+              "30d": {
+                overview: { total: 1, eligible: 1, incomplete: 0, negP50: 0, embedded: 0, metrics: { p50: [18000000, 18000000, 18000000] } },
+                rows: [{ key: "NYCA", label: "NYCA Total", emb: false, actMin: 11, actMax: 11, min: 12000000, p50: 18000000, comp: 100, r1hUp: 8.5 }],
+              },
+            },
+            traces: { NYCA: [17000000, 18000000, 19500000, 18200000] },
+          },
+          {
+            level: "zone",
+            label: "Load Zone",
+            guarded: false,
+            windows: {
+              "30d": {
+                overview: { total: 1, eligible: 1, incomplete: 0, negP50: 0, embedded: 0, metrics: { p50: [5500000, 5500000, 5500000] } },
+                rows: [{ key: "N.Y.C.", label: "New York City (Zone J)", emb: false, actMin: 1, actMax: 1, min: 3800000, p50: 5500000, comp: 100, r1hUp: 9.2 }],
+              },
+            },
+            traces: { "N.Y.C.": [5000000, 5500000, 6100000, 5600000] },
+          },
+        ],
+      },
     ],
   };
 }
@@ -101,11 +135,21 @@ describe("granularityState and granularityFormat", () => {
     });
     expect(restored.fallbackNotice).toBeNull();
     expect(selectionToQuery(restored.selection)).toEqual({
-      refLevel: "per_active_mean", level: "total", key: "total", win: "7d", scale: "raw", align: "local",
+      refSrc: "heatpump", refLevel: "per_active_mean", src: "nz_emi", level: "total", key: "total", win: "7d", scale: "raw", align: "local",
     });
-    const stale = resolveGranularityView(parsed, { level: "missing_lvl", key: "GONE999" });
+    const nyisoView = resolveGranularityView(parsed, { refSrc: "nz_emi", refLevel: "total", src: "nyiso", key: "N.Y.C." });
+    expect(nyisoView.fallbackNotice).toBeNull();
+    expect(nyisoView.refSource?.sourceId).toBe("nz_emi");
+    expect(nyisoView.tgtSource?.sourceId).toBe("nyiso");
+    expect(nyisoView.selection.level).toBe("zone");
+    expect(nyisoView.selection.key).toBe("N.Y.C.");
+    const stale = resolveGranularityView(parsed, { refSrc: "bad_ref", src: "bad_src", level: "missing_lvl", key: "GONE999" });
+    expect(stale.selection.refSrc).toBe("heatpump");
+    expect(stale.selection.src).toBe("nz_emi");
     expect(stale.selection.level).toBe("entity");
     expect(stale.selection.key).toBe("OTA2201");
+    expect(stale.fallbackNotice).toContain("bad_ref");
+    expect(stale.fallbackNotice).toContain("bad_src");
     expect(stale.fallbackNotice).toContain("missing_lvl");
     expect(stale.fallbackNotice).toContain("GONE999");
   });

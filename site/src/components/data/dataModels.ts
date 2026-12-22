@@ -46,6 +46,8 @@ export function normalizeExplorerQuery(query: Readonly<Record<string, string>>):
   return {
     ...query,
     win: query.win ?? query.window ?? "30d",
+    refSrc: query.refSrc ?? "",
+    src: query.src ?? query.source ?? "",
     level: query.level ?? query.gran ?? "",
     key: query.key ?? query.entity ?? "",
   };
