@@ -132,4 +132,31 @@ describe("OpsPage & opsModels", () => {
     const pendingHtml = renderToStaticMarkup(<OpsPage {...makeOpsProps({ sections: {}, query: { tab: "spend" } })} />);
     expect(pendingHtml).toContain("Awaiting first Ops &amp; Harness snapshot");
   });
+
+  it("renders Triage cards as articles with sibling buttons (zero nested buttons) and keeps Model Family rows non-clickable", () => {
+    const base = makeSampleOpsHarnessPayload();
+    const stressed = {
+      ...base,
+      spendAndQuota: {
+        ...(base.spendAndQuota as Record<string, unknown>),
+        quota: { available: true, claudeWeeklyUsedPct: 78.4, claudeFiveHourUsedPct: 20.0, geminiWeeklyUsedPct: 11.0, geminiFiveHourUsedPct: 2.0 },
+      },
+    };
+    const triageHtml = renderToStaticMarkup(<OpsPage {...makeOpsProps({ query: { tab: "triage" } }, stressed)} />);
+    expect(triageHtml).toContain('<article class="triage-card');
+    expect(triageHtml).toContain('class="triage-card-body"');
+    expect(triageHtml).not.toMatch(/<button\b[^>]*>(?:(?!<\/button>).)*<button\b/s);
+    expect(triageHtml).not.toContain('role="button"');
+    expect(triageHtml).toContain('class="tier3-chev mono" aria-hidden="true">▾</span>');
+
+    const spendHtml = renderToStaticMarkup(<OpsPage {...makeOpsProps({ query: { tab: "spend" } }, stressed)} />);
+    expect(spendHtml).toContain('class="desktop-only" data-desktop-triage-strip="1"');
+    expect(spendHtml).toContain('<table class="qtable compact-mobile">');
+    expect(spendHtml).toContain('<th class="r">Est. API $</th>');
+    expect(spendHtml).toContain("Estimated API-Equivalent $");
+    const familyTable = spendHtml.match(/<table class="qtable compact-mobile">[\s\S]*?<\/table>/)?.[0] ?? "";
+    expect(familyTable).toContain("opus");
+    expect(familyTable).not.toContain("is-clickable");
+    expect(spendHtml).toContain('<span class="tier3-chev" aria-hidden="true">▾</span>');
+  });
 });

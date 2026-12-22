@@ -174,6 +174,19 @@ describe("DataPage & dataModels", () => {
     expect(fullHtml).toContain(`Show top ${EXPLORER_ROW_CAP}`);
   });
 
+  it("matches Explorer readout colors (.ro-ref / .ro-tgt), marks clickable breakdown rows, and prevents SLA mid-date wraps", () => {
+    const expHtml = renderToStaticMarkup(<DataPage {...makeProps({ query: { tab: "explorer" } })} />);
+    expect(expHtml).toContain('<span class="ro-ref">Ref (');
+    expect(expHtml).toContain('<span class="ro-tgt">Tgt (');
+    expect(expHtml).not.toContain('<span class="ro-act">Ref (');
+    expect(expHtml).not.toContain('<span class="ro-q">Tgt (');
+    expect(expHtml).toMatch(/<tr class="is-clickable[^"]*" data-breakdown-key="GXP018"/);
+
+    const slasHtml = renderToStaticMarkup(<DataPage {...makeProps({ query: { tab: "slas" } })} />);
+    expect(slasHtml).toContain('<span class="nowrap-inline">UTC 2026-12-12</span>');
+    expect(slasHtml).toContain('<span class="tier3-chev" aria-hidden="true">▾</span>');
+  });
+
   it("renders graceful pending cards when data snapshots are unavailable", () => {
     const slasHtml = renderToStaticMarkup(<DataPage {...makeProps({ sections: {}, query: { tab: "slas" } })} />);
     expect(slasHtml).toContain("Awaiting first Data Pipeline Health snapshot");

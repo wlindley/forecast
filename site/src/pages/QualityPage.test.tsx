@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { TopoDagSvg } from "../components/quality/ModuleDagPanel";
 import {
   buildDagGraph,
   buildUnifiedModules,
@@ -33,6 +34,7 @@ function makeRichCodeQualityPayload(): Record<string, unknown> {
         { source: "forecast_data.storage.duckdb_store", target: "forecast_common.clock", sourcePackage: "forecast_data", targetPackage: "forecast_common", crossPackage: true, violationKinds: [] },
         { source: "forecasting.base", target: "forecast_data.storage.duckdb_store", sourcePackage: "forecasting", targetPackage: "forecast_data", crossPackage: true, violationKinds: ["deep_import"] },
         { source: "status_page.builder", target: "forecasting.base", sourcePackage: "status_page", targetPackage: "forecasting", crossPackage: true, violationKinds: [] },
+        { source: "code_review.cli", target: "forecast_common.clock", sourcePackage: "code_review", targetPackage: "forecast_common", crossPackage: true, violationKinds: [] },
       ],
     },
     hotspots: {
@@ -157,7 +159,38 @@ describe("QualityPage & qualityModels", () => {
     expect(html).toContain('data-violating-edge="true"');
   });
 
-  it("renders Conformance mode with 4 KPIs, Anti-Goodhart pincers, scrubbable trend, coverage, and mutation card", () => {
+  it("renders DAG SVG in 4 z-order layers so cross-band active edges paint above dimmed nodes and auto-opens mobile inspector on ?pkg=", () => {
+    const withPkg = renderToStaticMarkup(<QualityPage {...makeProps({ query: { tab: "dag", pkg: "code_review" } })} />);
+    const iDimEdges = withPkg.indexOf('data-dag-layer="dimmed-edges"');
+    const iDimNodes = withPkg.indexOf('data-dag-layer="dimmed-nodes"');
+    const iActEdges = withPkg.indexOf('data-dag-layer="active-edges"');
+    const iActNodes = withPkg.indexOf('data-dag-layer="active-nodes"');
+    expect(iDimEdges).toBeGreaterThan(-1);
+    expect(iDimNodes).toBeGreaterThan(iDimEdges);
+    expect(iActEdges).toBeGreaterThan(iDimNodes);
+    expect(iActNodes).toBeGreaterThan(iActEdges);
+
+    const iDimmedForecastData = withPkg.indexOf('data-dag-node="forecast_data"');
+    const iCrossBandEdge = withPkg.indexOf('data-dag-edge="code_review-&gt;forecast_common"');
+    expect(iDimmedForecastData).toBeGreaterThan(iDimNodes);
+    expect(iDimmedForecastData).toBeLessThan(iActEdges);
+    expect(iCrossBandEdge).toBeGreaterThan(iActEdges);
+    expect(iCrossBandEdge).toBeLessThan(iActNodes);
+    expect(withPkg).toContain('data-inspector-backdrop="1"');
+
+    const withoutPkg = renderToStaticMarkup(<QualityPage {...makeProps({ query: { tab: "dag" } })} />);
+    expect(withoutPkg).not.toContain('data-inspector-backdrop="1"');
+
+    const cq = parseCodeQualityPayload(makeRichCodeQualityPayload());
+    const cr = parseCodeReviewPayload(makeSampleCodeReviewPayload());
+    const fsSvg = renderToStaticMarkup(<TopoDagSvg graph={buildDagGraph(cq.moduleDag, cr)} focusPkg="code_review" width={720} isFullscreen onHover={() => {}} onSelect={() => {}} />);
+    const vbMatch = fsSvg.match(/viewBox="0 0 (\d+) (\d+)"/);
+    expect(Number(vbMatch?.[2] ?? 0)).toBeGreaterThanOrEqual(420);
+    expect(fsSvg).toContain('font-size="12"');
+    expect(fsSvg).toContain("min-width:");
+  });
+
+  it("renders Conformance mode with 4 KPIs, Anti-Goodhart pincers, scrubbable trend, coverage, mutation card, and nowrap CTA", () => {
     const html = renderToStaticMarkup(<QualityPage {...makeProps({ query: { tab: "conformance" } })} />);
     expect(html).toContain("CI Ratchet");
     expect(html).toContain("DAG Violations");
@@ -166,5 +199,11 @@ describe("QualityPage & qualityModels", () => {
     expect(html).toContain('data-scrub-surface="1"');
     expect(html).toContain("Branch &amp; Diff Coverage");
     expect(html).toContain("Mutation Testing");
+    expect(html).toContain('<span class="nowrap-inline">Ops &amp; Spend →</span>');
+    expect(html).toContain('<span class="tier3-chev" aria-hidden="true">▾</span>');
+
+    const barsHtml = renderToStaticMarkup(<QualityPage {...makeProps({ query: { tab: "bars" } })} />);
+    expect(barsHtml).toMatch(/<tr class="is-clickable[^"]*" data-module-row="forecast_data\/storage\/duckdb_store\.py"/);
+    expect(barsHtml).toContain('<span class="tier3-chev" aria-hidden="true">▾</span>');
   });
 });

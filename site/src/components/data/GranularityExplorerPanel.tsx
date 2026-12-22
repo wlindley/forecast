@@ -166,7 +166,7 @@ function BreakdownTableBody({
   return (
     <tbody>
       {rows.map((r) => (
-        <tr key={r.key} className={r.key === selectedKey ? "selected" : ""} data-breakdown-key={r.key} onClick={() => onSelectKey(r.key)}>
+        <tr key={r.key} className={r.key === selectedKey ? "is-clickable selected" : "is-clickable"} data-breakdown-key={r.key} onClick={() => onSelectKey(r.key)}>
           <td className="col-pin">
             <button type="button" className="link-btn mono" onClick={(e) => { e.stopPropagation(); onSelectKey(r.key); }}>{r.label}</button>
             {r.emb && <> <span className="pill pill--warn">emb</span></>}
