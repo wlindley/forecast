@@ -54,6 +54,21 @@ describe("buildSwitchMarkers", () => {
     expect(markers[0].x).toBeCloseTo(100 + (1.5 / 3) * 300, 6);
     expect(markers[1].x).toBeCloseTo(100 + (2.5 / 3) * 300, 6);
   });
+
+  it("emits a promoted-date marker on multi-day horizons (1w/1m) before target effect matures, plus switch marker when in range", () => {
+    const day = 86_400;
+    const timeline = [makeEntry("persistence@1", 0), makeEntry("mstl_remainder@1", 29 * day)];
+    const historicalOnly = buildSwitchMarkers(timeline, 7 * day, [0, 15 * day, 30 * day], 50, 600, "UTC");
+    expect(historicalOnly).toHaveLength(1);
+    expect(historicalOnly[0].kind).toBe("promoted");
+    expect(historicalOnly[0].label).toBe("Promoted: mstl_remainder@1");
+    expect(historicalOnly[0].tooltip).toContain("promoted at");
+    expect(historicalOnly[0].tooltip).toContain("scored targets switch at");
+
+    const withOutlook = buildSwitchMarkers(timeline, 7 * day, [0, 30 * day, 37 * day], 50, 600, "UTC");
+    expect(withOutlook.map((m) => m.kind)).toEqual(["promoted", "switch"]);
+    expect(withOutlook[1].label).toBe("mstl_remainder@1");
+  });
 });
 
 describe("SwitchMarkerLines", () => {

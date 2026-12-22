@@ -7,6 +7,7 @@ export interface ChartSwitchMarker {
   readonly x: number;
   readonly label: string;
   readonly tooltip: string;
+  readonly kind?: "switch" | "promoted";
 }
 
 export interface SwitchMarkerLinesProps {
@@ -22,6 +23,7 @@ const MIN_LABEL_WIDTH_PX = 48;
 const LABEL_GAP_PX = 10;
 const LABEL_ROW_STEP = 12;
 const MAX_LABEL_LANES = 4;
+const PROMOTED_MARKER_MIN_HORIZON_SEC = 7200;
 
 interface PlacedLabel {
   readonly idx: number;
@@ -44,6 +46,41 @@ function interpolateTimestampX(ts: number, timestamps: readonly number[], padL: 
   return padL + plotW;
 }
 
+function makeMarkersForEntry(
+  entry: ActiveForecasterTimelineEntry,
+  horizonSeconds: number,
+  timestamps: readonly number[],
+  padL: number,
+  plotW: number,
+  timeZone?: string,
+): readonly ChartSwitchMarker[] {
+  const startTs = timestamps[0];
+  const endTs = timestamps[timestamps.length - 1];
+  const switchTs = entry.effectiveFromUtc + horizonSeconds;
+  const effText = formatLocalDateTime(entry.effectiveFromUtc, timeZone);
+  const swText = formatLocalDateTime(switchTs, timeZone);
+  const out: ChartSwitchMarker[] = [];
+  if (horizonSeconds >= PROMOTED_MARKER_MIN_HORIZON_SEC && entry.effectiveFromUtc >= startTs && entry.effectiveFromUtc <= endTs) {
+    out.push({
+      key: `${entry.effectiveFromUtc}-${entry.forecasterId}-promoted`,
+      x: interpolateTimestampX(entry.effectiveFromUtc, timestamps, padL, plotW),
+      label: `Promoted: ${entry.forecasterId}`,
+      tooltip: `${entry.forecasterId} promoted at ${effText}; scored targets switch at ${swText}`,
+      kind: "promoted",
+    });
+  }
+  if (switchTs >= startTs && switchTs <= endTs) {
+    out.push({
+      key: `${entry.effectiveFromUtc}-${entry.forecasterId}`,
+      x: interpolateTimestampX(switchTs, timestamps, padL, plotW),
+      label: entry.forecasterId,
+      tooltip: `Switch to ${entry.forecasterId} at ${swText} (effective ${effText})`,
+      kind: "switch",
+    });
+  }
+  return out;
+}
+
 export function buildSwitchMarkers(
   timeline: readonly ActiveForecasterTimelineEntry[],
   horizonSeconds: number,
@@ -53,18 +90,7 @@ export function buildSwitchMarkers(
   timeZone?: string,
 ): readonly ChartSwitchMarker[] {
   if (timestamps.length < 2 || timeline.length <= 1) return [];
-  const startTs = timestamps[0];
-  const endTs = timestamps[timestamps.length - 1];
-  return timeline
-    .slice(1)
-    .map((entry) => ({ entry, switchTs: entry.effectiveFromUtc + horizonSeconds }))
-    .filter(({ switchTs }) => switchTs >= startTs && switchTs <= endTs)
-    .map(({ entry, switchTs }) => ({
-      key: `${entry.effectiveFromUtc}-${entry.forecasterId}`,
-      x: interpolateTimestampX(switchTs, timestamps, padL, plotW),
-      label: entry.forecasterId,
-      tooltip: `Switch to ${entry.forecasterId} at ${formatLocalDateTime(switchTs, timeZone)} (effective ${formatLocalDateTime(entry.effectiveFromUtc, timeZone)})`,
-    }));
+  return timeline.slice(1).flatMap((entry) => makeMarkersForEntry(entry, horizonSeconds, timestamps, padL, plotW, timeZone));
 }
 
 function estimateLabelBox(mk: ChartSwitchMarker, idx: number, rightX: number): PlacedLabel {
@@ -106,11 +132,12 @@ export function SwitchMarkerLines({ markers, topY, bottomY, rightX, showLabels }
       {markers.map((mk, idx) => {
         const placed = layout[idx];
         const nearRight = placed ? placed.nearRight : mk.x > rightX - MIN_LABEL_WIDTH_PX;
+        const isPromoted = mk.kind === "promoted";
         return (
-          <g key={mk.key} data-switch-marker={mk.label}>
-            <line x1={mk.x} y1={topY} x2={mk.x} y2={bottomY} stroke="var(--warn)" strokeWidth="1.2" strokeDasharray="4 3" />
+          <g key={mk.key} data-switch-marker={mk.label} data-switch-kind={mk.kind ?? "switch"}>
+            <line x1={mk.x} y1={topY} x2={mk.x} y2={bottomY} stroke="var(--warn)" strokeWidth={isPromoted ? "1.1" : "1.2"} strokeDasharray={isPromoted ? "2 3" : "4 3"} strokeOpacity={isPromoted ? "0.75" : "1"} />
             {showLabels && placed && (
-              <text x={nearRight ? mk.x - 4 : mk.x + 4} y={topY + 11 + placed.offset} textAnchor={nearRight ? "end" : "start"} fontSize="9.5" fontWeight="600" fill="var(--warn)">
+              <text x={nearRight ? mk.x - 4 : mk.x + 4} y={topY + 11 + placed.offset} textAnchor={nearRight ? "end" : "start"} fontSize="9.5" fontWeight="600" fill="var(--warn)" fillOpacity={isPromoted ? "0.85" : "1"}>
                 {mk.label}
               </text>
             )}
