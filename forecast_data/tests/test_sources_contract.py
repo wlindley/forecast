@@ -15,6 +15,9 @@ from forecast_data.sources.base import (
     ReconcileUnit, SourceAuthError,
 )
 from forecast_data.sources.heatpump import HeatpumpClient, HeatpumpSource
+from forecast_data.sources.nyiso import NyisoSource
+from forecast_data.sources.nyiso_client import NyisoClient
+from forecast_data.sources.nyiso_common import NYISO_ZONES
 from forecast_data.sources.nz_emi import NzEmiSource, nsp_rows_to_catalog
 from forecast_data.sources.nz_emi_common import Island, NzHierarchyRow, ReconciliationType
 from forecast_data.sources.nz_emi_hist import DEFAULT_NSP_DIR_URL, NzEmiHistoricalClient, dispatch_csv_url
@@ -129,11 +132,25 @@ def _build_hpm_source() -> HeatpumpSource:
     return HeatpumpSource(HeatpumpClient(FakeHttpClient(handler=handler)))
 
 
+def _build_nyiso_source() -> NyisoSource:
+    header = '"Time Stamp","Time Zone","Name","PTID","Load"\n'
+
+    def handler(url: str, _hdrs: object) -> bytes:
+        token = url.rsplit("pal-", 1)[1].split(".", 1)[0]
+        day = f"{token[4:6]}/{token[6:8]}/{token[0:4]}"
+        rows = [f'"{day} 00:00:00","EST","{z.name}",{z.ptid},100.0\n' for z in NYISO_ZONES]
+        if token == "20261130":
+            rows.extend(f'"{day} 19:00:00","EST","{z.name}",{z.ptid},105.0\n' for z in NYISO_ZONES)
+        return (header + "".join(rows)).encode("utf-8")
+
+    return NyisoSource(NyisoClient(FakeHttpClient(handler=handler)))
+
+
 class DataSourceContractTest(unittest.TestCase):
     def test_all_adapters_conform_to_data_source_contract(self) -> None:
         d1 = date(2026, 12, 1)
         now_dt = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
-        for src in (_build_nz_source(), _build_hpm_source(), SyntheticIsoSource()):
+        for src in (_build_nz_source(), _build_hpm_source(), _build_nyiso_source(), SyntheticIsoSource()):
             with self.subTest(source=src.spec.source_id):
                 self.assertIsInstance(src, DataSource)
                 sid = src.spec.source_id
@@ -202,7 +219,7 @@ class DataSourceContractTest(unittest.TestCase):
 
     def test_source_registry_defaults_and_validation(self) -> None:
         reg = default_registry()
-        expected_ids = {"nz_emi", "heatpump"}
+        expected_ids = {"nz_emi", "heatpump", "nyiso"}
         spec_ids = [s.source_id for s in default_source_specs()]
         self.assertTrue(expected_ids.issubset(reg.source_ids))
         self.assertEqual(list(reg.source_ids), spec_ids)

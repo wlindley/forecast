@@ -6,6 +6,8 @@ from forecast_data.boundaries.http import HttpClient
 from forecast_data.models import SourceSpec
 from forecast_data.sources.base import DataSource
 from forecast_data.sources.heatpump import HEATPUMP_SPEC, HeatpumpClient, HeatpumpSource
+from forecast_data.sources.nyiso import NYISO_SPEC, NyisoSource
+from forecast_data.sources.nyiso_client import NyisoClient
 from forecast_data.sources.nz_emi import NZ_EMI_SPEC, NzEmiSource
 from forecast_data.sources.nz_emi_hist import NzEmiHistoricalClient
 from forecast_data.sources.nz_emi_live import NzEmiLiveClient
@@ -63,6 +65,11 @@ def _build_heatpump(http: HttpClient, env: Mapping[str, str]) -> DataSource:
     return HeatpumpSource(HeatpumpClient(http))
 
 
+def _build_nyiso(http: HttpClient, env: Mapping[str, str]) -> DataSource:
+    del env
+    return NyisoSource(NyisoClient(http))
+
+
 def live_enabled_source_ids(
     specs: tuple[SourceSpec, ...], env: Mapping[str, str] | None = None
 ) -> frozenset[str]:
@@ -81,6 +88,7 @@ def default_registry() -> SourceRegistry:
     registry = SourceRegistry()
     registry.register(NZ_EMI_SPEC, _build_nz_emi)
     registry.register(HEATPUMP_SPEC, _build_heatpump)
+    registry.register(NYISO_SPEC, _build_nyiso)
     return registry
 
 

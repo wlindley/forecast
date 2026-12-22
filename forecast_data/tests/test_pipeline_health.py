@@ -110,9 +110,9 @@ class PipelineHealthUnitTest(unittest.TestCase):
 
     def test_live_enabled_source_ids_respects_nz_api_key(self) -> None:
         specs = default_source_specs()
-        self.assertEqual(live_enabled_source_ids(specs, {}), frozenset({"heatpump"}))
-        self.assertEqual(live_enabled_source_ids(specs, {"NZ_EMI_API_KEY": "  "}), frozenset({"heatpump"}))
-        self.assertEqual(live_enabled_source_ids(specs, {"NZ_EMI_API_KEY": "tok"}), frozenset({"heatpump", "nz_emi"}))
+        self.assertEqual(live_enabled_source_ids(specs, {}), frozenset({"heatpump", "nyiso"}))
+        self.assertEqual(live_enabled_source_ids(specs, {"NZ_EMI_API_KEY": "  "}), frozenset({"heatpump", "nyiso"}))
+        self.assertEqual(live_enabled_source_ids(specs, {"NZ_EMI_API_KEY": "tok"}), frozenset({"heatpump", "nyiso", "nz_emi"}))
 
     def test_empty_store_returns_pending_snapshot(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -129,8 +129,9 @@ class PipelineHealthUnitTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = _seed_store(pathlib.Path(tmp), nz_lag_s=24 * 3600, backup_age_s=6 * 3600)
             analytics = AnalyticsService(store, FakeClock(_NOW), default_source_specs())
-            snap = build_pipeline_health_snapshot(analytics, live_enabled_sources=frozenset({"heatpump"}), history_days=7)
+            snap = build_pipeline_health_snapshot(analytics, live_enabled_sources=frozenset({"heatpump", "nyiso"}), history_days=7)
             self.assertEqual(snap["status"], "ok")
+            self.assertIn("nyiso pending", snap["summary"])
             self.assertEqual(len(snap["history"]), 1)
             by_src = {s["sourceId"]: s for s in snap["payload"]["sources"]}
             self.assertEqual(by_src["heatpump"]["mode"], "live")
@@ -138,11 +139,13 @@ class PipelineHealthUnitTest(unittest.TestCase):
             self.assertEqual(by_src["heatpump"]["warnAfterSeconds"], LIVE_WARN_AFTER_SECONDS)
             self.assertEqual(by_src["heatpump"]["staleAfterSeconds"], LIVE_STALE_AFTER_SECONDS)
             self.assertEqual(by_src["heatpump"]["completeness"]["24h"]["validSlots"], 24)
+            self.assertEqual(by_src["nyiso"]["mode"], "live")
+            self.assertEqual(by_src["nyiso"]["healthStatus"], "pending")
             self.assertEqual(by_src["nz_emi"]["mode"], "reconciled_only")
             self.assertEqual(by_src["nz_emi"]["healthStatus"], "ok")
             self.assertEqual(by_src["nz_emi"]["warnAfterSeconds"], RECONCILED_WARN_AFTER_SECONDS)
             self.assertEqual(by_src["nz_emi"]["staleAfterSeconds"], RECONCILED_STALE_AFTER_SECONDS)
-            self.assertEqual(len(snap["payload"]["dailyCompleteness30d"]), 2)
+            self.assertEqual(len(snap["payload"]["dailyCompleteness30d"]), 3)
             self.assertEqual(snap["payload"]["reconciliation"]["sources"][0]["sourceId"], "nz_emi")
             self.assertEqual(snap["payload"]["ingestRuns"]["summary24h"], {"total": 2, "ok": 1, "error": 1, "running": 0})
             self.assertEqual(snap["payload"]["backups"]["latest"]["manifestSha256Prefix"], "abcdef012345")
@@ -162,27 +165,27 @@ class PipelineHealthUnitTest(unittest.TestCase):
             cache = PipelineHealthCache()
 
             first = cache.get_or_build(analytics, live_enabled_sources=frozenset({"heatpump"}))
-            self.assertEqual(store.query_opens, 2)
+            self.assertEqual(store.query_opens, 3)
             second = cache.get_or_build(analytics, live_enabled_sources=frozenset({"heatpump"}))
-            self.assertEqual(store.query_opens, 2)
+            self.assertEqual(store.query_opens, 3)
             self.assertEqual(first, second)
 
             clock.advance(INTERVAL_SECONDS)
             cache.get_or_build(analytics, live_enabled_sources=frozenset({"heatpump"}))
-            self.assertEqual(store.query_opens, 4)
+            self.assertEqual(store.query_opens, 6)
 
             with StateDb(store.state_db_path) as state:
                 state.upsert_observations([
                     Observation(align_5m_floor(_NOW_UTC), "heatpump", "hp1", 15.0, False, Quality.LIVE),
                 ])
             cache.get_or_build(analytics, live_enabled_sources=frozenset({"heatpump"}))
-            self.assertEqual(store.query_opens, 6)
+            self.assertEqual(store.query_opens, 9)
 
     def test_stale_live_source_and_stale_backup_mark_snapshot_stale(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = _seed_store(pathlib.Path(tmp), nz_lag_s=24 * 3600, backup_age_s=BACKUP_WARN_AFTER_SECONDS + 60)
             analytics = AnalyticsService(store, FakeClock(_NOW), default_source_specs())
-            snap_live = build_pipeline_health_snapshot(analytics, live_enabled_sources=frozenset({"heatpump", "nz_emi"}))
+            snap_live = build_pipeline_health_snapshot(analytics, live_enabled_sources=frozenset({"heatpump", "nyiso", "nz_emi"}))
             by_src = {s["sourceId"]: s for s in snap_live["payload"]["sources"]}
             self.assertEqual(by_src["nz_emi"]["healthStatus"], "stale")
             self.assertEqual(snap_live["payload"]["backups"]["healthStatus"], "warn")
@@ -191,7 +194,7 @@ class PipelineHealthUnitTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp2:
             store2 = _seed_store(pathlib.Path(tmp2), nz_lag_s=24 * 3600, backup_age_s=BACKUP_STALE_AFTER_SECONDS + 60)
             analytics2 = AnalyticsService(store2, FakeClock(_NOW), default_source_specs())
-            snap_bk = build_pipeline_health_snapshot(analytics2, live_enabled_sources=frozenset({"heatpump"}))
+            snap_bk = build_pipeline_health_snapshot(analytics2, live_enabled_sources=frozenset({"heatpump", "nyiso"}))
             self.assertEqual(snap_bk["payload"]["backups"]["healthStatus"], "stale")
             self.assertEqual(snap_bk["status"], "stale")
 
@@ -217,10 +220,10 @@ class PipelineHealthWebAndCliTest(unittest.TestCase):
                     body = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(body["sectionId"], "pipeline_health")
                 self.assertEqual(body["status"], "ok")
-                self.assertEqual(store.query_opens, 2)
+                self.assertEqual(store.query_opens, 3)
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/snapshots/pipeline_health") as resp_cached:
                     self.assertEqual(json.loads(resp_cached.read().decode("utf-8")), body)
-                self.assertEqual(store.query_opens, 2)
+                self.assertEqual(store.query_opens, 3)
                 override_path = snaps_dir / "pipeline_health" / "latest.json"
                 override_path.parent.mkdir(parents=True, exist_ok=True)
                 override_path.write_text(json.dumps({"sectionId": "pipeline_health", "override": True}), encoding="utf-8")
