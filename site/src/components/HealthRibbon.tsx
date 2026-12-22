@@ -121,12 +121,14 @@ export function HealthRibbon({
 
 export function MobileAlertTrigger({
   health,
+  activeViewId,
   onNavigate,
 }: {
   readonly health: SystemHealthSummary;
+  readonly activeViewId?: ViewId;
   readonly onNavigate: (viewId: ViewId, query?: Readonly<Record<string, string>>) => void;
 }): ReactElement | null {
-  if (health.activeAlertCount === 0) return null;
+  if (activeViewId === "ops" || health.activeAlertCount === 0) return null;
   const top = health.alerts[0];
   const isWarnOnly = health.errCount === 0;
   return (
