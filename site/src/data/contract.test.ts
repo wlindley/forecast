@@ -40,7 +40,7 @@ describe("Python-to-TypeScript status_page JSON contract", () => {
         expect(am.timezone).toBe("America/Los_Angeles");
         expect(am.activeForecaster?.forecasterId).toBe("persistence@1");
         expect(am.timeline.length).toBeGreaterThanOrEqual(1);
-        expect(am.series).toHaveLength(9);
+        expect(am.series).toHaveLength(15);
         expect(am.series[0].detail24h.length).toBeGreaterThan(0);
         expect(am.series[0].hourly30d.length).toBeGreaterThan(0);
         expect(am.series[0].windows["30d"].scoredSlots).toBeGreaterThan(0);

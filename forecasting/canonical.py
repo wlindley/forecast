@@ -187,6 +187,48 @@ CANONICAL_BENCHMARK_TARGETS: Final[tuple[CanonicalSeriesTarget, ...]] = (
         normalize_by_active_entities=False,
         promotion_role=PromotionRole.WARMUP,
     ),
+    CanonicalSeriesTarget(
+        series=SeriesRef("nyiso", "total", key="NYCA"),
+        label="NYISO Grid Total (NYCA)",
+        short_label="NYISO Total",
+        normalize_by_active_entities=False,
+        promotion_role=PromotionRole.WARMUP,
+    ),
+    CanonicalSeriesTarget(
+        series=SeriesRef("nyiso", "zone", key="N.Y.C."),
+        label="NYISO Zone: New York City",
+        short_label="NYISO: NYC",
+        normalize_by_active_entities=False,
+        promotion_role=PromotionRole.WARMUP,
+    ),
+    CanonicalSeriesTarget(
+        series=SeriesRef("nyiso", "zone", key="LONGIL"),
+        label="NYISO Zone: Long Island",
+        short_label="NYISO: Long Island",
+        normalize_by_active_entities=False,
+        promotion_role=PromotionRole.WARMUP,
+    ),
+    CanonicalSeriesTarget(
+        series=SeriesRef("nyiso", "zone", key="WEST"),
+        label="NYISO Zone: West",
+        short_label="NYISO: West",
+        normalize_by_active_entities=False,
+        promotion_role=PromotionRole.WARMUP,
+    ),
+    CanonicalSeriesTarget(
+        series=SeriesRef("nyiso", "zone", key="NORTH"),
+        label="NYISO Zone: North",
+        short_label="NYISO: North",
+        normalize_by_active_entities=False,
+        promotion_role=PromotionRole.WARMUP,
+    ),
+    CanonicalSeriesTarget(
+        series=SeriesRef("nyiso", "zone", key="CAPITL"),
+        label="NYISO Zone: Capital",
+        short_label="NYISO: Capital",
+        normalize_by_active_entities=False,
+        promotion_role=PromotionRole.WARMUP,
+    ),
 )
 _TARGETS_BY_ID: Final[dict[str, CanonicalSeriesTarget]] = {t.series_id: t for t in CANONICAL_BENCHMARK_TARGETS}
 
