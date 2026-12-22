@@ -341,6 +341,11 @@
   -webkit-overflow-scrolling: touch;
 }
 
+.source-summary-deck {
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
 @media (min-width: 1024px) {
   .phone-only,
   .phone-only-flex {
@@ -351,6 +356,9 @@
   }
   .desktop-only-grid {
     display: grid;
+  }
+  .source-summary-deck {
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   }
   .col-desktop-only {
     display: table-cell;

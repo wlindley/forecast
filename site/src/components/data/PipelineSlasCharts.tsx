@@ -93,8 +93,8 @@ export function SourceSummaryDeck({
 }): ReactElement {
   const seriesMap = new Map(dailySeries.map((s) => [s.sourceId, s]));
   return (
-    <div className="two-up-grid desktop-only-grid">
-      {sources.slice(0, 2).map((src) => (
+    <div className="source-summary-deck desktop-only-grid" data-source-summary-deck="1">
+      {sources.map((src) => (
         <SourceSummaryCard key={src.sourceId} src={src} series={seriesMap.get(src.sourceId)} focused={selectedId === src.sourceId} onSelect={onSelect} />
       ))}
     </div>
