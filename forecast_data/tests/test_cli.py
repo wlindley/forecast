@@ -22,6 +22,7 @@ from forecast_data.storage import DuckDbParquetStore
 from forecast_data.sources.base import (
     BackfillPlan, BackfillUnit, DataSource, PollBatch, PollContext, ReconcileUnit,
 )
+from forecast_data.sources.nyiso_client import pal_csv_url
 from forecast_data.sources.nz_emi_hist import DEFAULT_NSP_DIR_URL, dispatch_csv_url
 from forecast_data.sources.registry import SourceRegistry, default_registry
 from forecast_data.state import StateDb
@@ -348,6 +349,39 @@ class CliTest(unittest.TestCase):
         code_custom, out_custom, err_custom = self._run(["sanitize", "--source", "solar_sim"], registry=reg)
         self.assertEqual(code_custom, 0, err_custom)
         self.assertEqual(json.loads(out_custom)["results"][0]["parquet_rows_flagged"], 1)
+
+    def test_backfill_defaults_end_date_to_source_local_yesterday(self) -> None:
+        self.clock = FakeClock(datetime(2026, 12, 22, 3, 35, tzinfo=timezone.utc))
+        d_done = date(2026, 12, 20)
+        pal_csv = (
+            'Time Stamp,Time Zone,Name,PTID,Load\n'
+            '"12/20/2026 00:00:00","EST","N.Y.C.",61761,5000.0\n'
+        ).encode("utf-8")
+        http = FakeHttpClient({pal_csv_url(d_done): pal_csv})
+        code, out, err = self._run(["backfill", "--source", "nyiso", "--start", "2026-12-20"], http=http)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["results"][0]["succeeded_items"], 1)
+        self.assertEqual([c.url for c in http.calls], [pal_csv_url(d_done)])
+
+    def test_backfill_rejects_in_progress_local_end_date_and_fails_fast_for_all(self) -> None:
+        self.clock = FakeClock(datetime(2026, 12, 22, 3, 35, tzinfo=timezone.utc))
+        d_done = date(2026, 12, 20)
+        pal_csv = (
+            'Time Stamp,Time Zone,Name,PTID,Load\n'
+            '"12/20/2026 00:00:00","EST","N.Y.C.",61761,5000.0\n'
+        ).encode("utf-8")
+        http = FakeHttpClient({pal_csv_url(d_done): pal_csv})
+        bad_code, _out, bad_err = self._run(["backfill", "--source", "nyiso", "--start", "2026-12-20", "--end", "2026-12-21"], http=http)
+        self.assertEqual(bad_code, 2)
+        self.assertIn("2026-12-20", bad_err)
+        self.assertIn("America/New_York", bad_err)
+        self.assertEqual(http.calls, [])
+        all_code, _out_all, all_err = self._run(["backfill", "--source", "all", "--start", "2026-12-20", "--end", "2026-12-21"], http=http)
+        self.assertEqual(all_code, 2)
+        self.assertIn("nyiso", all_err)
+        self.assertEqual(http.calls, [])
+        ok_code, _out_ok, ok_err = self._run(["backfill", "--source", "nyiso", "--start", "2026-12-20", "--end", "2026-12-20"], http=http)
+        self.assertEqual(ok_code, 0, ok_err)
 
 
 if __name__ == "__main__":

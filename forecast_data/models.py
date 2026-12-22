@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from enum import Enum
+from zoneinfo import ZoneInfo
 
 from forecast_common.clock import require_utc
 from forecast_common.validation import (
@@ -313,6 +314,11 @@ class SourceSpec:
     @property
     def default_level(self) -> str:
         return self.valid_levels[0]
+
+    def last_completed_local_date(self, now_utc: datetime) -> date:
+        if now_utc.tzinfo is None:
+            raise ValueError("now_utc must be timezone-aware")
+        return now_utc.astimezone(ZoneInfo(self.timezone)).date() - timedelta(days=1)
 
 
 @dataclass(frozen=True)

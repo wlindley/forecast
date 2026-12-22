@@ -9,7 +9,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
-from datetime import date, timedelta
+from datetime import date, datetime
 from typing import TextIO
 
 from forecast_common.clock import Clock, SystemClock
@@ -111,17 +111,34 @@ def _target_sources(selected: str, svc: IngestService) -> tuple[str, ...]:
     return svc.source_ids if selected == "all" else (selected,)
 
 
-def _run_backfill(args: argparse.Namespace, svc: IngestService, clock: Clock) -> tuple[dict[str, object], int]:
-    end_date = args.end or (clock.now_utc().date() - timedelta(days=1))
-    results = []
+def _resolve_backfill_ranges(
+    args: argparse.Namespace, svc: IngestService, now_utc: datetime,
+) -> list[tuple[str, date, date]]:
+    ranges: list[tuple[str, date, date]] = []
     for sid in _target_sources(args.source, svc):
-        start_date = args.start or svc.get_source(sid).spec.earliest_date
+        spec = svc.get_source(sid).spec
+        last_completed = spec.last_completed_local_date(now_utc)
+        end_date = last_completed if args.end is None else args.end
+        if args.end is not None and end_date > last_completed:
+            raise ValueError(
+                f"--end ({end_date}) for {sid} must be <= last completed local date ({last_completed} in {spec.timezone})"
+            )
+        start_date = args.start or spec.earliest_date
         if start_date > end_date:
             raise ValueError(f"--start ({start_date}) must be <= --end ({end_date})")
-        results.append(asdict(svc.backfill(
+        ranges.append((sid, start_date, end_date))
+    return ranges
+
+
+def _run_backfill(args: argparse.Namespace, svc: IngestService, clock: Clock) -> tuple[dict[str, object], int]:
+    ranges = _resolve_backfill_ranges(args, svc, clock.now_utc())
+    results = [
+        asdict(svc.backfill(
             sid, start_date, end_date, entity_ids=args.entity_ids, workers=args.workers,
             compact=not args.no_compact, fail_fast=args.fail_fast,
-        )))
+        ))
+        for sid, start_date, end_date in ranges
+    ]
     failed = sum(int(r["failed_items"]) for r in results)
     return {"command": "backfill", "results": results}, (0 if failed == 0 else 1)
 
