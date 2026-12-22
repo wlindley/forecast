@@ -74,8 +74,8 @@ function ActivePanelSlot({ vm, timeZone, onQueryChange, onScrubLockChange }: { r
   return (
     <ActiveForecastPanel
       payload={vm.activeState.data} hydratedSeries={vm.hydratedSeries} horizon={vm.horizon} mode={vm.mode} win={vm.win}
-      selectedSeriesIds={vm.selectedSeriesIds} singleSeriesId={vm.singleSeriesId} persistenceWqlPct={vm.persistenceWqlPct}
-      persistenceByTs={vm.persistenceByTs} loadingTraces={vm.pendingActiveTraces.length > 0} timeZone={timeZone}
+      selectedSeriesIds={vm.selectedSeriesIds} singleSeriesId={vm.singleSeriesId}
+      loadingTraces={vm.pendingActiveTraces.length > 0} timeZone={timeZone}
       onModeChange={(mode) => onQueryChange({ mode })} onWindowChange={(win) => onQueryChange({ win })}
       onToggleSeries={(id) => onQueryChange({ series: toggleSeriesId(vm.selectedSeriesIds, id, vm.hydratedSeries.length) })}
       onSelectSeriesIds={(ids) => onQueryChange({ series: ids.join(",") })}

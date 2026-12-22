@@ -51,7 +51,6 @@ export interface SeriesContribution {
 
 export interface SuiteKpiSummary {
   readonly geoMeanWqlPct: number | null;
-  readonly deltaVsPersistencePct: number | null;
   readonly pooledCoveragePct: number | null;
   readonly totalBreaches: number;
   readonly totalSlots: number;
@@ -85,7 +84,6 @@ export interface SingleSeriesPoint {
   readonly actualKw: number | null;
   readonly actualMinKw: number | null;
   readonly forecastKw: number | null;
-  readonly persistenceKw: number | null;
   readonly isBreach: boolean;
   readonly exceedanceCount: number;
   readonly pinballKw: number | null;
@@ -350,7 +348,6 @@ export function buildSuiteKpis(
   allSeriesIds: readonly string[],
   envelope: readonly BlendedEnvelopeBucket[],
   win: ForecastWindow,
-  persistenceWqlPct: number | null,
 ): SuiteKpiSummary {
   const contribs = buildSeriesContributions(selectedSeries, allSeriesIds, win);
   const bw = selectedSeries.length === payload.series.length ? payload.blendedWindows?.[win] : undefined;
@@ -360,13 +357,11 @@ export function buildSuiteKpis(
     ? inferAbstainedSlots(bw.scoredSlots, bw.evaluatedSlots)
     : contribs.reduce((a, c) => a + c.abstainedSlots, 0);
   const geoMeanWqlPct = bw?.normalizedPinballPct ?? geoMean(contribs.map((c) => c.wqlPct));
-  const deltaVsPersistencePct = geoMeanWqlPct !== null && persistenceWqlPct !== null && persistenceWqlPct > 0
-    ? ((geoMeanWqlPct - persistenceWqlPct) / persistenceWqlPct) * 100 : null;
   const worstSeries = findWorstSeries(contribs);
   const tightest = findTightestBucket(envelope);
   const covered = Math.max(0, totalSlots - totalBreaches - totalAbstainedSlots);
   return {
-    geoMeanWqlPct, deltaVsPersistencePct,
+    geoMeanWqlPct,
     pooledCoveragePct: bw?.coveragePct ?? (totalSlots > 0 ? (covered / totalSlots) * 100 : null),
     totalBreaches, totalSlots, totalAbstainedSlots, worstSeries,
     tightestMarginPct: tightest?.maxMarginPct ?? null,
@@ -428,7 +423,6 @@ function buildSingleDetailPoints(
   startUtc: number,
   asOfUtc: number,
   tau: number,
-  persistenceByTs: ReadonlyMap<number, number>,
 ): SingleSeriesPoint[] {
   return series.detail24h
     .filter((p) => p.tsUtc >= startUtc && p.tsUtc <= asOfUtc)
@@ -436,9 +430,8 @@ function buildSingleDetailPoints(
       const pb = p.actualKw !== null && p.forecastKw !== null ? computeSlotPinball(p.actualKw, p.forecastKw, tau) : null;
       return {
         tsUtc: p.tsUtc, actualKw: p.actualKw, actualMinKw: null, forecastKw: p.forecastKw,
-        persistenceKw: persistenceByTs.get(p.tsUtc) ?? null, isBreach: p.isExceedance,
-        exceedanceCount: p.isExceedance ? 1 : 0, pinballKw: pb?.total ?? null,
-        shortfallKw: pb?.shortfallCost ?? 0, excessKw: pb?.excessCost ?? 0,
+        isBreach: p.isExceedance, exceedanceCount: p.isExceedance ? 1 : 0,
+        pinballKw: pb?.total ?? null, shortfallKw: pb?.shortfallCost ?? 0, excessKw: pb?.excessCost ?? 0,
       };
     });
 }
@@ -448,7 +441,6 @@ function buildSingleHourlyPoints(
   startUtc: number,
   asOfUtc: number,
   tau: number,
-  persistenceByTs: ReadonlyMap<number, number>,
 ): SingleSeriesPoint[] {
   const bucketSec = series.bucketSeconds ?? 3600;
   return series.hourly30d
@@ -456,7 +448,6 @@ function buildSingleHourlyPoints(
     .map((b) => ({
       tsUtc: b.bucketStartUtc + Math.round(bucketSec / 2),
       actualKw: b.actualMaxKw, actualMinKw: b.actualMinKw, forecastKw: b.forecastAtMaxActualKw,
-      persistenceKw: persistenceByTs.get(b.bucketStartUtc) ?? null,
       isBreach: b.exceedanceCount > 0, exceedanceCount: b.exceedanceCount,
       ...hourlyPinballParts(b, tau),
     }));
@@ -476,14 +467,13 @@ export function buildSingleSeriesModel(
   asOfUtc: number,
   tau: number,
   showOutlook: boolean,
-  persistenceByTs: ReadonlyMap<number, number>,
 ): SingleSeriesModel {
   const startUtc = asOfUtc - WINDOW_SECS[win];
   const hasDetail24h = series.detail24h.length > 0;
   const points = win === "24h" && hasDetail24h
-    ? buildSingleDetailPoints(series, startUtc, asOfUtc, tau, persistenceByTs)
-    : buildSingleHourlyPoints(series, startUtc, asOfUtc, tau, persistenceByTs);
+    ? buildSingleDetailPoints(series, startUtc, asOfUtc, tau)
+    : buildSingleHourlyPoints(series, startUtc, asOfUtc, tau);
   const outlookPoints = showOutlook ? extractOutlook(series) : [];
-  const allVals = [...points.flatMap((p) => [p.actualKw, p.actualMinKw, p.forecastKw, p.persistenceKw]), ...outlookPoints.map((o) => o.forecastKw)];
+  const allVals = [...points.flatMap((p) => [p.actualKw, p.actualMinKw, p.forecastKw]), ...outlookPoints.map((o) => o.forecastKw)];
   return { points, outlookPoints, scale: pickPowerScale(allVals), hasDetail24h };
 }

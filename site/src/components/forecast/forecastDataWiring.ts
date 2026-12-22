@@ -27,7 +27,6 @@ import { resolveCompareSeriesId, resolveCompareSeriesIds } from "./compareModel"
 import { isSeriesScored, type ForecastWindow } from "./headroomModel";
 import {
   buildForecastLeaderboard,
-  findPersistenceWqlPct,
   resolveComparePair,
   sortForecastLeaderboard,
   type ForecastModelRow,
@@ -53,34 +52,11 @@ export interface ForecastViewModel {
   readonly compareSeriesId: string | null;
   readonly traceA: ModelsTrace | null;
   readonly traceB: ModelsTrace | null;
-  readonly persistenceWqlPct: number | null;
-  readonly persistenceByTs: ReadonlyMap<number, number>;
   readonly inspectedModel: ForecastModelRow | null;
   readonly inspectExplicit: boolean;
   readonly pendingActiveTraces: readonly string[];
   readonly pendingSparkTraces: readonly string[];
   readonly pendingCompareTraces: readonly string[];
-}
-
-function buildPersistenceMap(
-  modelsData: ModelsPayload | null,
-  seriesId: string,
-  traces: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
-): ReadonlyMap<number, number> {
-  const out = new Map<number, number>();
-  if (!modelsData || !seriesId) return out;
-  const raw = modelsData.traces.find(
-    (t) => t.seriesId === seriesId && t.modelAlias.toLowerCase().includes("persistence"),
-  );
-  if (!raw) return out;
-  const hydrated = hydrateModelsTrace(raw, traces);
-  for (const p of hydrated.detailTail) {
-    if (p.forecastKw !== null) out.set(p.tsUtc, p.forecastKw);
-  }
-  for (const b of hydrated.hourly) {
-    if (b.forecastAtMaxActualKw !== null) out.set(b.bucketStartUtc, b.forecastAtMaxActualKw);
-  }
-  return out;
 }
 
 function resolveInspectedModel(
@@ -220,8 +196,6 @@ export function buildForecastViewModel(
   return {
     ...hz, ...cmp, mode, phoneTab: resolvePhoneTab(query.ftab),
     win, hydratedSeries, selectedSeriesIds, singleSeriesId, rows,
-    persistenceWqlPct: findPersistenceWqlPct(canonicalRows),
-    persistenceByTs: buildPersistenceMap(hz.modelsState.data, singleSeriesId, traces),
     inspectedModel, inspectExplicit,
     pendingActiveTraces: collectPendingActiveTraces(hz.activeState.data, mode, win, selectedSeriesIds, singleSeriesId, traces),
     pendingSparkTraces: collectPendingSparkTraces(hz.cards, hz.horizon, sections, traces),

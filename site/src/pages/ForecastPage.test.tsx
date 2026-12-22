@@ -239,10 +239,14 @@ describe("ForecastPage production view", () => {
     expect(html).toContain("14 breaches");
     expect(html).toContain('data-chart-mode="blended"');
     expect(html).toContain('data-blended-wql-line="1"');
+    expect(html).toContain('data-blended-wql-area="1"');
     expect(html).toContain('data-breach-bars="1"');
     expect(html).toContain("SIMULTANEOUS SERIES BREACHING q99.9");
-    expect(html).toContain('data-persistence-baseline="1"');
-    expect(html).toContain("Persistence Baseline");
+    expect(html).not.toContain('data-persistence-baseline="1"');
+    expect(html).not.toContain('data-skill-gain-fill="1"');
+    expect(html).not.toContain("Persistence Baseline");
+    expect(html).not.toContain("vs pers.");
+    expect(html).toContain("Equal-weighted suite");
     expect(html).toContain('data-suite-scope-bar="1"');
     expect(html).toContain("Suite: 3/3 scored");
     expect(html).not.toContain('data-multi-picker="1"');
@@ -288,6 +292,8 @@ describe("ForecastPage production view", () => {
     expect(singleHtml).toContain('data-single-readout="1"');
     expect(singleHtml).toContain('data-pinball-subchart="1"');
     expect(singleHtml).toContain("Synced Pinball Loss");
+    expect(singleHtml).not.toContain("+Persistence");
+    expect(singleHtml).not.toContain("Pers ");
   });
 
   it("renders explicit loading and error states cleanly when snapshots are missing or invalid", () => {
@@ -326,7 +332,7 @@ describe("ForecastPage production view", () => {
     expect(html).not.toContain("Headroom Margin (Actual");
   });
 
-  it("renders abstention-aware coverage/breach pairing and explicit persistence delta wording", () => {
+  it("renders abstention-aware coverage/breach pairing without persistence delta wording", () => {
     const base = makeRichActivePayload(true);
     const warmupSeries: ActiveModelSeriesPayload = {
       ...base.series[0],
@@ -354,7 +360,8 @@ describe("ForecastPage production view", () => {
     expect(html).toContain("4b · 7,884 abst / 7,958");
     expect(html).toContain("7,634b · 57,389 abst / 72,544");
     expect(html).toContain("4b / 8,640");
-    expect(html).toContain("worse vs pers.");
+    expect(html).not.toContain("vs pers.");
+    expect(html).toContain("Equal-weighted suite");
   });
 
   it("requests 1 fallback trace shard per non-active horizon when headroomSpark30d and headroom30d are empty, and 0 when present", () => {

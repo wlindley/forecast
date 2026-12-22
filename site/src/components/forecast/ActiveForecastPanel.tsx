@@ -3,7 +3,7 @@ import type { ActiveModelPayload, ActiveModelSeriesPayload } from "../../data/ty
 import { FullscreenModal } from "../FullscreenModal";
 import { seriesColorForIndex } from "../modelsTraceModel";
 import { BlendedWqlChart } from "./BlendedWqlChart";
-import { coverageTone, formatBreachRatio, formatCovPct, formatHorizonTitle, formatMarginPct, formatPersistenceDelta, formatWqlPct } from "./formatters";
+import { coverageTone, formatBreachRatio, formatCovPct, formatHorizonTitle, formatMarginPct, formatWqlPct } from "./formatters";
 import type { ActiveForecastMode, HorizonSlug } from "./forecastState";
 import {
   buildBlendedEnvelope,
@@ -27,8 +27,6 @@ export interface ActiveForecastPanelProps {
   readonly win: ForecastWindow;
   readonly selectedSeriesIds: readonly string[];
   readonly singleSeriesId: string;
-  readonly persistenceWqlPct: number | null;
-  readonly persistenceByTs: ReadonlyMap<number, number>;
   readonly loadingTraces: boolean;
   readonly timeZone?: string;
   readonly onModeChange: (mode: ActiveForecastMode) => void;
@@ -44,12 +42,10 @@ function SuiteKpiHeader({ kpis }: { readonly kpis: SuiteKpiSummary }): ReactElem
   const wf = kpis.worstSeries;
   const wfTone = coverageTone(wf?.coveragePct);
   const tightTone = kpis.tightestMarginPct !== null && kpis.tightestMarginPct > 0 ? "err" : "ok";
-  const deltaStr = formatPersistenceDelta(kpis.deltaVsPersistencePct);
-  const deltaTone = kpis.deltaVsPersistencePct === null ? "" : (kpis.deltaVsPersistencePct <= 0 ? " ok" : " warn");
   return (
     <div className="blended-kpi-strip" data-suite-kpis="1">
-      <div className="bkpi"><div className="bkpi-k">Suite GeoMean wQL</div><div className="bkpi-v">{formatWqlPct(kpis.geoMeanWqlPct)}</div><div className={`bkpi-s${deltaTone}`}>{deltaStr}</div></div>
-      <div className="bkpi"><div className="bkpi-k">Pooled Coverage</div><div className="bkpi-v">{formatCovPct(kpis.pooledCoveragePct)}</div><div className={`bkpi-s`}>{formatBreachRatio(kpis.totalBreaches, kpis.totalSlots, kpis.totalAbstainedSlots, true)}</div></div>
+      <div className="bkpi"><div className="bkpi-k">Suite GeoMean wQL</div><div className="bkpi-v">{formatWqlPct(kpis.geoMeanWqlPct)}</div><div className="bkpi-s">Equal-weighted suite</div></div>
+      <div className="bkpi"><div className="bkpi-k">Pooled Coverage</div><div className="bkpi-v">{formatCovPct(kpis.pooledCoveragePct)}</div><div className="bkpi-s">{formatBreachRatio(kpis.totalBreaches, kpis.totalSlots, kpis.totalAbstainedSlots, true)}</div></div>
       <div className={`bkpi${wfTone === "err" ? " err" : wfTone === "warn" ? " warn" : ""}`}><div className="bkpi-k">Worst-Series Floor</div><div className="bkpi-v">{wf ? `${wf.shortLabel} ${formatCovPct(wf.coveragePct)}` : "—"}</div><div className={`bkpi-s${wfTone === "err" || wfTone === "warn" ? ` ${wfTone}` : ""}`}>{wf ? formatBreachRatio(wf.breaches, wf.slots, wf.abstainedSlots, true) : "—"}</div></div>
       <div className={`bkpi${tightTone === "err" ? " err" : ""}`}><div className="bkpi-k">Tightest Headroom</div><div className="bkpi-v">{formatMarginPct(kpis.tightestMarginPct)}</div><div className={`bkpi-s ${tightTone}`}>{kpis.tightestMarginPct !== null && kpis.tightestMarginPct > 0 ? "Peak breach" : "Max margin"}{kpis.tightestSeriesLabel ? ` (${kpis.tightestSeriesLabel})` : ""}</div></div>
     </div>
@@ -87,11 +83,11 @@ function ActiveToolbar({
 }
 
 function SingleSeriesPicker({
-  allSeries, singleSeriesId, showPersistence, showOutlook, onSelectSingleSeries, onTogglePersistence, onToggleOutlook,
+  allSeries, singleSeriesId, showOutlook, onSelectSingleSeries, onToggleOutlook,
 }: {
   readonly allSeries: readonly ActiveModelSeriesPayload[]; readonly singleSeriesId: string;
-  readonly showPersistence: boolean; readonly showOutlook: boolean;
-  readonly onSelectSingleSeries: (id: string) => void; readonly onTogglePersistence: () => void; readonly onToggleOutlook: () => void;
+  readonly showOutlook: boolean;
+  readonly onSelectSingleSeries: (id: string) => void; readonly onToggleOutlook: () => void;
 }): ReactElement {
   return (
     <div className="series-picker-bar">
@@ -100,7 +96,6 @@ function SingleSeriesPicker({
         {allSeries.map((s) => <option key={s.seriesId} value={s.seriesId}>{s.label}</option>)}
       </select>
       <button type="button" className={`chip-toggle${showOutlook ? " active" : ""}`} aria-pressed={showOutlook} onClick={onToggleOutlook}>+Outlook</button>
-      <button type="button" className={`chip-toggle${showPersistence ? " active" : ""}`} aria-pressed={showPersistence} onClick={onTogglePersistence}>+Persistence</button>
     </div>
   );
 }
@@ -160,10 +155,10 @@ function MultiSeriesPicker({ allSeries, win, selectedSeriesIds, onToggleSeries, 
 }
 
 function ActiveChartContent({
-  props, scrubIdx, showPersistence, showOutlook, onScrubIdx,
+  props, scrubIdx, showOutlook, onScrubIdx,
 }: {
   readonly props: ActiveForecastPanelProps; readonly scrubIdx: number;
-  readonly showPersistence: boolean; readonly showOutlook: boolean; readonly onScrubIdx: (i: number) => void;
+  readonly showOutlook: boolean; readonly onScrubIdx: (i: number) => void;
 }): ReactElement {
   const allIds = props.hydratedSeries.map((s) => s.seriesId);
   const scoredSeries = props.hydratedSeries.filter((s) => isSeriesScored(s, props.win));
@@ -174,7 +169,7 @@ function ActiveChartContent({
   if (props.mode === "blended") {
     return (
       <>
-        <BlendedWqlChart buckets={buildBlendedWqlBuckets(props.payload, blendedSeries, props.win)} timeline={props.payload.timeline} horizonSeconds={props.payload.horizonSeconds} win={props.win} persistenceWqlPct={props.persistenceWqlPct} scrubIndex={scrubIdx} timeZone={props.timeZone} onScrubIndex={onScrubIdx} onScrubLockChange={props.onScrubLockChange} />
+        <BlendedWqlChart buckets={buildBlendedWqlBuckets(props.payload, blendedSeries, props.win)} timeline={props.payload.timeline} horizonSeconds={props.payload.horizonSeconds} win={props.win} scrubIndex={scrubIdx} timeZone={props.timeZone} onScrubIndex={onScrubIdx} onScrubLockChange={props.onScrubLockChange} />
         <ContributionStrip contributions={buildSeriesContributions(blendedSeries, allIds, props.win)} onJumpToSingle={props.onJumpToSingle} />
       </>
     );
@@ -185,27 +180,26 @@ function ActiveChartContent({
     );
   }
   return (
-    <SingleSeriesChart model={buildSingleSeriesModel(single, props.win, props.payload.asOfUtc, props.payload.targetQuantile, showOutlook, props.persistenceByTs)} timeline={props.payload.timeline} horizonSeconds={props.payload.horizonSeconds} seriesLabel={single.label} win={props.win} showPersistence={showPersistence} showOutlook={showOutlook} scrubIndex={scrubIdx} timeZone={props.timeZone} onScrubIndex={onScrubIdx} onScrubLockChange={props.onScrubLockChange} />
+    <SingleSeriesChart model={buildSingleSeriesModel(single, props.win, props.payload.asOfUtc, props.payload.targetQuantile, showOutlook)} timeline={props.payload.timeline} horizonSeconds={props.payload.horizonSeconds} seriesLabel={single.label} win={props.win} showOutlook={showOutlook} scrubIndex={scrubIdx} timeZone={props.timeZone} onScrubIndex={onScrubIdx} onScrubLockChange={props.onScrubLockChange} />
   );
 }
 
 export function ActiveForecastPanel(props: ActiveForecastPanelProps): ReactElement {
   const [scrubIdx, setScrubIdx] = useState(Number.MAX_SAFE_INTEGER);
-  const [showPersistence, setShowPersistence] = useState(false);
   const [showOutlook, setShowOutlook] = useState(true);
   const [expanded, setExpanded] = useState(false);
   const allIds = props.hydratedSeries.map((s) => s.seriesId);
   const scored = props.hydratedSeries.filter((s) => isSeriesScored(s, props.win));
   const envelope = buildBlendedEnvelope(props.payload, scored.length > 0 ? scored : props.hydratedSeries, props.win);
-  const kpis = buildSuiteKpis(props.payload, props.hydratedSeries, allIds, envelope, props.win, props.persistenceWqlPct);
+  const kpis = buildSuiteKpis(props.payload, props.hydratedSeries, allIds, envelope, props.win);
   const singleId = props.hydratedSeries.find((s) => s.seriesId === props.singleSeriesId)?.seriesId ?? props.hydratedSeries[0].seriesId;
-  const body = <ActiveChartContent props={props} scrubIdx={scrubIdx} showPersistence={showPersistence} showOutlook={showOutlook} onScrubIdx={setScrubIdx} />;
+  const body = <ActiveChartContent props={props} scrubIdx={scrubIdx} showOutlook={showOutlook} onScrubIdx={setScrubIdx} />;
   return (
     <section className="chart-card" aria-label="Active Forecast Workspace" data-active-forecast="1">
       <ActiveToolbar horizon={props.horizon} mode={props.mode} win={props.win} hasDetail24h={props.hydratedSeries.some((s) => s.detail24h.length > 0)} onModeChange={props.onModeChange} onWindowChange={props.onWindowChange} onExpand={() => setExpanded(true)} />
       <SuiteKpiHeader kpis={kpis} />
       {props.mode === "single"
-        ? <SingleSeriesPicker allSeries={props.hydratedSeries} singleSeriesId={singleId} showPersistence={showPersistence} showOutlook={showOutlook} onSelectSingleSeries={props.onSelectSingleSeries} onTogglePersistence={() => setShowPersistence((v) => !v)} onToggleOutlook={() => setShowOutlook((v) => !v)} />
+        ? <SingleSeriesPicker allSeries={props.hydratedSeries} singleSeriesId={singleId} showOutlook={showOutlook} onSelectSingleSeries={props.onSelectSingleSeries} onToggleOutlook={() => setShowOutlook((v) => !v)} />
         : props.mode === "multi"
           ? <MultiSeriesPicker allSeries={props.hydratedSeries} win={props.win} selectedSeriesIds={props.selectedSeriesIds} onToggleSeries={props.onToggleSeries} onSelectSeriesIds={props.onSelectSeriesIds} />
           : <SuiteScopeBar allSeries={props.hydratedSeries} win={props.win} onJumpToSingle={props.onJumpToSingle} />}

@@ -325,10 +325,6 @@
   border-top: 2px dashed var(--warn);
 }
 
-.fc-legend-line--persistence {
-  border-top: 2px dashed var(--baseline);
-}
-
 .fc-legend-bar {
   display: inline-block;
   width: 7px;

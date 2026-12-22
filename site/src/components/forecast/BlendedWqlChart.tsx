@@ -1,10 +1,10 @@
-import { useId, type ReactElement } from "react";
+import type { ReactElement } from "react";
 import { formatLocalAxisLabel, formatUtcIso } from "../../data/timeFormat";
 import type { ActiveForecasterTimelineEntry } from "../../data/types";
 import { computeNiceTicks } from "../modelsTraceModel";
 import { ScrubPlotSurface } from "../ScrubPlotSurface";
 import { buildBaselineAreaPath } from "./exceedanceVisuals";
-import { formatPersistenceDelta, formatWqlPct } from "./formatters";
+import { formatWqlPct } from "./formatters";
 import type { ForecastWindow } from "./headroomModel";
 import { buildSwitchMarkers, SwitchMarkerLines, type ChartSwitchMarker } from "./switchMarkers";
 import type { BlendedWqlBucket } from "./wqlModel";
@@ -24,7 +24,6 @@ export interface BlendedWqlChartProps {
   readonly timeline: readonly ActiveForecasterTimelineEntry[];
   readonly horizonSeconds: number;
   readonly win: ForecastWindow;
-  readonly persistenceWqlPct: number | null;
   readonly scrubIndex: number;
   readonly timeZone?: string;
   readonly onScrubIndex: (idx: number) => void;
@@ -35,7 +34,6 @@ interface WqlChartScale {
   readonly xOf: (idx: number) => number;
   readonly yWql: (val: number) => number;
   readonly yCount: (count: number) => number;
-  readonly yPers: number | null;
   readonly wqlTicks: readonly number[];
   readonly maxWqlY: number;
   readonly countTicks: readonly number[];
@@ -54,9 +52,8 @@ function formatWqlTick(tv: number, maxY: number): string {
   return `${tv.toFixed(3)}%`;
 }
 
-function buildWqlScale(buckets: readonly BlendedWqlBucket[], persistenceWqlPct: number | null): WqlChartScale {
-  const hasPers = persistenceWqlPct !== null && Number.isFinite(persistenceWqlPct);
-  const rawMax = Math.max(0.01, ...buckets.map((b) => b.geoMeanWqlPct), hasPers ? persistenceWqlPct! : 0);
+function buildWqlScale(buckets: readonly BlendedWqlBucket[]): WqlChartScale {
+  const rawMax = Math.max(0.01, ...buckets.map((b) => b.geoMeanWqlPct));
   const wqlTicks = computeNiceTicks(0, rawMax, 4);
   const maxWqlY = Math.max(1e-5, wqlTicks[wqlTicks.length - 1]);
   const plotW = SVG_W - PAD_L - PAD_R;
@@ -66,8 +63,7 @@ function buildWqlScale(buckets: readonly BlendedWqlBucket[], persistenceWqlPct: 
   const yCount = (c: number): number => LOWER_BOT - Math.max(0, Math.min(1, c / maxSeries)) * (LOWER_BOT - LOWER_TOP);
   return {
     xOf: (i) => PAD_L + (i / denom) * plotW,
-    yWql, yCount, yPers: hasPers ? yWql(persistenceWqlPct!) : null,
-    wqlTicks, maxWqlY, countTicks: buildCountTicks(maxSeries),
+    yWql, yCount, wqlTicks, maxWqlY, countTicks: buildCountTicks(maxSeries),
     barW: Math.max(3.5, Math.min(18, (plotW / Math.max(1, buckets.length)) * 0.62)),
   };
 }
@@ -79,20 +75,14 @@ function formatBreachSummary(bucket: BlendedWqlBucket): string {
   return `${bucket.breachingCount} / ${bucket.seriesCount} (${shown}${extra})`;
 }
 
-function WqlReadout({ bucket, win, persistenceWqlPct }: { readonly bucket: BlendedWqlBucket; readonly win: ForecastWindow; readonly persistenceWqlPct: number | null }): ReactElement {
-  const hasPers = persistenceWqlPct !== null && Number.isFinite(persistenceWqlPct) && persistenceWqlPct > 0;
-  const deltaPct = hasPers ? ((bucket.geoMeanWqlPct - persistenceWqlPct!) / persistenceWqlPct!) * 100 : null;
-  const deltaCls = deltaPct === null ? "fc-ro-muted" : (deltaPct <= 0 ? "ro-margin" : "fc-ro-warn");
+function WqlReadout({ bucket, win }: { readonly bucket: BlendedWqlBucket; readonly win: ForecastWindow }): ReactElement {
   const breachCls = bucket.breachingCount >= 2 ? "ro-breach" : (bucket.breachingCount === 1 ? "fc-ro-warn" : "ro-margin");
   return (
     <div className="readout-bar" data-blended-readout="1">
       <div className="readout-lines">
         <div className="readout-l1">{`${formatUtcIso(bucket.tsUtc)} · Suite GeoMean wQL · ${win}`}</div>
         <div className="readout-l2">
-          <span>
-            Champion GeoMean wQL: <strong className="ro-q">{formatWqlPct(bucket.geoMeanWqlPct)}</strong>
-            {deltaPct !== null && <span className={deltaCls}>{` (${formatPersistenceDelta(deltaPct)})`}</span>}
-          </span>
+          <span>Champion GeoMean wQL: <strong className="ro-q">{formatWqlPct(bucket.geoMeanWqlPct)}</strong></span>
           <span>Breaching: <strong className={breachCls}>{formatBreachSummary(bucket)}</strong></span>
         </div>
       </div>
@@ -100,23 +90,10 @@ function WqlReadout({ bucket, win, persistenceWqlPct }: { readonly bucket: Blend
   );
 }
 
-function WqlPersistenceOverlay({ buckets, scale, persistenceWqlPct, clipId }: { readonly buckets: readonly BlendedWqlBucket[]; readonly scale: WqlChartScale; readonly persistenceWqlPct: number; readonly clipId: string }): ReactElement | null {
-  if (scale.yPers === null) return null;
-  const hasGain = buckets.length >= 2 && buckets.some((b) => b.geoMeanWqlPct < persistenceWqlPct);
-  const gainArea = hasGain ? buildBaselineAreaPath(buckets.map((b, i) => ({ x: scale.xOf(i), y: scale.yWql(b.geoMeanWqlPct) })), scale.yPers) : "";
-  const labelY = scale.yPers - 4 < UPPER_TOP + 10 ? scale.yPers + 11 : scale.yPers - 4;
-  return (
-    <>
-      <defs><clipPath id={clipId}><rect x={PAD_L} y={scale.yPers} width={SVG_W - PAD_L - PAD_R} height={Math.max(0, UPPER_BOT - scale.yPers)} /></clipPath></defs>
-      {hasGain && gainArea && <path d={gainArea} fill="var(--accent)" fillOpacity="0.10" clipPath={`url(#${clipId})`} data-skill-gain-fill="1" />}
-      <line x1={PAD_L} y1={scale.yPers} x2={SVG_W - PAD_R} y2={scale.yPers} stroke="var(--baseline)" strokeWidth="1.5" strokeDasharray="5 3.5" data-persistence-baseline="1" />
-      <text x={SVG_W - PAD_R - 4} y={labelY} textAnchor="end" fill="var(--baseline)" fontFamily="var(--font-mono)" fontSize="9.5" fontWeight="600">{`Persistence ${formatWqlPct(persistenceWqlPct)}`}</text>
-    </>
-  );
-}
-
-function WqlUpperPlot({ buckets, markers, scale, persistenceWqlPct, clipId }: { readonly buckets: readonly BlendedWqlBucket[]; readonly markers: readonly ChartSwitchMarker[]; readonly scale: WqlChartScale; readonly persistenceWqlPct: number | null; readonly clipId: string }): ReactElement {
-  const champPath = buckets.map((b, i) => `${i === 0 ? "M" : "L"}${scale.xOf(i).toFixed(1)},${scale.yWql(b.geoMeanWqlPct).toFixed(1)}`).join(" ");
+function WqlUpperPlot({ buckets, markers, scale }: { readonly buckets: readonly BlendedWqlBucket[]; readonly markers: readonly ChartSwitchMarker[]; readonly scale: WqlChartScale }): ReactElement {
+  const pts = buckets.map((b, i) => ({ x: scale.xOf(i), y: scale.yWql(b.geoMeanWqlPct) }));
+  const champPath = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  const areaPath = buildBaselineAreaPath(pts, UPPER_BOT);
   return (
     <>
       {scale.wqlTicks.map((tv) => (
@@ -125,9 +102,7 @@ function WqlUpperPlot({ buckets, markers, scale, persistenceWqlPct, clipId }: { 
           <text x={PAD_L - 6} y={scale.yWql(tv) + 3.5} textAnchor="end" fill="var(--muted)" fontFamily="var(--font-mono)" fontSize="10">{formatWqlTick(tv, scale.maxWqlY)}</text>
         </g>
       ))}
-      {persistenceWqlPct !== null && Number.isFinite(persistenceWqlPct) && (
-        <WqlPersistenceOverlay buckets={buckets} scale={scale} persistenceWqlPct={persistenceWqlPct} clipId={clipId} />
-      )}
+      {areaPath && <path d={areaPath} fill="var(--accent)" fillOpacity="0.08" data-blended-wql-area="1" />}
       <path d={champPath} fill="none" stroke="var(--accent)" strokeWidth="2.1" strokeLinejoin="round" strokeLinecap="round" data-blended-wql-line="1" />
       <SwitchMarkerLines markers={markers} topY={UPPER_TOP} bottomY={UPPER_BOT} rightX={SVG_W - PAD_R} showLabels />
       <line x1={PAD_L} y1={UPPER_BOT} x2={SVG_W - PAD_R} y2={UPPER_BOT} stroke="var(--border-soft)" strokeWidth="1" />
@@ -202,13 +177,12 @@ function WqlXAxis({ buckets, scale, win, timeZone }: { readonly buckets: readonl
   );
 }
 
-function WqlChartSvg({ buckets, markers, scale, persistenceWqlPct, activeIdx, win, timeZone }: { readonly buckets: readonly BlendedWqlBucket[]; readonly markers: readonly ChartSwitchMarker[]; readonly scale: WqlChartScale; readonly persistenceWqlPct: number | null; readonly activeIdx: number; readonly win: ForecastWindow; readonly timeZone?: string }): ReactElement {
-  const clipId = useId();
+function WqlChartSvg({ buckets, markers, scale, activeIdx, win, timeZone }: { readonly buckets: readonly BlendedWqlBucket[]; readonly markers: readonly ChartSwitchMarker[]; readonly scale: WqlChartScale; readonly activeIdx: number; readonly win: ForecastWindow; readonly timeZone?: string }): ReactElement {
   const ax = scale.xOf(activeIdx);
   const active = buckets[activeIdx];
   return (
     <svg viewBox={`0 0 ${SVG_W} ${SVG_H}`} role="img" aria-label="Suite GeoMean wQL over time and simultaneous breach count bars">
-      <WqlUpperPlot buckets={buckets} markers={markers} scale={scale} persistenceWqlPct={persistenceWqlPct} clipId={clipId} />
+      <WqlUpperPlot buckets={buckets} markers={markers} scale={scale} />
       <BreachCountStrip buckets={buckets} markers={markers} scale={scale} activeIdx={activeIdx} />
       <WqlXAxis buckets={buckets} scale={scale} win={win} timeZone={timeZone} />
       <line x1={ax} y1={UPPER_TOP} x2={ax} y2={LOWER_BOT} stroke="var(--muted)" strokeWidth="1.2" strokeDasharray="3 2.5" />
@@ -217,21 +191,19 @@ function WqlChartSvg({ buckets, markers, scale, persistenceWqlPct, activeIdx, wi
   );
 }
 
-export function BlendedWqlChart({ buckets, timeline, horizonSeconds, win, persistenceWqlPct, scrubIndex, timeZone, onScrubIndex, onScrubLockChange }: BlendedWqlChartProps): ReactElement {
+export function BlendedWqlChart({ buckets, timeline, horizonSeconds, win, scrubIndex, timeZone, onScrubIndex, onScrubLockChange }: BlendedWqlChartProps): ReactElement {
   if (buckets.length === 0) return <div className="fc-status-note">No scored wQL observations available for this horizon window.</div>;
   const activeIdx = Math.max(0, Math.min(buckets.length - 1, scrubIndex));
-  const scale = buildWqlScale(buckets, persistenceWqlPct);
+  const scale = buildWqlScale(buckets);
   const markers = buildSwitchMarkers(timeline, horizonSeconds, buckets.map((b) => b.tsUtc), PAD_L, SVG_W - PAD_L - PAD_R, timeZone);
-  const hasPers = persistenceWqlPct !== null && Number.isFinite(persistenceWqlPct);
   return (
     <div data-chart-mode="blended">
-      <WqlReadout bucket={buckets[activeIdx]} win={win} persistenceWqlPct={persistenceWqlPct} />
+      <WqlReadout bucket={buckets[activeIdx]} win={win} />
       <ScrubPlotSurface pointCount={buckets.length} padLeft={PAD_L} padRight={PAD_R} viewBoxWidth={SVG_W} activeIndex={activeIdx} onScrubIndex={onScrubIndex} onScrubLockChange={onScrubLockChange} ariaLabel="Blended Suite GeoMean wQL scrub surface">
-        <WqlChartSvg buckets={buckets} markers={markers} scale={scale} persistenceWqlPct={persistenceWqlPct} activeIdx={activeIdx} win={win} timeZone={timeZone} />
+        <WqlChartSvg buckets={buckets} markers={markers} scale={scale} activeIdx={activeIdx} win={win} timeZone={timeZone} />
       </ScrubPlotSurface>
       <div className="fc-chart-legend">
         <span className="fc-legend-item"><span className="fc-legend-line" />Champion GeoMean wQL</span>
-        {hasPers && <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--persistence" />Persistence Baseline</span>}
         <span className="fc-legend-item"><span className="fc-legend-bar" />Isolated (1)</span>
         <span className="fc-legend-item"><span className="fc-legend-bar fc-legend-bar--err" />Systemic (2+)</span>
         {markers.length > 0 && <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--switch" />Model switch</span>}
