@@ -21,6 +21,7 @@ from forecast_data.state import StateDb
 from forecast_data.storage.duckdb_store import DuckDbParquetStore
 from forecast_data.volatility import compute_level_summaries
 from forecast_data.volatility_models import LevelSummaryQuery
+from forecast_data.volatility_sql import load_hour_map
 
 T0 = to_epoch_utc(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc))
 
@@ -159,6 +160,21 @@ class VolatilityEngineTest(unittest.TestCase):
         r3 = svc.get_level_summaries(LevelSummaryQuery("nz_emi", ("island",), T0, T0 + 600))
         self.assertIsNot(r1[1], r3[0])
         self.assertAlmostEqual(r3[0].rows[0].max_kw or 0.0, 250.0)
+
+    def test_load_hour_map_bulk_handles_30d_dst_and_empty_range(self) -> None:
+        import duckdb
+
+        dst_start = to_epoch_utc(datetime(2026, 9, 26, 12, 0, tzinfo=timezone.utc))
+        dst_end = dst_start + 30 * 86400
+        with duckdb.connect(":memory:") as con:
+            load_hour_map(con, "Pacific/Auckland", dst_start, dst_end)
+            rows = con.execute("SELECT hour_epoch, local_hour FROM _hour_map ORDER BY hour_epoch").fetchall()
+            self.assertEqual(len(rows), 30 * 24)
+            by_epoch = dict(rows)
+            self.assertEqual(by_epoch[to_epoch_utc(datetime(2026, 9, 26, 13, 0, tzinfo=timezone.utc))], 1)
+            self.assertEqual(by_epoch[to_epoch_utc(datetime(2026, 9, 26, 14, 0, tzinfo=timezone.utc))], 3)
+            load_hour_map(con, "UTC", dst_end, dst_end)
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM _hour_map").fetchone(), (0,))
 
 
 if __name__ == "__main__":
