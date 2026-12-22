@@ -6,7 +6,6 @@ import { ScrubPlotSurface } from "../ScrubPlotSurface";
 import { buildExceedanceRibbonPaths, collectBreachRugXs } from "./exceedanceVisuals";
 import { formatPowerKw, formatPowerTick } from "./formatters";
 import type { ForecastWindow, SingleOutlookPoint, SingleSeriesModel, SingleSeriesPoint } from "./headroomModel";
-import { findNearestPoint } from "./outlookModel";
 import { buildSwitchMarkers, SwitchMarkerLines, type ChartSwitchMarker } from "./switchMarkers";
 
 const SVG_W = 720;
@@ -63,6 +62,20 @@ function buildOutlookBand(outlook: readonly SingleOutlookPoint[], xOf: (ts: numb
   const hi = valid.map((o) => `${xOf(o.tsUtc).toFixed(1)},${yOf(o.forecastKw).toFixed(1)}`);
   const lo = [...valid].reverse().map((o) => `${xOf(o.tsUtc).toFixed(1)},${yOf(o.forecastMinKw!).toFixed(1)}`);
   return [...hi, ...lo].join(" ");
+}
+
+function findNearestPoint<T extends { readonly tsUtc: number }>(points: readonly T[], targetTs: number): T | null {
+  if (points.length === 0) return null;
+  let lo = 0;
+  let hi = points.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (points[mid].tsUtc < targetTs) lo = mid + 1;
+    else hi = mid;
+  }
+  const cand = points[lo];
+  const prev = lo > 0 ? points[lo - 1] : null;
+  return prev && Math.abs(prev.tsUtc - targetTs) <= Math.abs(cand.tsUtc - targetTs) ? prev : cand;
 }
 
 function resolveScrub(model: SingleSeriesModel, startUtc: number, endUtc: number, outlook: readonly SingleOutlookPoint[], scrubIndex: number): ResolvedScrub {
