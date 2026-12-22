@@ -130,8 +130,8 @@ function OverlayReadoutBar({
       <div className="readout-lines">
         <div className="readout-l1">{formatEpoch(scrubEpoch, true)} {align === "local" ? "local" : "UTC"} · {windowKey} · {scale === "p50" ? "÷ p50" : scale === "zscore" ? "Z-score" : "Raw kW"}</div>
         <div className="readout-l2">
-          {refSeries && <span className="ro-act">Ref ({refSeries.label}): {refPt?.y !== null && refPt ? formatOverlayVal(refPt.y, scale) : "—"}</span>}
-          {tgtSeries && <span className="ro-q">Tgt ({tgtSeries.label}): {tgtPt?.y !== null && tgtPt ? formatOverlayVal(tgtPt.y, scale) : "—"}</span>}
+          {refSeries && <span className="ro-ref">Ref ({refSeries.label}): {refPt?.y !== null && refPt ? formatOverlayVal(refPt.y, scale) : "—"}</span>}
+          {tgtSeries && <span className="ro-tgt">Tgt ({tgtSeries.label}): {tgtPt?.y !== null && tgtPt ? formatOverlayVal(tgtPt.y, scale) : "—"}</span>}
         </div>
       </div>
       <button type="button" className="expand-btn" onClick={onExpand} aria-label="Expand overlay chart">⤢</button>

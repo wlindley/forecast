@@ -49,7 +49,7 @@ function LeaderboardRow({ row, baselineWql, selected, isA, isB, onSelect, onSetA
   const barPct = row.normalizedPinballPct !== null && baselineWql > 0 ? Math.min(100, Math.round((row.normalizedPinballPct / baselineWql) * 100)) : 0;
   const isPers = row.modelAlias.toLowerCase().includes("persistence");
   return (
-    <tr className={selected ? "selected" : ""} onClick={onSelect} data-leaderboard-row={row.modelAlias}>
+    <tr className={selected ? "is-clickable selected" : "is-clickable"} onClick={onSelect} data-leaderboard-row={row.modelAlias}>
       <td className="col-pin">
         <div className="fc-model-cell">
           <span className="fc-model-name" title={`${row.modelName}@${row.modelVersion}`}>{row.modelAlias}</span>

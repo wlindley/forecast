@@ -86,10 +86,10 @@ function UnifiedModelFamilyCard({
   const wlText = WORKLOAD_ORDER.map((w) => `${WORKLOAD_LABELS[w]} $${spend.byWorkload[w].estimatedUsd.toFixed(2)}`).join(" · ");
   return (
     <section className="card">
-      <div className="card-header"><span className="card-title">Unified Model Family Spend ({OPS_WINDOW_LABELS[windowKey]})</span><span className="card-meta">Est. API-Equiv. $ ({rateTableVersion} · not GCP billing)</span></div>
+      <div className="card-header"><span className="card-title">Unified Model Family Spend ({OPS_WINDOW_LABELS[windowKey]})</span><span className="card-meta">Estimated API-Equivalent $ ({rateTableVersion} · not GCP billing)</span></div>
       <div className="qtable-wrap">
-        <table className="qtable">
-          <thead><tr><th className="col-pin">Family</th><th className="r">Calls</th><th className="r">Tokens</th><th className="r">Cached</th><th className="r">Est. API-Equiv. $</th></tr></thead>
+        <table className="qtable compact-mobile">
+          <thead><tr><th className="col-pin">Family</th><th className="r">Calls</th><th className="r">Tokens</th><th className="r">Cached</th><th className="r">Est. API $</th></tr></thead>
           <tbody>
             {rows.map((r) => (
               <tr key={r.family}>
@@ -214,7 +214,7 @@ function BuildHistoryDrawer({ manifest, overviewHistory, timeZone }: { readonly 
   const recent = [...overviewHistory].reverse().slice(0, 15);
   return (
     <details className="tier3">
-      <summary><span>Recent Build History &amp; Commit Metadata</span><span className="mono">{manifest.gitShortSha} · {manifest.trigger} · ▾</span></summary>
+      <summary><span>Recent Build History &amp; Commit Metadata</span><span className="mono">{manifest.gitShortSha} · {manifest.trigger} · <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
       <div className="tier3-body">
         <div className="insp-kv-grid">
           <div className="insp-kv"><div className="insp-k">Git Commit</div><div className="insp-v" title={manifest.gitSha}>{manifest.gitShortSha}</div></div>
@@ -232,7 +232,7 @@ function RecentAgentRunsDrawer({ data, timeZone }: { readonly data: OpsHarnessPa
   const runs = data.agentThroughput.recentRuns;
   return (
     <details className="tier3">
-      <summary><span>Recent Agent Runs ({runs.length})</span><span className="mono">Sanitized metadata only · ▾</span></summary>
+      <summary><span>Recent Agent Runs ({runs.length})</span><span className="mono">Sanitized metadata only · <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
       <div className="tier3-body">
         {runs.length === 0 ? <p className="meta">No recent agent runs recorded.</p> : (
           <div className="qtable-wrap">
@@ -261,9 +261,11 @@ function RecentAgentRunsDrawer({ data, timeZone }: { readonly data: OpsHarnessPa
 function TriageAlertStrip({ alertCount, onOpenTriage }: { readonly alertCount: number; readonly onOpenTriage: () => void }): ReactElement | null {
   if (alertCount <= 0) return null;
   return (
-    <div className="triage-strip-banner desktop-only-grid">
-      <span>▲ {alertCount} active cross-domain alert{alertCount === 1 ? "" : "s"}</span>
-      <button type="button" className="contrib-jump" onClick={onOpenTriage}>Open Triage Stream →</button>
+    <div className="desktop-only" data-desktop-triage-strip="1">
+      <div className="triage-strip-banner">
+        <span>▲ {alertCount} active cross-domain alert{alertCount === 1 ? "" : "s"}</span>
+        <button type="button" className="contrib-jump nowrap-inline" onClick={onOpenTriage}>Open Triage Stream →</button>
+      </div>
     </div>
   );
 }

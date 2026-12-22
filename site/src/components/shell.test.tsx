@@ -13,10 +13,34 @@ import { ThemeController } from "../state/theme";
 import { buildSystemHealthSummary } from "../state/triage";
 import { FakeBrowserEnv } from "../testing/fakes";
 import { makeManifest, makeSectionSnapshot } from "../testing/fixtures";
-import { FullscreenModal } from "./FullscreenModal";
+import { FullscreenModal, attachFullscreenModalKeys, type KeyEventTarget } from "./FullscreenModal";
 import { InspectorShell } from "./InspectorShell";
 import { KeyboardShortcutsModal } from "./KeyboardShortcutsModal";
 import { ScrubPlotSurface, computeScrubIndex } from "./ScrubPlotSurface";
+
+function makeFakeKeyTarget(): {
+  readonly target: KeyEventTarget;
+  readonly dispatch: (key: string) => { readonly prevented: boolean; readonly stopped: boolean };
+  readonly listenerCount: () => number;
+} {
+  const listeners = new Set<(event: KeyboardEvent) => void>();
+  const target: KeyEventTarget = {
+    addEventListener: (_type, listener) => { listeners.add(listener); },
+    removeEventListener: (_type, listener) => { listeners.delete(listener); },
+  };
+  const dispatch = (key: string): { readonly prevented: boolean; readonly stopped: boolean } => {
+    let prevented = false;
+    let stopped = false;
+    const ev = {
+      key,
+      preventDefault: () => { prevented = true; },
+      stopPropagation: () => { stopped = true; },
+    } as unknown as KeyboardEvent;
+    for (const fn of listeners) fn(ev);
+    return { prevented, stopped };
+  };
+  return { target, dispatch, listenerCount: () => listeners.size };
+}
 
 describe("Frozen shared shell primitives", () => {
   it("renders InspectorShell desktop aside and toggles mobile bottom sheet cleanly", () => {
@@ -52,6 +76,7 @@ describe("Frozen shared shell primitives", () => {
       </FullscreenModal>,
     );
     expect(fsHtml).toContain('data-fullscreen-modal="1"');
+    expect(fsHtml).toContain('tabindex="-1"');
     expect(fsHtml).toContain("Blended Headroom");
     expect(fsHtml).toContain("30d · 1h");
     expect(fsHtml).toContain("Expanded SVG");
@@ -61,6 +86,30 @@ describe("Frozen shared shell primitives", () => {
     expect(kbHtml).toContain('data-shortcuts-modal="1"');
     expect(kbHtml).toContain("Switch to Forecast view");
     expect(kbHtml).toContain("Toggle Light / Dark theme");
+  });
+
+  it("focuses FullscreenModal on open and closes immediately on window Escape without clicking inside", () => {
+    const fakeWin = makeFakeKeyTarget();
+    let focused = 0;
+    let closed = 0;
+    const dispose = attachFullscreenModalKeys(
+      fakeWin.target,
+      { focus: () => { focused += 1; } },
+      () => { closed += 1; },
+    );
+
+    expect(focused).toBe(1);
+    expect(fakeWin.listenerCount()).toBe(1);
+    expect(fakeWin.dispatch("Enter")).toEqual({ prevented: false, stopped: false });
+    expect(closed).toBe(0);
+
+    expect(fakeWin.dispatch("Escape")).toEqual({ prevented: true, stopped: true });
+    expect(closed).toBe(1);
+
+    dispose();
+    expect(fakeWin.listenerCount()).toBe(0);
+    fakeWin.dispatch("Escape");
+    expect(closed).toBe(1);
   });
 
   it("maps pointer coordinates to clamped scrub indices and renders ScrubPlotSurface slider", () => {

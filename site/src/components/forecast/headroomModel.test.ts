@@ -1,17 +1,22 @@
 import { describe, expect, it } from "vitest";
 import type { ActiveModelPayload, ActiveModelSeriesPayload } from "../../data/types";
+import { makeSectionSnapshot } from "../../testing/fixtures";
 import {
   formatBreachRatio,
   formatMarginPct,
+  formatPersistenceDelta,
   formatPowerKw,
+  inferAbstainedSlots,
   pickPowerScale,
 } from "./formatters";
+import { buildHorizonDeckViews } from "./forecastState";
 import {
   buildBlendedEnvelope,
   buildMultiSeriesTimeline,
   buildSingleSeriesModel,
   buildSuiteKpis,
   computeMarginPct,
+  resolveHorizonSparkline,
   resolveSeriesScale,
 } from "./headroomModel";
 
@@ -287,5 +292,72 @@ describe("signed-load-safe headroom engine", () => {
     expect(single.points[0].persistenceKw).toBe(990);
     expect(single.points[1].isBreach).toBe(true);
     expect(single.points[1].shortfallKw).toBeGreaterThan(0);
+  });
+
+  it("formats abstention-aware breach ratios and persistence delta labels clearly", () => {
+    expect(inferAbstainedSlots(7958, 74)).toBe(7884);
+    expect(inferAbstainedSlots(74, 7958)).toBe(7884);
+    expect(inferAbstainedSlots(8640, 8640)).toBe(0);
+    expect(inferAbstainedSlots(null, 8640)).toBe(0);
+
+    expect(formatBreachRatio(4, 7958, 0)).toBe("4 / 7,958");
+    expect(formatBreachRatio(4, 7958, 7884)).toBe("4 breaches · 7,884 abst. / 7,958");
+    expect(formatBreachRatio(4, 7958, 7884, true)).toBe("4b · 7,884 abst / 7,958");
+    expect(formatBreachRatio(4, null, 7884)).toBe("4 breaches · 7,884 abst.");
+    expect(formatBreachRatio(4, null, 7884, true)).toBe("4b · 7,884 abst");
+
+    expect(formatPersistenceDelta(1602)).toBe("+1602.0% worse vs pers.");
+    expect(formatPersistenceDelta(-38)).toBe("-38.0% better vs pers.");
+    expect(formatPersistenceDelta(0)).toBe("0.0% vs pers.");
+    expect(formatPersistenceDelta(null)).toBe("Equal-weighted suite");
+  });
+
+  it("resolves horizon sparklines from summary -> companion headroom30d -> client hourly30d", () => {
+    const s1 = makeSeries();
+    const withHeadroom = makeActivePayload([s1], {
+      horizonSlug: "1w",
+      horizonSeconds: 604800,
+      headroom30d: [
+        { bucketStartUtc: BASE_UTC - 86400, minMarginPct: -8, medianMarginPct: -4, maxMarginPct: -1.5, exceedanceCount: 0, seriesCount: 2 },
+        { bucketStartUtc: BASE_UTC - 43200, minMarginPct: -6, medianMarginPct: -2, maxMarginPct: 2.25, exceedanceCount: 1, seriesCount: 2 },
+      ],
+    });
+    const withoutHeadroom = makeActivePayload([s1], { horizonSlug: "1m", horizonSeconds: 2592000 });
+
+    expect(resolveHorizonSparkline([-3, 0.5], withHeadroom)).toEqual([-3, 0.5]);
+    expect(resolveHorizonSparkline([], withHeadroom)).toEqual([-1.5, 2.25]);
+    expect(resolveHorizonSparkline(undefined, withoutHeadroom)).toEqual([-5, 3]);
+
+    const primary = makeActivePayload([s1], {
+      horizons: [
+        { slug: "1h", horizonSeconds: 3600, label: "1h", sectionId: "active_model_1h", dataPath: "data/sections/active_model_1h.json", status: "ok", generatedAt: "2026-12-20T12:00:00Z", summary: "ok", activeForecasterId: "lgbm_v2", coverage30dPct: 99.9, normalizedPinball30dPct: 0.04, exceedances30d: 2, headroomSpark30d: [] },
+        { slug: "1w", horizonSeconds: 604800, label: "1w", sectionId: "active_model_1w", dataPath: "data/sections/active_model_1w.json", status: "ok", generatedAt: "2026-12-20T12:00:00Z", summary: "ok", activeForecasterId: "lgbm_w", coverage30dPct: 99.8, normalizedPinball30dPct: 0.06, exceedances30d: 5 },
+        { slug: "1m", horizonSeconds: 2592000, label: "1m", sectionId: "active_model_1m", dataPath: "data/sections/active_model_1m.json", status: "ok", generatedAt: "2026-12-20T12:00:00Z", summary: "ok", activeForecasterId: "lgbm_m", coverage30dPct: 99.7, normalizedPinball30dPct: 0.09, exceedances30d: 8 },
+      ],
+    });
+    const sections = {
+      active_model_1w: makeSectionSnapshot({ sectionId: "active_model_1w", category: "forecasting", payload: withHeadroom as unknown as Readonly<Record<string, unknown>> }),
+      active_model_1m: makeSectionSnapshot({ sectionId: "active_model_1m", category: "forecasting", payload: withoutHeadroom as unknown as Readonly<Record<string, unknown>> }),
+    };
+    const cards = buildHorizonDeckViews(primary, null, sections);
+    expect(cards[0].headroomSpark).toEqual([-5, 3]);
+    expect(cards[1].headroomSpark).toEqual([-1.5, 2.25]);
+    expect(cards[2].headroomSpark).toEqual([-5, 3]);
+    expect(cards.map((c) => c.preloadActiveId)).toEqual(["active_model_1h", "active_model_1w", "active_model_1m"]);
+  });
+
+  it("matches Blended envelope seriesCount to the selected series subset", () => {
+    const s1 = makeSeries({ seriesId: "s:1", shortLabel: "S1" });
+    const s2 = makeSeries({ seriesId: "s:2", shortLabel: "S2" });
+    const s3 = makeSeries({ seriesId: "s:3", shortLabel: "S3" });
+    const s4 = makeSeries({ seriesId: "s:4", shortLabel: "S4" });
+    const payload = makeActivePayload([s1, s2, s3, s4]);
+
+    const env4 = buildBlendedEnvelope(payload, [s1, s2, s3, s4], "30d");
+    const env3 = buildBlendedEnvelope(payload, [s1, s2, s3], "30d");
+    const env2 = buildBlendedEnvelope(payload, [s1, s2], "30d");
+    expect(env4[0].seriesCount).toBe(4);
+    expect(env3[0].seriesCount).toBe(3);
+    expect(env2[0].seriesCount).toBe(2);
   });
 });

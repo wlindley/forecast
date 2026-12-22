@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ModelsTrace } from "../../data/types";
 import { makeSampleModelsPayload, MODELS_RUN_COMPLETED_UTC } from "../../testing/fixtures";
 import { buildModelCompareData, resolveCompareSeriesIds } from "./compareModel";
-import { buildForecastLeaderboard, resolveComparePair } from "./leaderboardModel";
+import { buildForecastLeaderboard, resolveComparePair, sortForecastLeaderboard } from "./leaderboardModel";
 import { ModelComparePanel } from "./ModelComparePanel";
 
 function makeTrace(alias: string, forecasts: readonly number[]): ModelsTrace {
@@ -44,6 +44,38 @@ describe("ModelComparePanel and compareModel", () => {
     expect(resolveComparePair(rows, undefined, undefined, undefined)).toEqual(["margin_v2", "persistence"]);
     expect(resolveComparePair(rows, "persistence", "margin_v2", undefined)).toEqual(["persistence", "margin_v2"]);
     expect(resolveComparePair(rows, undefined, undefined, "persistence,margin_v2")).toEqual(["persistence", "margin_v2"]);
+  });
+
+  it("keeps default Compare B stable in canonical wQL order regardless of leaderboard sort column", () => {
+    const base = makeSampleModelsPayload();
+    const fastSlowWql = {
+      ...base.leaderboard[0],
+      modelAlias: "fast_weak",
+      modelName: "fast_weak",
+      normalizedPinballPct: 0.25,
+      pinballSkillScore: 0.95,
+      fitSeconds: 0.05,
+      predictSeconds: 0.05,
+    };
+    const strongChallenger = {
+      ...base.leaderboard[0],
+      modelAlias: "runner_up",
+      modelName: "runner_up",
+      normalizedPinballPct: 0.042,
+      pinballSkillScore: 0.35,
+      fitSeconds: 8.0,
+      predictSeconds: 2.0,
+    };
+    const rows = buildForecastLeaderboard([...base.leaderboard, fastSlowWql, strongChallenger], base.latestRun, "margin_v2");
+    const byTimeAsc = sortForecastLeaderboard(rows, "runtimeSeconds", "asc");
+    const bySkillDesc = sortForecastLeaderboard(rows, "pinballSkillScore", "desc");
+    const byWqlDesc = sortForecastLeaderboard(rows, "normalizedPinballPct", "desc");
+
+    expect(byTimeAsc[0].modelAlias).toBe("fast_weak");
+    expect(bySkillDesc[0].modelAlias).toBe("fast_weak");
+    expect(resolveComparePair(byTimeAsc, undefined, undefined, undefined)).toEqual(["margin_v2", "runner_up"]);
+    expect(resolveComparePair(bySkillDesc, undefined, undefined, undefined)).toEqual(["margin_v2", "runner_up"]);
+    expect(resolveComparePair(byWqlDesc, undefined, undefined, undefined)).toEqual(["margin_v2", "runner_up"]);
   });
 
   it("renders Actual + Model A + Model B chart, scorecard, readout, and synced pinball diff", () => {

@@ -121,13 +121,14 @@ function collectPendingCompareTraces(
 
 function resolveHorizonSections(
   sections: Readonly<Record<string, SectionSnapshot>>,
+  traces: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
   queryHorizon: string | undefined,
 ) {
   const primaryActive = parseActiveModelState(sections.active_model);
   const primaryModels = parseModelsState(sections.models);
   const primarySlug = resolveHorizonSlug(primaryActive.data?.horizonSlug ?? primaryModels.data?.horizonSlug, "1h");
   const horizon = resolveHorizonSlug(queryHorizon, primarySlug);
-  const cards = buildHorizonDeckViews(primaryActive.data, primaryModels.data, sections);
+  const cards = buildHorizonDeckViews(primaryActive.data, primaryModels.data, sections, traces);
   const activeCard = cards.find((c) => c.slug === horizon) ?? cards[0];
   const activeState = activeCard.activeCompanionId
     ? parseActiveModelState(sections[activeCard.activeCompanionId])
@@ -140,11 +141,11 @@ function resolveHorizonSections(
 
 function buildCompareSlice(
   modelsData: ModelsPayload | null,
-  rows: readonly ForecastModelRow[],
+  canonicalRows: readonly ForecastModelRow[],
   query: Readonly<Record<string, string>>,
   traces: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
 ) {
-  const [compareA, compareB] = resolveComparePair(rows, query.cmpA, query.cmpB, query.cmp);
+  const [compareA, compareB] = resolveComparePair(canonicalRows, query.cmpA, query.cmpB, query.cmp);
   const compareSeriesIds = modelsData
     ? resolveCompareSeriesIds(modelsData.traces, modelsData.leaderboard, compareA, compareB)
     : [];
@@ -159,6 +160,19 @@ function buildCompareSlice(
   };
 }
 
+function buildLeaderboardSlices(
+  modelsData: ModelsPayload | null,
+  activeChampId: string | null,
+  sortKey: LeaderboardSortKey,
+  sortDir: SortDirection,
+) {
+  const unsorted = modelsData ? buildForecastLeaderboard(modelsData.leaderboard, modelsData.latestRun, activeChampId) : [];
+  return {
+    canonicalRows: sortForecastLeaderboard(unsorted, "normalizedPinballPct", "asc"),
+    rows: sortForecastLeaderboard(unsorted, sortKey, sortDir),
+  };
+}
+
 export function buildForecastViewModel(
   sections: Readonly<Record<string, SectionSnapshot>>,
   traces: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
@@ -166,24 +180,21 @@ export function buildForecastViewModel(
   sortKey: LeaderboardSortKey,
   sortDir: SortDirection,
 ): ForecastViewModel {
-  const hz = resolveHorizonSections(sections, query.horizon);
+  const hz = resolveHorizonSections(sections, traces, query.horizon);
   const hydratedSeries = (hz.activeState.data?.series ?? []).map((s) => hydrateActiveSeries(s, traces));
   const allSeriesIds = hydratedSeries.map((s) => s.seriesId);
   const mode = resolveActiveMode(query.mode);
   const selectedSeriesIds = resolveMultiSeriesSelection(query.series, allSeriesIds);
   const singleSeriesId = resolveSingleSeriesId(query.single, allSeriesIds) ?? "";
   const activeChampId = hz.activeState.data?.activeForecaster?.forecasterId ?? hz.activeCard.activeForecasterId;
-  const unsortedRows = hz.modelsState.data
-    ? buildForecastLeaderboard(hz.modelsState.data.leaderboard, hz.modelsState.data.latestRun, activeChampId)
-    : [];
-  const rows = sortForecastLeaderboard(unsortedRows, sortKey, sortDir);
-  const cmp = buildCompareSlice(hz.modelsState.data, rows, query, traces);
-  const { model: inspectedModel, explicit: inspectExplicit } = resolveInspectedModel(query.inspect, rows);
+  const { canonicalRows, rows } = buildLeaderboardSlices(hz.modelsState.data, activeChampId, sortKey, sortDir);
+  const cmp = buildCompareSlice(hz.modelsState.data, canonicalRows, query, traces);
+  const { model: inspectedModel, explicit: inspectExplicit } = resolveInspectedModel(query.inspect, canonicalRows);
   return {
     ...hz, ...cmp, mode, phoneTab: resolvePhoneTab(query.ftab),
     win: resolveForecastWindow(query.win, hydratedSeries.some((s) => s.detail24h.length > 0)),
     hydratedSeries, selectedSeriesIds, singleSeriesId, rows,
-    persistenceWqlPct: findPersistenceWqlPct(rows),
+    persistenceWqlPct: findPersistenceWqlPct(canonicalRows),
     persistenceByTs: buildPersistenceMap(hz.modelsState.data, singleSeriesId, traces),
     inspectedModel, inspectExplicit,
     pendingActiveTraces: collectPendingActiveTraces(hz.activeState.data, mode, selectedSeriesIds, singleSeriesId, traces),

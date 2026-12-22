@@ -59,15 +59,39 @@ export function formatInt(val: number | null | undefined): string {
   return Math.round(val).toLocaleString("en-US");
 }
 
+export function inferAbstainedSlots(
+  scoredSlots: number | null | undefined,
+  evaluatedSlots: number | null | undefined,
+): number {
+  if (scoredSlots === null || scoredSlots === undefined || evaluatedSlots === null || evaluatedSlots === undefined) return 0;
+  if (!Number.isFinite(scoredSlots) || !Number.isFinite(evaluatedSlots)) return 0;
+  return Math.max(0, Math.abs(scoredSlots - evaluatedSlots));
+}
+
 export function formatBreachRatio(
   breaches: number | null | undefined,
   slots: number | null | undefined,
+  abstainedSlots?: number | null,
+  compact = false,
 ): string {
   if (breaches === null || breaches === undefined) return "—";
-  if (slots !== null && slots !== undefined && slots > 0) {
-    return `${formatInt(breaches)} / ${formatInt(slots)}`;
+  const b = formatInt(breaches);
+  const hasSlots = slots !== null && slots !== undefined && slots > 0;
+  const abst = abstainedSlots !== null && abstainedSlots !== undefined && Number.isFinite(abstainedSlots) && abstainedSlots > 0
+    ? formatInt(abstainedSlots)
+    : null;
+  if (abst) {
+    const head = compact ? `${b}b · ${abst} abst` : `${b} breaches · ${abst} abst.`;
+    return hasSlots ? `${head} / ${formatInt(slots)}` : head;
   }
-  return `${formatInt(breaches)} breaches`;
+  return hasSlots ? `${b} / ${formatInt(slots)}` : `${b} breaches`;
+}
+
+export function formatPersistenceDelta(deltaPct: number | null): string {
+  if (deltaPct === null || !Number.isFinite(deltaPct)) return "Equal-weighted suite";
+  if (deltaPct > 0) return `+${deltaPct.toFixed(1)}% worse vs pers.`;
+  if (deltaPct < 0) return `${deltaPct.toFixed(1)}% better vs pers.`;
+  return "0.0% vs pers.";
 }
 
 export function formatDurationSec(seconds: number | null | undefined): string {

@@ -206,7 +206,7 @@ function ModuleInspectorDagHops({ pkgName, node, onJumpDag }: { readonly pkgName
 function JudgeHealthDrawer({ health, onNavigate }: { readonly health: CodeReviewJudgeHealth; readonly onNavigate: (viewId: ViewId, query?: Readonly<Record<string, string>>) => void }): ReactElement {
   return (
     <details className="tier3">
-      <summary><span>Judge Health Telemetry ({health.activeModelId})</span><span className="mono">rubric v{health.rubricVersion} · ▾</span></summary>
+      <summary><span>Judge Health Telemetry ({health.activeModelId})</span><span className="mono">rubric v{health.rubricVersion} · <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
       <div className="tier3-body">
         <div className="insp-kv-grid">
           <div className="insp-kv"><div className="insp-k">Citation Grounding</div><div className="insp-v">{health.citationGroundingPct !== null ? `${health.citationGroundingPct.toFixed(1)}%` : "—"}</div></div>
@@ -214,7 +214,7 @@ function JudgeHealthDrawer({ health, onNavigate }: { readonly health: CodeReview
           <div className="insp-kv"><div className="insp-k">Cache Hit Rate</div><div className="insp-v">{health.cacheHitRatePct !== null ? `${health.cacheHitRatePct.toFixed(1)}%` : "—"}</div></div>
           <div className="insp-kv"><div className="insp-k">Rubric Hash</div><div className="insp-v">{health.rubricHash}</div></div>
         </div>
-        <button type="button" className="cross-link-btn" onClick={() => onNavigate("ops", { tab: "spend" })}><span>Inspect Claude Quota &amp; Spend Cap</span><span>Quota &amp; Spend in Ops →</span></button>
+        <button type="button" className="cross-link-btn" onClick={() => onNavigate("ops", { tab: "spend" })}><span>Inspect Claude Quota &amp; Spend Cap</span><span className="nowrap-inline">Quota &amp; Spend in Ops →</span></button>
       </div>
     </details>
   );
@@ -222,7 +222,7 @@ function JudgeHealthDrawer({ health, onNavigate }: { readonly health: CodeReview
 
 function ModuleLedgerRow({ row, selected, onSelect }: { readonly row: UnifiedModuleRow; readonly selected: boolean; readonly onSelect: (path: string) => void }): ReactElement {
   return (
-    <tr className={selected ? "selected" : ""} data-module-row={row.module.path} onClick={() => onSelect(row.module.path)}>
+    <tr className={selected ? "is-clickable selected" : "is-clickable"} data-module-row={row.module.path} onClick={() => onSelect(row.module.path)}>
       <td className="col-pin">
         <div className="model-cell">
           <button type="button" className="link-btn model-name" onClick={(e) => { e.stopPropagation(); onSelect(row.module.path); }} title={row.module.path}>{row.module.path}</button>

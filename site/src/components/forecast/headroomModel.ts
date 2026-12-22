@@ -7,7 +7,7 @@ import type {
 } from "../../data/types";
 import { seriesColorForIndex } from "../modelsTraceModel";
 import { computeSlotPinball } from "../pinballDiagnostics";
-import { pickPowerScale, type PowerScale } from "./formatters";
+import { inferAbstainedSlots, pickPowerScale, type PowerScale } from "./formatters";
 
 export type ForecastWindow = "24h" | "30d";
 
@@ -46,6 +46,7 @@ export interface SeriesContribution {
   readonly coveragePct: number | null;
   readonly breaches: number;
   readonly slots: number;
+  readonly abstainedSlots: number;
 }
 
 export interface SuiteKpiSummary {
@@ -54,6 +55,7 @@ export interface SuiteKpiSummary {
   readonly pooledCoveragePct: number | null;
   readonly totalBreaches: number;
   readonly totalSlots: number;
+  readonly totalAbstainedSlots: number;
   readonly worstSeries: SeriesContribution | null;
   readonly tightestMarginPct: number | null;
   readonly tightestSeriesLabel: string | null;
@@ -255,6 +257,34 @@ export function buildBlendedEnvelope(
   return payload.headroom30d && payload.headroom30d.length > 0 ? fromHeadroom30d(payload.headroom30d) : [];
 }
 
+export function downsampleSparkMax(values: readonly number[], maxPoints = 30): readonly number[] {
+  if (values.length <= maxPoints || maxPoints <= 0) return values;
+  const out: number[] = [];
+  for (let i = 0; i < maxPoints; i += 1) {
+    const start = Math.floor((i * values.length) / maxPoints);
+    const end = Math.max(start + 1, Math.floor(((i + 1) * values.length) / maxPoints));
+    let peak = values[start];
+    for (let j = start + 1; j < end; j += 1) peak = Math.max(peak, values[j]);
+    out.push(peak);
+  }
+  return out;
+}
+
+export function resolveHorizonSparkline(
+  summarySpark: readonly number[] | undefined,
+  payload: ActiveModelPayload | null,
+  hydratedSeries?: readonly ActiveModelSeriesPayload[],
+): readonly number[] {
+  if (summarySpark && summarySpark.length >= 2) return downsampleSparkMax(summarySpark, 30);
+  if (payload?.headroom30d && payload.headroom30d.length >= 2) {
+    return downsampleSparkMax(payload.headroom30d.map((p) => p.maxMarginPct), 30);
+  }
+  if (!payload) return summarySpark ?? [];
+  const env = buildBlendedEnvelope(payload, hydratedSeries ?? payload.series, "30d");
+  if (env.length >= 2) return downsampleSparkMax(env.map((b) => b.maxMarginPct), 30);
+  return summarySpark ?? [];
+}
+
 function peakLoadForSeries(series: ActiveModelSeriesPayload, win: ForecastWindow): number | null {
   let peak: number | null = null;
   if (win === "24h" && series.detail24h.length > 0) {
@@ -277,11 +307,13 @@ export function buildSeriesContributions(
   const wk: ActiveModelWindowKey = win === "24h" ? "24h" : "30d";
   return selectedSeries.map((s) => {
     const w = s.windows[wk];
+    const slots = Math.max(w.scoredSlots, w.evaluatedSlots);
+    const abstainedSlots = w.abstainedSlots > 0 ? w.abstainedSlots : inferAbstainedSlots(w.scoredSlots, w.evaluatedSlots);
     return {
       seriesId: s.seriesId, shortLabel: s.shortLabel, label: s.label,
       color: seriesColorForIndex(Math.max(0, allSeriesIds.indexOf(s.seriesId))),
       peakLoadKw: peakLoadForSeries(s, win), wqlPct: w.normalizedPinballPct, coveragePct: w.coveragePct,
-      breaches: w.exceedanceCount, slots: w.scoredSlots > 0 ? w.scoredSlots : w.evaluatedSlots,
+      breaches: w.exceedanceCount, slots, abstainedSlots,
     };
   });
 }
@@ -318,16 +350,20 @@ export function buildSuiteKpis(
   const contribs = buildSeriesContributions(selectedSeries, allSeriesIds, win);
   const bw = selectedSeries.length === payload.series.length ? payload.blendedWindows?.[win] : undefined;
   const totalBreaches = bw ? bw.exceedanceCount : contribs.reduce((a, c) => a + c.breaches, 0);
-  const totalSlots = bw ? (bw.scoredSlots > 0 ? bw.scoredSlots : bw.evaluatedSlots) : contribs.reduce((a, c) => a + c.slots, 0);
+  const totalSlots = bw ? Math.max(bw.scoredSlots, bw.evaluatedSlots) : contribs.reduce((a, c) => a + c.slots, 0);
+  const totalAbstainedSlots = bw
+    ? inferAbstainedSlots(bw.scoredSlots, bw.evaluatedSlots)
+    : contribs.reduce((a, c) => a + c.abstainedSlots, 0);
   const geoMeanWqlPct = bw?.normalizedPinballPct ?? geoMean(contribs.map((c) => c.wqlPct));
   const deltaVsPersistencePct = geoMeanWqlPct !== null && persistenceWqlPct !== null && persistenceWqlPct > 0
     ? ((geoMeanWqlPct - persistenceWqlPct) / persistenceWqlPct) * 100 : null;
   const worstSeries = findWorstSeries(contribs);
   const tightest = findTightestBucket(envelope);
+  const covered = Math.max(0, totalSlots - totalBreaches - totalAbstainedSlots);
   return {
     geoMeanWqlPct, deltaVsPersistencePct,
-    pooledCoveragePct: bw?.coveragePct ?? (totalSlots > 0 ? ((totalSlots - totalBreaches) / totalSlots) * 100 : null),
-    totalBreaches, totalSlots, worstSeries,
+    pooledCoveragePct: bw?.coveragePct ?? (totalSlots > 0 ? (covered / totalSlots) * 100 : null),
+    totalBreaches, totalSlots, totalAbstainedSlots, worstSeries,
     tightestMarginPct: tightest?.maxMarginPct ?? null,
     tightestSeriesLabel: tightest?.tightestLabel ?? worstSeries?.shortLabel ?? null,
   };

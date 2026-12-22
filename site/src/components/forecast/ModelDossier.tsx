@@ -50,7 +50,7 @@ function DossierSeriesList({ model }: { readonly model: ForecastModelRow }): Rea
             <span className="mono fc-trunc" title={s.seriesId}>{s.shortLabel}</span>
             <span className="mono">
               <strong className={tone !== "muted" ? `fc-cov-pct--${tone}` : ""}>{formatCovPct(s.coveragePct)}</strong>{" "}
-              <span className="fc-cov-denom">({formatBreachRatio(s.exceedanceCount, s.evaluatedSlots)}) · {formatWqlPct(s.normalizedPinballPct)}</span>
+              <span className="fc-cov-denom">({formatBreachRatio(s.exceedanceCount, s.abstainedSlots > 0 ? s.totalSlots : s.evaluatedSlots, s.abstainedSlots, true)}) · {formatWqlPct(s.normalizedPinballPct)}</span>
             </span>
           </div>
         );

@@ -102,5 +102,30 @@ describe("Layout, HealthRibbon, and freshness escalation", () => {
     expect(html).toContain('data-mobile-alert-trigger="1"');
     expect(html).toContain("1 active alert");
     expect(html).toContain("Triage →");
+
+    const opsHtml = renderToStaticMarkup(
+      <Layout
+        manifest={degradedManifest}
+        activeViewId="ops"
+        health={health}
+        phase="ready"
+        offline={false}
+        nowMs={NOW_MS}
+        timeZone="America/Los_Angeles"
+        theme="dark"
+        healthSheetOpen={false}
+        onToggleHealthSheet={() => {}}
+        onOpenShortcuts={() => {}}
+        onToggleTheme={() => {}}
+        onNavigate={() => {}}
+        onRefresh={() => {}}
+      >
+        <p>Ops Body</p>
+      </Layout>,
+    );
+
+    expect(opsHtml).toContain("health-pill breach");
+    expect(opsHtml).not.toContain('data-mobile-alert-trigger="1"');
+    expect(opsHtml).toContain("Ops Body");
   });
 });

@@ -216,7 +216,7 @@ export function Layout({
       </header>
 
       <main className="app-main">
-        <MobileAlertTrigger health={health} onNavigate={onNavigate} />
+        {activeViewId !== "ops" && <MobileAlertTrigger health={health} activeViewId={activeViewId} onNavigate={onNavigate} />}
         {children}
         <footer className="app-footer">
           <span>

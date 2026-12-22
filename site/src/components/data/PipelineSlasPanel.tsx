@@ -24,6 +24,19 @@ import {
 
 const COMP_WINDOWS: readonly PipelineWindowKey[] = ["24h", "7d", "30d"];
 
+function UtcStamp({ value }: { readonly value: number | string }): ReactElement {
+  const iso = formatUtcIso(value);
+  const tIdx = iso.indexOf("T");
+  const datePart = tIdx > 0 ? iso.slice(0, tIdx) : iso;
+  const timePart = tIdx > 0 ? iso.slice(tIdx + 1) : "";
+  return (
+    <>
+      <span className="nowrap-inline">UTC {datePart}</span>
+      {timePart ? <> <span className="nowrap-inline">{timePart}</span></> : null}
+    </>
+  );
+}
+
 function PipelineKpiStrip({ data }: { readonly data: PipelineHealthPayload }): ReactElement {
   const kpi = summarizePipelineKpis(data);
   const bkTileCls = kpi.backupStatus === "stale" ? "err" : kpi.backupStatus === "warn" ? "warn" : "";
@@ -33,7 +46,7 @@ function PipelineKpiStrip({ data }: { readonly data: PipelineHealthPayload }): R
       <div className={`kpi-tile ${kpi.feedsTone === "ok" ? "" : kpi.feedsTone}`}>
         <div className="kpi-label"><span>Feeds Healthy</span><span className={pipelinePillClass(kpi.feedsTone === "err" ? "stale" : kpi.feedsTone)}>{kpi.healthyFeeds}/{kpi.totalFeeds}</span></div>
         <div className="kpi-val">{kpi.healthyFeeds} / {kpi.totalFeeds}</div>
-        <div className="kpi-sub">UTC {formatUtcIso(data.nowUtc)}</div>
+        <div className="kpi-sub"><UtcStamp value={data.nowUtc} /></div>
       </div>
       <div className={`kpi-tile ${kpi.compTone === "ok" ? "" : kpi.compTone}`}>
         <div className="kpi-label"><span>24h Completeness</span></div>
@@ -197,7 +210,7 @@ function FeedRowsCard({ data, selectedId, onSelect }: { readonly data: PipelineH
   const bk = data.backups;
   return (
     <section className="card">
-      <div className="card-header"><span className="card-title">Feeds &amp; Backups</span><span className="card-meta">UTC {formatUtcIso(data.nowUtc)}</span></div>
+      <div className="card-header"><span className="card-title">Feeds &amp; Backups</span><span className="card-meta"><UtcStamp value={data.nowUtc} /></span></div>
       <div className="op-list">
         {data.sources.map((src) => (
           <FeedRowButton key={src.sourceId} id={src.sourceId} title={src.displayName} sub={`24h ${src.completeness["24h"].completenessPct.toFixed(1)}% · 30d ${src.completeness["30d"].completenessPct.toFixed(1)}%`} status={src.healthStatus} badgeText={formatPipelineDuration(src.lagSeconds)} selected={selectedId === src.sourceId} onSelect={onSelect} />
@@ -211,7 +224,7 @@ function FeedRowsCard({ data, selectedId, onSelect }: { readonly data: PipelineH
 function IngestRunsDrawer({ ingestRuns, timeZone }: { readonly ingestRuns: PipelineIngestRunsPayload; readonly timeZone?: string }): ReactElement {
   return (
     <details className="tier3">
-      <summary><span>Ingest Run Log ({ingestRuns.recent.length} recent)</span><span className="mono">24h {ingestRuns.summary24h.ok}/{ingestRuns.summary24h.total} ok · ▾</span></summary>
+      <summary><span>Ingest Run Log ({ingestRuns.recent.length} recent)</span><span className="mono">24h {ingestRuns.summary24h.ok}/{ingestRuns.summary24h.total} ok · <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
       <div className="tier3-body">
         {ingestRuns.recent.length === 0 ? <p className="meta">No ingest runs recorded yet.</p> : (
           <div className="qtable-wrap">
@@ -238,7 +251,7 @@ function IngestRunsDrawer({ ingestRuns, timeZone }: { readonly ingestRuns: Pipel
 function ParityAuditDrawer({ reconciliation, timeZone }: { readonly reconciliation: PipelineReconciliationPayload; readonly timeZone?: string }): ReactElement {
   return (
     <details className="tier3">
-      <summary><span>Parity Audit ({reconciliation.recentAudits.length} audits)</span><span className="mono">{reconciliation.sources.length} source(s) · ▾</span></summary>
+      <summary><span>Parity Audit ({reconciliation.recentAudits.length} audits)</span><span className="mono">{reconciliation.sources.length} source(s) · <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
       <div className="tier3-body">
         {reconciliation.recentAudits.length === 0 ? <p className="meta">No reconciliation audit rows recorded yet.</p> : (
           <div className="qtable-wrap">
@@ -265,7 +278,7 @@ function ParityAuditDrawer({ reconciliation, timeZone }: { readonly reconciliati
 function BackupHistoryDrawer({ backups, timeZone }: { readonly backups: PipelineBackupsPayload; readonly timeZone?: string }): ReactElement {
   return (
     <details className="tier3">
-      <summary><span>Backup History ({backups.recent.length} snapshots)</span><span className="mono">{backups.totalCount} total · ▾</span></summary>
+      <summary><span>Backup History ({backups.recent.length} snapshots)</span><span className="mono">{backups.totalCount} total · <span className="tier3-chev" aria-hidden="true">▾</span></span></summary>
       <div className="tier3-body">
         {backups.recent.length === 0 ? <p className="meta">No backup snapshots recorded yet.</p> : (
           <div className="qtable-wrap">

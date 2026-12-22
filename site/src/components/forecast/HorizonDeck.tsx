@@ -75,7 +75,7 @@ function HorizonCard({
         <span className="fc-sm-wql">wQL <strong>{formatWqlPct(card.wqlPct)}</strong></span>
         <span className="fc-sm-cov">
           <strong className={meta.degraded ? "ro-breach" : ""}>{formatCovPct(card.coveragePct)}</strong>
-          <span className="fc-sm-denom">({formatBreachRatio(card.breaches, card.slots)})</span>
+          <span className="fc-sm-denom">({formatBreachRatio(card.breaches, card.slots, card.abstainedSlots, true)})</span>
         </span>
       </div>
       <div className="sm-spark-wrap"><HeadroomSparkline values={card.headroomSpark} label={card.label} /></div>
@@ -89,13 +89,15 @@ function PhoneHorizonControls({
 }: Omit<HorizonDeckProps, "nowMs">): ReactElement {
   return (
     <>
-      <div className="phone-context-bar" role="region" aria-label="Horizon selector">
-        <div className="seg-group fc-seg-fill" role="group" aria-label="Forecast horizon">
-          {cards.map((card) => (
-            <button key={card.slug} type="button" className={`seg-btn${card.slug === activeHorizon ? " active" : ""}`} aria-pressed={card.slug === activeHorizon} onClick={() => onSelectHorizon(card.slug)}>
-              {card.slug}{(card.status === "error" || coverageTone(card.coveragePct) === "err") && <span className="fc-horizon-flag">▲</span>}
-            </button>
-          ))}
+      <div className="forecast-sticky-bar fc-phone-only">
+        <div className="phone-context-bar fc-seg-fill" role="region" aria-label="Horizon selector">
+          <div className="seg-group fc-seg-fill" role="group" aria-label="Forecast horizon">
+            {cards.map((card) => (
+              <button key={card.slug} type="button" className={`seg-btn${card.slug === activeHorizon ? " active" : ""}`} aria-pressed={card.slug === activeHorizon} onClick={() => onSelectHorizon(card.slug)}>
+                {card.slug}{(card.status === "error" || coverageTone(card.coveragePct) === "err") && <span className="fc-horizon-flag">▲</span>}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
       <div className="phone-mode-bar">

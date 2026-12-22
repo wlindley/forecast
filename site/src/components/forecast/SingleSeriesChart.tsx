@@ -51,7 +51,7 @@ function SingleReadout({ point, seriesLabel }: { readonly point: SingleSeriesPoi
   return (
     <div className="readout-bar" data-single-readout="1">
       <div className="readout-lines">
-        <div className="readout-l1">{formatUtcIso(point.tsUtc)} · {seriesLabel} · Native Physical Load</div>
+        <div className="readout-l1" title={`${seriesLabel} · Native Physical Load`}>{formatUtcIso(point.tsUtc)} · {seriesLabel}</div>
         <div className="readout-l2">
           <span className="ro-act">Actual {formatPowerKw(point.actualKw)}</span>
           <span className="ro-q">q99.9 {formatPowerKw(point.forecastKw)}</span>

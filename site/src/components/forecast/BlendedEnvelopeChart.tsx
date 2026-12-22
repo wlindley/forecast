@@ -66,7 +66,7 @@ function EnvelopeReadout({ bucket, win }: { readonly bucket: BlendedEnvelopeBuck
   return (
     <div className="readout-bar" data-blended-readout="1">
       <div className="readout-lines">
-        <div className="readout-l1">{formatUtcIso(bucket.tsUtc)} · Headroom Margin (Actual − q99.9) / mean(|Actual|) · {win}</div>
+        <div className="readout-l1" title="Headroom Margin = (Actual − q99.9) / mean(|Actual|)">{formatUtcIso(bucket.tsUtc)} · Headroom Margin · {win}</div>
         <div className="readout-l2">
           <span>Worst: <strong className={isBreach ? "ro-breach" : "ro-q"}>{tight}</strong></span>
           <span>Median: <span className="fc-ro-muted">{formatMarginPct(bucket.medianMarginPct)}</span></span>

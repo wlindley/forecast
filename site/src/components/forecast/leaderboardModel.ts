@@ -202,11 +202,12 @@ export function resolveComparePair(
   queryCmpLegacy: string | undefined,
 ): readonly [string | null, string | null] {
   if (rows.length === 0) return [null, null];
-  const valid = new Set(rows.map((r) => r.modelAlias));
+  const canonical = sortForecastLeaderboard(rows, "normalizedPinballPct", "asc");
+  const valid = new Set(canonical.map((r) => r.modelAlias));
   const [legA, legB] = (queryCmpLegacy ?? "").split(",").map((s) => s.trim());
-  const champ = rows.find((r) => r.isActiveChampion) ?? rows[0];
+  const champ = canonical.find((r) => r.isActiveChampion) ?? canonical[0];
   const rawA = queryCmpA && valid.has(queryCmpA) ? queryCmpA : (legA && valid.has(legA) ? legA : champ.modelAlias);
-  const fallbackB = rows.find((r) => r.modelAlias !== rawA)?.modelAlias ?? rawA;
+  const fallbackB = canonical.find((r) => r.modelAlias !== rawA)?.modelAlias ?? rawA;
   const rawB = queryCmpB && valid.has(queryCmpB) && queryCmpB !== rawA
     ? queryCmpB
     : (legB && valid.has(legB) && legB !== rawA ? legB : fallbackB);

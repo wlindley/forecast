@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { CodeQualityPayload, CodeReviewPayload } from "../../data/types";
 import { FullscreenModal } from "../FullscreenModal";
 import { InspectorShell } from "../InspectorShell";
@@ -7,6 +7,7 @@ import {
   computeTransitiveNeighborhood,
   type DagGraphModel,
   type DagPackageNode,
+  type DagPkgEdge,
 } from "./qualityModels";
 
 interface BoxPos {
@@ -17,23 +18,40 @@ interface BoxPos {
   readonly bh: number;
 }
 
-const BAND_H = 84;
-const BOX_H = 38;
-const PAD_X = 24;
-const PAD_Y = 34;
+interface DagLayoutMetrics {
+  readonly bandH: number;
+  readonly boxH: number;
+  readonly padY: number;
+  readonly minBoxW: number;
+  readonly maxBoxW: number;
+  readonly titleSize: number;
+  readonly subSize: number;
+}
 
-function layoutGraph(graph: DagGraphModel, width: number): { readonly positions: readonly BoxPos[]; readonly height: number } {
+const PAD_X = 24;
+const COMPACT_LAYOUT: DagLayoutMetrics = { bandH: 84, boxH: 38, padY: 34, minBoxW: 88, maxBoxW: 148, titleSize: 10.5, subSize: 9 };
+const FULLSCREEN_LAYOUT: DagLayoutMetrics = { bandH: 132, boxH: 50, padY: 46, minBoxW: 126, maxBoxW: 176, titleSize: 12, subSize: 10 };
+
+function layoutGraph(
+  graph: DagGraphModel,
+  baseWidth: number,
+  isFullscreen: boolean,
+): { readonly positions: readonly BoxPos[]; readonly width: number; readonly height: number; readonly metrics: DagLayoutMetrics } {
+  const metrics = isFullscreen ? FULLSCREEN_LAYOUT : COMPACT_LAYOUT;
+  const maxPerBand = Math.max(1, ...graph.bands.map((b) => graph.nodes.filter((n) => n.pkg.layerBand === b).length));
+  const width = isFullscreen ? Math.max(baseWidth, maxPerBand * 164 + 64) : baseWidth;
   const usable = width - 40 - PAD_X;
   const positions: BoxPos[] = [];
   graph.bands.forEach((band, rowIdx) => {
     const items = graph.nodes.filter((n) => n.pkg.layerBand === band);
     const step = usable / Math.max(1, items.length);
-    const bw = Math.min(148, Math.max(88, step - 14));
+    const bw = Math.min(metrics.maxBoxW, Math.max(metrics.minBoxW, step - 14));
     items.forEach((node, colIdx) => {
-      positions.push({ node, cx: 36 + step * (colIdx + 0.5), cy: PAD_Y + rowIdx * BAND_H, bw, bh: BOX_H });
+      positions.push({ node, cx: 36 + step * (colIdx + 0.5), cy: metrics.padY + rowIdx * metrics.bandH, bw, bh: metrics.boxH });
     });
   });
-  return { positions, height: Math.max(140, PAD_Y * 2 + Math.max(1, graph.bands.length - 1) * BAND_H + 24) };
+  const height = Math.max(isFullscreen ? 420 : 140, metrics.padY * 2 + Math.max(1, graph.bands.length - 1) * metrics.bandH + 28);
+  return { positions, width, height, metrics };
 }
 
 function bezierEdge(src: BoxPos, dst: BoxPos): string {
@@ -43,92 +61,114 @@ function bezierEdge(src: BoxPos, dst: BoxPos): string {
   return `M${src.cx.toFixed(1)},${y1.toFixed(1)} C${src.cx.toFixed(1)},${my.toFixed(1)} ${dst.cx.toFixed(1)},${my.toFixed(1)} ${dst.cx.toFixed(1)},${y2.toFixed(1)}`;
 }
 
+function isEdgeHighlighted(
+  edge: DagPkgEdge,
+  focusPkg: string,
+  upstream: ReadonlySet<string>,
+  downstream: ReadonlySet<string>,
+): boolean {
+  const active = (edge.from === focusPkg && upstream.has(edge.to))
+    || (upstream.has(edge.from) && upstream.has(edge.to))
+    || (downstream.has(edge.from) && (edge.to === focusPkg || downstream.has(edge.to)));
+  return edge.violating || active;
+}
+
+function isNodeRelated(name: string, focusPkg: string, upstream: ReadonlySet<string>, downstream: ReadonlySet<string>): boolean {
+  return name === focusPkg || upstream.has(name) || downstream.has(name);
+}
+
 function DagEdgesLayer({
-  graph,
+  edges,
   posMap,
-  focusPkg,
-  upstream,
-  downstream,
+  highlighted,
+  layerName,
 }: {
-  readonly graph: DagGraphModel;
+  readonly edges: readonly DagPkgEdge[];
   readonly posMap: ReadonlyMap<string, BoxPos>;
-  readonly focusPkg: string;
-  readonly upstream: ReadonlySet<string>;
-  readonly downstream: ReadonlySet<string>;
+  readonly highlighted: boolean;
+  readonly layerName: string;
 }): ReactElement {
   return (
-    <>
-      {graph.edges.map((e) => {
+    <g data-dag-layer={layerName}>
+      {edges.map((e) => {
         const src = posMap.get(e.from);
         const dst = posMap.get(e.to);
         if (!src || !dst) return null;
-        const active = (e.from === focusPkg && upstream.has(e.to)) || (upstream.has(e.from) && upstream.has(e.to)) || (downstream.has(e.from) && (e.to === focusPkg || downstream.has(e.to)));
-        const stroke = e.violating ? "var(--err)" : active ? "var(--accent)" : "var(--muted)";
-        return <path key={e.key} d={bezierEdge(src, dst)} fill="none" stroke={stroke} strokeWidth={e.violating || active ? "2.1" : "1.1"} strokeDasharray={e.violating ? "5 3" : undefined} opacity={e.violating || active ? "0.95" : "0.16"} data-violating-edge={e.violating ? "true" : "false"} />;
+        const stroke = e.violating ? "var(--err)" : highlighted ? "var(--accent)" : "var(--muted)";
+        return <path key={e.key} d={bezierEdge(src, dst)} fill="none" stroke={stroke} strokeWidth={highlighted ? "2.1" : "1.1"} strokeDasharray={e.violating ? "5 3" : undefined} opacity={highlighted ? "0.95" : "0.16"} data-dag-edge={e.key} data-violating-edge={e.violating ? "true" : "false"} />;
       })}
-    </>
+    </g>
   );
 }
 
 function DagNodesLayer({
   positions,
   focusPkg,
-  upstream,
-  downstream,
+  highlighted,
+  layerName,
+  metrics,
   onHover,
   onSelect,
 }: {
   readonly positions: readonly BoxPos[];
   readonly focusPkg: string;
-  readonly upstream: ReadonlySet<string>;
-  readonly downstream: ReadonlySet<string>;
+  readonly highlighted: boolean;
+  readonly layerName: string;
+  readonly metrics: DagLayoutMetrics;
   readonly onHover: (pkg: string | null) => void;
   readonly onSelect: (pkg: string) => void;
 }): ReactElement {
   return (
-    <>
+    <g data-dag-layer={layerName}>
       {positions.map((p) => {
         const name = p.node.pkg.name;
         const isSel = name === focusPkg;
-        const related = isSel || upstream.has(name) || downstream.has(name);
         return (
-          <g key={name} opacity={related ? "1" : "0.2"} style={{ cursor: "pointer" }} data-dag-node={name} onMouseEnter={() => onHover(name)} onClick={() => onSelect(name)}>
+          <g key={name} opacity={highlighted ? "1" : "0.2"} style={{ cursor: "pointer" }} data-dag-node={name} onMouseEnter={() => onHover(name)} onClick={() => onSelect(name)}>
             <rect x={p.cx - p.bw / 2} y={p.cy - p.bh / 2} width={p.bw} height={p.bh} rx="5" fill={isSel ? "var(--accent-bg)" : "var(--panel)"} stroke={p.node.violationCount > 0 ? "var(--err)" : isSel ? "var(--accent)" : "var(--border)"} strokeWidth={isSel ? "2" : "1.2"} />
-            <text x={p.cx} y={p.cy - 1} textAnchor="middle" fontSize="10.5" fontWeight="700" fill="var(--text)">{name}</text>
-            <text x={p.cx} y={p.cy + 12} textAnchor="middle" fontSize="9" fill="var(--muted)">{p.node.pkg.moduleCount} mods{p.node.worstBarsLabel ? ` · ${p.node.worstBarsLabel.split(" ")[0]}` : ""}</text>
+            <text x={p.cx} y={p.cy - 2} textAnchor="middle" fontSize={metrics.titleSize} fontWeight="700" fill="var(--text)">{name}</text>
+            <text x={p.cx} y={p.cy + 13} textAnchor="middle" fontSize={metrics.subSize} fill="var(--muted)">{p.node.pkg.moduleCount} mods{p.node.worstBarsLabel ? ` · ${p.node.worstBarsLabel.split(" ")[0]}` : ""}</text>
           </g>
         );
       })}
-    </>
+    </g>
   );
 }
 
-function TopoDagSvg({
+export function TopoDagSvg({
   graph,
   focusPkg,
   width,
+  isFullscreen = false,
   onHover,
   onSelect,
 }: {
   readonly graph: DagGraphModel;
   readonly focusPkg: string;
   readonly width: number;
+  readonly isFullscreen?: boolean;
   readonly onHover: (pkg: string | null) => void;
   readonly onSelect: (pkg: string) => void;
 }): ReactElement {
-  const { positions, height } = layoutGraph(graph, width);
+  const { positions, width: svgW, height, metrics } = layoutGraph(graph, width, isFullscreen);
   const posMap = new Map(positions.map((p) => [p.node.pkg.name, p]));
   const { upstream, downstream } = computeTransitiveNeighborhood(graph, focusPkg);
+  const dimmedEdges = graph.edges.filter((e) => !isEdgeHighlighted(e, focusPkg, upstream, downstream));
+  const activeEdges = graph.edges.filter((e) => isEdgeHighlighted(e, focusPkg, upstream, downstream));
+  const dimmedNodes = positions.filter((p) => !isNodeRelated(p.node.pkg.name, focusPkg, upstream, downstream));
+  const activeNodes = positions.filter((p) => isNodeRelated(p.node.pkg.name, focusPkg, upstream, downstream));
   return (
-    <svg viewBox={`0 0 ${width} ${height}`} className="forecast-svg" role="img" aria-label="Layered topological package Module DAG" onMouseLeave={() => onHover(null)}>
+    <svg viewBox={`0 0 ${svgW} ${height}`} className="forecast-svg" style={isFullscreen ? { minWidth: `${svgW}px`, minHeight: `${height}px` } : undefined} role="img" aria-label="Layered topological package Module DAG" onMouseLeave={() => onHover(null)}>
       {graph.bands.map((band, idx) => (
         <g key={`b-${band}`}>
-          <text x="6" y={PAD_Y + idx * BAND_H + 4} fontSize="10" fontWeight="700" fill="var(--muted)">B{band}</text>
-          <line x1="28" y1={PAD_Y + idx * BAND_H} x2={width - 8} y2={PAD_Y + idx * BAND_H} stroke="var(--grid-line)" strokeDasharray="2 3" />
+          <text x="6" y={metrics.padY + idx * metrics.bandH + 4} fontSize={isFullscreen ? "11.5" : "10"} fontWeight="700" fill="var(--muted)">B{band}</text>
+          <line x1="28" y1={metrics.padY + idx * metrics.bandH} x2={svgW - 8} y2={metrics.padY + idx * metrics.bandH} stroke="var(--grid-line)" strokeDasharray="2 3" />
         </g>
       ))}
-      <DagEdgesLayer graph={graph} posMap={posMap} focusPkg={focusPkg} upstream={upstream} downstream={downstream} />
-      <DagNodesLayer positions={positions} focusPkg={focusPkg} upstream={upstream} downstream={downstream} onHover={onHover} onSelect={onSelect} />
+      <DagEdgesLayer edges={dimmedEdges} posMap={posMap} highlighted={false} layerName="dimmed-edges" />
+      <DagNodesLayer positions={dimmedNodes} focusPkg={focusPkg} highlighted={false} layerName="dimmed-nodes" metrics={metrics} onHover={onHover} onSelect={onSelect} />
+      <DagEdgesLayer edges={activeEdges} posMap={posMap} highlighted layerName="active-edges" />
+      <DagNodesLayer positions={activeNodes} focusPkg={focusPkg} highlighted layerName="active-nodes" metrics={metrics} onHover={onHover} onSelect={onSelect} />
     </svg>
   );
 }
@@ -272,11 +312,17 @@ export function ModuleDagPanel({
   readonly onSelectPkg: (pkg: string) => void;
   readonly onInspectModule: (path: string) => void;
 }): ReactElement {
-  const [hoverPkg, setHoverPkg] = useState<string | null>(null);
-  const [mobileOpen, setMobileOpen] = useState(false);
-  const [fsOpen, setFsOpen] = useState(false);
   const graph = buildDagGraph(cq.moduleDag, cr);
-  const activePkg = graph.nodeMap.has(selectedPkg) ? selectedPkg : (graph.nodes[0]?.pkg.name ?? "");
+  const validSelectedPkg = selectedPkg && graph.nodeMap.has(selectedPkg) ? selectedPkg : "";
+  const [hoverPkg, setHoverPkg] = useState<string | null>(null);
+  const [mobileOpen, setMobileOpen] = useState<boolean>(validSelectedPkg !== "");
+  const [fsOpen, setFsOpen] = useState(false);
+  const lastPkgRef = useRef<string>(validSelectedPkg);
+  useEffect(() => {
+    if (validSelectedPkg && validSelectedPkg !== lastPkgRef.current) setMobileOpen(true);
+    lastPkgRef.current = validSelectedPkg;
+  }, [validSelectedPkg]);
+  const activePkg = validSelectedPkg || (graph.nodes[0]?.pkg.name ?? "");
   const focusPkg = hoverPkg ?? activePkg;
   const activeNode = graph.nodeMap.get(focusPkg) ?? graph.nodes[0] ?? null;
   const handleSelect = (pkg: string): void => { onSelectPkg(pkg); setMobileOpen(true); };
@@ -290,7 +336,9 @@ export function ModuleDagPanel({
         </div>
         {activeNode && <InspectorShell title="Package 1-Hop Inspector" badge={<span className="pill pill--accent">Band {activeNode.pkg.layerBand}</span>} mobileOpen={mobileOpen} onCloseMobile={() => setMobileOpen(false)}><PackageSummarySection node={activeNode} /><PackageHopsSection node={activeNode} cr={cr} onSelectPkg={handleSelect} onInspectModule={(p) => { setMobileOpen(false); onInspectModule(p); }} /></InspectorShell>}
       </div>
-      <FullscreenModal open={fsOpen} title="Strict One-Way Module DAG" subtitle={`Bands 3 → 0 · ${graph.nodes.length} packages · ${graph.totalViolatingEdges} violations`} onClose={() => setFsOpen(false)}><TopoDagSvg graph={graph} focusPkg={focusPkg} width={860} onHover={setHoverPkg} onSelect={onSelectPkg} /></FullscreenModal>
+      <FullscreenModal open={fsOpen} title="Module DAG · Bands 3→0" subtitle={`${graph.nodes.length} packages · ${graph.totalViolatingEdges} violations`} onClose={() => setFsOpen(false)}>
+        <div className="dag-modal-scroll"><TopoDagSvg graph={graph} focusPkg={focusPkg} width={720} isFullscreen onHover={setHoverPkg} onSelect={onSelectPkg} /></div>
+      </FullscreenModal>
     </div>
   );
 }

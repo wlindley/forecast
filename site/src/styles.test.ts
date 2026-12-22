@@ -161,4 +161,23 @@ describe("Swiss Editorial dual-theme CSS contract", () => {
     expect(mobileBlock).toMatch(/\.aligned-charts-track[^{]*\{[^}]*min-width\s*:\s*560px\s*;/);
     expect(STYLES_CSS).toMatch(/\.series-toggle-panel\s*\{[^}]*max-height\s*:[^;]+;[^}]*overflow-y\s*:\s*auto\s*;/);
   });
+
+  it("provides inline SVG favicon and enforces sticky inspector, table cursor, and responsive shared classes", () => {
+    const forecastCss = readFileSync(join(SRC_DIR, "components/forecast/forecast.css"), "utf8");
+    const domainsCss = readFileSync(join(SRC_DIR, "components/domains.css"), "utf8");
+
+    expect(INDEX_HTML).toMatch(/<link\s+rel="icon"\s+type="image\/svg\+xml"\s+href="data:image\/svg\+xml,/);
+    expect(STYLES_CSS).toMatch(/html,\s*body\s*\{[^}]*overflow-x\s*:\s*clip\s*;/);
+    expect(STYLES_CSS).toMatch(/\.split-inspector\s*\{[^}]*position\s*:\s*sticky\s*;[^}]*top\s*:\s*64px\s*;[^}]*align-self\s*:\s*start\s*;[^}]*max-height\s*:\s*calc\(100vh - 80px\)\s*;[^}]*overflow-y\s*:\s*auto\s*;/);
+    expect(STYLES_CSS).not.toMatch(/table\.qtable\s+tbody\s+tr\s*\{\s*cursor\s*:\s*pointer\s*;/);
+    expect(STYLES_CSS).toMatch(/table\.qtable\s+tbody\s+tr\.is-clickable\s*\{\s*cursor\s*:\s*pointer\s*;/);
+    expect(STYLES_CSS).toMatch(/table\.qtable\.compact-mobile/);
+    expect(STYLES_CSS).toMatch(/\.tier3-chev\s*\{[^}]*transition\s*:\s*transform/);
+    expect(STYLES_CSS).toMatch(/details\[open\]\s*>\s*summary\s+\.tier3-chev\s*\{\s*transform\s*:\s*rotate\(180deg\)\s*;/);
+    expect(STYLES_CSS).toMatch(/\.nowrap-inline\s*\{\s*white-space\s*:\s*nowrap\s*;/);
+    expect(domainsCss).toMatch(/\.ro-ref\s*\{[^}]*color\s*:\s*var\(--series-0\)/);
+    expect(domainsCss).toMatch(/\.ro-tgt\s*\{[^}]*color\s*:\s*var\(--series-1\)/);
+    expect(domainsCss).toMatch(/\.dag-modal-scroll\s*\{[^}]*overflow\s*:\s*auto/);
+    expect(forecastCss).toMatch(/\.forecast-sticky-bar\s*\{[^}]*position\s*:\s*sticky\s*;[^}]*top\s*:\s*44px\s*;/);
+  });
 });

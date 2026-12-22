@@ -115,18 +115,20 @@ function ExceptionCard({
   readonly onNavigate: (viewId: ViewId, query?: Readonly<Record<string, string>>) => void;
 }): ReactElement {
   return (
-    <div role="button" tabIndex={0} className={`exception-card ${alert.severity === "err" ? "sev-err" : ""} ${selected ? "selected" : ""}`} data-triage-alert={alert.id} onClick={() => onSelect(alert)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(alert); } }}>
-      <div className="exception-top">
-        <span className="mono">{alert.domain.toUpperCase()}</span>
-        <span className={`pill ${alert.severity === "err" ? "pill--err" : "pill--warn"}`}>{alert.severity === "err" ? "✕ Breach" : "▲ Warn"}</span>
-      </div>
-      <div className="exception-headline">{alert.headline}</div>
-      <div className="exception-narrative">{alert.narrative}</div>
+    <article className={`triage-card ${alert.severity === "err" ? "sev-err" : ""} ${selected ? "selected" : ""}`} data-triage-alert={alert.id}>
+      <button type="button" className="triage-card-body" onClick={() => onSelect(alert)}>
+        <div className="exception-top">
+          <span className="mono">{alert.domain.toUpperCase()}</span>
+          <span className={`pill ${alert.severity === "err" ? "pill--err" : "pill--warn"}`}>{alert.severity === "err" ? "✕ Breach" : "▲ Warn"}</span>
+        </div>
+        <div className="exception-headline">{alert.headline}</div>
+        <div className="exception-narrative">{alert.narrative}</div>
+      </button>
       <div className="exception-footer">
         <span className="mono meta" title={alert.observedAt ? formatUtcIso(alert.observedAt) : undefined}>{alert.metric}{alert.observedAt ? ` · ${formatLocalDateTime(alert.observedAt, timeZone)}` : ""}</span>
-        <button type="button" className="cta-inline" onClick={(e) => { e.stopPropagation(); onNavigate(alert.targetView, alert.targetQuery); }}>{alert.ctaLabel} →</button>
+        <button type="button" className="cta-inline nowrap-inline" onClick={() => onNavigate(alert.targetView, alert.targetQuery)}>{alert.ctaLabel} →</button>
       </div>
-    </div>
+    </article>
   );
 }
 
@@ -176,7 +178,7 @@ function AlertDossierSections({
       <div className="insp-section">
         <div className="card-title">Causal Cross-Domain Context</div>
         <p className="insp-prose">{causalContextForAlert(alert)}</p>
-        <button type="button" className="cross-link-btn" onClick={() => { onCloseMobile(); onNavigate(alert.targetView, alert.targetQuery); }}><span>{alert.ctaLabel}</span><span>Open →</span></button>
+        <button type="button" className="cross-link-btn" onClick={() => { onCloseMobile(); onNavigate(alert.targetView, alert.targetQuery); }}><span>{alert.ctaLabel}</span><span className="nowrap-inline">Open →</span></button>
       </div>
     </>
   );
@@ -223,7 +225,7 @@ export function TriageStreamPanel({
           {health.alerts.length === 0 ? <NominalStream health={health} domain={domain} timeZone={timeZone} onNavigate={onNavigate} /> : (
             <>
               <ExceptionList alerts={visible} selectedId={activeAlert?.id ?? ""} timeZone={timeZone} onSelect={(al) => { onSelectAlert(al.id); setMobileOpen(true); }} onNavigate={onNavigate} />
-              <details className="tier3"><summary><span>Recent Operational Digest ({health.digest.length} events)</span><span className="mono">▾</span></summary><DigestRows events={health.digest} timeZone={timeZone} onNavigate={onNavigate} /></details>
+              <details className="tier3"><summary><span>Recent Operational Digest ({health.digest.length} events)</span><span className="tier3-chev mono" aria-hidden="true">▾</span></summary><DigestRows events={health.digest} timeZone={timeZone} onNavigate={onNavigate} /></details>
             </>
           )}
         </div>
