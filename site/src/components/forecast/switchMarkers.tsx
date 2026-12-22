@@ -17,10 +17,18 @@ export interface SwitchMarkerLinesProps {
   readonly showLabels: boolean;
 }
 
-const LABEL_COLLISION_PX = 80;
-const LABEL_ROW_STEP = 11;
-const MAX_LABEL_LANES = 3;
-const RIGHT_FLIP_MARGIN_PX = 96;
+const CHAR_WIDTH_PX = 6.5;
+const MIN_LABEL_WIDTH_PX = 48;
+const LABEL_GAP_PX = 10;
+const LABEL_ROW_STEP = 12;
+const MAX_LABEL_LANES = 4;
+
+interface PlacedLabel {
+  readonly idx: number;
+  readonly nearRight: boolean;
+  readonly left: number;
+  readonly right: number;
+}
 
 function interpolateTimestampX(ts: number, timestamps: readonly number[], padL: number, plotW: number): number {
   const last = timestamps.length - 1;
@@ -59,35 +67,50 @@ export function buildSwitchMarkers(
     }));
 }
 
-function computeLabelRowOffsets(markers: readonly ChartSwitchMarker[]): readonly number[] {
-  const ordered = markers.map((mk, idx) => ({ x: mk.x, idx })).sort((a, b) => a.x - b.x);
-  const laneLastX: number[] = [];
-  const offsets = new Array<number>(markers.length).fill(0);
-  for (const item of ordered) {
-    let lane = laneLastX.findIndex((lastX) => item.x - lastX >= LABEL_COLLISION_PX);
+function estimateLabelBox(mk: ChartSwitchMarker, idx: number, rightX: number): PlacedLabel {
+  const width = Math.max(MIN_LABEL_WIDTH_PX, mk.label.length * CHAR_WIDTH_PX);
+  const nearRight = mk.x + 4 + width > rightX;
+  const left = nearRight ? mk.x - 4 - width : mk.x + 4;
+  const right = nearRight ? mk.x - 4 : mk.x + 4 + width;
+  return { idx, nearRight, left, right };
+}
+
+function overlapsLane(box: PlacedLabel, intervals: readonly (readonly [number, number])[]): boolean {
+  return intervals.some(([l, r]) => box.left < r + LABEL_GAP_PX && box.right + LABEL_GAP_PX > l);
+}
+
+function computeLabelLayout(
+  markers: readonly ChartSwitchMarker[],
+  rightX: number,
+): readonly { readonly offset: number; readonly nearRight: boolean }[] {
+  const boxes = markers.map((mk, idx) => estimateLabelBox(mk, idx, rightX)).sort((a, b) => a.left - b.left);
+  const lanes: Array<Array<readonly [number, number]>> = [];
+  const layout = new Array<{ readonly offset: number; readonly nearRight: boolean }>(markers.length);
+  for (const box of boxes) {
+    let lane = lanes.findIndex((intervals) => !overlapsLane(box, intervals));
     if (lane === -1) {
-      lane = laneLastX.length < MAX_LABEL_LANES
-        ? laneLastX.length
-        : laneLastX.indexOf(Math.min(...laneLastX));
+      lane = lanes.length < MAX_LABEL_LANES ? lanes.length : lanes.length - 1;
+      if (lane === lanes.length) lanes.push([]);
     }
-    laneLastX[lane] = item.x;
-    offsets[item.idx] = lane * LABEL_ROW_STEP;
+    lanes[lane].push([box.left, box.right]);
+    layout[box.idx] = { offset: lane * LABEL_ROW_STEP, nearRight: box.nearRight };
   }
-  return offsets;
+  return layout;
 }
 
 export function SwitchMarkerLines({ markers, topY, bottomY, rightX, showLabels }: SwitchMarkerLinesProps): ReactElement | null {
   if (markers.length === 0) return null;
-  const offsets = showLabels ? computeLabelRowOffsets(markers) : [];
+  const layout = showLabels ? computeLabelLayout(markers, rightX) : [];
   return (
     <>
       {markers.map((mk, idx) => {
-        const nearRight = mk.x > rightX - RIGHT_FLIP_MARGIN_PX;
+        const placed = layout[idx];
+        const nearRight = placed ? placed.nearRight : mk.x > rightX - MIN_LABEL_WIDTH_PX;
         return (
           <g key={mk.key} data-switch-marker={mk.label}>
             <line x1={mk.x} y1={topY} x2={mk.x} y2={bottomY} stroke="var(--warn)" strokeWidth="1.2" strokeDasharray="4 3" />
-            {showLabels && (
-              <text x={nearRight ? mk.x - 4 : mk.x + 4} y={topY + 11 + offsets[idx]} textAnchor={nearRight ? "end" : "start"} fontSize="9.5" fontWeight="600" fill="var(--warn)">
+            {showLabels && placed && (
+              <text x={nearRight ? mk.x - 4 : mk.x + 4} y={topY + 11 + placed.offset} textAnchor={nearRight ? "end" : "start"} fontSize="9.5" fontWeight="600" fill="var(--warn)">
                 {mk.label}
               </text>
             )}
