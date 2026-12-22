@@ -1,9 +1,11 @@
 import type { ReactElement } from "react";
 import { formatLocalAxisLabel, formatUtcIso } from "../../data/timeFormat";
+import type { ActiveForecasterTimelineEntry } from "../../data/types";
 import { computeNiceTicks } from "../modelsTraceModel";
 import { ScrubPlotSurface } from "../ScrubPlotSurface";
 import { coverageTone, formatBreachRatio, formatMarginPct, formatPowerKw, formatWqlPct } from "./formatters";
 import type { ForecastWindow, MultiSeriesSlotValue, MultiSeriesTimeline, SeriesContribution } from "./headroomModel";
+import { buildSwitchMarkers, SwitchMarkerLines, type ChartSwitchMarker } from "./switchMarkers";
 
 const SVG_W = 720;
 const SVG_H = 228;
@@ -14,6 +16,8 @@ const PAD_B = 26;
 
 export interface MultiSeriesMarginChartProps {
   readonly timeline: MultiSeriesTimeline;
+  readonly forecasterTimeline: readonly ActiveForecasterTimelineEntry[];
+  readonly horizonSeconds: number;
   readonly win: ForecastWindow;
   readonly scrubIndex: number;
   readonly timeZone?: string;
@@ -74,7 +78,7 @@ function MultiGrid({ yTicks, yOf, yZero }: { readonly yTicks: readonly number[];
   );
 }
 
-function MultiMarginSvg({ timeline, activeIdx, win, timeZone }: { readonly timeline: MultiSeriesTimeline; readonly activeIdx: number; readonly win: ForecastWindow; readonly timeZone?: string }): ReactElement {
+function MultiMarginSvg({ timeline, markers, activeIdx, win, timeZone }: { readonly timeline: MultiSeriesTimeline; readonly markers: readonly ChartSwitchMarker[]; readonly activeIdx: number; readonly win: ForecastWindow; readonly timeZone?: string }): ReactElement {
   const yTicks = computeNiceTicks(Math.min(-6, timeline.minMarginPct), Math.max(2, timeline.maxMarginPct), 5);
   const minY = yTicks[0];
   const spanY = Math.max(1e-3, yTicks[yTicks.length - 1] - minY);
@@ -88,6 +92,7 @@ function MultiMarginSvg({ timeline, activeIdx, win, timeZone }: { readonly timel
       <MultiGrid yTicks={yTicks} yOf={yOf} yZero={yOf(0)} />
       {timeline.seriesMeta.map((m, i) => <path key={m.seriesId} d={buildSeriesPath(timeline, i, xOf, yOf)} fill="none" stroke={m.color} strokeWidth="2" strokeDasharray={m.dash || undefined} strokeLinejoin="round" />)}
       {timeline.slots.map((row, t) => row.map((c) => c.isBreach && c.marginPct !== null ? <circle key={`${t}-${c.seriesId}`} cx={xOf(t)} cy={yOf(c.marginPct)} r="3.2" fill="var(--err)" stroke="var(--panel)" strokeWidth="1.1" /> : null))}
+      <SwitchMarkerLines markers={markers} topY={PAD_T} bottomY={SVG_H - PAD_B} rightX={SVG_W - PAD_R} showLabels />
       <line x1={ax} y1={PAD_T} x2={ax} y2={SVG_H - PAD_B} stroke="var(--muted)" strokeWidth="1.2" strokeDasharray="3 2.5" />
       {timeline.slots[activeIdx]?.map((c) => c.marginPct !== null ? <circle key={`a-${c.seriesId}`} cx={ax} cy={yOf(c.marginPct)} r="4" fill={c.isBreach ? "var(--err)" : c.color} stroke="var(--panel)" strokeWidth="1.5" /> : null)}
       {xIndices.map((idx, pos) => (
@@ -118,7 +123,7 @@ export function ContributionStrip({ contributions, onJumpToSingle }: { readonly 
   );
 }
 
-export function MultiSeriesMarginChart({ timeline, win, scrubIndex, timeZone, onScrubIndex, onScrubLockChange, onJumpToSingle }: MultiSeriesMarginChartProps): ReactElement {
+export function MultiSeriesMarginChart({ timeline, forecasterTimeline, horizonSeconds, win, scrubIndex, timeZone, onScrubIndex, onScrubLockChange, onJumpToSingle }: MultiSeriesMarginChartProps): ReactElement {
   if (timeline.timestamps.length === 0) {
     return (
       <div data-chart-mode="multi">
@@ -128,12 +133,19 @@ export function MultiSeriesMarginChart({ timeline, win, scrubIndex, timeZone, on
     );
   }
   const activeIdx = Math.max(0, Math.min(timeline.timestamps.length - 1, scrubIndex));
+  const markers = buildSwitchMarkers(forecasterTimeline, horizonSeconds, timeline.timestamps, PAD_L, SVG_W - PAD_L - PAD_R, timeZone);
   return (
     <div data-chart-mode="multi">
       <MultiReadout tsUtc={timeline.timestamps[activeIdx]} slotValues={timeline.slots[activeIdx]} />
       <ScrubPlotSurface pointCount={timeline.timestamps.length} padLeft={PAD_L} padRight={PAD_R} viewBoxWidth={SVG_W} activeIndex={activeIdx} onScrubIndex={onScrubIndex} onScrubLockChange={onScrubLockChange} ariaLabel="Multi-series headroom margin scrub surface">
-        <MultiMarginSvg timeline={timeline} activeIdx={activeIdx} win={win} timeZone={timeZone} />
+        <MultiMarginSvg timeline={timeline} markers={markers} activeIdx={activeIdx} win={win} timeZone={timeZone} />
       </ScrubPlotSurface>
+      {markers.length > 0 && (
+        <div className="fc-chart-legend">
+          <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--breach" />0% Breach Ceiling</span>
+          <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--switch" />Model switch</span>
+        </div>
+      )}
       <ContributionStrip contributions={timeline.contributions} onJumpToSingle={onJumpToSingle} />
     </div>
   );

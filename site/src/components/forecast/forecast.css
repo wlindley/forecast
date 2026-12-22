@@ -300,6 +300,10 @@
   border-top: 2px dotted var(--ok);
 }
 
+.fc-legend-line--switch {
+  border-top: 2px dashed var(--warn);
+}
+
 .fc-sync-note {
   font-family: var(--font-mono);
   font-size: 0.68rem;

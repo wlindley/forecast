@@ -1,9 +1,11 @@
 import type { ReactElement } from "react";
 import { formatLocalAxisLabel, formatUtcIso } from "../../data/timeFormat";
+import type { ActiveForecasterTimelineEntry } from "../../data/types";
 import { computeNiceTicks } from "../modelsTraceModel";
 import { ScrubPlotSurface } from "../ScrubPlotSurface";
 import { formatPowerKw, formatPowerTick } from "./formatters";
 import type { ForecastWindow, SingleSeriesModel, SingleSeriesPoint } from "./headroomModel";
+import { buildSwitchMarkers, SwitchMarkerLines, type ChartSwitchMarker } from "./switchMarkers";
 
 const SVG_W = 720;
 const SVG_H = 228;
@@ -15,6 +17,8 @@ const PAD_B = 26;
 
 export interface SingleSeriesChartProps {
   readonly model: SingleSeriesModel;
+  readonly timeline: readonly ActiveForecasterTimelineEntry[];
+  readonly horizonSeconds: number;
   readonly seriesLabel: string;
   readonly win: ForecastWindow;
   readonly showPersistence: boolean;
@@ -99,9 +103,8 @@ function NativeLoadAxes({ s, unit, scale, win, timeZone }: { readonly s: ReturnT
   );
 }
 
-function NativeLoadSvg({ model, activeIdx, win, showPersistence, showOutlook, timeZone }: { readonly model: SingleSeriesModel; readonly activeIdx: number; readonly win: ForecastWindow; readonly showPersistence: boolean; readonly showOutlook: boolean; readonly timeZone?: string }): ReactElement {
+function NativeLoadSvg({ model, s, markers, activeIdx, win, showPersistence, timeZone }: { readonly model: SingleSeriesModel; readonly s: ReturnType<typeof nativeScale>; readonly markers: readonly ChartSwitchMarker[]; readonly activeIdx: number; readonly win: ForecastWindow; readonly showPersistence: boolean; readonly timeZone?: string }): ReactElement {
   const pts = model.points;
-  const s = nativeScale(model, showPersistence, showOutlook);
   const active = pts[activeIdx];
   const ax = s.xOf(active.tsUtc);
   const bandPoly = buildRangeBand(pts, s.xOf, s.yOf);
@@ -115,6 +118,7 @@ function NativeLoadSvg({ model, activeIdx, win, showPersistence, showOutlook, ti
       <path d={buildLine(pts, (p) => p.forecastKw, s.xOf, s.yOf)} fill="none" stroke="var(--accent)" strokeWidth="2.1" strokeDasharray="6 3" />
       {outlookPath && <path d={outlookPath} fill="none" stroke="var(--ok)" strokeWidth="1.9" strokeDasharray="2 3" />}
       {pts.map((p) => p.isBreach && p.actualKw !== null ? <circle key={p.tsUtc} cx={s.xOf(p.tsUtc)} cy={s.yOf(p.actualKw)} r="3.4" fill="var(--err)" stroke="var(--panel)" strokeWidth="1.2" /> : null)}
+      <SwitchMarkerLines markers={markers} topY={PAD_T} bottomY={SVG_H - PAD_B} rightX={SVG_W - PAD_R} showLabels />
       <line x1={ax} y1={PAD_T} x2={ax} y2={SVG_H - PAD_B} stroke="var(--muted)" strokeWidth="1.2" strokeDasharray="3 2.5" />
       {active.actualKw !== null && <circle cx={ax} cy={s.yOf(active.actualKw)} r="4" fill="var(--actual-stroke)" stroke="var(--panel)" strokeWidth="1.5" />}
       {active.forecastKw !== null && <circle cx={ax} cy={s.yOf(active.forecastKw)} r="4" fill="var(--accent)" stroke="var(--panel)" strokeWidth="1.5" />}
@@ -122,7 +126,7 @@ function NativeLoadSvg({ model, activeIdx, win, showPersistence, showOutlook, ti
   );
 }
 
-function PinballBarsSvg({ points, activeIdx }: { readonly points: readonly SingleSeriesPoint[]; readonly activeIdx: number }): ReactElement {
+function PinballBarsSvg({ points, markers, activeIdx }: { readonly points: readonly SingleSeriesPoint[]; readonly markers: readonly ChartSwitchMarker[]; readonly activeIdx: number }): ReactElement {
   const maxPin = Math.max(0.01, ...points.map((p) => p.pinballKw ?? 0));
   const plotW = SVG_W - PAD_L - PAD_R;
   const plotH = PIN_H - 30;
@@ -146,12 +150,13 @@ function PinballBarsSvg({ points, activeIdx }: { readonly points: readonly Singl
           </g>
         );
       })}
+      <SwitchMarkerLines markers={markers} topY={10} bottomY={baseY} rightX={SVG_W - PAD_R} showLabels={false} />
       <line x1={xOf(activeIdx)} y1={10} x2={xOf(activeIdx)} y2={baseY} stroke="var(--muted)" strokeWidth="1.2" strokeDasharray="3 2.5" />
     </svg>
   );
 }
 
-function PinballSubChart({ points, activeIdx, onScrubIndex, onScrubLockChange }: { readonly points: readonly SingleSeriesPoint[]; readonly activeIdx: number; readonly onScrubIndex: (idx: number) => void; readonly onScrubLockChange?: (locked: boolean) => void }): ReactElement {
+function PinballSubChart({ points, markers, activeIdx, onScrubIndex, onScrubLockChange }: { readonly points: readonly SingleSeriesPoint[]; readonly markers: readonly ChartSwitchMarker[]; readonly activeIdx: number; readonly onScrubIndex: (idx: number) => void; readonly onScrubLockChange?: (locked: boolean) => void }): ReactElement {
   const active = points[activeIdx];
   return (
     <div className="pinball-subchart" data-pinball-subchart="1">
@@ -160,20 +165,24 @@ function PinballSubChart({ points, activeIdx, onScrubIndex, onScrubLockChange }:
         <span className="mono">{formatUtcIso(active.tsUtc)} · <strong>{formatPowerKw(active.pinballKw)}</strong> (shortfall {formatPowerKw(active.shortfallKw)} · excess {formatPowerKw(active.excessKw)})</span>
       </div>
       <ScrubPlotSurface pointCount={points.length} padLeft={PAD_L} padRight={PAD_R} viewBoxWidth={SVG_W} activeIndex={activeIdx} onScrubIndex={onScrubIndex} onScrubLockChange={onScrubLockChange} ariaLabel="Synced pinball loss scrub surface">
-        <PinballBarsSvg points={points} activeIdx={activeIdx} />
+        <PinballBarsSvg points={points} markers={markers} activeIdx={activeIdx} />
       </ScrubPlotSurface>
     </div>
   );
 }
 
-export function SingleSeriesChart({ model, seriesLabel, win, showPersistence, showOutlook, scrubIndex, timeZone, onScrubIndex, onScrubLockChange }: SingleSeriesChartProps): ReactElement {
+export function SingleSeriesChart({ model, timeline, horizonSeconds, seriesLabel, win, showPersistence, showOutlook, scrubIndex, timeZone, onScrubIndex, onScrubLockChange }: SingleSeriesChartProps): ReactElement {
   if (model.points.length === 0) return <div className="fc-status-note">Loading native load trace for {seriesLabel}…</div>;
   const activeIdx = Math.max(0, Math.min(model.points.length - 1, scrubIndex));
+  const s = nativeScale(model, showPersistence, showOutlook);
+  const plotW = SVG_W - PAD_L - PAD_R;
+  const loadMarkers = buildSwitchMarkers(timeline, horizonSeconds, [s.startUtc, s.endUtc], PAD_L, plotW, timeZone);
+  const pinballMarkers = buildSwitchMarkers(timeline, horizonSeconds, model.points.map((p) => p.tsUtc), PAD_L, plotW, timeZone);
   return (
     <div data-chart-mode="single">
       <SingleReadout point={model.points[activeIdx]} seriesLabel={seriesLabel} />
       <ScrubPlotSurface pointCount={model.points.length} padLeft={PAD_L} padRight={PAD_R} viewBoxWidth={SVG_W} activeIndex={activeIdx} onScrubIndex={onScrubIndex} onScrubLockChange={onScrubLockChange} ariaLabel={`${seriesLabel} native load scrub surface`}>
-        <NativeLoadSvg model={model} activeIdx={activeIdx} win={win} showPersistence={showPersistence} showOutlook={showOutlook} timeZone={timeZone} />
+        <NativeLoadSvg model={model} s={s} markers={loadMarkers} activeIdx={activeIdx} win={win} showPersistence={showPersistence} timeZone={timeZone} />
       </ScrubPlotSurface>
       <div className="fc-chart-legend">
         <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--actual" />Actual</span>
@@ -181,8 +190,9 @@ export function SingleSeriesChart({ model, seriesLabel, win, showPersistence, sh
         {showPersistence && <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--median" />Persistence</span>}
         {showOutlook && <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--outlook" />Outlook</span>}
         <span className="fc-legend-item"><span className="fc-legend-swatch fc-legend-swatch--err" />Exceedance</span>
+        {loadMarkers.length > 0 && <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--switch" />Model switch</span>}
       </div>
-      <PinballSubChart points={model.points} activeIdx={activeIdx} onScrubIndex={onScrubIndex} onScrubLockChange={onScrubLockChange} />
+      <PinballSubChart points={model.points} markers={pinballMarkers} activeIdx={activeIdx} onScrubIndex={onScrubIndex} onScrubLockChange={onScrubLockChange} />
     </div>
   );
 }

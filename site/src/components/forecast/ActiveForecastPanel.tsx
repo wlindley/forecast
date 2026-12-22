@@ -138,18 +138,18 @@ function ActiveChartContent({
   if (props.mode === "blended") {
     return (
       <>
-        <BlendedEnvelopeChart buckets={buildBlendedEnvelope(props.payload, activeMulti, props.win)} win={props.win} scrubIndex={scrubIdx} timeZone={props.timeZone} onScrubIndex={onScrubIdx} onScrubLockChange={props.onScrubLockChange} />
+        <BlendedEnvelopeChart buckets={buildBlendedEnvelope(props.payload, activeMulti, props.win)} timeline={props.payload.timeline} horizonSeconds={props.payload.horizonSeconds} win={props.win} scrubIndex={scrubIdx} timeZone={props.timeZone} onScrubIndex={onScrubIdx} onScrubLockChange={props.onScrubLockChange} />
         <ContributionStrip contributions={buildSeriesContributions(activeMulti, allIds, props.win)} onJumpToSingle={props.onJumpToSingle} />
       </>
     );
   }
   if (props.mode === "multi") {
     return (
-      <MultiSeriesMarginChart timeline={buildMultiSeriesTimeline(activeMulti, allIds, props.win, props.payload.asOfUtc)} win={props.win} scrubIndex={scrubIdx} timeZone={props.timeZone} onScrubIndex={onScrubIdx} onScrubLockChange={props.onScrubLockChange} onJumpToSingle={props.onJumpToSingle} />
+      <MultiSeriesMarginChart timeline={buildMultiSeriesTimeline(activeMulti, allIds, props.win, props.payload.asOfUtc)} forecasterTimeline={props.payload.timeline} horizonSeconds={props.payload.horizonSeconds} win={props.win} scrubIndex={scrubIdx} timeZone={props.timeZone} onScrubIndex={onScrubIdx} onScrubLockChange={props.onScrubLockChange} onJumpToSingle={props.onJumpToSingle} />
     );
   }
   return (
-    <SingleSeriesChart model={buildSingleSeriesModel(single, props.win, props.payload.asOfUtc, props.payload.targetQuantile, showOutlook, props.persistenceByTs)} seriesLabel={single.label} win={props.win} showPersistence={showPersistence} showOutlook={showOutlook} scrubIndex={scrubIdx} timeZone={props.timeZone} onScrubIndex={onScrubIdx} onScrubLockChange={props.onScrubLockChange} />
+    <SingleSeriesChart model={buildSingleSeriesModel(single, props.win, props.payload.asOfUtc, props.payload.targetQuantile, showOutlook, props.persistenceByTs)} timeline={props.payload.timeline} horizonSeconds={props.payload.horizonSeconds} seriesLabel={single.label} win={props.win} showPersistence={showPersistence} showOutlook={showOutlook} scrubIndex={scrubIdx} timeZone={props.timeZone} onScrubIndex={onScrubIdx} onScrubLockChange={props.onScrubLockChange} />
   );
 }
 

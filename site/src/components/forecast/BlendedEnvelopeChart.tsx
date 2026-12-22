@@ -1,9 +1,11 @@
 import { useId, type ReactElement } from "react";
 import { formatLocalAxisLabel, formatUtcIso } from "../../data/timeFormat";
+import type { ActiveForecasterTimelineEntry } from "../../data/types";
 import { computeNiceTicks } from "../modelsTraceModel";
 import { ScrubPlotSurface } from "../ScrubPlotSurface";
 import { formatMarginPct, formatPowerKw } from "./formatters";
 import type { BlendedEnvelopeBucket, ForecastWindow } from "./headroomModel";
+import { buildSwitchMarkers, SwitchMarkerLines, type ChartSwitchMarker } from "./switchMarkers";
 
 const SVG_W = 720;
 const SVG_H = 228;
@@ -14,6 +16,8 @@ const PAD_B = 26;
 
 export interface BlendedEnvelopeChartProps {
   readonly buckets: readonly BlendedEnvelopeBucket[];
+  readonly timeline: readonly ActiveForecasterTimelineEntry[];
+  readonly horizonSeconds: number;
   readonly win: ForecastWindow;
   readonly scrubIndex: number;
   readonly timeZone?: string;
@@ -114,7 +118,7 @@ function EnvelopeXAxis({ buckets, scale, win, timeZone }: { readonly buckets: re
   );
 }
 
-function EnvelopeSvg({ buckets, scale, activeIdx, win, timeZone }: { readonly buckets: readonly BlendedEnvelopeBucket[]; readonly scale: EnvelopeScale; readonly activeIdx: number; readonly win: ForecastWindow; readonly timeZone?: string }): ReactElement {
+function EnvelopeSvg({ buckets, markers, scale, activeIdx, win, timeZone }: { readonly buckets: readonly BlendedEnvelopeBucket[]; readonly markers: readonly ChartSwitchMarker[]; readonly scale: EnvelopeScale; readonly activeIdx: number; readonly win: ForecastWindow; readonly timeZone?: string }): ReactElement {
   const clipId = useId();
   const outerPoly = buildBandPoly(buckets, (b) => b.maxMarginPct, (b) => b.minMarginPct, scale);
   const iqrPoly = buildBandPoly(buckets, (b) => b.p75MarginPct, (b) => b.p25MarginPct, scale);
@@ -131,6 +135,7 @@ function EnvelopeSvg({ buckets, scale, activeIdx, win, timeZone }: { readonly bu
       <path d={maxPath} fill="none" stroke="var(--accent)" strokeWidth="2.1" strokeLinejoin="round" />
       <path d={maxPath} fill="none" stroke="var(--err)" strokeWidth="2.5" strokeLinejoin="round" clipPath={`url(#${clipId})`} />
       {buckets.map((b, i) => b.maxMarginPct > 0 ? <circle key={b.tsUtc} cx={scale.xOf(i)} cy={scale.yOf(b.maxMarginPct)} r="3.2" fill="var(--err)" stroke="var(--panel)" strokeWidth="1.2" /> : null)}
+      <SwitchMarkerLines markers={markers} topY={PAD_T} bottomY={scale.plotBot} rightX={SVG_W - PAD_R} showLabels />
       <line x1={ax} y1={PAD_T} x2={ax} y2={scale.plotBot} stroke="var(--muted)" strokeWidth="1.2" strokeDasharray="3 2.5" />
       <circle cx={ax} cy={scale.yOf(active.medianMarginPct)} r="3.4" fill="var(--panel)" stroke="var(--baseline)" strokeWidth="1.6" />
       <circle cx={ax} cy={scale.yOf(active.maxMarginPct)} r="4.4" fill={active.maxMarginPct > 0 ? "var(--err)" : "var(--accent)"} stroke="var(--panel)" strokeWidth="1.6" />
@@ -139,15 +144,16 @@ function EnvelopeSvg({ buckets, scale, activeIdx, win, timeZone }: { readonly bu
   );
 }
 
-export function BlendedEnvelopeChart({ buckets, win, scrubIndex, timeZone, onScrubIndex, onScrubLockChange }: BlendedEnvelopeChartProps): ReactElement {
+export function BlendedEnvelopeChart({ buckets, timeline, horizonSeconds, win, scrubIndex, timeZone, onScrubIndex, onScrubLockChange }: BlendedEnvelopeChartProps): ReactElement {
   if (buckets.length === 0) return <div className="fc-status-note">No headroom observations available for this horizon window.</div>;
   const activeIdx = Math.max(0, Math.min(buckets.length - 1, scrubIndex));
   const scale = buildEnvelopeScale(buckets);
+  const markers = buildSwitchMarkers(timeline, horizonSeconds, buckets.map((b) => b.tsUtc), PAD_L, SVG_W - PAD_L - PAD_R, timeZone);
   return (
     <div data-chart-mode="blended">
       <EnvelopeReadout bucket={buckets[activeIdx]} win={win} />
       <ScrubPlotSurface pointCount={buckets.length} padLeft={PAD_L} padRight={PAD_R} viewBoxWidth={SVG_W} activeIndex={activeIdx} onScrubIndex={onScrubIndex} onScrubLockChange={onScrubLockChange} ariaLabel="Blended headroom envelope scrub surface">
-        <EnvelopeSvg buckets={buckets} scale={scale} activeIdx={activeIdx} win={win} timeZone={timeZone} />
+        <EnvelopeSvg buckets={buckets} markers={markers} scale={scale} activeIdx={activeIdx} win={win} timeZone={timeZone} />
       </ScrubPlotSurface>
       <div className="fc-chart-legend">
         <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--breach" />0% Breach Ceiling</span>
@@ -155,6 +161,7 @@ export function BlendedEnvelopeChart({ buckets, win, scrubIndex, timeZone, onScr
         <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--median" />Suite Median</span>
         <span className="fc-legend-item"><span className="fc-legend-swatch" />Min–Max &amp; IQR</span>
         <span className="fc-legend-item"><span className="fc-legend-swatch fc-legend-swatch--err" />Breach Zone (&gt; 0%)</span>
+        {markers.length > 0 && <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--switch" />Model switch</span>}
       </div>
     </div>
   );
