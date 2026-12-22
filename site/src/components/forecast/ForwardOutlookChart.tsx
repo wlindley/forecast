@@ -147,7 +147,7 @@ function OutlookSvg({ model, scale, markers, targetTs, win, timeZone }: { readon
           </g>
         );
       })}
-      <SwitchMarkerLines markers={markers} topY={PAD_T} bottomY={plotBot} rightX={SVG_W - PAD_R} showLabels />
+      <SwitchMarkerLines markers={markers} topY={PAD_T} bottomY={plotBot} rightX={SVG_W - PAD_R} showLabels reservedTopIntervals={scale.nowX !== null ? [[scale.nowX, scale.nowX + 46]] : undefined} />
       <line x1={cx} y1={PAD_T} x2={cx} y2={plotBot} stroke="var(--muted)" strokeWidth="1.2" strokeDasharray="3 2.5" />
       {items.map(({ curve, point }) => point ? <circle key={`d-${curve.seriesId}`} cx={scale.xOf(point.tsUtc)} cy={scale.yOf(point.pctOfMean)} r="4" fill={curve.color} stroke="var(--panel)" strokeWidth="1.5" /> : null)}
     </svg>
