@@ -16,6 +16,7 @@ export interface SwitchMarkerLinesProps {
   readonly bottomY: number;
   readonly rightX: number;
   readonly showLabels: boolean;
+  readonly reservedTopIntervals?: readonly (readonly [number, number])[];
 }
 
 const CHAR_WIDTH_PX = 6.5;
@@ -108,9 +109,12 @@ function overlapsLane(box: PlacedLabel, intervals: readonly (readonly [number, n
 function computeLabelLayout(
   markers: readonly ChartSwitchMarker[],
   rightX: number,
+  reservedTopIntervals?: readonly (readonly [number, number])[],
 ): readonly { readonly offset: number; readonly nearRight: boolean }[] {
   const boxes = markers.map((mk, idx) => estimateLabelBox(mk, idx, rightX)).sort((a, b) => a.left - b.left);
-  const lanes: Array<Array<readonly [number, number]>> = [];
+  const lanes: Array<Array<readonly [number, number]>> = reservedTopIntervals && reservedTopIntervals.length > 0
+    ? [[...reservedTopIntervals]]
+    : [];
   const layout = new Array<{ readonly offset: number; readonly nearRight: boolean }>(markers.length);
   for (const box of boxes) {
     let lane = lanes.findIndex((intervals) => !overlapsLane(box, intervals));
@@ -124,9 +128,9 @@ function computeLabelLayout(
   return layout;
 }
 
-export function SwitchMarkerLines({ markers, topY, bottomY, rightX, showLabels }: SwitchMarkerLinesProps): ReactElement | null {
+export function SwitchMarkerLines({ markers, topY, bottomY, rightX, showLabels, reservedTopIntervals }: SwitchMarkerLinesProps): ReactElement | null {
   if (markers.length === 0) return null;
-  const layout = showLabels ? computeLabelLayout(markers, rightX) : [];
+  const layout = showLabels ? computeLabelLayout(markers, rightX, reservedTopIntervals) : [];
   return (
     <>
       {markers.map((mk, idx) => {

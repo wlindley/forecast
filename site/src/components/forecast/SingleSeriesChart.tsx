@@ -183,7 +183,7 @@ function NativeLoadSvg({ model, s, markers, scrub, win, timeZone }: { readonly m
       <path d={buildLine(pts, (p) => p.forecastKw, s.xOf, s.yOf)} fill="none" stroke="var(--accent)" strokeWidth="2.1" strokeDasharray="6 3" />
       {outlookPath && <path d={outlookPath} fill="none" stroke="var(--ok)" strokeWidth="2" strokeDasharray="2.5 2.5" data-forward-outlook="1" />}
       {rugXs.length > 0 && <g data-breach-rug="1">{rugXs.map((rx, idx) => <line key={idx} x1={rx} y1={plotBot + 1} x2={rx} y2={plotBot + 5} stroke="var(--err)" strokeWidth="1.5" />)}</g>}
-      <SwitchMarkerLines markers={markers} topY={PAD_T} bottomY={plotBot} rightX={SVG_W - PAD_R} showLabels />
+      <SwitchMarkerLines markers={markers} topY={PAD_T} bottomY={plotBot} rightX={SVG_W - PAD_R} showLabels reservedTopIntervals={s.nowX !== null ? [[s.nowX, s.nowX + 46]] : undefined} />
       <line x1={ax} y1={PAD_T} x2={ax} y2={plotBot} stroke="var(--muted)" strokeWidth="1.2" strokeDasharray="3 2.5" />
       {scrub.history?.actualKw !== null && scrub.history && <circle cx={ax} cy={s.yOf(scrub.history.actualKw)} r="4" fill="var(--actual-stroke)" stroke="var(--panel)" strokeWidth="1.5" />}
       {scrub.history?.forecastKw !== null && scrub.history && <circle cx={ax} cy={s.yOf(scrub.history.forecastKw)} r="4" fill="var(--accent)" stroke="var(--panel)" strokeWidth="1.5" />}

@@ -121,4 +121,24 @@ describe("SwitchMarkerLines", () => {
     );
     expect(emptyHtml).toBe("<svg></svg>");
   });
+
+  it("drops switch labels overlapping reservedTopIntervals (such as Now →) to the next lane", () => {
+    const markers = [
+      { key: "1-promoted", x: 370, label: "Promoted: fixed_kalman_seasonal@1", tooltip: "Promoted", kind: "promoted" as const },
+      { key: "2-switch", x: 685, label: "mstl_remainder@1", tooltip: "Switch", kind: "switch" as const },
+    ];
+    const html = renderToStaticMarkup(
+      createElement(
+        "svg",
+        null,
+        createElement(SwitchMarkerLines, {
+          markers, topY: 18, bottomY: 202, rightX: 706, showLabels: true, reservedTopIntervals: [[380, 426]],
+        }),
+      ),
+    );
+    expect(html).toContain('y="41"');
+    expect(html).toContain('y="29"');
+    const promotedChunk = html.slice(html.indexOf('data-switch-marker="Promoted: fixed_kalman_seasonal@1"'), html.indexOf('data-switch-marker="mstl_remainder@1"'));
+    expect(promotedChunk).toContain('y="41"');
+  });
 });

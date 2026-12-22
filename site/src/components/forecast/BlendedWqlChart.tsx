@@ -136,7 +136,7 @@ function BreachCountBars({ buckets, scale, activeIdx }: { readonly buckets: read
           <g key={b.tsUtc}>
             <rect x={(cx - scale.barW / 2).toFixed(1)} y={topY.toFixed(1)} width={scale.barW.toFixed(1)} height={h.toFixed(1)} rx="1.5" fill={fill} opacity={i === activeIdx ? "1" : "0.86"} />
             {i === peakIdx && (
-              <text x={cx} y={Math.max(LOWER_TOP + 6, topY - 3)} textAnchor="middle" fill={fill} fontFamily="var(--font-mono)" fontSize="9.5" fontWeight="700">{String(b.breachingCount)}</text>
+              <text x={cx} y={Math.max(LOWER_TOP - 3, topY - 3)} textAnchor={i === buckets.length - 1 ? "end" : "middle"} fill={fill} fontFamily="var(--font-mono)" fontSize="9.5" fontWeight="700">{String(b.breachingCount)}</text>
             )}
           </g>
         );
