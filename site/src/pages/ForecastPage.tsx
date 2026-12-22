@@ -7,10 +7,11 @@ import type { HorizonSlug } from "../components/forecast/forecastState";
 import { HorizonDeck } from "../components/forecast/HorizonDeck";
 import { ModelComparePanel } from "../components/forecast/ModelComparePanel";
 import { ModelDossier } from "../components/forecast/ModelDossier";
+import { FORECAST_DEFAULT_SORT_DIR, type ForecastSortKey } from "../components/forecast/leaderboardModel";
 import { Tier3Details } from "../components/forecast/Tier3Details";
 import "../components/forecast/forecast.css";
 import { InspectorShell } from "../components/InspectorShell";
-import { DEFAULT_SORT_DIR, type LeaderboardSortKey, type SortDirection } from "../components/modelsLeaderboard";
+import type { SortDirection } from "../components/modelsLeaderboard";
 import { StatusBadge } from "../components/StatusBadge";
 import type { ViewPageProps } from "./pageProps";
 
@@ -100,7 +101,7 @@ function ComparePanelSlot({ vm, timeZone, onSetCompareA, onSetCompareB, onQueryC
   );
 }
 
-function ForecastBenchMain({ vm, sortKey, sortDir, timeZone, onSort, onSelectModel, onSetCompareA, onSetCompareB, onQueryChange, onScrubLockChange }: { readonly vm: ForecastViewModel; readonly sortKey: LeaderboardSortKey; readonly sortDir: SortDirection; readonly timeZone?: string; readonly onSort: (k: LeaderboardSortKey) => void; readonly onSelectModel: (a: string) => void; readonly onSetCompareA: (a: string) => void; readonly onSetCompareB: (b: string) => void; readonly onQueryChange: ViewPageProps["onQueryChange"]; readonly onScrubLockChange?: ViewPageProps["onScrubLockChange"] }): ReactElement {
+function ForecastBenchMain({ vm, sortKey, sortDir, timeZone, onSort, onSelectModel, onSetCompareA, onSetCompareB, onQueryChange, onScrubLockChange }: { readonly vm: ForecastViewModel; readonly sortKey: ForecastSortKey; readonly sortDir: SortDirection; readonly timeZone?: string; readonly onSort: (k: ForecastSortKey) => void; readonly onSelectModel: (a: string) => void; readonly onSetCompareA: (a: string) => void; readonly onSetCompareB: (b: string) => void; readonly onQueryChange: ViewPageProps["onQueryChange"]; readonly onScrubLockChange?: ViewPageProps["onScrubLockChange"] }): ReactElement {
   return (
     <div className="bench-main">
       <div className={`fc-tab-panel${vm.phoneTab === "active" ? " fc-tab-active" : ""}`}>
@@ -122,7 +123,7 @@ function ForecastBenchMain({ vm, sortKey, sortDir, timeZone, onSort, onSelectMod
 }
 
 export function ForecastPage({ sections, traces, query, nowMs, timeZone, onNavigate, onQueryChange, onLoadCompanion, onLoadTrace, onScrubLockChange }: ViewPageProps): ReactElement {
-  const [sortKey, setSortKey] = useState<LeaderboardSortKey>("normalizedPinballPct");
+  const [sortKey, setSortKey] = useState<ForecastSortKey>("normalizedPinballPct");
   const [sortDir, setSortDir] = useState<SortDirection>("asc");
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const vm = buildForecastViewModel(sections, traces, query, sortKey, sortDir);
@@ -134,7 +135,7 @@ export function ForecastPage({ sections, traces, query, nowMs, timeZone, onNavig
     if (c?.activeCompanionId && c.activeCompanionPath && !sections[c.activeCompanionId]) onLoadCompanion(c.activeCompanionId, c.activeCompanionPath);
     if (c?.modelsCompanionId && c.modelsCompanionPath && !sections[c.modelsCompanionId]) onLoadCompanion(c.modelsCompanionId, c.modelsCompanionPath);
   };
-  const handleSort = (k: LeaderboardSortKey): void => (k === sortKey ? setSortDir((p) => (p === "asc" ? "desc" : "asc")) : (setSortKey(k), setSortDir(DEFAULT_SORT_DIR[k])));
+  const handleSort = (k: ForecastSortKey): void => (k === sortKey ? setSortDir((p) => (p === "asc" ? "desc" : "asc")) : (setSortKey(k), setSortDir(FORECAST_DEFAULT_SORT_DIR[k])));
   const handleSetCompareA = (alias: string): void => onQueryChange({ cmpA: alias, cmpB: (alias === vm.compareB ? vm.compareA : vm.compareB) ?? null, cmp: null });
   const handleSetCompareB = (alias: string): void => onQueryChange({ cmpA: (alias === vm.compareA ? vm.compareB : vm.compareA) ?? null, cmpB: alias, cmp: null });
   return (

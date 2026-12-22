@@ -30,8 +30,9 @@ import {
   resolveComparePair,
   sortForecastLeaderboard,
   type ForecastModelRow,
+  type ForecastSortKey,
 } from "./leaderboardModel";
-import type { LeaderboardSortKey, SortDirection } from "../modelsLeaderboard";
+import type { SortDirection } from "../modelsLeaderboard";
 
 export interface ForecastViewModel {
   readonly horizon: HorizonSlug;
@@ -165,7 +166,7 @@ function buildCompareSlice(
 function buildLeaderboardSlices(
   modelsData: ModelsPayload | null,
   activeChampId: string | null,
-  sortKey: LeaderboardSortKey,
+  sortKey: ForecastSortKey,
   sortDir: SortDirection,
 ) {
   const unsorted = modelsData ? buildForecastLeaderboard(modelsData.leaderboard, modelsData.latestRun, activeChampId) : [];
@@ -179,7 +180,7 @@ export function buildForecastViewModel(
   sections: Readonly<Record<string, SectionSnapshot>>,
   traces: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
   query: Readonly<Record<string, string>>,
-  sortKey: LeaderboardSortKey,
+  sortKey: ForecastSortKey,
   sortDir: SortDirection,
 ): ForecastViewModel {
   const hz = resolveHorizonSections(sections, traces, query.horizon);

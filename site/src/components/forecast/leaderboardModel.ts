@@ -5,7 +5,15 @@ import type {
   ModelsMonteCarloSummary,
   ModelsSavedArtifact,
 } from "../../data/types";
-import { shortSeriesLabel, type LeaderboardSortKey, type SortDirection } from "../modelsLeaderboard";
+import { DEFAULT_SORT_DIR, shortSeriesLabel, type LeaderboardSortKey, type SortDirection } from "../modelsLeaderboard";
+
+export type ForecastSortKey = LeaderboardSortKey | "overForecastPct" | "maxExceedancePct";
+
+export const FORECAST_DEFAULT_SORT_DIR: Readonly<Record<ForecastSortKey, SortDirection>> = {
+  ...DEFAULT_SORT_DIR,
+  overForecastPct: "asc",
+  maxExceedancePct: "asc",
+};
 
 export interface ForecastSeriesBreakdown {
   readonly seriesId: string;
@@ -13,6 +21,9 @@ export interface ForecastSeriesBreakdown {
   readonly coveragePct: number | null;
   readonly normalizedPinballPct: number | null;
   readonly meanPinballKw: number | null;
+  readonly overForecastPct: number | null;
+  readonly maxExceedancePct: number | null;
+  readonly exceedanceLossSharePct: number | null;
   readonly exceedanceCount: number;
   readonly evaluatedSlots: number;
   readonly abstainedSlots: number;
@@ -27,6 +38,9 @@ export interface ForecastModelRow {
   readonly normalizedPinballPct: number | null;
   readonly pinballSkillScore: number | null;
   readonly coveragePct: number | null;
+  readonly overForecastPct: number | null;
+  readonly maxExceedancePct: number | null;
+  readonly exceedanceLossSharePct: number | null;
   readonly exceedanceCount: number;
   readonly evaluatedSlots: number;
   readonly abstainedSlots: number;
@@ -49,11 +63,42 @@ function meanOf(values: readonly (number | null)[]): number | null {
   return valid.length === 0 ? null : valid.reduce((acc, v) => acc + v, 0) / valid.length;
 }
 
+function maxOf(values: readonly (number | null)[]): number | null {
+  const valid = values.filter((v): v is number => v !== null && Number.isFinite(v));
+  return valid.length === 0 ? null : Math.max(...valid);
+}
+
 function geoMeanOf(values: readonly (number | null)[]): number | null {
   const valid = values.filter((v): v is number => v !== null && Number.isFinite(v) && v >= 0);
   if (valid.length === 0) return null;
   if (valid.some((v) => v === 0)) return 0;
   return Math.exp(valid.reduce((acc, v) => acc + Math.log(v), 0) / valid.length);
+}
+
+function entryScaleKw(e: ModelsLeaderboardEntry): number | null {
+  if (e.meanPinballKw === null || e.normalizedPinballPct === null) return null;
+  if (!Number.isFinite(e.meanPinballKw) || !Number.isFinite(e.normalizedPinballPct)) return null;
+  if (e.meanPinballKw <= 0 || e.normalizedPinballPct <= 0) return null;
+  return e.meanPinballKw / (e.normalizedPinballPct / 100);
+}
+
+function entryOverForecastPct(e: ModelsLeaderboardEntry): number | null {
+  const scale = entryScaleKw(e);
+  if (scale === null || e.meanExcessKw === null || !Number.isFinite(e.meanExcessKw)) return null;
+  return (e.meanExcessKw / scale) * 100;
+}
+
+function entryMaxExceedancePct(e: ModelsLeaderboardEntry): number | null {
+  const scale = entryScaleKw(e);
+  if (scale === null || e.maxShortfallKw === null || !Number.isFinite(e.maxShortfallKw)) return null;
+  return (e.maxShortfallKw / scale) * 100;
+}
+
+function entryExceedanceLossSharePct(e: ModelsLeaderboardEntry): number | null {
+  if (e.meanPinballKw === null || e.meanShortfallKw === null) return null;
+  if (!Number.isFinite(e.meanPinballKw) || !Number.isFinite(e.meanShortfallKw) || e.meanPinballKw <= 0) return null;
+  const pct = ((e.targetQuantile * e.meanShortfallKw) / e.meanPinballKw) * 100;
+  return Math.max(0, Math.min(100, pct));
 }
 
 function equalWeightedBySeries(
@@ -82,6 +127,9 @@ function groupBreakdown(entries: readonly ModelsLeaderboardEntry[]): readonly Fo
     coveragePct: meanOf(items.map((i) => i.coveragePct)),
     normalizedPinballPct: meanOf(items.map((i) => i.normalizedPinballPct)),
     meanPinballKw: meanOf(items.map((i) => i.meanPinballKw)),
+    overForecastPct: meanOf(items.map(entryOverForecastPct)),
+    maxExceedancePct: maxOf(items.map(entryMaxExceedancePct)),
+    exceedanceLossSharePct: meanOf(items.map(entryExceedanceLossSharePct)),
     exceedanceCount: items.reduce((a, i) => a + i.exceedanceCount, 0),
     evaluatedSlots: items.reduce((a, i) => a + i.evaluatedSlots, 0),
     abstainedSlots: items.reduce((a, i) => a + i.abstainedSlots, 0),
@@ -154,7 +202,11 @@ function buildRow(
     modelAlias: first.modelAlias, modelName: first.modelName, modelVersion: first.modelVersion, modelKind: first.modelKind,
     normalizedPinballPct: equalWeightedBySeries(entries, (e) => e.normalizedPinballPct, geoMeanOf),
     pinballSkillScore: equalWeightedBySeries(entries, (e) => e.pinballSkillScore),
-    coveragePct, exceedanceCount: entries.reduce((a, e) => a + e.exceedanceCount, 0), evaluatedSlots,
+    coveragePct,
+    overForecastPct: equalWeightedBySeries(entries, entryOverForecastPct),
+    maxExceedancePct: equalWeightedBySeries(entries, entryMaxExceedancePct, maxOf),
+    exceedanceLossSharePct: equalWeightedBySeries(entries, entryExceedanceLossSharePct),
+    exceedanceCount: entries.reduce((a, e) => a + e.exceedanceCount, 0), evaluatedSlots,
     abstainedSlots: entries.reduce((a, e) => a + e.abstainedSlots, 0),
     totalSlots: entries.reduce((a, e) => a + e.totalSlots, 0),
     abstentionRatePct: equalWeightedBySeries(entries, (e) => e.abstentionRatePct),
@@ -181,7 +233,7 @@ export function buildForecastLeaderboard(
 
 export function sortForecastLeaderboard(
   rows: readonly ForecastModelRow[],
-  key: LeaderboardSortKey,
+  key: ForecastSortKey,
   direction: SortDirection,
 ): readonly ForecastModelRow[] {
   const factor = direction === "asc" ? 1 : -1;

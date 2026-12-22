@@ -1,28 +1,28 @@
 import type { ReactElement } from "react";
-import type { LeaderboardSortKey, SortDirection } from "../modelsLeaderboard";
+import type { SortDirection } from "../modelsLeaderboard";
 import { coverageTone, formatBreachRatio, formatCovPct, formatDurationSec, formatHorizonTitle, formatInt, formatWqlPct } from "./formatters";
 import type { HorizonSlug } from "./forecastState";
-import type { ForecastModelRow } from "./leaderboardModel";
+import type { ForecastModelRow, ForecastSortKey } from "./leaderboardModel";
 
 export interface ForecastLeaderboardProps {
   readonly horizon: HorizonSlug;
   readonly rows: readonly ForecastModelRow[];
-  readonly sortKey: LeaderboardSortKey;
+  readonly sortKey: ForecastSortKey;
   readonly sortDir: SortDirection;
   readonly selectedModelAlias: string | null;
   readonly compareA: string | null;
   readonly compareB: string | null;
-  readonly onSort: (key: LeaderboardSortKey) => void;
+  readonly onSort: (key: ForecastSortKey) => void;
   readonly onSelectModel: (alias: string) => void;
   readonly onSetCompareA: (alias: string) => void;
   readonly onSetCompareB: (alias: string) => void;
   readonly onOpenMobileCompare: () => void;
 }
 
-function SortHeader({ label, colKey, sortKey, sortDir, onSort }: { readonly label: string; readonly colKey: LeaderboardSortKey; readonly sortKey: LeaderboardSortKey; readonly sortDir: SortDirection; readonly onSort: (key: LeaderboardSortKey) => void }): ReactElement {
+function SortHeader({ label, colKey, sortKey, sortDir, title, onSort }: { readonly label: string; readonly colKey: ForecastSortKey; readonly sortKey: ForecastSortKey; readonly sortDir: SortDirection; readonly title?: string; readonly onSort: (key: ForecastSortKey) => void }): ReactElement {
   const arrow = sortKey === colKey ? (sortDir === "asc" ? "↑" : "↓") : "";
   return (
-    <button type="button" className="fc-sort-btn" onClick={() => onSort(colKey)}>
+    <button type="button" className="fc-sort-btn" title={title} onClick={() => onSort(colKey)}>
       <span>{label}</span>{arrow && <span aria-hidden="true">{arrow}</span>}
     </button>
   );
@@ -44,10 +44,27 @@ function CompareSlotCell({ alias, isA, isB, onSetA, onSetB }: { readonly alias: 
   );
 }
 
+function formatOverPct(value: number | null): string {
+  return value === null ? "—" : `+${value.toFixed(1)}%`;
+}
+
+function formatMaxExcPct(value: number | null): string {
+  return value === null ? "—" : `${value.toFixed(1)}%`;
+}
+
+function maxExcTone(value: number | null): "ok" | "warn" | "err" | "muted" {
+  if (value === null) return "muted";
+  if (value === 0) return "ok";
+  if (value >= 25) return "err";
+  return "warn";
+}
+
 function LeaderboardRow({ row, baselineWql, selected, isA, isB, onSelect, onSetA, onSetB }: { readonly row: ForecastModelRow; readonly baselineWql: number; readonly selected: boolean; readonly isA: boolean; readonly isB: boolean; readonly onSelect: () => void; readonly onSetA: () => void; readonly onSetB: () => void }): ReactElement {
   const tone = coverageTone(row.coveragePct);
+  const excTone = maxExcTone(row.maxExceedancePct);
   const barPct = row.normalizedPinballPct !== null && baselineWql > 0 ? Math.min(100, Math.round((row.normalizedPinballPct / baselineWql) * 100)) : 0;
   const isPers = row.modelAlias.toLowerCase().includes("persistence");
+  const shareLabel = row.exceedanceLossSharePct !== null ? `${Math.round(row.exceedanceLossSharePct)}% exc` : null;
   return (
     <tr className={selected ? "is-clickable selected" : "is-clickable"} onClick={onSelect} data-leaderboard-row={row.modelAlias}>
       <td className="col-pin">
@@ -58,6 +75,8 @@ function LeaderboardRow({ row, baselineWql, selected, isA, isB, onSelect, onSetA
       </td>
       <td className="r"><div className="fc-wql-cell"><strong className="mono">{formatWqlPct(row.normalizedPinballPct)}</strong><div className="fc-delta-track"><div className={`fc-delta-fill${isPers ? " fc-delta-fill--muted" : ""}`} style={{ width: `${barPct}%` }} /></div></div></td>
       <td className="r"><div className="fc-cov-stack mono"><span className={`fc-cov-pct${tone !== "muted" ? ` fc-cov-pct--${tone}` : ""}`}>{formatCovPct(row.coveragePct)}</span><span className="fc-cov-denom">({formatBreachRatio(row.exceedanceCount, row.evaluatedSlots, undefined, true)})</span></div></td>
+      <td className="r" title="Mean over-forecast padding (% of mean |actual|) and % of wQL from exceedances"><div className="fc-cov-stack mono"><span>{formatOverPct(row.overForecastPct)}</span>{shareLabel && <span className="fc-cov-denom">{shareLabel}</span>}</div></td>
+      <td className="r mono" title="Worst single-slot exceedance shortfall across series (% of mean |actual|)"><span className={excTone !== "muted" ? `fc-cov-pct--${excTone}` : ""}>{formatMaxExcPct(row.maxExceedancePct)}</span></td>
       <td><CompareSlotCell alias={row.modelAlias} isA={isA} isB={isB} onSetA={onSetA} onSetB={onSetB} /></td>
       <td className="r mono">{row.pinballSkillScore !== null ? `${row.pinballSkillScore > 0 ? "+" : ""}${(row.pinballSkillScore * 100).toFixed(1)}%` : "—"}</td>
       <td className="r mono">{row.abstentionRatePct !== null ? `${row.abstentionRatePct.toFixed(2)}% (${formatInt(row.abstainedSlots)})` : "—"}</td>
@@ -66,13 +85,15 @@ function LeaderboardRow({ row, baselineWql, selected, isA, isB, onSelect, onSetA
   );
 }
 
-function LeaderboardHead({ sortKey, sortDir, onSort }: { readonly sortKey: LeaderboardSortKey; readonly sortDir: SortDirection; readonly onSort: (k: LeaderboardSortKey) => void }): ReactElement {
+function LeaderboardHead({ sortKey, sortDir, onSort }: { readonly sortKey: ForecastSortKey; readonly sortDir: SortDirection; readonly onSort: (k: ForecastSortKey) => void }): ReactElement {
   return (
     <thead>
       <tr>
         <th className="col-pin">Model</th>
         <th className="r"><SortHeader label="wQL %" colKey="normalizedPinballPct" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /></th>
         <th className="r"><SortHeader label="Coverage (b/N)" colKey="coveragePct" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /></th>
+        <th className="r"><SortHeader label="Over-Fcst %" colKey="overForecastPct" sortKey={sortKey} sortDir={sortDir} title="Mean over-forecast excess (% of mean |actual|) & exceedance share of wQL" onSort={onSort} /></th>
+        <th className="r"><SortHeader label="Max Exc %" colKey="maxExceedancePct" sortKey={sortKey} sortDir={sortDir} title="Worst single-slot exceedance shortfall (% of mean |actual|)" onSort={onSort} /></th>
         <th>Cmp</th>
         <th className="r"><SortHeader label="Skill" colKey="pinballSkillScore" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /></th>
         <th className="r"><SortHeader label="Abstain %" colKey="abstentionRatePct" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /></th>
