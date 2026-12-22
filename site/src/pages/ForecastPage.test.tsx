@@ -403,3 +403,95 @@ describe("ForecastPage production view", () => {
     expect([vmSkill.compareA, vmSkill.compareB]).toEqual(["margin_v2", "runner_up"]);
   });
 });
+
+function makeSwitchSections(): Record<string, SectionSnapshot> {
+  const base = makeRichActivePayload(true);
+  const withSwitches: ActiveModelPayload = {
+    ...base,
+    timeline: [
+      { ...base.timeline[0], forecasterId: "margin_v1", effectiveFromUtc: BASE_UTC - 200_000 },
+      { ...base.timeline[0], forecasterId: "out_of_range_early", effectiveFromUtc: BASE_UTC - 150_000 },
+      { ...base.timeline[0], forecasterId: "margin_v2", effectiveFromUtc: BASE_UTC - 78_000 - base.horizonSeconds },
+      { ...base.timeline[0], forecasterId: "out_of_range_late", effectiveFromUtc: BASE_UTC + 10_000 },
+    ],
+  };
+  return {
+    active_model: makeSectionSnapshot({ sectionId: "active_model", category: "forecasting", payload: withSwitches as unknown as Readonly<Record<string, unknown>> }),
+    models: makeSectionSnapshot({ sectionId: "models", category: "forecasting", payload: makeSampleMonteCarloModelsPayload() as unknown as Readonly<Record<string, unknown>> }),
+  };
+}
+
+describe("ForecastPage model switch markers", () => {
+  it("renders switch markers and Model switch legend in Blended and Multi-Series modes only when in range", () => {
+    const sections = makeSwitchSections();
+    const blendedHtml = renderToStaticMarkup(<ForecastPage {...makeProps({ mode: "blended", win: "30d" }, sections)} />);
+    expect(blendedHtml).toContain('data-switch-marker="margin_v2"');
+    expect(blendedHtml).not.toContain('data-switch-marker="margin_v1"');
+    expect(blendedHtml).not.toContain('data-switch-marker="out_of_range_early"');
+    expect(blendedHtml).not.toContain('data-switch-marker="out_of_range_late"');
+    expect(blendedHtml).toContain("Model switch");
+
+    const multiHtml = renderToStaticMarkup(<ForecastPage {...makeProps({ mode: "multi", win: "30d", series: "heatpump:fleet_total,nz_emi:total:NZ" }, sections)} />);
+    expect(multiHtml).toContain('data-switch-marker="margin_v2"');
+    expect(multiHtml).not.toContain('data-switch-marker="out_of_range_early"');
+    expect(multiHtml).toContain("Model switch");
+
+    const blendedNone = renderToStaticMarkup(<ForecastPage {...makeProps({ mode: "blended", win: "30d" })} />);
+    expect(blendedNone).not.toContain("data-switch-marker=");
+    expect(blendedNone).not.toContain("Model switch");
+
+    const multiNone = renderToStaticMarkup(<ForecastPage {...makeProps({ mode: "multi", win: "30d", series: "heatpump:fleet_total,nz_emi:total:NZ" })} />);
+    expect(multiNone).not.toContain("data-switch-marker=");
+    expect(multiNone).not.toContain("Model switch");
+  });
+
+  it("renders switch markers with labels on Single load chart and without duplicate text labels on synced Pinball Loss", () => {
+    const singleHtml = renderToStaticMarkup(
+      <ForecastPage {...makeProps({ mode: "single", win: "30d", single: "heatpump:fleet_total" }, makeSwitchSections())} />,
+    );
+    expect(singleHtml).toContain("Model switch");
+    expect((singleHtml.match(/data-switch-marker="margin_v2"/g) ?? []).length).toBe(2);
+    const pinballStart = singleHtml.indexOf('data-pinball-subchart="1"');
+    const pinballSvg = singleHtml.slice(pinballStart, singleHtml.indexOf("</svg>", pinballStart) + 6);
+    expect(singleHtml.slice(0, pinballStart)).toContain(">margin_v2</text>");
+    expect(pinballSvg).toContain('data-switch-marker="margin_v2"');
+    expect(pinballSvg).not.toContain(">margin_v2</text>");
+
+    const singleNone = renderToStaticMarkup(<ForecastPage {...makeProps({ mode: "single", win: "30d", single: "heatpump:fleet_total" })} />);
+    expect(singleNone).not.toContain("data-switch-marker=");
+    expect(singleNone).not.toContain("Model switch");
+  });
+
+  it("renders calm exceedance encodings without per-point breach circles across sparklines, Blended, Multi, and Single charts", () => {
+    const blendedHtml = renderToStaticMarkup(<ForecastPage {...makeProps({ mode: "blended", win: "30d" })} />);
+    const sparkStart = blendedHtml.indexOf('class="fc-spark-svg"');
+    const sparkSvg = blendedHtml.slice(sparkStart, blendedHtml.indexOf("</svg>", sparkStart) + 6);
+    expect(sparkSvg).toContain('data-breach-fill="1"');
+    expect(sparkSvg).not.toContain("<circle");
+
+    const envStart = blendedHtml.indexOf('data-chart-mode="blended"');
+    const envSvg = blendedHtml.slice(envStart, blendedHtml.indexOf("</svg>", envStart) + 6);
+    expect(envSvg).toContain('data-breach-fill="1"');
+    expect((envSvg.match(/<circle\b/g) ?? []).length).toBe(1);
+    expect(blendedHtml).toContain('class="fc-legend-band--breach"');
+    expect(blendedHtml).toContain("Overshoot (&gt; 0%)");
+
+    const multiHtml = renderToStaticMarkup(
+      <ForecastPage {...makeProps({ mode: "multi", win: "24h", series: "heatpump:fleet_total,nz_emi:total:NZ" })} />,
+    );
+    const multiStart = multiHtml.indexOf('data-chart-mode="multi"');
+    const multiSvg = multiHtml.slice(multiStart, multiHtml.indexOf("</svg>", multiStart) + 6);
+    expect(multiSvg).toContain('data-breach-rug="1"');
+    expect((multiSvg.match(/<circle\b/g) ?? []).length).toBe(2);
+
+    const singleHtml = renderToStaticMarkup(
+      <ForecastPage {...makeProps({ mode: "single", win: "24h", single: "heatpump:fleet_total" })} />,
+    );
+    const singleStart = singleHtml.indexOf('data-chart-mode="single"');
+    const singleSvg = singleHtml.slice(singleStart, singleHtml.indexOf("</svg>", singleStart) + 6);
+    expect(singleSvg).toContain('data-breach-ribbon="1"');
+    expect(singleSvg).toContain('data-breach-rug="1"');
+    expect((singleSvg.match(/<circle\b/g) ?? []).length).toBe(2);
+    expect(singleHtml).toContain("Exceedance (Actual &gt; q99.9)");
+  });
+});

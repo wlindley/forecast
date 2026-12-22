@@ -1,4 +1,5 @@
-import type { ReactElement } from "react";
+import { useId, type ReactElement } from "react";
+import { buildBaselineAreaPath } from "./exceedanceVisuals";
 import {
   coverageTone,
   formatBreachRatio,
@@ -24,11 +25,14 @@ function sparkCoords(values: readonly number[], w: number, h: number, padX: numb
   const spanY = Math.max(1e-3, maxVal - minVal);
   const xOf = (i: number): number => padX + (i / (values.length - 1)) * (w - padX * 2);
   const yOf = (v: number): number => padY + (1 - (v - minVal) / spanY) * (h - padY * 2);
-  const lineD = values.map((v, i) => `${i === 0 ? "M" : "L"}${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(" ");
-  return { xOf, yOf, yZero: yOf(0), lineD, breaches: values.map((v, i) => ({ i, v })).filter((d) => d.v > 0) };
+  const pts = values.map((v, i) => ({ x: xOf(i), y: yOf(v) }));
+  const yZero = yOf(0);
+  const lineD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  return { yZero, lineD, areaD: buildBaselineAreaPath(pts, yZero), hasBreach: values.some((v) => v > 0) };
 }
 
 function HeadroomSparkline({ values, label }: { readonly values: readonly number[]; readonly label: string }): ReactElement {
+  const clipId = useId();
   const w = 320;
   const h = 64;
   if (values.length < 2) {
@@ -42,10 +46,16 @@ function HeadroomSparkline({ values, label }: { readonly values: readonly number
   const c = sparkCoords(values, w, h, 8, 8);
   return (
     <svg className="fc-spark-svg" viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`${label} 30d headroom sparkline`}>
+      <defs>
+        <clipPath id={clipId}>
+          <rect x={8} y={0} width={w - 16} height={Math.max(0, c.yZero)} />
+        </clipPath>
+      </defs>
       <rect x={8} y={8} width={w - 16} height={Math.max(0, c.yZero - 8)} fill="var(--err-bg)" opacity="0.55" />
       <line x1={8} y1={c.yZero} x2={w - 8} y2={c.yZero} stroke="var(--err)" strokeWidth="1.2" strokeDasharray="4 3" />
+      {c.hasBreach && <path d={c.areaD} fill="var(--err)" fillOpacity="0.18" clipPath={`url(#${clipId})`} data-breach-fill="1" />}
       <path d={c.lineD} fill="none" stroke="var(--accent)" strokeWidth="1.8" strokeLinejoin="round" />
-      {c.breaches.map((d) => <circle key={d.i} cx={c.xOf(d.i)} cy={c.yOf(d.v)} r="2.6" fill="var(--err)" />)}
+      {c.hasBreach && <path d={c.lineD} fill="none" stroke="var(--err)" strokeWidth="2" strokeLinejoin="round" clipPath={`url(#${clipId})`} />}
     </svg>
   );
 }

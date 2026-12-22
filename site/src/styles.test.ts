@@ -180,10 +180,12 @@ describe("Swiss Editorial dual-theme CSS contract", () => {
     expect(STYLES_CSS).toMatch(/\.fs-title-wrap\s*\{[^}]*flex-direction\s*:\s*column\s*;[^}]*flex\s*:\s*1\s*;/);
     expect(STYLES_CSS).toMatch(/\.kpi-sub\s*\{[^}]*white-space\s*:\s*normal\s*;[^}]*overflow-wrap\s*:\s*break-word\s*;/);
     expect(STYLES_CSS).toMatch(/\.bkpi-s\s*\{[^}]*white-space\s*:\s*normal\s*;[^}]*overflow-wrap\s*:\s*break-word\s*;/);
-    expect(STYLES_CSS).toMatch(/@container\s*\(max-width:\s*440px\)\s*\{[\s\S]*?\.bar-label\s*\{[^}]*text-align\s*:\s*left\s*;[^}]*width\s*:\s*auto\s*;[^}]*flex\s*:\s*1 1 auto\s*;/);
+    expect(STYLES_CSS).toMatch(/@container\s*\(max-width:\s*440px\)\s*\{[\s\S]*?\.bar-list\s*\{[^}]*align-items\s*:\s*stretch\s*;[\s\S]*?\.bar-row\s*\{[^}]*width\s*:\s*100%\s*;[\s\S]*?\.bar-label\s*\{[^}]*text-align\s*:\s*left\s*;[^}]*width\s*:\s*auto\s*;[^}]*flex\s*:\s*1 1 auto\s*;/);
+    expect(STYLES_CSS).toMatch(/@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?\.bar-list\s*\{[^}]*align-items\s*:\s*stretch\s*;[\s\S]*?\.bar-row\s*\{[^}]*width\s*:\s*100%\s*;/);
     expect(domainsCss).toMatch(/\.ro-ref\s*\{[^}]*color\s*:\s*var\(--series-0\)/);
     expect(domainsCss).toMatch(/\.ro-tgt\s*\{[^}]*color\s*:\s*var\(--series-1\)/);
     expect(domainsCss).toMatch(/\.dag-modal-scroll\s*\{[^}]*overflow\s*:\s*auto/);
     expect(forecastCss).toMatch(/\.forecast-sticky-bar\s*\{[^}]*position\s*:\s*sticky\s*;[^}]*top\s*:\s*44px\s*;/);
+    expect(forecastCss).toMatch(/\.fc-legend-line--switch\s*\{[^}]*var\(--warn\)/);
   });
 });
