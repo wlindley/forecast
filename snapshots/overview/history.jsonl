@@ -198,3 +198,4 @@
 {"metrics":{"appVersion":"3e116eecf8d9b77c","gitShortSha":"793c6c9","trigger":"push"},"pointId":"2026-12-22T17:15:58.916846Z-793c6c9-push","timestamp":"2026-12-22T17:15:58.916846Z"}
 {"metrics":{"appVersion":"3e116eecf8d9b77c","gitShortSha":"793c6c9","trigger":"schedule"},"pointId":"2026-12-22T17:53:07.154486Z-793c6c9-schedule","timestamp":"2026-12-22T17:53:07.154486Z"}
 {"metrics":{"appVersion":"63a8133aaf1c13c3","gitShortSha":"aa525f1","trigger":"push"},"pointId":"2026-12-22T18:13:29.541992Z-aa525f1-push","timestamp":"2026-12-22T18:13:29.541992Z"}
+{"metrics":{"appVersion":"63a8133aaf1c13c3","gitShortSha":"aa525f1","trigger":"workflow_dispatch"},"pointId":"2026-12-22T20:51:44.210394Z-aa525f1-workflow_dispatch","timestamp":"2026-12-22T20:51:44.210394Z"}
