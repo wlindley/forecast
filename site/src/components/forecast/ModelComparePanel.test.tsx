@@ -110,7 +110,20 @@ describe("ModelComparePanel and compareModel", () => {
     expect(html).toContain("margin_v2");
     expect(html).toContain("persistence");
     expect(html).toContain("Disagreement band");
+    expect(html).toContain("A / B Breach rug");
+    expect(html).not.toContain("● breach");
+    expect(html).not.toContain("◆ breach");
     expect(html).toContain("Expand");
     expect(html).not.toContain("gs://");
+
+    const mainSvgStart = html.indexOf("<svg ");
+    const mainSvg = html.slice(mainSvgStart, html.indexOf("</svg>", mainSvgStart) + 6);
+    const trackAMatch = mainSvg.match(/<g data-breach-rug-a="1">[\s\S]*?<\/g>/);
+    const trackBMatch = mainSvg.match(/<g data-breach-rug-b="1">[\s\S]*?<\/g>/);
+    expect(trackAMatch).not.toBeNull();
+    expect(trackBMatch).not.toBeNull();
+    expect((trackAMatch![0].match(/<line\b/g) ?? []).length).toBe(1);
+    expect((trackBMatch![0].match(/<line\b/g) ?? []).length).toBe(2);
+    expect((mainSvg.match(/<circle\b/g) ?? []).length).toBe(3);
   });
 });

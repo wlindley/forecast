@@ -461,4 +461,37 @@ describe("ForecastPage model switch markers", () => {
     expect(singleNone).not.toContain("data-switch-marker=");
     expect(singleNone).not.toContain("Model switch");
   });
+
+  it("renders calm exceedance encodings without per-point breach circles across sparklines, Blended, Multi, and Single charts", () => {
+    const blendedHtml = renderToStaticMarkup(<ForecastPage {...makeProps({ mode: "blended", win: "30d" })} />);
+    const sparkStart = blendedHtml.indexOf('class="fc-spark-svg"');
+    const sparkSvg = blendedHtml.slice(sparkStart, blendedHtml.indexOf("</svg>", sparkStart) + 6);
+    expect(sparkSvg).toContain('data-breach-fill="1"');
+    expect(sparkSvg).not.toContain("<circle");
+
+    const envStart = blendedHtml.indexOf('data-chart-mode="blended"');
+    const envSvg = blendedHtml.slice(envStart, blendedHtml.indexOf("</svg>", envStart) + 6);
+    expect(envSvg).toContain('data-breach-fill="1"');
+    expect((envSvg.match(/<circle\b/g) ?? []).length).toBe(1);
+    expect(blendedHtml).toContain('class="fc-legend-band--breach"');
+    expect(blendedHtml).toContain("Overshoot (&gt; 0%)");
+
+    const multiHtml = renderToStaticMarkup(
+      <ForecastPage {...makeProps({ mode: "multi", win: "24h", series: "heatpump:fleet_total,nz_emi:total:NZ" })} />,
+    );
+    const multiStart = multiHtml.indexOf('data-chart-mode="multi"');
+    const multiSvg = multiHtml.slice(multiStart, multiHtml.indexOf("</svg>", multiStart) + 6);
+    expect(multiSvg).toContain('data-breach-rug="1"');
+    expect((multiSvg.match(/<circle\b/g) ?? []).length).toBe(2);
+
+    const singleHtml = renderToStaticMarkup(
+      <ForecastPage {...makeProps({ mode: "single", win: "24h", single: "heatpump:fleet_total" })} />,
+    );
+    const singleStart = singleHtml.indexOf('data-chart-mode="single"');
+    const singleSvg = singleHtml.slice(singleStart, singleHtml.indexOf("</svg>", singleStart) + 6);
+    expect(singleSvg).toContain('data-breach-ribbon="1"');
+    expect(singleSvg).toContain('data-breach-rug="1"');
+    expect((singleSvg.match(/<circle\b/g) ?? []).length).toBe(2);
+    expect(singleHtml).toContain("Exceedance (Actual &gt; q99.9)");
+  });
 });

@@ -3,6 +3,7 @@ import { formatLocalAxisLabel, formatUtcIso } from "../../data/timeFormat";
 import type { ActiveForecasterTimelineEntry } from "../../data/types";
 import { computeNiceTicks } from "../modelsTraceModel";
 import { ScrubPlotSurface } from "../ScrubPlotSurface";
+import { collectBreachRugXs } from "./exceedanceVisuals";
 import { coverageTone, formatBreachRatio, formatMarginPct, formatPowerKw, formatWqlPct } from "./formatters";
 import type { ForecastWindow, MultiSeriesSlotValue, MultiSeriesTimeline, SeriesContribution } from "./headroomModel";
 import { buildSwitchMarkers, SwitchMarkerLines, type ChartSwitchMarker } from "./switchMarkers";
@@ -82,18 +83,20 @@ function MultiMarginSvg({ timeline, markers, activeIdx, win, timeZone }: { reado
   const yTicks = computeNiceTicks(Math.min(-6, timeline.minMarginPct), Math.max(2, timeline.maxMarginPct), 5);
   const minY = yTicks[0];
   const spanY = Math.max(1e-3, yTicks[yTicks.length - 1] - minY);
+  const plotBot = SVG_H - PAD_B;
   const denom = Math.max(1, timeline.timestamps.length - 1);
   const xOf = (i: number): number => PAD_L + (i / denom) * (SVG_W - PAD_L - PAD_R);
-  const yOf = (v: number): number => PAD_T + (1 - Math.max(0, Math.min(1, (v - minY) / spanY))) * (SVG_H - PAD_T - PAD_B);
+  const yOf = (v: number): number => PAD_T + (1 - Math.max(0, Math.min(1, (v - minY) / spanY))) * (plotBot - PAD_T);
   const ax = xOf(activeIdx);
+  const rugXs = collectBreachRugXs(timeline.slots.flatMap((row, t) => (row.some((c) => c.isBreach || (c.marginPct !== null && c.marginPct > 0)) ? [xOf(t)] : [])));
   const xIndices = [0, 0.25, 0.5, 0.75, 1].map((f) => Math.round(f * (timeline.timestamps.length - 1)));
   return (
     <svg viewBox={`0 0 ${SVG_W} ${SVG_H}`} role="img" aria-label="Multi-series signed headroom margin overlay">
       <MultiGrid yTicks={yTicks} yOf={yOf} yZero={yOf(0)} />
       {timeline.seriesMeta.map((m, i) => <path key={m.seriesId} d={buildSeriesPath(timeline, i, xOf, yOf)} fill="none" stroke={m.color} strokeWidth="2" strokeDasharray={m.dash || undefined} strokeLinejoin="round" />)}
-      {timeline.slots.map((row, t) => row.map((c) => c.isBreach && c.marginPct !== null ? <circle key={`${t}-${c.seriesId}`} cx={xOf(t)} cy={yOf(c.marginPct)} r="3.2" fill="var(--err)" stroke="var(--panel)" strokeWidth="1.1" /> : null))}
-      <SwitchMarkerLines markers={markers} topY={PAD_T} bottomY={SVG_H - PAD_B} rightX={SVG_W - PAD_R} showLabels />
-      <line x1={ax} y1={PAD_T} x2={ax} y2={SVG_H - PAD_B} stroke="var(--muted)" strokeWidth="1.2" strokeDasharray="3 2.5" />
+      {rugXs.length > 0 && <g data-breach-rug="1">{rugXs.map((rx, idx) => <line key={idx} x1={rx} y1={plotBot + 1} x2={rx} y2={plotBot + 5} stroke="var(--err)" strokeWidth="1.5" />)}</g>}
+      <SwitchMarkerLines markers={markers} topY={PAD_T} bottomY={plotBot} rightX={SVG_W - PAD_R} showLabels />
+      <line x1={ax} y1={PAD_T} x2={ax} y2={plotBot} stroke="var(--muted)" strokeWidth="1.2" strokeDasharray="3 2.5" />
       {timeline.slots[activeIdx]?.map((c) => c.marginPct !== null ? <circle key={`a-${c.seriesId}`} cx={ax} cy={yOf(c.marginPct)} r="4" fill={c.isBreach ? "var(--err)" : c.color} stroke="var(--panel)" strokeWidth="1.5" /> : null)}
       {xIndices.map((idx, pos) => (
         <text key={`${pos}-${idx}`} x={xOf(idx)} y={SVG_H - 7} textAnchor={pos === 0 ? "start" : pos === xIndices.length - 1 ? "end" : "middle"} fill="var(--muted)" fontFamily="var(--font-mono)" fontSize="10">
@@ -140,12 +143,11 @@ export function MultiSeriesMarginChart({ timeline, forecasterTimeline, horizonSe
       <ScrubPlotSurface pointCount={timeline.timestamps.length} padLeft={PAD_L} padRight={PAD_R} viewBoxWidth={SVG_W} activeIndex={activeIdx} onScrubIndex={onScrubIndex} onScrubLockChange={onScrubLockChange} ariaLabel="Multi-series headroom margin scrub surface">
         <MultiMarginSvg timeline={timeline} markers={markers} activeIdx={activeIdx} win={win} timeZone={timeZone} />
       </ScrubPlotSurface>
-      {markers.length > 0 && (
-        <div className="fc-chart-legend">
-          <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--breach" />0% Breach Ceiling</span>
-          <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--switch" />Model switch</span>
-        </div>
-      )}
+      <div className="fc-chart-legend">
+        <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--breach" />0% Breach Ceiling</span>
+        <span className="fc-legend-item"><span className="fc-legend-rug" />Breach rug (&gt; 0%)</span>
+        {markers.length > 0 && <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--switch" />Model switch</span>}
+      </div>
       <ContributionStrip contributions={timeline.contributions} onJumpToSingle={onJumpToSingle} />
     </div>
   );

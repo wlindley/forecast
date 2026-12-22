@@ -3,6 +3,7 @@ import { formatLocalAxisLabel, formatUtcIso } from "../../data/timeFormat";
 import type { ActiveForecasterTimelineEntry } from "../../data/types";
 import { computeNiceTicks } from "../modelsTraceModel";
 import { ScrubPlotSurface } from "../ScrubPlotSurface";
+import { buildExceedanceRibbonPaths, collectBreachRugXs } from "./exceedanceVisuals";
 import { formatPowerKw, formatPowerTick } from "./formatters";
 import type { ForecastWindow, SingleSeriesModel, SingleSeriesPoint } from "./headroomModel";
 import { buildSwitchMarkers, SwitchMarkerLines, type ChartSwitchMarker } from "./switchMarkers";
@@ -107,19 +108,23 @@ function NativeLoadSvg({ model, s, markers, activeIdx, win, showPersistence, tim
   const pts = model.points;
   const active = pts[activeIdx];
   const ax = s.xOf(active.tsUtc);
+  const plotBot = SVG_H - PAD_B;
   const bandPoly = buildRangeBand(pts, s.xOf, s.yOf);
+  const ribbons = buildExceedanceRibbonPaths(pts.map((p) => ({ x: s.xOf(p.tsUtc), actual: p.actualKw, forecast: p.forecastKw })), s.yOf);
+  const rugXs = collectBreachRugXs(pts.filter((p) => p.isBreach || (p.actualKw !== null && p.forecastKw !== null && p.actualKw > p.forecastKw)).map((p) => s.xOf(p.tsUtc)));
   const outlookPath = s.outlook.map((o, i) => `${i === 0 ? "M" : "L"}${s.xOf(o.tsUtc).toFixed(1)},${s.yOf(o.forecastKw).toFixed(1)}`).join(" ");
   return (
     <svg viewBox={`0 0 ${SVG_W} ${SVG_H}`} role="img" aria-label={`Native ${model.scale.unit} Actual vs q99.9 forecast`}>
       <NativeLoadAxes s={s} unit={model.scale.unit} scale={model.scale} win={win} timeZone={timeZone} />
       {bandPoly && <polygon points={bandPoly} fill="var(--accent-bg)" opacity="0.65" />}
       {showPersistence && <path d={buildLine(pts, (p) => p.persistenceKw, s.xOf, s.yOf)} fill="none" stroke="var(--baseline)" strokeWidth="1.5" strokeDasharray="4 3" />}
+      {ribbons.map((d, idx) => <path key={idx} d={d} fill="var(--err)" fillOpacity="0.22" data-breach-ribbon="1" />)}
       <path d={buildLine(pts, (p) => p.actualKw, s.xOf, s.yOf)} fill="none" stroke="var(--actual-stroke)" strokeWidth="1.8" />
       <path d={buildLine(pts, (p) => p.forecastKw, s.xOf, s.yOf)} fill="none" stroke="var(--accent)" strokeWidth="2.1" strokeDasharray="6 3" />
       {outlookPath && <path d={outlookPath} fill="none" stroke="var(--ok)" strokeWidth="1.9" strokeDasharray="2 3" />}
-      {pts.map((p) => p.isBreach && p.actualKw !== null ? <circle key={p.tsUtc} cx={s.xOf(p.tsUtc)} cy={s.yOf(p.actualKw)} r="3.4" fill="var(--err)" stroke="var(--panel)" strokeWidth="1.2" /> : null)}
-      <SwitchMarkerLines markers={markers} topY={PAD_T} bottomY={SVG_H - PAD_B} rightX={SVG_W - PAD_R} showLabels />
-      <line x1={ax} y1={PAD_T} x2={ax} y2={SVG_H - PAD_B} stroke="var(--muted)" strokeWidth="1.2" strokeDasharray="3 2.5" />
+      {rugXs.length > 0 && <g data-breach-rug="1">{rugXs.map((rx, idx) => <line key={idx} x1={rx} y1={plotBot + 1} x2={rx} y2={plotBot + 5} stroke="var(--err)" strokeWidth="1.5" />)}</g>}
+      <SwitchMarkerLines markers={markers} topY={PAD_T} bottomY={plotBot} rightX={SVG_W - PAD_R} showLabels />
+      <line x1={ax} y1={PAD_T} x2={ax} y2={plotBot} stroke="var(--muted)" strokeWidth="1.2" strokeDasharray="3 2.5" />
       {active.actualKw !== null && <circle cx={ax} cy={s.yOf(active.actualKw)} r="4" fill="var(--actual-stroke)" stroke="var(--panel)" strokeWidth="1.5" />}
       {active.forecastKw !== null && <circle cx={ax} cy={s.yOf(active.forecastKw)} r="4" fill="var(--accent)" stroke="var(--panel)" strokeWidth="1.5" />}
     </svg>
@@ -189,7 +194,7 @@ export function SingleSeriesChart({ model, timeline, horizonSeconds, seriesLabel
         <span className="fc-legend-item"><span className="fc-legend-line" />q99.9 Forecast</span>
         {showPersistence && <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--median" />Persistence</span>}
         {showOutlook && <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--outlook" />Outlook</span>}
-        <span className="fc-legend-item"><span className="fc-legend-swatch fc-legend-swatch--err" />Exceedance</span>
+        <span className="fc-legend-item"><span className="fc-legend-band--breach" />Exceedance (Actual &gt; q99.9)</span>
         {loadMarkers.length > 0 && <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--switch" />Model switch</span>}
       </div>
       <PinballSubChart points={model.points} markers={pinballMarkers} activeIdx={activeIdx} onScrubIndex={onScrubIndex} onScrubLockChange={onScrubLockChange} />

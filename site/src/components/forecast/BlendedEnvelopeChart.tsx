@@ -3,6 +3,7 @@ import { formatLocalAxisLabel, formatUtcIso } from "../../data/timeFormat";
 import type { ActiveForecasterTimelineEntry } from "../../data/types";
 import { computeNiceTicks } from "../modelsTraceModel";
 import { ScrubPlotSurface } from "../ScrubPlotSurface";
+import { buildBaselineAreaPath } from "./exceedanceVisuals";
 import { formatMarginPct, formatPowerKw } from "./formatters";
 import type { BlendedEnvelopeBucket, ForecastWindow } from "./headroomModel";
 import { buildSwitchMarkers, SwitchMarkerLines, type ChartSwitchMarker } from "./switchMarkers";
@@ -123,6 +124,8 @@ function EnvelopeSvg({ buckets, markers, scale, activeIdx, win, timeZone }: { re
   const outerPoly = buildBandPoly(buckets, (b) => b.maxMarginPct, (b) => b.minMarginPct, scale);
   const iqrPoly = buildBandPoly(buckets, (b) => b.p75MarginPct, (b) => b.p25MarginPct, scale);
   const maxPath = buildLine(buckets, (b) => b.maxMarginPct, scale);
+  const maxAreaPath = buildBaselineAreaPath(buckets.map((b, i) => ({ x: scale.xOf(i), y: scale.yOf(b.maxMarginPct) })), scale.yZero);
+  const hasBreach = buckets.some((b) => b.maxMarginPct > 0);
   const ax = scale.xOf(activeIdx);
   const active = buckets[activeIdx];
   return (
@@ -132,12 +135,11 @@ function EnvelopeSvg({ buckets, markers, scale, activeIdx, win, timeZone }: { re
       {outerPoly && <polygon points={outerPoly} fill="var(--accent-bg)" opacity="0.7" />}
       {iqrPoly && <polygon points={iqrPoly} fill="var(--accent)" opacity="0.16" />}
       <path d={buildLine(buckets, (b) => b.medianMarginPct, scale)} fill="none" stroke="var(--baseline)" strokeWidth="1.6" />
+      {hasBreach && maxAreaPath && <path d={maxAreaPath} fill="var(--err)" fillOpacity="0.18" clipPath={`url(#${clipId})`} data-breach-fill="1" />}
       <path d={maxPath} fill="none" stroke="var(--accent)" strokeWidth="2.1" strokeLinejoin="round" />
-      <path d={maxPath} fill="none" stroke="var(--err)" strokeWidth="2.5" strokeLinejoin="round" clipPath={`url(#${clipId})`} />
-      {buckets.map((b, i) => b.maxMarginPct > 0 ? <circle key={b.tsUtc} cx={scale.xOf(i)} cy={scale.yOf(b.maxMarginPct)} r="3.2" fill="var(--err)" stroke="var(--panel)" strokeWidth="1.2" /> : null)}
+      {hasBreach && <path d={maxPath} fill="none" stroke="var(--err)" strokeWidth="2.5" strokeLinejoin="round" clipPath={`url(#${clipId})`} />}
       <SwitchMarkerLines markers={markers} topY={PAD_T} bottomY={scale.plotBot} rightX={SVG_W - PAD_R} showLabels />
       <line x1={ax} y1={PAD_T} x2={ax} y2={scale.plotBot} stroke="var(--muted)" strokeWidth="1.2" strokeDasharray="3 2.5" />
-      <circle cx={ax} cy={scale.yOf(active.medianMarginPct)} r="3.4" fill="var(--panel)" stroke="var(--baseline)" strokeWidth="1.6" />
       <circle cx={ax} cy={scale.yOf(active.maxMarginPct)} r="4.4" fill={active.maxMarginPct > 0 ? "var(--err)" : "var(--accent)"} stroke="var(--panel)" strokeWidth="1.6" />
       <EnvelopeXAxis buckets={buckets} scale={scale} win={win} timeZone={timeZone} />
     </svg>
@@ -160,7 +162,7 @@ export function BlendedEnvelopeChart({ buckets, timeline, horizonSeconds, win, s
         <span className="fc-legend-item"><span className="fc-legend-line" />Worst-Series Max</span>
         <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--median" />Suite Median</span>
         <span className="fc-legend-item"><span className="fc-legend-swatch" />Min–Max &amp; IQR</span>
-        <span className="fc-legend-item"><span className="fc-legend-swatch fc-legend-swatch--err" />Breach Zone (&gt; 0%)</span>
+        <span className="fc-legend-item"><span className="fc-legend-band--breach" />Overshoot (&gt; 0%)</span>
         {markers.length > 0 && <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--switch" />Model switch</span>}
       </div>
     </div>

@@ -6,17 +6,18 @@ import { shortSeriesLabel } from "../modelsLeaderboard";
 import { computeNiceTicks } from "../modelsTraceModel";
 import { ScrubPlotSurface } from "../ScrubPlotSurface";
 import { buildModelCompareData, type ComparePoint, type ModelCompareData } from "./compareModel";
+import { collectBreachRugXs } from "./exceedanceVisuals";
 import { formatBreachRatio, formatCovPct, formatDurationSec, formatHorizonTitle, formatPowerKw, formatPowerTick, formatWqlPct } from "./formatters";
 import type { HorizonSlug } from "./forecastState";
 import type { ForecastModelRow } from "./leaderboardModel";
 
 const SVG_W = 720;
-const SVG_H = 228;
+const SVG_H = 240;
 const PIN_H = 112;
 const PAD_L = 54;
 const PAD_R = 14;
 const PAD_T = 18;
-const PAD_B = 26;
+const PAD_B = 38;
 
 export interface ModelComparePanelProps {
   readonly horizon: HorizonSlug;
@@ -42,8 +43,8 @@ function CompareDeltaScorecard({ rowA, rowB }: { readonly rowA: ForecastModelRow
   return (
     <div className="compare-scorecard" data-compare-scorecard="1">
       <div className="bkpi"><div className="bkpi-k">wQL % (A vs B)</div><div className="bkpi-v"><span className="fc-val-accent">{formatWqlPct(rowA?.normalizedPinballPct)}</span> / <span className="fc-val-model-b">{formatWqlPct(rowB?.normalizedPinballPct)}</span></div><div className={`bkpi-s${wqlDelta !== null && wqlDelta <= 0 ? " ok" : " warn"}`}>{wqlDelta !== null ? `Δ ${wqlDelta > 0 ? "+" : ""}${wqlDelta.toFixed(3)}% (A−B)` : "—"}</div></div>
-      <div className="bkpi"><div className="bkpi-k">Model A Coverage (●)</div><div className="bkpi-v fc-val-accent">{formatCovPct(rowA?.coveragePct)}</div><div className="bkpi-s">{formatBreachRatio(rowA?.exceedanceCount, rowA?.evaluatedSlots, undefined, true)}</div></div>
-      <div className="bkpi"><div className="bkpi-k">Model B Coverage (◆)</div><div className="bkpi-v fc-val-model-b">{formatCovPct(rowB?.coveragePct)}</div><div className="bkpi-s">{formatBreachRatio(rowB?.exceedanceCount, rowB?.evaluatedSlots, undefined, true)}{breachDelta !== null ? ` · Δ ${breachDelta > 0 ? "+" : ""}${breachDelta}` : ""}</div></div>
+      <div className="bkpi"><div className="bkpi-k">Model A Coverage</div><div className="bkpi-v fc-val-accent">{formatCovPct(rowA?.coveragePct)}</div><div className="bkpi-s">{formatBreachRatio(rowA?.exceedanceCount, rowA?.evaluatedSlots, undefined, true)}</div></div>
+      <div className="bkpi"><div className="bkpi-k">Model B Coverage</div><div className="bkpi-v fc-val-model-b">{formatCovPct(rowB?.coveragePct)}</div><div className="bkpi-s">{formatBreachRatio(rowB?.exceedanceCount, rowB?.evaluatedSlots, undefined, true)}{breachDelta !== null ? ` · Δ ${breachDelta > 0 ? "+" : ""}${breachDelta}` : ""}</div></div>
       <div className="bkpi"><div className="bkpi-k">Abstain · Eval Time</div><div className="bkpi-v">{rowA?.abstentionRatePct != null ? `${rowA.abstentionRatePct.toFixed(2)}%` : "—"} / {rowB?.abstentionRatePct != null ? `${rowB.abstentionRatePct.toFixed(2)}%` : "—"}</div><div className="bkpi-s">{formatDurationSec(rowA?.runtimeSeconds)} vs {formatDurationSec(rowB?.runtimeSeconds)}</div></div>
     </div>
   );
@@ -77,11 +78,11 @@ function CompareReadout({ point, seriesId, modelA, modelB }: { readonly point: C
   return (
     <div className="readout-bar" data-compare-readout="1">
       <div className="readout-lines">
-        <div className="readout-l1" title={`● ${modelA} breach · ◆ ${modelB} breach`}>{formatUtcIso(point.tsUtc)} · {shortSeriesLabel(seriesId)} · ● A · ◆ B</div>
+        <div className="readout-l1" title={`${modelA} vs ${modelB}`}>{formatUtcIso(point.tsUtc)} · {shortSeriesLabel(seriesId)} · {modelA} vs {modelB}</div>
         <div className="readout-l2">
           <span className="ro-act">Act {formatPowerKw(point.actualKw)}</span>
-          <span className="ro-q">A {formatPowerKw(point.forecastAKw)}{diffA !== null && <span className={diffA > 0 ? "ro-breach" : "ro-margin"}>{diffA > 0 ? ` (● +${formatPowerKw(diffA)})` : ` (+${formatPowerKw(-diffA)})`}</span>}</span>
-          <span className="ro-b">B {formatPowerKw(point.forecastBKw)}{diffB !== null && <span className={diffB > 0 ? "ro-breach" : "ro-margin"}>{diffB > 0 ? ` (◆ +${formatPowerKw(diffB)})` : ` (+${formatPowerKw(-diffB)})`}</span>}</span>
+          <span className="ro-q">A {formatPowerKw(point.forecastAKw)}{diffA !== null && <span className={diffA > 0 ? "ro-breach" : "ro-margin"}>{diffA > 0 ? ` (▲ +${formatPowerKw(diffA)})` : ` (+${formatPowerKw(-diffA)})`}</span>}</span>
+          <span className="ro-b">B {formatPowerKw(point.forecastBKw)}{diffB !== null && <span className={diffB > 0 ? "ro-breach" : "ro-margin"}>{diffB > 0 ? ` (▲ +${formatPowerKw(diffB)})` : ` (+${formatPowerKw(-diffB)})`}</span>}</span>
         </div>
       </div>
     </div>
@@ -119,20 +120,24 @@ function buildDisagreementPolys(points: readonly ComparePoint[], xOf: (i: number
   return polys;
 }
 
-function CompareBreachMarkers({ pts, xOf, yOf }: { readonly pts: readonly ComparePoint[]; readonly xOf: (i: number) => number; readonly yOf: (v: number) => number }): ReactElement {
+function CompareBreachRugTracks({ pts, xOf, plotBot }: { readonly pts: readonly ComparePoint[]; readonly xOf: (i: number) => number; readonly plotBot: number }): ReactElement {
+  const rugA = collectBreachRugXs(pts.flatMap((p, i) => (p.breachA ? [xOf(i)] : [])));
+  const rugB = collectBreachRugXs(pts.flatMap((p, i) => (p.breachB ? [xOf(i)] : [])));
+  const trackAY = plotBot + 4;
+  const trackBY = plotBot + 10;
+  const plotW = SVG_W - PAD_L - PAD_R;
   return (
     <>
-      {pts.map((p, i) => {
-        if (p.actualKw === null || (!p.breachA && !p.breachB)) return null;
-        const cx = xOf(i);
-        const cy = yOf(p.actualKw);
-        return (
-          <g key={p.tsUtc}>
-            {p.breachA && <circle cx={cx} cy={cy} r="3.4" fill="var(--err)" stroke="var(--panel)" strokeWidth="1.1" />}
-            {p.breachB && <polygon points={`${cx},${cy - 4.4} ${cx + 4.4},${cy} ${cx},${cy + 4.4} ${cx - 4.4},${cy}`} fill="none" stroke="var(--err)" strokeWidth="1.6" />}
-          </g>
-        );
-      })}
+      <g data-breach-rug-a="1">
+        <text x={PAD_L - 6} y={trackAY + 4} textAnchor="end" fill="var(--accent)" fontFamily="var(--font-mono)" fontSize="8.5" fontWeight="700">A</text>
+        <rect x={PAD_L} y={trackAY} width={plotW} height={4} fill="var(--panel-alt)" />
+        {rugA.map((rx, idx) => <line key={idx} x1={rx} y1={trackAY} x2={rx} y2={trackAY + 4} stroke="var(--err)" strokeWidth="1.5" />)}
+      </g>
+      <g data-breach-rug-b="1">
+        <text x={PAD_L - 6} y={trackBY + 4} textAnchor="end" fill="var(--model-b)" fontFamily="var(--font-mono)" fontSize="8.5" fontWeight="700">B</text>
+        <rect x={PAD_L} y={trackBY} width={plotW} height={4} fill="var(--panel-alt)" />
+        {rugB.map((rx, idx) => <line key={idx} x1={rx} y1={trackBY} x2={rx} y2={trackBY + 4} stroke="var(--err)" strokeWidth="1.5" />)}
+      </g>
     </>
   );
 }
@@ -143,8 +148,9 @@ function CompareMainSvg({ data, activeIdx, timeZone }: { readonly data: ModelCom
   const yTicks = computeNiceTicks(Math.min(...vals), Math.max(...vals), 5);
   const minY = yTicks[0];
   const spanY = Math.max(1e-6, yTicks[yTicks.length - 1] - minY);
+  const plotBot = SVG_H - PAD_B;
   const xOf = (i: number): number => PAD_L + (i / Math.max(1, pts.length - 1)) * (SVG_W - PAD_L - PAD_R);
-  const yOf = (v: number): number => PAD_T + (1 - Math.max(0, Math.min(1, (v - minY) / spanY))) * (SVG_H - PAD_T - PAD_B);
+  const yOf = (v: number): number => PAD_T + (1 - Math.max(0, Math.min(1, (v - minY) / spanY))) * (plotBot - PAD_T);
   const ax = xOf(activeIdx);
   const active = pts[activeIdx];
   const xIndices = [0, 0.25, 0.5, 0.75, 1].map((f) => Math.round(f * (pts.length - 1)));
@@ -156,12 +162,12 @@ function CompareMainSvg({ data, activeIdx, timeZone }: { readonly data: ModelCom
       <path d={buildComparePath(pts, (p) => p.actualKw, xOf, yOf)} fill="none" stroke="var(--actual-stroke)" strokeWidth="1.9" />
       <path d={buildComparePath(pts, (p) => p.forecastAKw, xOf, yOf)} fill="none" stroke="var(--accent)" strokeWidth="2.1" />
       <path d={buildComparePath(pts, (p) => p.forecastBKw, xOf, yOf)} fill="none" stroke="var(--model-b)" strokeWidth="2" strokeDasharray="6 3" />
-      <CompareBreachMarkers pts={pts} xOf={xOf} yOf={yOf} />
-      <line x1={ax} y1={PAD_T} x2={ax} y2={SVG_H - PAD_B} stroke="var(--muted)" strokeWidth="1.2" strokeDasharray="3 2.5" />
+      <CompareBreachRugTracks pts={pts} xOf={xOf} plotBot={plotBot} />
+      <line x1={ax} y1={PAD_T} x2={ax} y2={plotBot + 14} stroke="var(--muted)" strokeWidth="1.2" strokeDasharray="3 2.5" />
       {active.actualKw !== null && <circle cx={ax} cy={yOf(active.actualKw)} r="3.8" fill="var(--actual-stroke)" stroke="var(--panel)" strokeWidth="1.4" />}
       {active.forecastAKw !== null && <circle cx={ax} cy={yOf(active.forecastAKw)} r="3.8" fill="var(--accent)" stroke="var(--panel)" strokeWidth="1.4" />}
       {active.forecastBKw !== null && <circle cx={ax} cy={yOf(active.forecastBKw)} r="3.8" fill="var(--model-b)" stroke="var(--panel)" strokeWidth="1.4" />}
-      {xIndices.map((idx, pos) => <text key={`${pos}-${idx}`} x={xOf(idx)} y={SVG_H - 7} textAnchor={pos === 0 ? "start" : pos === xIndices.length - 1 ? "end" : "middle"} fill="var(--muted)" fontFamily="var(--font-mono)" fontSize="10">{data.isDetail ? formatLocalTime(pts[idx].tsUtc, timeZone) : formatLocalShortDate(pts[idx].tsUtc, timeZone)}</text>)}
+      {xIndices.map((idx, pos) => <text key={`${pos}-${idx}`} x={xOf(idx)} y={SVG_H - 6} textAnchor={pos === 0 ? "start" : pos === xIndices.length - 1 ? "end" : "middle"} fill="var(--muted)" fontFamily="var(--font-mono)" fontSize="10">{data.isDetail ? formatLocalTime(pts[idx].tsUtc, timeZone) : formatLocalShortDate(pts[idx].tsUtc, timeZone)}</text>)}
     </svg>
   );
 }
@@ -189,6 +195,18 @@ function ComparePinballSvg({ pts, activeIdx }: { readonly pts: readonly CompareP
   );
 }
 
+function CompareLegend({ modelA, modelB }: { readonly modelA: string | null; readonly modelB: string | null }): ReactElement {
+  return (
+    <div className="fc-chart-legend">
+      <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--actual" />Actual</span>
+      <span className="fc-legend-item"><span className="fc-legend-line" />A: {modelA ?? "—"}</span>
+      <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--model-b" />B: {modelB ?? "—"}</span>
+      <span className="fc-legend-item"><span className="fc-legend-swatch fc-legend-swatch--model-b" />Disagreement band</span>
+      <span className="fc-legend-item"><span className="fc-legend-rug" />A / B Breach rug</span>
+    </div>
+  );
+}
+
 function CompareGraphBody({ data, activeIdx, modelA, modelB, seriesId, loadingTraces, timeZone, onScrubIndex, onScrubLockChange }: { readonly data: ModelCompareData; readonly activeIdx: number; readonly modelA: string | null; readonly modelB: string | null; readonly seriesId: string | null; readonly loadingTraces: boolean; readonly timeZone?: string; readonly onScrubIndex: (i: number) => void; readonly onScrubLockChange?: (locked: boolean) => void }): ReactElement {
   if (data.points.length === 0) {
     return <div className="fc-status-note">{loadingTraces ? "Loading backtest trace shards for Model A and Model B…" : "No aligned backtest trace points available for this model pair and series."}</div>;
@@ -200,12 +218,7 @@ function CompareGraphBody({ data, activeIdx, modelA, modelB, seriesId, loadingTr
       <ScrubPlotSurface pointCount={data.points.length} padLeft={PAD_L} padRight={PAD_R} viewBoxWidth={SVG_W} activeIndex={activeIdx} onScrubIndex={onScrubIndex} onScrubLockChange={onScrubLockChange} ariaLabel="2-Model comparison scrub surface">
         <CompareMainSvg data={data} activeIdx={activeIdx} timeZone={timeZone} />
       </ScrubPlotSurface>
-      <div className="fc-chart-legend">
-        <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--actual" />Actual</span>
-        <span className="fc-legend-item"><span className="fc-legend-line" />A: {modelA ?? "—"} (● breach)</span>
-        <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--model-b" />B: {modelB ?? "—"} (◆ breach)</span>
-        <span className="fc-legend-item"><span className="fc-legend-swatch fc-legend-swatch--model-b" />Disagreement band</span>
-      </div>
+      <CompareLegend modelA={modelA} modelB={modelB} />
       <div className="pinball-subchart" data-compare-pinball="1">
         <div className="fc-pinball-head">
           <span>Synced Pinball Loss Diff (A vs B)</span>

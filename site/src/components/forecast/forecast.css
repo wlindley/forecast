@@ -273,6 +273,27 @@
   border-color: var(--model-b-border);
 }
 
+.fc-legend-band--breach {
+  display: inline-block;
+  width: 14px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--err-bg);
+  border-top: 2px solid var(--err);
+  border-right: 1px solid var(--err-border);
+  border-bottom: 1px solid var(--err-border);
+  border-left: 1px solid var(--err-border);
+}
+
+.fc-legend-rug {
+  display: inline-block;
+  width: 14px;
+  height: 8px;
+  border-radius: 1px;
+  background: repeating-linear-gradient(90deg, var(--err) 0 1.5px, transparent 1.5px 4px);
+  border-bottom: 1px solid var(--border);
+}
+
 .fc-legend-line {
   display: inline-block;
   width: 14px;
