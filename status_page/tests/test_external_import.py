@@ -97,6 +97,66 @@ class LoopbackHttpFetcherTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5.0)
 
+    def test_urllib_fetcher_retries_transient_timeout_and_skips_retry_on_http_error(self) -> None:
+        counts = {"flaky": 0, "slow": 0, "err": 0}
+        release = threading.Event()
+
+        class _RetryHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/flaky":
+                    counts["flaky"] += 1
+                    if counts["flaky"] == 1:
+                        release.wait(timeout=0.5)
+                        return
+                    body = b'{"ok": true}'
+                    self.send_response(200)
+                elif self.path == "/slow":
+                    counts["slow"] += 1
+                    release.wait(timeout=0.5)
+                    return
+                else:
+                    counts["err"] += 1
+                    body = b'{"error": "missing"}'
+                    self.send_response(404)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _RetryHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        sleeps: list[float] = []
+        try:
+            fetcher = UrllibHttpFetcher(max_attempts=3, retry_delay_seconds=0.25, sleep=sleeps.append)
+            self.assertEqual(fetcher.fetch_text(f"http://127.0.0.1:{port}/flaky", timeout_seconds=0.1), '{"ok": true}')
+            self.assertEqual(counts["flaky"], 2)
+            self.assertEqual(sleeps, [0.25])
+
+            sleeps.clear()
+            with self.assertRaises(HttpFetchError):
+                fetcher.fetch_text(f"http://127.0.0.1:{port}/err", timeout_seconds=0.5)
+            self.assertEqual(counts["err"], 1)
+            self.assertEqual(sleeps, [])
+
+            with self.assertRaises(HttpFetchError):
+                fetcher.fetch_text(f"http://127.0.0.1:{port}/slow", timeout_seconds=0.08)
+            self.assertEqual(counts["slow"], 3)
+            self.assertEqual(sleeps, [0.25, 0.5])
+
+            with self.assertRaises(ValueError):
+                UrllibHttpFetcher(max_attempts=0)
+            with self.assertRaises(ValueError):
+                UrllibHttpFetcher(retry_delay_seconds=-1.0)
+        finally:
+            release.set()
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5.0)
+
 
 class ExternalImportTest(unittest.TestCase):
     def test_import_from_loopback_url_saves_latest_and_deduplicates_history(self) -> None:

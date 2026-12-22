@@ -6,7 +6,8 @@ import math
 import mimetypes
 import pathlib
 import re
-from dataclasses import asdict
+import threading
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -143,37 +144,88 @@ def _stats_to_dict(resp: StatsResponse) -> dict[str, object]:
     return {"source": resp.source, "series_key": resp.series_key, "anchor_utc": resp.anchor_utc, "rows": rows}
 
 
-def _read_bounded_json_object(
-    snapshots_dir: pathlib.Path | None, rel_path: pathlib.Path, label: str,
-) -> dict[str, object] | None:
+@dataclass(frozen=True, slots=True)
+class _RawJsonBytes:
+
+    data: bytes
+
+
+class _ValidatedStampCache:
+
+    _MAX_ENTRIES = 256
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._stamps: dict[pathlib.Path, tuple[int, int, int]] = {}
+
+    def has(self, target: pathlib.Path, stamp: tuple[int, int, int]) -> bool:
+        with self._lock:
+            return self._stamps.get(target) == stamp
+
+    def put(self, target: pathlib.Path, stamp: tuple[int, int, int]) -> None:
+        with self._lock:
+            if target not in self._stamps and len(self._stamps) >= self._MAX_ENTRIES:
+                self._stamps.pop(next(iter(self._stamps)))
+            self._stamps[target] = stamp
+
+
+def _reject_non_finite(token: str) -> None:
+    raise ValueError(f"Non-finite JSON constant: {token!r}")
+
+
+def _validate_json_object_bytes(raw: bytes, label: str) -> _RawJsonBytes:
+    try:
+        parsed = json.loads(raw.decode("utf-8"), parse_constant=_reject_non_finite)
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise RuntimeError(f"Corrupt snapshot JSON for {label!r}: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise RuntimeError(f"Corrupt snapshot JSON for {label!r}: expected object")
+    return _RawJsonBytes(raw)
+
+
+def _read_bounded_json_bytes(
+    snapshots_dir: pathlib.Path | None,
+    rel_path: pathlib.Path,
+    label: str,
+    stamp_cache: _ValidatedStampCache | None = None,
+) -> _RawJsonBytes | None:
     if snapshots_dir is None:
         return None
     target = (snapshots_dir / rel_path).resolve()
     if not target.is_relative_to(snapshots_dir) or not target.is_file():
         return None
+    st = target.stat()
     with target.open("rb") as fh:
         raw = fh.read(SNAPSHOT_MAX_BYTES + 1)
     if len(raw) > SNAPSHOT_MAX_BYTES:
         raise RuntimeError(f"Snapshot {label!r} exceeds size limit of {SNAPSHOT_MAX_BYTES} bytes")
-    try:
-        parsed = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Corrupt snapshot JSON for {label!r}: {exc}") from exc
-    if not isinstance(parsed, dict):
-        raise RuntimeError(f"Corrupt snapshot JSON for {label!r}: expected object")
-    return parsed
+    stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+    if stamp_cache is not None and len(raw) == st.st_size and stamp_cache.has(target, stamp):
+        return _RawJsonBytes(raw)
+    validated = _validate_json_object_bytes(raw, label)
+    if stamp_cache is not None and len(raw) == st.st_size:
+        stamp_cache.put(target, stamp)
+    return validated
 
 
-def _load_snapshot_payload(snapshots_dir: pathlib.Path | None, raw_slug: str) -> dict[str, object] | None:
+def _load_snapshot_payload(
+    snapshots_dir: pathlib.Path | None,
+    raw_slug: str,
+    stamp_cache: _ValidatedStampCache | None = None,
+) -> _RawJsonBytes | None:
     slug = unquote(raw_slug)
     if not _SNAPSHOT_SLUG_RE.fullmatch(slug):
         raise ValueError(f"Invalid snapshot section slug: {slug!r}")
-    return _read_bounded_json_object(snapshots_dir, pathlib.Path(slug) / "latest.json", slug)
+    return _read_bounded_json_bytes(snapshots_dir, pathlib.Path(slug) / "latest.json", slug, stamp_cache)
 
 
-def _load_trace_payload(snapshots_dir: pathlib.Path | None, raw_name: str) -> dict[str, object] | None:
+def _load_trace_payload(
+    snapshots_dir: pathlib.Path | None,
+    raw_name: str,
+    stamp_cache: _ValidatedStampCache | None = None,
+) -> _RawJsonBytes | None:
     fname = validate_trace_filename(unquote(raw_name))
-    return _read_bounded_json_object(snapshots_dir, pathlib.Path("traces") / fname, fname)
+    return _read_bounded_json_bytes(snapshots_dir, pathlib.Path("traces") / fname, fname, stamp_cache)
 
 
 def _parse_bins(params: dict[str, list[str]]) -> int:
@@ -190,8 +242,9 @@ def _resolve_snapshot_api(
     snapshots_dir: pathlib.Path | None,
     live_enabled_sources: frozenset[str] | None,
     pipeline_health_cache: PipelineHealthCache | None = None,
-) -> dict[str, object] | None:
-    static_payload = _load_snapshot_payload(snapshots_dir, raw_slug)
+    stamp_cache: _ValidatedStampCache | None = None,
+) -> dict[str, object] | _RawJsonBytes | None:
+    static_payload = _load_snapshot_payload(snapshots_dir, raw_slug, stamp_cache)
     if static_payload is not None:
         return static_payload
     slug = unquote(raw_slug)
@@ -215,15 +268,26 @@ def _dispatch_health(params: dict[str, list[str]], analytics: AnalyticsService) 
     raise ValueError(f"Unsupported health mode: {mode!r}")
 
 
+def _dispatch_stats(params: dict[str, list[str]], analytics: AnalyticsService) -> dict[str, object]:
+    query = _parse_series_query(params, analytics)
+    anchor_raw = _first(params, "anchor")
+    anchor = _parse_utc_ts(anchor_raw, ceil_align=True) if anchor_raw is not None else None
+    return _stats_to_dict(analytics.get_stats(query, anchor_utc=anchor, windows=_first(params, "windows")))
+
+
 def _dispatch_api(
     path: str, params: dict[str, list[str]], analytics: AnalyticsService,
     snapshots_dir: pathlib.Path | None = None, live_enabled_sources: frozenset[str] | None = None,
     pipeline_health_cache: PipelineHealthCache | None = None,
-) -> dict[str, object] | None:
+    stamp_cache: _ValidatedStampCache | None = None,
+) -> dict[str, object] | _RawJsonBytes | None:
     if path.startswith(_TRACE_SNAPSHOT_PREFIX):
-        return _load_trace_payload(snapshots_dir, path[len(_TRACE_SNAPSHOT_PREFIX):])
+        return _load_trace_payload(snapshots_dir, path[len(_TRACE_SNAPSHOT_PREFIX):], stamp_cache)
     if path.startswith(_SNAPSHOT_PREFIX):
-        return _resolve_snapshot_api(path[len(_SNAPSHOT_PREFIX):], analytics, snapshots_dir, live_enabled_sources, pipeline_health_cache)
+        return _resolve_snapshot_api(
+            path[len(_SNAPSHOT_PREFIX):], analytics, snapshots_dir,
+            live_enabled_sources, pipeline_health_cache, stamp_cache,
+        )
     if path == "/api/sources":
         return {"sources": [asdict(s) for s in analytics.list_sources()]}
     if path == "/api/health":
@@ -233,10 +297,7 @@ def _dispatch_api(
     if path == "/api/series":
         return asdict(analytics.get_series(_parse_series_query(params, analytics)))
     if path == "/api/stats":
-        query = _parse_series_query(params, analytics)
-        anchor_raw = _first(params, "anchor")
-        anchor = _parse_utc_ts(anchor_raw, ceil_align=True) if anchor_raw is not None else None
-        return _stats_to_dict(analytics.get_stats(query, anchor_utc=anchor, windows=_first(params, "windows")))
+        return _dispatch_stats(params, analytics)
     if path == "/api/profile":
         return asdict(analytics.get_profile(_parse_series_query(params, analytics), bins=_parse_bins(params)))
     if path == "/api/level-summary":
@@ -263,6 +324,7 @@ class ForecastHttpServer(ThreadingHTTPServer):
         self.snapshots_dir = snapshots_dir.resolve() if snapshots_dir is not None else None
         self.live_enabled_sources = live_enabled_sources
         self.pipeline_health_cache = PipelineHealthCache()
+        self.snapshot_stamp_cache = _ValidatedStampCache()
         self.quiet = quiet
         super().__init__(server_address, ForecastRequestHandler)
 
@@ -309,9 +371,13 @@ class ForecastRequestHandler(BaseHTTPRequestHandler):
                 self.server.snapshots_dir,
                 self.server.live_enabled_sources,
                 self.server.pipeline_health_cache,
+                self.server.snapshot_stamp_cache,
             )
             if payload is None:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+                return
+            if isinstance(payload, _RawJsonBytes):
+                self._send_bytes(HTTPStatus.OK, payload.data, "application/json; charset=utf-8", cache_control="no-store")
                 return
             code = HTTPStatus.SERVICE_UNAVAILABLE if (path == "/api/health" and payload.get("status") == "error") else HTTPStatus.OK
             self._send_json(code, payload)

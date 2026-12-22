@@ -263,10 +263,23 @@ class WebAppTest(unittest.TestCase):
 
         traces_dir = self.snapshots_dir / "traces"
         traces_dir.mkdir()
-        (traces_dir / "active_model_1h--hp-12345678.json").write_text('{"seriesId":"heatpump/fleet_total"}', encoding="utf-8")
+        raw_trace = '{ "seriesId": "heatpump/fleet_total" }\n'
+        trace_file = traces_dir / "active_model_1h--hp-12345678.json"
+        trace_file.write_text(raw_trace, encoding="utf-8")
         r_tr = requests.get(f"{self.base_url}/api/snapshots/traces/active_model_1h--hp-12345678.json", timeout=5)
         self.assertEqual(r_tr.status_code, 200)
-        self.assertEqual(r_tr.json(), {"seriesId": "heatpump/fleet_total"})
+        self.assertEqual(r_tr.text, raw_trace)
+        r_tr2 = requests.get(f"{self.base_url}/api/snapshots/traces/active_model_1h--hp-12345678.json", timeout=5)
+        self.assertEqual(r_tr2.status_code, 200)
+        self.assertEqual(r_tr2.text, raw_trace)
+        (traces_dir / "active_model_1h--nan-12345678.json").write_text('{"x": NaN}', encoding="utf-8")
+        r_nan = requests.get(f"{self.base_url}/api/snapshots/traces/active_model_1h--nan-12345678.json", timeout=5)
+        self.assertEqual(r_nan.status_code, 500)
+        self.assertIn("corrupt", r_nan.json()["error"].lower())
+        trace_file.write_text("{corrupt", encoding="utf-8")
+        r_over = requests.get(f"{self.base_url}/api/snapshots/traces/active_model_1h--hp-12345678.json", timeout=5)
+        self.assertEqual(r_over.status_code, 500)
+        self.assertIn("corrupt", r_over.json()["error"].lower())
         self.assertEqual(requests.get(f"{self.base_url}/api/snapshots/traces/active_model_1h--missing-12345678.json", timeout=5).status_code, 404)
         self.assertEqual(requests.get(f"{self.base_url}/api/snapshots/traces/bad_name.json", timeout=5).status_code, 400)
 

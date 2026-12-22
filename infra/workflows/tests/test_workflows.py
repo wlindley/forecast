@@ -437,6 +437,9 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             calls = log_file.read_text(encoding="utf-8").splitlines()
             self.assertIn("--max-time 60", calls[0])
             self.assertIn("http://127.0.0.1:8080/api/health?mode=ready", calls[0])
+            for sec in ("active_model", "active_model_1h", "active_model_1w", "active_model_1m"):
+                am_call = next(c for c in calls if f"--section {sec} " in f"{c} ")
+                self.assertIn("--timeout 30", am_call)
             ph_call = next(c for c in calls if "--section pipeline_health" in c)
             self.assertIn("--timeout 90", ph_call)
             dg_call = next(c for c in calls if "--section data_granularity" in c)
