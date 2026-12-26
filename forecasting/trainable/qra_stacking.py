@@ -1,0 +1,361 @@
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, fields
+import json
+import math
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy.optimize import minimize
+
+from forecast_common.validation import require_finite_float, require_pos_int
+from forecast_data import INTERVAL_SECONDS
+from forecasting.base import (
+    Forecaster,
+    ForecasterCodec,
+    TrainableForecaster,
+    TrainableForecasterRegistration,
+    validate_fit_inputs,
+    validate_predict_inputs,
+)
+from forecasting.baselines.diurnal_ratio import DiurnalRatioForecaster
+from forecasting.baselines.fixed_kalman_seasonal import FixedKalmanSeasonalForecaster
+from forecasting.baselines.ramp_blended_seasonal import RampBlendedSeasonalForecaster
+from forecasting.models import (
+    ArtifactManifest,
+    Forecast,
+    ForecastContext,
+    ForecasterSpec,
+    ForecastRequest,
+    HistorySpec,
+    SeriesHistory,
+    require_aligned_span,
+)
+from forecasting.trainable._oof_tail import (
+    EvtConformalTail,
+    cold_start_tail,
+    fit_evt_conformal_tail,
+    predict_tail_quantile,
+)
+from forecasting.trainable._series import compute_series_robust_scale, extract_series_grid
+
+QRA_STACKING_MODEL_NAME = "qra_stacking"
+QRA_STACKING_MODEL_VERSION = "1"
+QRA_STACKING_FORMAT_VERSION = "1"
+DEFAULT_QRA_MEMBERS: tuple[str, ...] = (
+    "diurnal_ratio",
+    "ramp_blended_seasonal",
+    "fixed_kalman_seasonal",
+)
+_SECONDS_PER_DAY = 86_400
+
+
+@dataclass(frozen=True)
+class QraStackingConfig:
+
+    members: tuple[str, ...] = DEFAULT_QRA_MEMBERS
+    train_lookback_seconds: int = 45 * _SECONDS_PER_DAY
+    predict_lookback_seconds: int = 35 * _SECONDS_PER_DAY
+    eval_origins: int = 48
+    anchor_quantile: float = 0.95
+    l2_penalty: float = 0.05
+    min_eval_rows: int = 12
+    normalize_by_active_entities: bool = True
+
+    def __post_init__(self) -> None:
+        m_tuple = tuple(self.members)
+        if not m_tuple or any(not isinstance(m, str) or not m.strip() for m in m_tuple):
+            raise ValueError("members must be a non-empty tuple of model names")
+        require_aligned_span(self.train_lookback_seconds, "train_lookback_seconds", allow_zero=False)
+        require_aligned_span(self.predict_lookback_seconds, "predict_lookback_seconds", allow_zero=False)
+        require_pos_int(self.eval_origins, "eval_origins")
+        require_pos_int(self.min_eval_rows, "min_eval_rows")
+        aq = require_finite_float(self.anchor_quantile, "anchor_quantile")
+        l2 = require_finite_float(self.l2_penalty, "l2_penalty")
+        if not (0.5 <= aq <= 0.99) or l2 < 0.0:
+            raise ValueError("Invalid anchor_quantile or l2_penalty")
+        if not isinstance(self.normalize_by_active_entities, bool):
+            raise ValueError("normalize_by_active_entities must be bool")
+        object.__setattr__(self, "members", m_tuple)
+        object.__setattr__(self, "anchor_quantile", aq)
+        object.__setattr__(self, "l2_penalty", l2)
+
+    def to_dict(self) -> dict[str, object]:
+        data: dict[str, object] = {f.name: getattr(self, f.name) for f in fields(self)}
+        data["members"] = list(self.members)
+        return data
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, object]) -> QraStackingConfig:
+        expected = {f.name for f in fields(cls)}
+        if set(data) != expected:
+            raise ValueError(f"Invalid QraStackingConfig keys: {sorted(data)}")
+        norm = dict(data)
+        raw_m = norm["members"]
+        if not isinstance(raw_m, (list, tuple)):
+            raise ValueError("members must be a list or tuple")
+        norm["members"] = tuple(raw_m)
+        return cls(**norm)  # type: ignore[arg-type]
+
+
+def _default_member_instance(name: str) -> Forecaster:
+    if name == "diurnal_ratio":
+        return DiurnalRatioForecaster()
+    if name == "ramp_blended_seasonal":
+        return RampBlendedSeasonalForecaster()
+    if name == "fixed_kalman_seasonal":
+        return FixedKalmanSeasonalForecaster()
+    raise ValueError(f"Unsupported built-in QRA member: {name!r}")
+
+
+def _resolve_members(
+    names: tuple[str, ...], injected: Sequence[Forecaster] | None
+) -> tuple[Forecaster, ...]:
+    if injected is not None:
+        if len(injected) != len(names):
+            raise ValueError("member_forecasters length must match members")
+        return tuple(injected)
+    return tuple(_default_member_instance(n) for n in names)
+
+
+def _slice_context(context: ForecastContext, as_of_utc: int) -> ForecastContext:
+    pts = tuple(p for p in context.target.points if p.timestamp_utc <= as_of_utc)
+    start_utc = pts[0].timestamp_utc if pts else context.target.start_utc
+    hist = SeriesHistory(context.series, start_utc, as_of_utc, pts)
+    return ForecastContext(
+        context.series, as_of_utc, context.timezone, hist,
+        normalize_by_active_entities=context.normalize_by_active_entities,
+    )
+
+
+def _softmax(logits: NDArray[np.float64]) -> NDArray[np.float64]:
+    shifted = logits - float(np.max(logits))
+    ex = np.exp(shifted)
+    return ex / float(np.sum(ex))
+
+
+def _smoothed_pinball(err: NDArray[np.float64], tau: float, eps: float = 0.05) -> float:
+    loss = tau * err + eps * np.logaddexp(0.0, -err / eps)
+    return float(np.mean(loss))
+
+
+def _fit_qra_weights(
+    pred_mat: NDArray[np.float64], actuals: NDArray[np.float64], tau: float, l2_penalty: float
+) -> tuple[NDArray[np.float64], float]:
+    n_members = pred_mat.shape[1]
+    uniform = np.full(n_members, 1.0 / float(n_members), dtype=np.float64)
+
+    def _obj(params: NDArray[np.float64]) -> float:
+        w = _softmax(params[:n_members])
+        bias = float(params[n_members])
+        err = actuals - (pred_mat @ w + bias)
+        reg = l2_penalty * float(np.sum((w - uniform) ** 2)) + 0.01 * bias * bias
+        return _smoothed_pinball(err, tau) + reg
+
+    x0 = np.zeros(n_members + 1, dtype=np.float64)
+    res = minimize(_obj, x0, method="L-BFGS-B", options={"maxiter": 80})
+    return _softmax(res.x[:n_members]), float(res.x[n_members])
+
+
+def _collect_series_oof(
+    ctx: ForecastContext, members: tuple[Forecaster, ...], h_steps: int, horizon_seconds: int,
+    per_ctx: int, config: QraStackingConfig, rows: list[list[float]], acts: list[float], ts_list: list[int],
+) -> None:
+    grid = extract_series_grid(ctx, config.train_lookback_seconds, config.normalize_by_active_entities)
+    if grid.values.size <= h_steps + 24:
+        return
+    r_scale = max(compute_series_robust_scale(grid.values) * grid.scale, 1e-4)
+    lo, hi = max(24, grid.values.size // 3), grid.values.size - h_steps - 1
+    for idx in np.unique(np.linspace(lo, hi, num=min(per_ctx, hi - lo + 1), dtype=np.intp)):
+        fut = float(grid.values[idx + h_steps]) * grid.scale
+        if not math.isfinite(fut):
+            continue
+        origin_ts = int(grid.timestamps_utc[idx])
+        req = ForecastRequest(origin_ts, horizon_seconds, config.anchor_quantile)
+        preds = [m.predict(_slice_context(ctx, origin_ts), req) for m in members]
+        if any(p is None for p in preds):
+            continue
+        rows.append([p.predicted_kw / r_scale for p in preds if p is not None])
+        acts.append(fut / r_scale)
+        ts_list.append(origin_ts)
+
+
+def _collect_member_oof(
+    contexts: Sequence[ForecastContext], members: tuple[Forecaster, ...],
+    horizon_seconds: int, config: QraStackingConfig,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int64]]:
+    h_steps = max(1, horizon_seconds // INTERVAL_SECONDS)
+    per_ctx = max(4, config.eval_origins // max(len(contexts), 1))
+    rows: list[list[float]] = []
+    acts: list[float] = []
+    ts_list: list[int] = []
+    for ctx in contexts:
+        _collect_series_oof(ctx, members, h_steps, horizon_seconds, per_ctx, config, rows, acts, ts_list)
+    if not rows:
+        return np.empty((0, len(members)), dtype=np.float64), np.empty(0, dtype=np.float64), np.empty(0, dtype=np.int64)
+    return np.asarray(rows, dtype=np.float64), np.asarray(acts, dtype=np.float64), np.asarray(ts_list, dtype=np.int64)
+
+
+class QraStackingForecaster(Forecaster):
+
+    def __init__(
+        self,
+        config: QraStackingConfig,
+        *,
+        weights: NDArray[np.float64],
+        bias: float,
+        tail: EvtConformalTail,
+        is_cold_start: bool = False,
+        member_forecasters: Sequence[Forecaster] | None = None,
+    ) -> None:
+        self._config = config
+        self._weights = np.asarray(weights, dtype=np.float64)
+        self._bias = require_finite_float(bias, "bias")
+        self._tail = tail
+        self._is_cold_start = is_cold_start
+        self._members = _resolve_members(config.members, member_forecasters)
+        max_lb = max([config.predict_lookback_seconds, *(m.spec.history.lookback_seconds for m in self._members)])
+        self._spec = ForecasterSpec(
+            name=QRA_STACKING_MODEL_NAME,
+            version=QRA_STACKING_MODEL_VERSION,
+            history=HistorySpec(lookback_seconds=max_lb),
+            description="Quantile Regression Averaging stacker with EVT-conformal upper-tail calibration.",
+        )
+
+    @property
+    def spec(self) -> ForecasterSpec:
+        return self._spec
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "config": self._config.to_dict(),
+            "weights": self._weights.tolist(),
+            "bias": self._bias,
+            "tail": self._tail.to_dict(),
+            "is_cold_start": self._is_cold_start,
+        }
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        validate_predict_inputs(context, request)
+        req_anchor = ForecastRequest(request.origin_utc, request.horizon_seconds, self._config.anchor_quantile)
+        valid_preds: list[float] = []
+        valid_w: list[float] = []
+        for member, w in zip(self._members, self._weights, strict=True):
+            fc = member.predict(context, req_anchor)
+            if fc is not None:
+                valid_preds.append(fc.predicted_kw)
+                valid_w.append(float(w))
+        if not valid_preds:
+            return None
+        w_arr = np.asarray(valid_w, dtype=np.float64)
+        w_sum = float(np.sum(w_arr))
+        w_norm = w_arr / w_sum if w_sum > 0.0 else np.full(w_arr.size, 1.0 / float(w_arr.size))
+        grid = extract_series_grid(
+            context, self._config.predict_lookback_seconds, self._config.normalize_by_active_entities
+        )
+        r_scale = max(compute_series_robust_scale(grid.values) * grid.scale, 1e-4)
+        combo = float(np.dot(w_norm, np.asarray(valid_preds, dtype=np.float64)))
+        z_q = predict_tail_quantile(self._tail, request.target_quantile)
+        pred_kw = combo + (self._bias + z_q) * r_scale
+        meta = (("cold_start", str(self._is_cold_start).lower()), ("active_members", str(len(valid_preds))))
+        return Forecast(
+            context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
+            pred_kw, self._spec.name, self._spec.version, meta,
+        )
+
+
+class QraStackingTrainable(TrainableForecaster):
+
+    def __init__(
+        self,
+        config: QraStackingConfig | None = None,
+        *,
+        member_forecasters: Sequence[Forecaster] | None = None,
+        **overrides: object,
+    ) -> None:
+        base = QraStackingConfig() if config is None else config
+        self._config = QraStackingConfig(**{**base.to_dict(), **overrides}) if overrides else base  # type: ignore[arg-type]
+        self._members = _resolve_members(self._config.members, member_forecasters)
+        max_lb = max([self._config.predict_lookback_seconds, *(m.spec.history.lookback_seconds for m in self._members)])
+        self._spec = ForecasterSpec(
+            name=QRA_STACKING_MODEL_NAME,
+            version=QRA_STACKING_MODEL_VERSION,
+            history=HistorySpec(lookback_seconds=max_lb),
+            description="Quantile Regression Averaging stacker with EVT-conformal upper-tail calibration.",
+        )
+        self._train_history = HistorySpec(lookback_seconds=self._config.train_lookback_seconds)
+
+    @property
+    def spec(self) -> ForecasterSpec:
+        return self._spec
+
+    @property
+    def train_history(self) -> HistorySpec:
+        return self._train_history
+
+    def fit(
+        self, training_contexts: Sequence[ForecastContext], *, horizon_seconds: int, target_quantile: float = 0.999
+    ) -> Forecaster:
+        contexts = validate_fit_inputs(
+            training_contexts, horizon_seconds=horizon_seconds, target_quantile=target_quantile
+        )
+        pred_mat, acts, ts_arr = _collect_member_oof(contexts, self._members, horizon_seconds, self._config)
+        n_m = len(self._members)
+        if acts.size < self._config.min_eval_rows:
+            uniform = np.full(n_m, 1.0 / float(n_m), dtype=np.float64)
+            return QraStackingForecaster(
+                self._config, weights=uniform, bias=0.0, tail=cold_start_tail(0.25),
+                is_cold_start=True, member_forecasters=self._members,
+            )
+        weights, bias = _fit_qra_weights(pred_mat, acts, self._config.anchor_quantile, self._config.l2_penalty)
+        residuals = acts - (pred_mat @ weights + bias)
+        tail = fit_evt_conformal_tail(residuals, ts_arr, cluster_gap_seconds=horizon_seconds)
+        return QraStackingForecaster(
+            self._config, weights=weights, bias=bias, tail=tail,
+            is_cold_start=False, member_forecasters=self._members,
+        )
+
+
+class QraStackingCodec(ForecasterCodec):
+
+    @property
+    def model_name(self) -> str:
+        return QRA_STACKING_MODEL_NAME
+
+    @property
+    def model_version(self) -> str:
+        return QRA_STACKING_MODEL_VERSION
+
+    @property
+    def format_version(self) -> str:
+        return QRA_STACKING_FORMAT_VERSION
+
+    def serialize(self, forecaster: Forecaster) -> bytes:
+        if not isinstance(forecaster, QraStackingForecaster):
+            raise TypeError(f"Expected QraStackingForecaster, got {type(forecaster).__name__}")
+        return json.dumps(forecaster.to_payload(), sort_keys=True).encode("utf-8")
+
+    def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> QraStackingForecaster:
+        del manifest
+        data = json.loads(payload.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Invalid QraStackingForecaster payload")
+        return QraStackingForecaster(
+            config=QraStackingConfig.from_dict(data["config"]),
+            weights=np.asarray(data["weights"], dtype=np.float64),
+            bias=require_finite_float(data["bias"], "bias"),
+            tail=EvtConformalTail.from_dict(data["tail"]),
+            is_cold_start=bool(data.get("is_cold_start", False)),
+        )
+
+
+def _build_qra_stacking(params: Mapping[str, object]) -> TrainableForecaster:
+    return QraStackingTrainable(None, member_forecasters=None, **params) if params else QraStackingTrainable()
+
+
+REGISTRATION = TrainableForecasterRegistration(
+    spec=QraStackingTrainable().spec,
+    factory=_build_qra_stacking,
+    codecs=(QraStackingCodec(),),
+)
