@@ -20,7 +20,7 @@ from forecasting.base import (
 from forecasting.models import ForecasterSpec
 
 _TModel = TypeVar("_TModel", Forecaster, TrainableForecaster)
-_BUILTIN_PACKAGES: tuple[str, ...] = ("forecasting.baselines",)
+_BUILTIN_PACKAGES: tuple[str, ...] = ("forecasting.baselines", "forecasting.trainable")
 
 
 def _register_entry(
