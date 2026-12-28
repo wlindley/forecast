@@ -366,7 +366,8 @@ class PlanIncrementalRunTest(unittest.TestCase):
 
     def test_trainable_mode_pins_to_canonical_window_and_validates_errors(self) -> None:
         empty_train = plan_incremental_run(
-            RunMode.TRAIN_AND_VERIFY, default_registry(), None, series_ids=CANONICAL_SERIES, repo_root=REPO_ROOT,
+            RunMode.TRAIN_AND_VERIFY, default_registry(model_names=("persistence",)), None,
+            series_ids=CANONICAL_SERIES, repo_root=REPO_ROOT,
         )
         self.assertTrue(empty_train.is_empty)
         self.assertIn("(none registered)", format_incremental_skip_markdown(empty_train))

@@ -403,7 +403,7 @@ class CliRunEndToEndTest(unittest.TestCase):
                     "--series", "heatpump/fleet_total", "--data-dir", str(self.data_dir),
                     "--out-dir", str(root / "empty_trainable"),
                 ],
-                forecaster_registry=default_registry(),
+                forecaster_registry=default_registry(model_names=("persistence",)),
             )
             self.assertNotEqual(ecode2, 0)
             self.assertIn("no trainable forecasters registered", eerr2)
@@ -551,7 +551,7 @@ class CliRunEndToEndTest(unittest.TestCase):
                     "--initial-train-days", "4", "--stride-seconds", "3600",
                     "--out-dir", str(root / "empty_tr"),
                 ],
-                env=env, object_store=obj_store,
+                env=env, forecaster_registry=fast_reg, object_store=obj_store,
             )
             self.assertEqual(c_empty, 0, err_empty)
             self.assertIn("Incremental backtest skipped", out_empty)
