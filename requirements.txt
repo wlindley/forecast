@@ -8,6 +8,7 @@ numpy>=2.0,<3
 scipy>=1.14,<2
 statsmodels>=0.14,<1
 arch>=7.0,<10
+lightgbm>=4.5,<5
 PyYAML>=6.0,<7
 
 # Time-series foundation models (CPU-only PyTorch wheel on Linux to avoid multi-GB CUDA downloads).
