@@ -20,6 +20,7 @@ from forecasting.base import (
     validate_fit_inputs,
     validate_predict_inputs,
 )
+from forecasting.baselines._tail_math import compute_smoothed_tod_sigma
 from forecasting.models import (
     ArtifactManifest,
     Forecast,
@@ -32,8 +33,11 @@ from forecasting.models import (
 from forecasting.trainable._oof_tail import (
     EvtConformalTail,
     cold_start_tail,
-    fit_evt_conformal_tail,
+    deserialize_series_tails,
+    fit_per_series_tails,
     predict_tail_quantile,
+    select_series_tail,
+    serialize_series_tails,
 )
 from forecasting.trainable._series import (
     SLOTS_PER_DAY,
@@ -87,8 +91,7 @@ class FittedKalmanConfig:
 
 def _kalman_horizon_factors(phi: float, level_snr: float, slope_snr: float, h_steps: int) -> tuple[float, float]:
     a_h = (phi * (1.0 - phi**h_steps) / (1.0 - phi)) if abs(1.0 - phi) > 1e-6 else float(h_steps)
-    p00, p01, p11 = 0.0, 0.0, 0.0
-    phi2 = phi * phi
+    p00, p01, p11, phi2 = 0.0, 0.0, 0.0, phi * phi
     for _ in range(min(h_steps, 4096)):
         p00 = p00 + 2.0 * phi * p01 + phi2 * p11 + level_snr
         p01 = phi * (p01 + phi * p11)
@@ -125,34 +128,36 @@ def _filter_kalman(
     return lvl, slp, p00, p01, p11
 
 
-def _collect_innovations(
+def _collect_tod_innovations(
     residuals: NDArray[np.float64],
     timestamps_utc: NDArray[np.int64],
-    sigma_obs: float,
+    tod_slots: NDArray[np.intp],
     phi: float,
     level_snr: float,
     slope_snr: float,
     h_steps: int,
     burn_steps: int,
     stride_steps: int,
-) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
+) -> tuple[NDArray[np.float64], NDArray[np.int64], NDArray[np.float64]]:
     if residuals.size <= burn_steps + h_steps:
-        return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.int64)
+        return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.int64), np.ones(SLOTS_PER_DAY, dtype=np.float64)
     lvl, slp, p00, p01, p11 = _filter_kalman(residuals, phi, level_snr, slope_snr)
     a_h, c_h = _kalman_horizon_factors(phi, level_snr, slope_snr, h_steps)
     idx = np.arange(burn_steps, residuals.size - h_steps, stride_steps, dtype=np.intp)
-    fut = residuals[idx + h_steps]
-    pred = lvl[idx] + a_h * slp[idx]
+    fut, pred = residuals[idx + h_steps], lvl[idx] + a_h * slp[idx]
     p_norm = np.maximum(p00[idx] + 2.0 * a_h * p01[idx] + (a_h * a_h) * p11[idx] + c_h, 1.0)
-    std = np.maximum(sigma_obs * np.sqrt(p_norm), _SIGMA_EPS)
     mask = np.isfinite(fut) & np.isfinite(pred)
-    return ((fut[mask] - pred[mask]) / std[mask]), timestamps_utc[idx[mask]]
+    raw_err = (fut[mask] - pred[mask]) / np.sqrt(p_norm[mask])
+    tgt_tod = tod_slots[idx[mask] + h_steps]
+    sigma_tod, sigma_g = compute_smoothed_tod_sigma(raw_err, tgt_tod, stride_steps=stride_steps)
+    denom = np.maximum(sigma_tod[tgt_tod] if sigma_g > _SIGMA_EPS else np.ones_like(raw_err), _SIGMA_EPS)
+    return raw_err / denom, timestamps_utc[idx[mask]], sigma_tod
 
 
 def _prepare_training_residuals(
     contexts: Sequence[ForecastContext], config: FittedKalmanConfig
-) -> list[tuple[NDArray[np.float64], NDArray[np.int64], float]]:
-    prepared: list[tuple[NDArray[np.float64], NDArray[np.int64], float]] = []
+) -> list[tuple[str, NDArray[np.float64], NDArray[np.int64], NDArray[np.intp]]]:
+    prepared: list[tuple[str, NDArray[np.float64], NDArray[np.int64], NDArray[np.intp]]] = []
     for ctx in contexts:
         grid = extract_series_grid(ctx, config.train_lookback_seconds, config.normalize_by_active_entities)
         if grid.values.size < 16:
@@ -160,25 +165,21 @@ def _prepare_training_residuals(
         lt = local_time_features(grid.timestamps_utc, ZoneInfo(ctx.timezone))
         profile = build_diurnal_profile(lt.tod_slots, lt.is_weekend, grid.values)
         buckets = lt.is_weekend * SLOTS_PER_DAY + lt.tod_slots
-        res = grid.values - profile.buckets[buckets]
-        sigma_obs = compute_series_robust_scale(np.diff(res[np.isfinite(res)])) / math.sqrt(2.0)
-        prepared.append((res, grid.timestamps_utc, max(sigma_obs, _SIGMA_EPS)))
+        prepared.append((ctx.series.canonical_id, grid.values - profile.buckets[buckets], grid.timestamps_utc, lt.tod_slots))
     return prepared
 
 
 def _kalman_objective(
     params: NDArray[np.float64],
-    prepared: Sequence[tuple[NDArray[np.float64], NDArray[np.int64], float]],
-    h_steps: int,
-    burn_steps: int,
-    stride_steps: int,
+    prepared: Sequence[tuple[str, NDArray[np.float64], NDArray[np.int64], NDArray[np.intp]]],
+    h_steps: int, burn_steps: int, stride_steps: int,
 ) -> float:
     phi = float(1.0 / (1.0 + math.exp(-float(params[0])))) * 0.98
     level_snr = math.exp(float(np.clip(params[1], -6.0, 2.0)))
     slope_snr = math.exp(float(np.clip(params[2], -9.0, 0.0)))
     total_loss, count = 0.0, 0
-    for res, ts, sig in prepared:
-        z, _ = _collect_innovations(res, ts, sig, phi, level_snr, slope_snr, h_steps, burn_steps, stride_steps)
+    for _, res, ts, tods in prepared:
+        z, _, _ = _collect_tod_innovations(res, ts, tods, phi, level_snr, slope_snr, h_steps, burn_steps, stride_steps)
         if z.size > 0:
             total_loss += float(np.sum(np.minimum(z * z, 25.0)))
             count += int(z.size)
@@ -186,10 +187,8 @@ def _kalman_objective(
 
 
 def _fit_kalman_params(
-    prepared: Sequence[tuple[NDArray[np.float64], NDArray[np.int64], float]],
-    h_steps: int,
-    burn_steps: int,
-    stride_steps: int,
+    prepared: Sequence[tuple[str, NDArray[np.float64], NDArray[np.int64], NDArray[np.intp]]],
+    h_steps: int, burn_steps: int, stride_steps: int,
 ) -> tuple[float, float, float]:
     x0 = np.array([2.2, -1.4, -3.9], dtype=np.float64)
     res = minimize(
@@ -198,9 +197,7 @@ def _fit_kalman_params(
     )
     p = res.x
     phi = min(0.98, max(0.05, float(1.0 / (1.0 + math.exp(-float(p[0])))) * 0.98))
-    level_snr = math.exp(float(np.clip(p[1], -6.0, 2.0)))
-    slope_snr = math.exp(float(np.clip(p[2], -9.0, 0.0)))
-    return phi, level_snr, slope_snr
+    return phi, math.exp(float(np.clip(p[1], -6.0, 2.0))), math.exp(float(np.clip(p[2], -9.0, 0.0)))
 
 
 class FittedKalmanSeasonalForecaster(Forecaster):
@@ -213,6 +210,7 @@ class FittedKalmanSeasonalForecaster(Forecaster):
         level_snr: float,
         slope_snr: float,
         tail: EvtConformalTail,
+        series_tails: Mapping[str, EvtConformalTail] | None = None,
         is_cold_start: bool = False,
     ) -> None:
         self._config = config
@@ -220,12 +218,13 @@ class FittedKalmanSeasonalForecaster(Forecaster):
         self._level_snr = require_finite_float(level_snr, "level_snr")
         self._slope_snr = require_finite_float(slope_snr, "slope_snr")
         self._tail = tail
+        self._series_tails = dict(series_tails or {})
         self._is_cold_start = is_cold_start
         self._spec = ForecasterSpec(
             name=FITTED_KALMAN_MODEL_NAME,
             version=FITTED_KALMAN_MODEL_VERSION,
             history=HistorySpec(lookback_seconds=config.predict_lookback_seconds),
-            description="Fitted 2-state local linear trend Kalman seasonal model with EVT-conformal tail.",
+            description="Fitted 2-state local linear trend Kalman seasonal model with per-series ToD EVT tail.",
         )
 
     @property
@@ -243,8 +242,27 @@ class FittedKalmanSeasonalForecaster(Forecaster):
             "level_snr": self._level_snr,
             "slope_snr": self._slope_snr,
             "tail": self._tail.to_dict(),
+            "series_tails": serialize_series_tails(self._series_tails),
             "is_cold_start": self._is_cold_start,
         }
+
+    def _predict_point_and_std(
+        self, res: NDArray[np.float64], timestamps_utc: NDArray[np.int64],
+        tod_slots: NDArray[np.intp], h_steps: int, tgt_tod: int,
+    ) -> tuple[float, float]:
+        burn_steps = self._config.burn_in_seconds // INTERVAL_SECONDS
+        stride_steps = max(1, self._config.innovation_stride_seconds // INTERVAL_SECONDS)
+        z_local, _, sigma_tod = _collect_tod_innovations(
+            res, timestamps_utc, tod_slots, self._phi, self._level_snr, self._slope_snr,
+            h_steps, burn_steps, stride_steps,
+        )
+        lvl, slp, p00, p01, p11 = _filter_kalman(res, self._phi, self._level_snr, self._slope_snr)
+        a_h, c_h = _kalman_horizon_factors(self._phi, self._level_snr, self._slope_snr, h_steps)
+        sigma_use = float(sigma_tod[tgt_tod]) if z_local.size >= 8 else max(
+            compute_series_robust_scale(np.diff(res[np.isfinite(res)])) / math.sqrt(2.0), _SIGMA_EPS
+        )
+        p_norm = max(float(p00[-1] + 2.0 * a_h * p01[-1] + a_h * a_h * p11[-1] + c_h), 1.0)
+        return float(lvl[-1] + a_h * slp[-1]), sigma_use * math.sqrt(p_norm)
 
     def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
         validate_predict_inputs(context, request)
@@ -259,23 +277,33 @@ class FittedKalmanSeasonalForecaster(Forecaster):
         tz = ZoneInfo(context.timezone)
         lt = local_time_features(grid.timestamps_utc, tz)
         profile = build_diurnal_profile(lt.tod_slots, lt.is_weekend, grid.values)
-        buckets = lt.is_weekend * SLOTS_PER_DAY + lt.tod_slots
-        res = grid.values - profile.buckets[buckets]
-        sigma_obs = max(compute_series_robust_scale(np.diff(res[np.isfinite(res)])) / math.sqrt(2.0), _SIGMA_EPS)
-        lvl, slp, p00, p01, p11 = _filter_kalman(res, self._phi, self._level_snr, self._slope_snr)
+        res = grid.values - profile.buckets[lt.is_weekend * SLOTS_PER_DAY + lt.tod_slots]
         h_steps = max(1, (request.target_utc - context.as_of_utc) // INTERVAL_SECONDS)
-        a_h, c_h = _kalman_horizon_factors(self._phi, self._level_snr, self._slope_snr, h_steps)
-        tgt_bucket, _, _, _ = local_bucket_for_ts(request.target_utc, tz)
-        seas_tgt = float(profile.buckets[tgt_bucket])
-        r_hat = float(lvl[-1] + a_h * slp[-1])
-        pred_std = sigma_obs * math.sqrt(max(float(p00[-1] + 2.0 * a_h * p01[-1] + a_h * a_h * p11[-1] + c_h), 1.0))
-        z_q = predict_tail_quantile(self._tail, request.target_quantile)
-        pred_kw = (seas_tgt + r_hat + pred_std * z_q) * grid.scale
+        tgt_bucket, tgt_tod, _, _ = local_bucket_for_ts(request.target_utc, tz)
+        r_hat, pred_std = self._predict_point_and_std(res, grid.timestamps_utc, lt.tod_slots, h_steps, tgt_tod)
+        tail = select_series_tail(context.series.canonical_id, self._series_tails, self._tail)
+        pred_kw = (float(profile.buckets[tgt_bucket]) + r_hat + pred_std * predict_tail_quantile(tail, request.target_quantile)) * grid.scale
+        meta = (("cold_start", str(self._is_cold_start).lower()), ("staleness_seconds", str(staleness)))
         return Forecast(
             context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
-            pred_kw, self._spec.name, self._spec.version,
-            (("cold_start", str(self._is_cold_start).lower()), ("staleness_seconds", str(staleness))),
+            pred_kw, self._spec.name, self._spec.version, meta,
         )
+
+
+def _gather_series_innovations(
+    prepared: Sequence[tuple[str, NDArray[np.float64], NDArray[np.int64], NDArray[np.intp]]],
+    phi: float, level_snr: float, slope_snr: float, h_steps: int, burn_steps: int, stride_steps: int,
+) -> tuple[list[NDArray[np.float64]], list[NDArray[np.int64]], list[str]]:
+    z_parts: list[NDArray[np.float64]] = []
+    ts_parts: list[NDArray[np.int64]] = []
+    sids: list[str] = []
+    for sid, res, ts, tods in prepared:
+        z, t_arr, _ = _collect_tod_innovations(res, ts, tods, phi, level_snr, slope_snr, h_steps, burn_steps, stride_steps)
+        if z.size > 0:
+            z_parts.append(z)
+            ts_parts.append(t_arr)
+            sids.extend([sid] * int(z.size))
+    return z_parts, ts_parts, sids
 
 
 class FittedKalmanSeasonalTrainable(TrainableForecaster):
@@ -287,7 +315,7 @@ class FittedKalmanSeasonalTrainable(TrainableForecaster):
             name=FITTED_KALMAN_MODEL_NAME,
             version=FITTED_KALMAN_MODEL_VERSION,
             history=HistorySpec(lookback_seconds=self._config.predict_lookback_seconds),
-            description="Fitted 2-state local linear trend Kalman seasonal model with EVT-conformal tail.",
+            description="Fitted 2-state local linear trend Kalman seasonal model with per-series ToD EVT tail.",
         )
         self._train_history = HistorySpec(lookback_seconds=self._config.train_lookback_seconds)
 
@@ -307,27 +335,25 @@ class FittedKalmanSeasonalTrainable(TrainableForecaster):
         )
         h_steps = max(1, horizon_seconds // INTERVAL_SECONDS)
         burn_steps = self._config.burn_in_seconds // INTERVAL_SECONDS
-        stride_sec = max(self._config.innovation_stride_seconds, min(horizon_seconds, 10_800))
-        stride_steps = max(1, stride_sec // INTERVAL_SECONDS)
+        stride_steps = max(1, max(self._config.innovation_stride_seconds, min(horizon_seconds, 10_800)) // INTERVAL_SECONDS)
         prepared = _prepare_training_residuals(contexts, self._config)
-        z_parts: list[NDArray[np.float64]] = []
-        ts_parts: list[NDArray[np.int64]] = []
         phi, level_snr, slope_snr = (
             _fit_kalman_params(prepared, h_steps, burn_steps, stride_steps) if prepared else (0.90, 0.25, 0.02)
         )
-        for res, ts, sig in prepared:
-            z, t_arr = _collect_innovations(res, ts, sig, phi, level_snr, slope_snr, h_steps, burn_steps, stride_steps)
-            if z.size > 0:
-                z_parts.append(z)
-                ts_parts.append(t_arr)
+        z_parts, ts_parts, sids = _gather_series_innovations(
+            prepared, phi, level_snr, slope_snr, h_steps, burn_steps, stride_steps
+        )
         if not z_parts or sum(int(a.size) for a in z_parts) < self._config.min_train_samples:
             return FittedKalmanSeasonalForecaster(
                 self._config, phi=phi, level_snr=level_snr, slope_snr=slope_snr,
                 tail=cold_start_tail(1.0), is_cold_start=True,
             )
-        tail = fit_evt_conformal_tail(np.concatenate(z_parts), np.concatenate(ts_parts), cluster_gap_seconds=horizon_seconds)
+        global_tail, series_tails = fit_per_series_tails(
+            np.concatenate(z_parts), np.concatenate(ts_parts), sids, cluster_gap_seconds=horizon_seconds
+        )
         return FittedKalmanSeasonalForecaster(
-            self._config, phi=phi, level_snr=level_snr, slope_snr=slope_snr, tail=tail, is_cold_start=False
+            self._config, phi=phi, level_snr=level_snr, slope_snr=slope_snr,
+            tail=global_tail, series_tails=series_tails, is_cold_start=False,
         )
 
 
@@ -361,6 +387,7 @@ class FittedKalmanSeasonalCodec(ForecasterCodec):
             level_snr=require_finite_float(data["level_snr"], "level_snr"),
             slope_snr=require_finite_float(data["slope_snr"], "slope_snr"),
             tail=EvtConformalTail.from_dict(data["tail"]),
+            series_tails=deserialize_series_tails(data.get("series_tails")),
             is_cold_start=bool(data.get("is_cold_start", False)),
         )
 
