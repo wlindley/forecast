@@ -33,9 +33,12 @@ from forecasting.trainable._features import build_direct_dataset, build_feature_
 from forecasting.trainable._oof_tail import (
     EvtConformalTail,
     cold_start_tail,
-    fit_evt_conformal_tail,
+    deserialize_series_tails,
+    fit_per_series_tails,
     make_time_blocked_folds,
     predict_tail_quantile,
+    select_series_tail,
+    serialize_series_tails,
 )
 from forecasting.trainable._series import (
     build_diurnal_profile,
@@ -106,8 +109,7 @@ def _train_lgb_booster(
         "verbosity": -1,
         "force_col_wise": True,
     }
-    ds = lgb.Dataset(x, label=y, free_raw_data=False)
-    return lgb.train(params, ds, num_boost_round=num_rounds)
+    return lgb.train(params, lgb.Dataset(x, label=y, free_raw_data=False), num_boost_round=num_rounds)
 
 
 def _oof_gbdt_residuals(
@@ -121,8 +123,7 @@ def _oof_gbdt_residuals(
         if fold.train_idx.size < 16:
             continue
         booster = _train_lgb_booster(x[fold.train_idx], y[fold.train_idx], "huber", config.num_boost_round, config)
-        pred = np.asarray(booster.predict(x[fold.val_idx]), dtype=np.float64)
-        oof_e.append(y[fold.val_idx] - pred)
+        oof_e.append(y[fold.val_idx] - np.asarray(booster.predict(x[fold.val_idx]), dtype=np.float64))
         oof_idx.append(fold.val_idx)
     if not oof_e:
         booster = _train_lgb_booster(x, y, "huber", config.num_boost_round, config)
@@ -140,6 +141,7 @@ class LstGbdtEvtForecaster(Forecaster):
         scale_model_str: str | None,
         scale_floor: float,
         tail: EvtConformalTail,
+        series_tails: Mapping[str, EvtConformalTail] | None = None,
         is_cold_start: bool = False,
     ) -> None:
         self._config = config
@@ -149,12 +151,13 @@ class LstGbdtEvtForecaster(Forecaster):
         self._scale_booster: Any = lgb.Booster(model_str=scale_model_str) if scale_model_str else None
         self._scale_floor = max(require_finite_float(scale_floor, "scale_floor"), 1e-4)
         self._tail = tail
+        self._series_tails = dict(series_tails or {})
         self._is_cold_start = is_cold_start
         self._spec = ForecasterSpec(
             name=LST_GBDT_MODEL_NAME,
             version=LST_GBDT_MODEL_VERSION,
             history=HistorySpec(lookback_seconds=config.predict_lookback_seconds),
-            description="Location-Scale-Tail LightGBM forecaster with EVT-conformal upper tail.",
+            description="Location-Scale-Tail LightGBM forecaster with per-series EVT-conformal upper tail.",
         )
 
     @property
@@ -168,6 +171,7 @@ class LstGbdtEvtForecaster(Forecaster):
             "scale_model_str": self._scale_model_str,
             "scale_floor": self._scale_floor,
             "tail": self._tail.to_dict(),
+            "series_tails": serialize_series_tails(self._series_tails),
             "is_cold_start": self._is_cold_start,
         }
 
@@ -191,10 +195,9 @@ class LstGbdtEvtForecaster(Forecaster):
         )
         x_row = row.reshape(1, -1)
         mu_norm = 0.0 if self._loc_booster is None else float(self._loc_booster.predict(x_row)[0])
-        sig_raw = 1.0 if self._scale_booster is None else float(self._scale_booster.predict(x_row)[0])
-        sig_norm = max(sig_raw, self._scale_floor)
-        z_q = predict_tail_quantile(self._tail, request.target_quantile)
-        pred_kw = (baseline + (mu_norm + sig_norm * z_q) * r_scale) * grid.scale
+        sig_norm = max(1.0 if self._scale_booster is None else float(self._scale_booster.predict(x_row)[0]), self._scale_floor)
+        tail = select_series_tail(context.series.canonical_id, self._series_tails, self._tail)
+        pred_kw = (baseline + (mu_norm + sig_norm * predict_tail_quantile(tail, request.target_quantile)) * r_scale) * grid.scale
         meta = (("cold_start", str(self._is_cold_start).lower()), ("staleness_seconds", str(staleness)))
         return Forecast(
             context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
@@ -211,7 +214,7 @@ class LstGbdtEvtTrainable(TrainableForecaster):
             name=LST_GBDT_MODEL_NAME,
             version=LST_GBDT_MODEL_VERSION,
             history=HistorySpec(lookback_seconds=self._config.predict_lookback_seconds),
-            description="Location-Scale-Tail LightGBM forecaster with EVT-conformal upper tail.",
+            description="Location-Scale-Tail LightGBM forecaster with per-series EVT-conformal upper tail.",
         )
         self._train_history = HistorySpec(lookback_seconds=self._config.train_lookback_seconds)
 
@@ -236,20 +239,22 @@ class LstGbdtEvtTrainable(TrainableForecaster):
         if ds.targets.size < self._config.min_train_rows:
             return LstGbdtEvtForecaster(
                 self._config, loc_model_str=None, scale_model_str=None,
-                scale_floor=0.25, tail=cold_start_tail(1.0), is_cold_start=True,
+                scale_floor=0.05, tail=cold_start_tail(1.0), is_cold_start=True,
             )
         loc_booster = _train_lgb_booster(ds.features, ds.targets, "huber", self._config.num_boost_round, self._config)
         oof_e, oof_idx = _oof_gbdt_residuals(ds.features, ds.targets, ds.timestamps_utc, horizon_seconds, self._config)
         pos_e = np.maximum(oof_e, 0.0) * math.sqrt(2.0 * math.pi)
-        global_scale = max(float(np.mean(pos_e)), float(np.std(oof_e)), 1e-4)
-        scale_floor = max(0.25 * global_scale, 1e-4)
+        scale_floor = max(0.05 * max(float(np.mean(pos_e)), float(np.std(oof_e)), 1e-4), 1e-4)
         sc_booster = _train_lgb_booster(ds.features[oof_idx], pos_e, "regression", self._config.scale_boost_round, self._config)
         pred_sc = np.maximum(np.asarray(sc_booster.predict(ds.features[oof_idx]), dtype=np.float64), scale_floor)
-        tail = fit_evt_conformal_tail(oof_e / pred_sc, ds.timestamps_utc[oof_idx], cluster_gap_seconds=horizon_seconds)
+        sids = [contexts[int(i)].series.canonical_id for i in ds.series_indices[oof_idx]]
+        global_tail, series_tails = fit_per_series_tails(
+            oof_e / pred_sc, ds.timestamps_utc[oof_idx], sids, cluster_gap_seconds=horizon_seconds
+        )
         return LstGbdtEvtForecaster(
             self._config, loc_model_str=loc_booster.model_to_string(),
             scale_model_str=sc_booster.model_to_string(), scale_floor=scale_floor,
-            tail=tail, is_cold_start=False,
+            tail=global_tail, series_tails=series_tails, is_cold_start=False,
         )
 
 
@@ -277,14 +282,14 @@ class LstGbdtEvtCodec(ForecasterCodec):
         data = json.loads(payload.decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError("Invalid LstGbdtEvtForecaster payload")
-        loc_str = data.get("loc_model_str")
-        sc_str = data.get("scale_model_str")
+        loc_str, sc_str = data.get("loc_model_str"), data.get("scale_model_str")
         return LstGbdtEvtForecaster(
             config=LstGbdtEvtConfig.from_dict(data["config"]),
             loc_model_str=str(loc_str) if loc_str is not None else None,
             scale_model_str=str(sc_str) if sc_str is not None else None,
             scale_floor=require_finite_float(data["scale_floor"], "scale_floor"),
             tail=EvtConformalTail.from_dict(data["tail"]),
+            series_tails=deserialize_series_tails(data.get("series_tails")),
             is_cold_start=bool(data.get("is_cold_start", False)),
         )
 

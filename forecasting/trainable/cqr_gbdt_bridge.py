@@ -32,8 +32,11 @@ from forecasting.trainable._features import build_direct_dataset, build_feature_
 from forecasting.trainable._oof_tail import (
     EvtConformalTail,
     cold_start_tail,
-    fit_evt_conformal_tail,
+    deserialize_series_tails,
+    fit_per_series_tails,
     predict_tail_quantile,
+    select_series_tail,
+    serialize_series_tails,
 )
 from forecasting.trainable._series import (
     build_diurnal_profile,
@@ -109,8 +112,7 @@ def _train_quantile_booster(
         "verbosity": -1,
         "force_col_wise": True,
     }
-    ds = lgb.Dataset(x, label=y, free_raw_data=False)
-    return lgb.train(params, ds, num_boost_round=config.num_boost_round)
+    return lgb.train(params, lgb.Dataset(x, label=y, free_raw_data=False), num_boost_round=config.num_boost_round)
 
 
 def _split_train_cal(
@@ -121,9 +123,7 @@ def _split_train_cal(
         return np.empty(0, dtype=np.intp), np.empty(0, dtype=np.intp)
     split_pos = max(1, int(round(uniq.size * (1.0 - cal_fraction))))
     cal_start = int(uniq[min(split_pos, uniq.size - 1)])
-    tr_idx = np.flatnonzero(ts <= cal_start - embargo_seconds)
-    cal_idx = np.flatnonzero(ts >= cal_start)
-    return tr_idx, cal_idx
+    return np.flatnonzero(ts <= cal_start - embargo_seconds), np.flatnonzero(ts >= cal_start)
 
 
 class CqrGbdtBridgeForecaster(Forecaster):
@@ -136,6 +136,7 @@ class CqrGbdtBridgeForecaster(Forecaster):
         qhi_model_str: str | None,
         spread_floor: float,
         tail: EvtConformalTail,
+        series_tails: Mapping[str, EvtConformalTail] | None = None,
         is_cold_start: bool = False,
     ) -> None:
         self._config = config
@@ -145,12 +146,13 @@ class CqrGbdtBridgeForecaster(Forecaster):
         self._qhi_booster: Any = lgb.Booster(model_str=qhi_model_str) if qhi_model_str else None
         self._spread_floor = max(require_finite_float(spread_floor, "spread_floor"), 1e-4)
         self._tail = tail
+        self._series_tails = dict(series_tails or {})
         self._is_cold_start = is_cold_start
         self._spec = ForecasterSpec(
             name=CQR_GBDT_MODEL_NAME,
             version=CQR_GBDT_MODEL_VERSION,
             history=HistorySpec(lookback_seconds=config.predict_lookback_seconds),
-            description="Conformalized Quantile Regression LightGBM bridged to extreme quantiles via GPD.",
+            description="Conformalized Quantile Regression LightGBM with per-series GPD bridge.",
         )
 
     @property
@@ -164,6 +166,7 @@ class CqrGbdtBridgeForecaster(Forecaster):
             "qhi_model_str": self._qhi_model_str,
             "spread_floor": self._spread_floor,
             "tail": self._tail.to_dict(),
+            "series_tails": serialize_series_tails(self._series_tails),
             "is_cold_start": self._is_cold_start,
         }
 
@@ -189,13 +192,12 @@ class CqrGbdtBridgeForecaster(Forecaster):
         q50 = 0.0 if self._q50_booster is None else float(self._q50_booster.predict(x_row)[0])
         qhi = 1.0 if self._qhi_booster is None else float(self._qhi_booster.predict(x_row)[0])
         spread = max(qhi - q50, self._spread_floor)
-        score_q = predict_tail_quantile(self._tail, request.target_quantile)
-        delta_norm = q50 if request.target_quantile <= 0.50 else qhi + score_q * spread
-        pred_kw = (baseline + delta_norm * r_scale) * grid.scale
+        tail = select_series_tail(context.series.canonical_id, self._series_tails, self._tail)
+        delta_norm = q50 if request.target_quantile <= 0.50 else qhi + predict_tail_quantile(tail, request.target_quantile) * spread
         meta = (("cold_start", str(self._is_cold_start).lower()), ("staleness_seconds", str(staleness)))
         return Forecast(
             context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
-            pred_kw, self._spec.name, self._spec.version, meta,
+            (baseline + delta_norm * r_scale) * grid.scale, self._spec.name, self._spec.version, meta,
         )
 
 
@@ -208,7 +210,7 @@ class CqrGbdtBridgeTrainable(TrainableForecaster):
             name=CQR_GBDT_MODEL_NAME,
             version=CQR_GBDT_MODEL_VERSION,
             history=HistorySpec(lookback_seconds=self._config.predict_lookback_seconds),
-            description="Conformalized Quantile Regression LightGBM bridged to extreme quantiles via GPD.",
+            description="Conformalized Quantile Regression LightGBM with per-series GPD bridge.",
         )
         self._train_history = HistorySpec(lookback_seconds=self._config.train_lookback_seconds)
 
@@ -234,20 +236,19 @@ class CqrGbdtBridgeTrainable(TrainableForecaster):
         if ds.targets.size < self._config.min_train_rows or tr_idx.size < 16 or cal_idx.size < 8:
             return CqrGbdtBridgeForecaster(
                 self._config, q50_model_str=None, qhi_model_str=None,
-                spread_floor=0.25, tail=cold_start_tail(1.0), is_cold_start=True,
+                spread_floor=0.05, tail=cold_start_tail(1.0), is_cold_start=True,
             )
         b50 = _train_quantile_booster(ds.features[tr_idx], ds.targets[tr_idx], 0.50, self._config)
-        bhi = _train_quantile_booster(
-            ds.features[tr_idx], ds.targets[tr_idx], self._config.upper_anchor_quantile, self._config
-        )
+        bhi = _train_quantile_booster(ds.features[tr_idx], ds.targets[tr_idx], self._config.upper_anchor_quantile, self._config)
         p50 = np.asarray(b50.predict(ds.features[cal_idx]), dtype=np.float64)
         phi = np.asarray(bhi.predict(ds.features[cal_idx]), dtype=np.float64)
-        spread_floor = max(0.25 * float(np.std(ds.targets[tr_idx])), 1e-4)
+        spread_floor = max(0.05 * float(np.std(ds.targets[tr_idx])), 1e-4)
         scores = (ds.targets[cal_idx] - phi) / np.maximum(phi - p50, spread_floor)
-        tail = fit_evt_conformal_tail(scores, ds.timestamps_utc[cal_idx], cluster_gap_seconds=horizon_seconds)
+        sids = [contexts[int(i)].series.canonical_id for i in ds.series_indices[cal_idx]]
+        global_tail, series_tails = fit_per_series_tails(scores, ds.timestamps_utc[cal_idx], sids, cluster_gap_seconds=horizon_seconds)
         return CqrGbdtBridgeForecaster(
             self._config, q50_model_str=b50.model_to_string(), qhi_model_str=bhi.model_to_string(),
-            spread_floor=spread_floor, tail=tail, is_cold_start=False,
+            spread_floor=spread_floor, tail=global_tail, series_tails=series_tails, is_cold_start=False,
         )
 
 
@@ -282,6 +283,7 @@ class CqrGbdtBridgeCodec(ForecasterCodec):
             qhi_model_str=str(qhi_str) if qhi_str is not None else None,
             spread_floor=require_finite_float(data["spread_floor"], "spread_floor"),
             tail=EvtConformalTail.from_dict(data["tail"]),
+            series_tails=deserialize_series_tails(data.get("series_tails")),
             is_cold_start=bool(data.get("is_cold_start", False)),
         )
 

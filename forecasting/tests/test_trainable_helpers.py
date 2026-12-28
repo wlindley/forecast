@@ -14,12 +14,16 @@ from forecasting.trainable import (
     build_direct_dataset,
     build_diurnal_profile,
     cold_start_tail,
+    deserialize_series_tails,
     extract_series_grid,
     fit_evt_conformal_tail,
+    fit_per_series_tails,
     local_time_features,
     lookup_diurnal_baseline,
     make_time_blocked_folds,
     predict_tail_quantile,
+    select_series_tail,
+    serialize_series_tails,
 )
 
 _T0 = 1_764_547_200
@@ -127,6 +131,22 @@ class TrainableHelpersTest(unittest.TestCase):
         self.assertGreater(predict_tail_quantile(tail, 0.999), predict_tail_quantile(tail, 0.5))
         fb = fit_evt_conformal_tail(np.array([0.1, 0.2]), np.array([_T0, _T0 + 300], dtype=np.int64), cluster_gap_seconds=3600)
         self.assertEqual(fb.n_samples, 0)
+
+    def test_per_series_tails_fit_select_and_roundtrip(self) -> None:
+        rng = np.random.default_rng(7)
+        smooth = rng.normal(0.0, 0.5, size=200)
+        spiky = rng.standard_t(df=3.0, size=200) * 3.0
+        scores = np.concatenate((smooth, spiky))
+        ts = _T0 + np.arange(400, dtype=np.int64) * 3600
+        sids = ["nz_emi/total/NZ"] * 200 + ["heatpump/fleet_total"] * 200
+        g_tail, s_tails = fit_per_series_tails(scores, ts, sids, cluster_gap_seconds=3600)
+        q_smooth = predict_tail_quantile(select_series_tail("nz_emi/total/NZ", s_tails, g_tail), 0.999)
+        q_spiky = predict_tail_quantile(select_series_tail("heatpump/fleet_total", s_tails, g_tail), 0.999)
+        self.assertLess(q_smooth, q_spiky)
+        self.assertEqual(select_series_tail("unseen/series", s_tails, g_tail), g_tail)
+        restored = deserialize_series_tails(serialize_series_tails(s_tails))
+        self.assertEqual(restored, s_tails)
+        self.assertEqual(deserialize_series_tails(None), {})
 
 
 if __name__ == "__main__":

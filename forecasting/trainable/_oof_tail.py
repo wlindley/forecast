@@ -157,3 +157,48 @@ def predict_tail_quantile(tail: EvtConformalTail, target_quantile: float) -> flo
     if target_quantile >= 0.995:
         return max(gpd_val, tail.empirical_q995)
     return gpd_val
+
+
+def fit_per_series_tails(
+    scores: NDArray[np.float64],
+    timestamps_utc: NDArray[np.int64],
+    series_ids: tuple[str, ...] | list[str],
+    *,
+    cluster_gap_seconds: int,
+    min_series_samples: int = 16,
+    threshold_quantile: float = 0.95,
+) -> tuple[EvtConformalTail, dict[str, EvtConformalTail]]:
+    global_tail = fit_evt_conformal_tail(
+        scores, timestamps_utc, cluster_gap_seconds=cluster_gap_seconds, threshold_quantile=threshold_quantile
+    )
+    by_sid: dict[str, list[int]] = {}
+    for i, sid in enumerate(series_ids):
+        by_sid.setdefault(sid, []).append(i)
+    per_series: dict[str, EvtConformalTail] = {}
+    for sid, idxs in by_sid.items():
+        if len(idxs) < min_series_samples:
+            continue
+        arr_i = np.asarray(idxs, dtype=np.intp)
+        per_series[sid] = fit_evt_conformal_tail(
+            scores[arr_i], timestamps_utc[arr_i],
+            cluster_gap_seconds=cluster_gap_seconds, threshold_quantile=threshold_quantile,
+        )
+    return global_tail, per_series
+
+
+def select_series_tail(
+    series_id: str, series_tails: Mapping[str, EvtConformalTail], global_tail: EvtConformalTail
+) -> EvtConformalTail:
+    return series_tails.get(series_id, global_tail)
+
+
+def serialize_series_tails(series_tails: Mapping[str, EvtConformalTail]) -> dict[str, dict[str, object]]:
+    return {sid: tail.to_dict() for sid, tail in sorted(series_tails.items())}
+
+
+def deserialize_series_tails(raw: object) -> dict[str, EvtConformalTail]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"series_tails must be a mapping, got {type(raw).__name__}")
+    return {str(k): EvtConformalTail.from_dict(v) for k, v in raw.items()}

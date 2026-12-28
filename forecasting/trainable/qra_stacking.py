@@ -35,8 +35,11 @@ from forecasting.models import (
 from forecasting.trainable._oof_tail import (
     EvtConformalTail,
     cold_start_tail,
-    fit_evt_conformal_tail,
+    deserialize_series_tails,
+    fit_per_series_tails,
     predict_tail_quantile,
+    select_series_tail,
+    serialize_series_tails,
 )
 from forecasting.trainable._series import compute_series_robust_scale, extract_series_grid
 
@@ -57,7 +60,7 @@ class QraStackingConfig:
     members: tuple[str, ...] = DEFAULT_QRA_MEMBERS
     train_lookback_seconds: int = 45 * _SECONDS_PER_DAY
     predict_lookback_seconds: int = 35 * _SECONDS_PER_DAY
-    eval_origins: int = 48
+    eval_origins: int = 96
     anchor_quantile: float = 0.95
     l2_penalty: float = 0.05
     min_eval_rows: int = 12
@@ -136,8 +139,7 @@ def _softmax(logits: NDArray[np.float64]) -> NDArray[np.float64]:
 
 
 def _smoothed_pinball(err: NDArray[np.float64], tau: float, eps: float = 0.05) -> float:
-    loss = tau * err + eps * np.logaddexp(0.0, -err / eps)
-    return float(np.mean(loss))
+    return float(np.mean(tau * err + eps * np.logaddexp(0.0, -err / eps)))
 
 
 def _fit_qra_weights(
@@ -150,23 +152,23 @@ def _fit_qra_weights(
         w = _softmax(params[:n_members])
         bias = float(params[n_members])
         err = actuals - (pred_mat @ w + bias)
-        reg = l2_penalty * float(np.sum((w - uniform) ** 2)) + 0.01 * bias * bias
-        return _smoothed_pinball(err, tau) + reg
+        return _smoothed_pinball(err, tau) + l2_penalty * float(np.sum((w - uniform) ** 2)) + 0.01 * bias * bias
 
-    x0 = np.zeros(n_members + 1, dtype=np.float64)
-    res = minimize(_obj, x0, method="L-BFGS-B", options={"maxiter": 80})
+    res = minimize(_obj, np.zeros(n_members + 1, dtype=np.float64), method="L-BFGS-B", options={"maxiter": 80})
     return _softmax(res.x[:n_members]), float(res.x[n_members])
 
 
 def _collect_series_oof(
     ctx: ForecastContext, members: tuple[Forecaster, ...], h_steps: int, horizon_seconds: int,
-    per_ctx: int, config: QraStackingConfig, rows: list[list[float]], acts: list[float], ts_list: list[int],
+    per_ctx: int, config: QraStackingConfig,
+    rows: list[list[float]], acts: list[float], ts_list: list[int], sids: list[str],
 ) -> None:
     grid = extract_series_grid(ctx, config.train_lookback_seconds, config.normalize_by_active_entities)
     if grid.values.size <= h_steps + 24:
         return
     r_scale = max(compute_series_robust_scale(grid.values) * grid.scale, 1e-4)
     lo, hi = max(24, grid.values.size // 3), grid.values.size - h_steps - 1
+    sid = ctx.series.canonical_id
     for idx in np.unique(np.linspace(lo, hi, num=min(per_ctx, hi - lo + 1), dtype=np.intp)):
         fut = float(grid.values[idx + h_steps]) * grid.scale
         if not math.isfinite(fut):
@@ -179,22 +181,24 @@ def _collect_series_oof(
         rows.append([p.predicted_kw / r_scale for p in preds if p is not None])
         acts.append(fut / r_scale)
         ts_list.append(origin_ts)
+        sids.append(sid)
 
 
 def _collect_member_oof(
     contexts: Sequence[ForecastContext], members: tuple[Forecaster, ...],
     horizon_seconds: int, config: QraStackingConfig,
-) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int64]]:
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int64], list[str]]:
     h_steps = max(1, horizon_seconds // INTERVAL_SECONDS)
-    per_ctx = max(4, config.eval_origins // max(len(contexts), 1))
+    per_ctx = max(6, config.eval_origins // max(len(contexts), 1))
     rows: list[list[float]] = []
     acts: list[float] = []
     ts_list: list[int] = []
+    sids: list[str] = []
     for ctx in contexts:
-        _collect_series_oof(ctx, members, h_steps, horizon_seconds, per_ctx, config, rows, acts, ts_list)
+        _collect_series_oof(ctx, members, h_steps, horizon_seconds, per_ctx, config, rows, acts, ts_list, sids)
     if not rows:
-        return np.empty((0, len(members)), dtype=np.float64), np.empty(0, dtype=np.float64), np.empty(0, dtype=np.int64)
-    return np.asarray(rows, dtype=np.float64), np.asarray(acts, dtype=np.float64), np.asarray(ts_list, dtype=np.int64)
+        return np.empty((0, len(members)), dtype=np.float64), np.empty(0, dtype=np.float64), np.empty(0, dtype=np.int64), []
+    return np.asarray(rows, dtype=np.float64), np.asarray(acts, dtype=np.float64), np.asarray(ts_list, dtype=np.int64), sids
 
 
 class QraStackingForecaster(Forecaster):
@@ -206,6 +210,7 @@ class QraStackingForecaster(Forecaster):
         weights: NDArray[np.float64],
         bias: float,
         tail: EvtConformalTail,
+        series_tails: Mapping[str, EvtConformalTail] | None = None,
         is_cold_start: bool = False,
         member_forecasters: Sequence[Forecaster] | None = None,
     ) -> None:
@@ -213,6 +218,7 @@ class QraStackingForecaster(Forecaster):
         self._weights = np.asarray(weights, dtype=np.float64)
         self._bias = require_finite_float(bias, "bias")
         self._tail = tail
+        self._series_tails = dict(series_tails or {})
         self._is_cold_start = is_cold_start
         self._members = _resolve_members(config.members, member_forecasters)
         max_lb = max([config.predict_lookback_seconds, *(m.spec.history.lookback_seconds for m in self._members)])
@@ -220,7 +226,7 @@ class QraStackingForecaster(Forecaster):
             name=QRA_STACKING_MODEL_NAME,
             version=QRA_STACKING_MODEL_VERSION,
             history=HistorySpec(lookback_seconds=max_lb),
-            description="Quantile Regression Averaging stacker with EVT-conformal upper-tail calibration.",
+            description="Quantile Regression Averaging stacker with per-series EVT-conformal upper tail.",
         )
 
     @property
@@ -233,6 +239,7 @@ class QraStackingForecaster(Forecaster):
             "weights": self._weights.tolist(),
             "bias": self._bias,
             "tail": self._tail.to_dict(),
+            "series_tails": serialize_series_tails(self._series_tails),
             "is_cold_start": self._is_cold_start,
         }
 
@@ -256,8 +263,8 @@ class QraStackingForecaster(Forecaster):
         )
         r_scale = max(compute_series_robust_scale(grid.values) * grid.scale, 1e-4)
         combo = float(np.dot(w_norm, np.asarray(valid_preds, dtype=np.float64)))
-        z_q = predict_tail_quantile(self._tail, request.target_quantile)
-        pred_kw = combo + (self._bias + z_q) * r_scale
+        tail = select_series_tail(context.series.canonical_id, self._series_tails, self._tail)
+        pred_kw = combo + (self._bias + predict_tail_quantile(tail, request.target_quantile)) * r_scale
         meta = (("cold_start", str(self._is_cold_start).lower()), ("active_members", str(len(valid_preds))))
         return Forecast(
             context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
@@ -282,7 +289,7 @@ class QraStackingTrainable(TrainableForecaster):
             name=QRA_STACKING_MODEL_NAME,
             version=QRA_STACKING_MODEL_VERSION,
             history=HistorySpec(lookback_seconds=max_lb),
-            description="Quantile Regression Averaging stacker with EVT-conformal upper-tail calibration.",
+            description="Quantile Regression Averaging stacker with per-series EVT-conformal upper tail.",
         )
         self._train_history = HistorySpec(lookback_seconds=self._config.train_lookback_seconds)
 
@@ -300,7 +307,7 @@ class QraStackingTrainable(TrainableForecaster):
         contexts = validate_fit_inputs(
             training_contexts, horizon_seconds=horizon_seconds, target_quantile=target_quantile
         )
-        pred_mat, acts, ts_arr = _collect_member_oof(contexts, self._members, horizon_seconds, self._config)
+        pred_mat, acts, ts_arr, sids = _collect_member_oof(contexts, self._members, horizon_seconds, self._config)
         n_m = len(self._members)
         if acts.size < self._config.min_eval_rows:
             uniform = np.full(n_m, 1.0 / float(n_m), dtype=np.float64)
@@ -310,10 +317,12 @@ class QraStackingTrainable(TrainableForecaster):
             )
         weights, bias = _fit_qra_weights(pred_mat, acts, self._config.anchor_quantile, self._config.l2_penalty)
         residuals = acts - (pred_mat @ weights + bias)
-        tail = fit_evt_conformal_tail(residuals, ts_arr, cluster_gap_seconds=horizon_seconds)
+        global_tail, series_tails = fit_per_series_tails(
+            residuals, ts_arr, sids, cluster_gap_seconds=horizon_seconds, min_series_samples=8
+        )
         return QraStackingForecaster(
-            self._config, weights=weights, bias=bias, tail=tail,
-            is_cold_start=False, member_forecasters=self._members,
+            self._config, weights=weights, bias=bias, tail=global_tail,
+            series_tails=series_tails, is_cold_start=False, member_forecasters=self._members,
         )
 
 
@@ -346,6 +355,7 @@ class QraStackingCodec(ForecasterCodec):
             weights=np.asarray(data["weights"], dtype=np.float64),
             bias=require_finite_float(data["bias"], "bias"),
             tail=EvtConformalTail.from_dict(data["tail"]),
+            series_tails=deserialize_series_tails(data.get("series_tails")),
             is_cold_start=bool(data.get("is_cold_start", False)),
         )
 
