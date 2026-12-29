@@ -422,6 +422,7 @@ def _select_promotable_winner(
     active_before: ActiveForecasterEntry | None,
     policy: PromotionPolicy,
     now_utc: int,
+    target_utc: int,
     graduated_ids: tuple[str, ...] = (),
     warmup_ids: tuple[str, ...] = (),
 ) -> tuple[CandidateEvaluation | None, float | None, PromotionDecision | None]:
@@ -433,7 +434,7 @@ def _select_promotable_winner(
         return None, None, PromotionDecision(PromotionOutcome.ALREADY_ACTIVE, now_utc, active_before, winner, None, 0.0, None, evaluations, graduated_series_ids=graduated_ids, warmup_series_ids=warmup_ids)
     rel_imp, active_is_zero = _compute_relative_improvement(winner, eligible, active_before)
     if active_before is not None and policy.switch_cooldown_seconds > 0:
-        if now_utc - active_before.effective_from_utc < policy.switch_cooldown_seconds:
+        if target_utc - active_before.effective_from_utc < policy.switch_cooldown_seconds:
             return None, None, PromotionDecision(PromotionOutcome.COOLDOWN_ACTIVE, now_utc, active_before, winner, None, rel_imp, None, evaluations, graduated_series_ids=graduated_ids, warmup_series_ids=warmup_ids)
     if active_is_zero or (rel_imp is not None and rel_imp < policy.min_relative_improvement):
         return None, None, PromotionDecision(PromotionOutcome.BELOW_IMPROVEMENT_MARGIN, now_utc, active_before, winner, None, rel_imp, None, evaluations, graduated_series_ids=graduated_ids, warmup_series_ids=warmup_ids)
@@ -496,12 +497,12 @@ def promote_best_forecaster(
         warmup_ids = tuple(t.series_id for t in policy.targets if t.promotion_role is PromotionRole.WARMUP)
         return PromotionDecision(PromotionOutcome.NO_REGISTRY, now_utc, active_before, None, None, None, None, (), warmup_series_ids=warmup_ids)
     evaluations, graduated_ids, warmup_ids = _evaluate_with_graduation(registry, forecaster_registry, now_utc, policy)
-    winner, rel_imp, noop = _select_promotable_winner(evaluations, active_before, policy, now_utc, graduated_ids, warmup_ids)
+    latest_origin = forecast_log.latest_origin_utc(horizon_seconds=policy.horizon_seconds)
+    target_utc = _resolve_effective_from_utc(now_utc, effective_from_utc, active_before, latest_origin)
+    winner, rel_imp, noop = _select_promotable_winner(evaluations, active_before, policy, now_utc, target_utc, graduated_ids, warmup_ids)
     if noop is not None or winner is None:
         assert noop is not None
         return noop
-    latest_origin = forecast_log.latest_origin_utc(horizon_seconds=policy.horizon_seconds)
-    target_utc = _resolve_effective_from_utc(now_utc, effective_from_utc, active_before, latest_origin)
     if dry_run:
         return PromotionDecision(PromotionOutcome.DRY_RUN_WOULD_PROMOTE, now_utc, active_before, winner, None, rel_imp, target_utc, evaluations, graduated_series_ids=graduated_ids, warmup_series_ids=warmup_ids)
     _validate_target_before_sync(target_utc, active_before, latest_origin)
