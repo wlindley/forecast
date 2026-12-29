@@ -300,11 +300,12 @@ def _build_fast_shards(
 ) -> list[ShardSpec]:
     if not fast_models:
         return []
-    if len(fast_models) <= max_models:
+    cap = 1 if all(m.kind is ModelKind.TRAINABLE for m in fast_models) else max_models
+    if len(fast_models) <= cap:
         return [ShardSpec(_shard_id_for(pass_name, FAST_SHARD_BASE_ID), pass_name, replace(spec, models=tuple(fast_models)), ComputeTier.FAST)]
     shards: list[ShardSpec] = []
-    for idx, start in enumerate(range(0, len(fast_models), max_models), start=1):
-        chunk = tuple(fast_models[start : start + max_models])
+    for idx, start in enumerate(range(0, len(fast_models), cap), start=1):
+        chunk = tuple(fast_models[start : start + cap])
         shards.append(ShardSpec(_shard_id_for(pass_name, f"{FAST_SHARD_BASE_ID}-{idx}"), pass_name, replace(spec, models=chunk), ComputeTier.FAST))
     return shards
 
