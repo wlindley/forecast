@@ -602,6 +602,24 @@ class CliRunEndToEndTest(unittest.TestCase):
             self.assertEqual(cgcs, 1)
             self.assertIn("snap-confine denied", egcs)
 
+    def test_default_train_window_exceeds_horizon_for_1w_and_1m(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = pathlib.Path(tmp) / "bundle"
+            code, _, err = _invoke(
+                [
+                    "prepare-shards", "--data-dir", str(self.data_dir), "--bundle-dir", str(bundle_dir),
+                    "--run-id", "gha-train-win", "--mode", "verify", "--models", "persistence",
+                    "--series", "heatpump/fleet_total", "--horizon-seconds", "1h,1w,1m",
+                ],
+                forecaster_registry=build_fast_direct_registry(),
+            )
+            self.assertEqual(code, 0, err)
+            plan = json.loads((bundle_dir / "plan.json").read_text(encoding="utf-8"))
+            by_h = {p["spec"]["horizons_seconds"][0]: p["spec"]["walk_forward"]["initial_train_seconds"] for p in plan["passes"]}
+            self.assertEqual(by_h[3600], 7 * 86400)
+            self.assertEqual(by_h[604800], 21 * 86400)
+            self.assertEqual(by_h[2592000], 45 * 86400)
+
 
 if __name__ == "__main__":
     unittest.main()

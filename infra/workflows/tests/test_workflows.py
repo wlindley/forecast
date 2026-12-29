@@ -271,6 +271,33 @@ class WorkflowScriptsBehaviorTest(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertIn("has_shards=true", gh_out.read_text(encoding="utf-8"))
 
+    def test_backtest_merge_publish_passes_merge_leaderboard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bt_dir = root / "bt"
+            (bt_dir / "venv" / "bin").mkdir(parents=True)
+            args_log = root / "merge_args.log"
+            fake_py = bt_dir / "venv" / "bin" / "python"
+            fake_py.write_text(
+                '#!/usr/bin/env bash\n'
+                f'printf "%s\\n" "$*" >> "{args_log}"\n',
+                encoding="utf-8",
+            )
+            fake_py.chmod(0o755)
+            res = _source_run(
+                BACKTEST_SH,
+                "prepare_venv() { :; }; fetch_status_data_file() { :; }; cmd_publish() { :; }; cmd_merge_publish",
+                env={
+                    "FORECAST_BACKTEST_DIR": str(bt_dir),
+                    "RUNNER_TEMP": str(root / "tmp"),
+                    "GITHUB_RUN_ID": "789",
+                    "GITHUB_OUTPUT": str(root / "gh_output.txt"),
+                    "GITHUB_STEP_SUMMARY": str(root / "gh_summary.md"),
+                },
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("--merge-leaderboard", args_log.read_text(encoding="utf-8"))
+
     def test_backtest_prepare_defaults_schedule_to_all_horizons(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -349,7 +349,11 @@ def _parse_horizons_arg(raw: str | int | None) -> tuple[int, ...]:
 
 
 def _default_train_days(max_horizon_seconds: int) -> int:
-    return 14 if max_horizon_seconds > HORIZON_1W_SECONDS else 7
+    if max_horizon_seconds <= HORIZON_1H_SECONDS:
+        return 7
+    if max_horizon_seconds <= HORIZON_1W_SECONDS:
+        return 21
+    return 45
 
 
 def _default_window_days(max_horizon_seconds: int, train_days: int) -> int:
