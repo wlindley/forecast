@@ -321,6 +321,10 @@
   border-top: 2px dotted var(--ok);
 }
 
+.fc-legend-line--promoted {
+  border-top: 2px dotted var(--muted);
+}
+
 .fc-legend-line--switch {
   border-top: 2px dashed var(--warn);
 }

@@ -60,13 +60,14 @@ function makeMarkersForEntry(
   const switchTs = entry.effectiveFromUtc + horizonSeconds;
   const effText = formatLocalDateTime(entry.effectiveFromUtc, timeZone);
   const swText = formatLocalDateTime(switchTs, timeZone);
+  const hasLag = horizonSeconds >= PROMOTED_MARKER_MIN_HORIZON_SEC;
   const out: ChartSwitchMarker[] = [];
-  if (horizonSeconds >= PROMOTED_MARKER_MIN_HORIZON_SEC && entry.effectiveFromUtc >= startTs && entry.effectiveFromUtc <= endTs) {
+  if (hasLag && entry.effectiveFromUtc >= startTs && entry.effectiveFromUtc <= endTs) {
     out.push({
       key: `${entry.effectiveFromUtc}-${entry.forecasterId}-promoted`,
       x: interpolateTimestampX(entry.effectiveFromUtc, timestamps, padL, plotW),
       label: `Promoted: ${entry.forecasterId}`,
-      tooltip: `${entry.forecasterId} promoted at ${effText}; scored targets switch at ${swText}`,
+      tooltip: `${entry.forecasterId} promoted at ${effText}; forecasts in effect at ${swText}`,
       kind: "promoted",
     });
   }
@@ -74,8 +75,8 @@ function makeMarkersForEntry(
     out.push({
       key: `${entry.effectiveFromUtc}-${entry.forecasterId}`,
       x: interpolateTimestampX(switchTs, timestamps, padL, plotW),
-      label: entry.forecasterId,
-      tooltip: `Switch to ${entry.forecasterId} at ${swText} (effective ${effText})`,
+      label: hasLag ? `In effect: ${entry.forecasterId}` : entry.forecasterId,
+      tooltip: `In effect: ${entry.forecasterId} at ${swText} (promoted ${effText})`,
       kind: "switch",
     });
   }
@@ -137,11 +138,12 @@ export function SwitchMarkerLines({ markers, topY, bottomY, rightX, showLabels, 
         const placed = layout[idx];
         const nearRight = placed ? placed.nearRight : mk.x > rightX - MIN_LABEL_WIDTH_PX;
         const isPromoted = mk.kind === "promoted";
+        const color = isPromoted ? "var(--muted)" : "var(--warn)";
         return (
           <g key={mk.key} data-switch-marker={mk.label} data-switch-kind={mk.kind ?? "switch"}>
-            <line x1={mk.x} y1={topY} x2={mk.x} y2={bottomY} stroke="var(--warn)" strokeWidth={isPromoted ? "1.1" : "1.2"} strokeDasharray={isPromoted ? "2 3" : "4 3"} strokeOpacity={isPromoted ? "0.75" : "1"} />
+            <line x1={mk.x} y1={topY} x2={mk.x} y2={bottomY} stroke={color} strokeWidth={isPromoted ? "1.1" : "1.3"} strokeDasharray={isPromoted ? "2 3" : "4 3"} strokeOpacity={isPromoted ? "0.85" : "1"} />
             {showLabels && placed && (
-              <text x={nearRight ? mk.x - 4 : mk.x + 4} y={topY + 11 + placed.offset} textAnchor={nearRight ? "end" : "start"} fontSize="9.5" fontWeight="600" fill="var(--warn)" fillOpacity={isPromoted ? "0.85" : "1"}>
+              <text x={nearRight ? mk.x - 4 : mk.x + 4} y={topY + 11 + placed.offset} textAnchor={nearRight ? "end" : "start"} fontSize="9.5" fontWeight={isPromoted ? "500" : "600"} fill={color}>
                 {mk.label}
               </text>
             )}
@@ -149,6 +151,26 @@ export function SwitchMarkerLines({ markers, topY, bottomY, rightX, showLabels, 
           </g>
         );
       })}
+    </>
+  );
+}
+
+export function SwitchMarkerLegend({ markers }: { readonly markers: readonly ChartSwitchMarker[] }): ReactElement | null {
+  const hasPromoted = markers.some((m) => m.kind === "promoted");
+  const hasSwitch = markers.some((m) => m.kind !== "promoted");
+  if (!hasPromoted && !hasSwitch) return null;
+  return (
+    <>
+      {hasPromoted && (
+        <span className="fc-legend-item" title="When the model was promoted and began issuing forecasts">
+          <span className="fc-legend-line fc-legend-line--promoted" />Model promoted
+        </span>
+      )}
+      {hasSwitch && (
+        <span className="fc-legend-item" title="When forecasts from the promoted model take effect on plotted timestamps">
+          <span className="fc-legend-line fc-legend-line--switch" />Model in effect
+        </span>
+      )}
     </>
   );
 }

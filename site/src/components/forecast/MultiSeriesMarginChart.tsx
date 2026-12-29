@@ -6,7 +6,7 @@ import { ScrubPlotSurface } from "../ScrubPlotSurface";
 import { collectBreachRugXs } from "./exceedanceVisuals";
 import { coverageTone, formatBreachRatio, formatMarginPct, formatPowerKw, formatWqlPct } from "./formatters";
 import type { ForecastWindow, MultiSeriesSlotValue, MultiSeriesTimeline, SeriesContribution } from "./headroomModel";
-import { buildSwitchMarkers, SwitchMarkerLines, type ChartSwitchMarker } from "./switchMarkers";
+import { buildSwitchMarkers, SwitchMarkerLegend, SwitchMarkerLines, type ChartSwitchMarker } from "./switchMarkers";
 
 const SVG_W = 720;
 const SVG_H = 228;
@@ -146,7 +146,7 @@ export function MultiSeriesMarginChart({ timeline, forecasterTimeline, horizonSe
       <div className="fc-chart-legend">
         <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--breach" />0% Breach Ceiling</span>
         <span className="fc-legend-item"><span className="fc-legend-rug" />Breach rug (&gt; 0%)</span>
-        {markers.length > 0 && <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--switch" />Model switch</span>}
+        <SwitchMarkerLegend markers={markers} />
       </div>
       <ContributionStrip contributions={timeline.contributions} onJumpToSingle={onJumpToSingle} />
     </div>
