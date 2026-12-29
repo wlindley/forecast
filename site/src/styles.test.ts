@@ -186,6 +186,7 @@ describe("Swiss Editorial dual-theme CSS contract", () => {
     expect(domainsCss).toMatch(/\.ro-tgt\s*\{[^}]*color\s*:\s*var\(--series-1\)/);
     expect(domainsCss).toMatch(/\.dag-modal-scroll\s*\{[^}]*overflow\s*:\s*auto/);
     expect(forecastCss).toMatch(/\.forecast-sticky-bar\s*\{[^}]*position\s*:\s*sticky\s*;[^}]*top\s*:\s*44px\s*;/);
+    expect(forecastCss).toMatch(/\.fc-legend-line--promoted\s*\{[^}]*dotted\s+var\(--muted\)/);
     expect(forecastCss).toMatch(/\.fc-legend-line--switch\s*\{[^}]*var\(--warn\)/);
   });
 });

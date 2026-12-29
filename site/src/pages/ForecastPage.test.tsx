@@ -473,34 +473,34 @@ function makeSwitchSections(): Record<string, SectionSnapshot> {
 }
 
 describe("ForecastPage model switch markers", () => {
-  it("renders switch markers and Model switch legend in Blended and Multi-Series modes only when in range", () => {
+  it("renders switch markers and Model in effect legend in Blended and Multi-Series modes only when in range", () => {
     const sections = makeSwitchSections();
     const blendedHtml = renderToStaticMarkup(<ForecastPage {...makeProps({ mode: "blended", win: "30d" }, sections)} />);
     expect(blendedHtml).toContain('data-switch-marker="margin_v2"');
     expect(blendedHtml).not.toContain('data-switch-marker="margin_v1"');
     expect(blendedHtml).not.toContain('data-switch-marker="out_of_range_early"');
     expect(blendedHtml).not.toContain('data-switch-marker="out_of_range_late"');
-    expect(blendedHtml).toContain("Model switch");
+    expect(blendedHtml).toContain("Model in effect");
 
     const multiHtml = renderToStaticMarkup(<ForecastPage {...makeProps({ mode: "multi", win: "30d", series: "heatpump:fleet_total,nz_emi:total:NZ" }, sections)} />);
     expect(multiHtml).toContain('data-switch-marker="margin_v2"');
     expect(multiHtml).not.toContain('data-switch-marker="out_of_range_early"');
-    expect(multiHtml).toContain("Model switch");
+    expect(multiHtml).toContain("Model in effect");
 
     const blendedNone = renderToStaticMarkup(<ForecastPage {...makeProps({ mode: "blended", win: "30d" })} />);
     expect(blendedNone).not.toContain("data-switch-marker=");
-    expect(blendedNone).not.toContain("Model switch");
+    expect(blendedNone).not.toContain("Model in effect");
 
     const multiNone = renderToStaticMarkup(<ForecastPage {...makeProps({ mode: "multi", win: "30d", series: "heatpump:fleet_total,nz_emi:total:NZ" })} />);
     expect(multiNone).not.toContain("data-switch-marker=");
-    expect(multiNone).not.toContain("Model switch");
+    expect(multiNone).not.toContain("Model in effect");
   });
 
   it("renders switch markers with labels on Single load chart and without duplicate text labels on synced Pinball Loss", () => {
     const singleHtml = renderToStaticMarkup(
       <ForecastPage {...makeProps({ mode: "single", win: "30d", single: "heatpump:fleet_total" }, makeSwitchSections())} />,
     );
-    expect(singleHtml).toContain("Model switch");
+    expect(singleHtml).toContain("Model in effect");
     expect((singleHtml.match(/data-switch-marker="margin_v2"/g) ?? []).length).toBe(2);
     const pinballStart = singleHtml.indexOf('data-pinball-subchart="1"');
     const pinballSvg = singleHtml.slice(pinballStart, singleHtml.indexOf("</svg>", pinballStart) + 6);
@@ -510,7 +510,7 @@ describe("ForecastPage model switch markers", () => {
 
     const singleNone = renderToStaticMarkup(<ForecastPage {...makeProps({ mode: "single", win: "30d", single: "heatpump:fleet_total" })} />);
     expect(singleNone).not.toContain("data-switch-marker=");
-    expect(singleNone).not.toContain("Model switch");
+    expect(singleNone).not.toContain("Model in effect");
   });
 
   it("renders calm exceedance encodings without per-point breach circles across sparklines, Blended, Multi, and Single charts", () => {

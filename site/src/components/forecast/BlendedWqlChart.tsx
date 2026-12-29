@@ -6,7 +6,7 @@ import { ScrubPlotSurface } from "../ScrubPlotSurface";
 import { buildBaselineAreaPath } from "./exceedanceVisuals";
 import { formatWqlPct } from "./formatters";
 import type { ForecastWindow } from "./headroomModel";
-import { buildSwitchMarkers, SwitchMarkerLines, type ChartSwitchMarker } from "./switchMarkers";
+import { buildSwitchMarkers, SwitchMarkerLegend, SwitchMarkerLines, type ChartSwitchMarker } from "./switchMarkers";
 import type { BlendedWqlBucket } from "./wqlModel";
 
 const SVG_W = 720;
@@ -206,7 +206,7 @@ export function BlendedWqlChart({ buckets, timeline, horizonSeconds, win, scrubI
         <span className="fc-legend-item"><span className="fc-legend-line" />Champion GeoMean wQL</span>
         <span className="fc-legend-item"><span className="fc-legend-bar" />Isolated (1)</span>
         <span className="fc-legend-item"><span className="fc-legend-bar fc-legend-bar--err" />Systemic (2+)</span>
-        {markers.length > 0 && <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--switch" />Model switch</span>}
+        <SwitchMarkerLegend markers={markers} />
       </div>
     </div>
   );

@@ -6,7 +6,7 @@ import { ScrubPlotSurface } from "../ScrubPlotSurface";
 import { buildExceedanceRibbonPaths, collectBreachRugXs } from "./exceedanceVisuals";
 import { formatPowerKw, formatPowerTick } from "./formatters";
 import type { ForecastWindow, SingleOutlookPoint, SingleSeriesModel, SingleSeriesPoint } from "./headroomModel";
-import { buildSwitchMarkers, SwitchMarkerLines, type ChartSwitchMarker } from "./switchMarkers";
+import { buildSwitchMarkers, SwitchMarkerLegend, SwitchMarkerLines, type ChartSwitchMarker } from "./switchMarkers";
 
 const SVG_W = 720;
 const SVG_H = 228;
@@ -279,7 +279,7 @@ export function SingleSeriesChart({ model, timeline, horizonSeconds, seriesLabel
         <span className="fc-legend-item"><span className="fc-legend-line" />q99.9 Forecast</span>
         {s.outlook.length > 0 && <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--outlook" />Forward Outlook</span>}
         <span className="fc-legend-item"><span className="fc-legend-band--breach" />Exceedance (Actual &gt; q99.9)</span>
-        {markers.length > 0 && <span className="fc-legend-item"><span className="fc-legend-line fc-legend-line--switch" />Model switch</span>}
+        <SwitchMarkerLegend markers={markers} />
       </div>
       <PinballSubChart points={model.points} s={s} markers={markers} scrub={scrub} stepCount={stepCount} activeIdx={activeIdx} onScrubIndex={onScrubIndex} onScrubLockChange={onScrubLockChange} />
     </div>
