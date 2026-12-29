@@ -123,6 +123,54 @@ def _downsample_grid(
     return means.astype(np.float32), ts_tail
 
 
+_AnchorCache = dict[tuple[str, int, int, int, int], tuple[NDArray[np.float64], NDArray[np.float64]]]
+_MAX_ANCHOR_CACHE = 64
+
+
+def _align_to_bucket_end(
+    values: NDArray[np.float64], timestamps_utc: NDArray[np.int64], step_sec: int
+) -> tuple[NDArray[np.float64], NDArray[np.int64], int]:
+    if step_sec <= INTERVAL_SECONDS or timestamps_utc.size == 0:
+        return values, timestamps_utc, int(timestamps_utc[-1]) if timestamps_utc.size else 0
+    aligned_end = (int(timestamps_utc[-1]) // step_sec) * step_sec
+    cut = int(np.searchsorted(timestamps_utc, aligned_end, side="right"))
+    if cut <= 0:
+        return values, timestamps_utc, int(timestamps_utc[-1])
+    return values[:cut], timestamps_utc[:cut], int(timestamps_utc[cut - 1])
+
+
+def _anchor_from_pair(
+    row_lo: NDArray[np.float64], row_hi: NDArray[np.float64], frac: float
+) -> tuple[float, float, float]:
+    w = min(1.0, max(0.0, frac))
+    row = (1.0 - w) * row_lo + w * row_hi if w > 0.0 else row_lo
+    q50, q95, q99 = float(row[_IDX_Q50]), float(row[_IDX_Q95]), float(row[_IDX_Q99])
+    return q50, q99, max(q99 - q50, q95 - q50, _SPREAD_EPS)
+
+
+def _infer_chronos_pair(
+    backend: Chronos2Backend,
+    values: NDArray[np.float64],
+    timestamps_utc: NDArray[np.int64],
+    step_sec: int,
+    pred_len: int,
+    tz: ZoneInfo,
+    config: CalibratedChronosConfig,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None:
+    bucket_steps = max(1, step_sec // INTERVAL_SECONDS)
+    target, past_ts = _downsample_grid(values, timestamps_utc, bucket_steps, config.context_steps)
+    if int(np.sum(np.isfinite(target))) < config.min_valid_points:
+        return None
+    req_len = pred_len + (1 if bucket_steps > 1 else 0)
+    future_ts = int(past_ts[-1]) + np.arange(1, req_len + 1, dtype=np.int64) * step_sec
+    past_cov = build_calendar_covariates(past_ts, tz) if config.use_calendar_covariates else {}
+    fut_cov = build_calendar_covariates(future_ts, tz) if config.use_calendar_covariates else {}
+    q_mat = backend.predict_quantiles(Chronos2InferenceRequest(target, past_cov, fut_cov, req_len, NATIVE_QUANTILES))
+    row_lo = np.asarray(q_mat[-2 if bucket_steps > 1 else -1], dtype=np.float64)
+    row_hi = np.asarray(q_mat[-1], dtype=np.float64)
+    return row_lo, row_hi
+
+
 def _infer_chronos_anchor(
     backend: Chronos2Backend,
     values: NDArray[np.float64],
@@ -130,21 +178,27 @@ def _infer_chronos_anchor(
     horizon_seconds: int,
     tz: ZoneInfo,
     config: CalibratedChronosConfig,
+    *,
+    target_utc: int | None = None,
+    cache: _AnchorCache | None = None,
+    series_id: str = "",
+    scale: float = 1.0,
 ) -> tuple[float, float, float] | None:
     step_sec = _step_seconds_for_horizon(horizon_seconds)
-    bucket_steps = max(1, step_sec // INTERVAL_SECONDS)
     pred_len = max(1, math.ceil(horizon_seconds / step_sec))
-    target, past_ts = _downsample_grid(values, timestamps_utc, bucket_steps, config.context_steps)
-    if int(np.sum(np.isfinite(target))) < config.min_valid_points:
-        return None
-    future_ts = int(past_ts[-1]) + np.arange(1, pred_len + 1, dtype=np.int64) * step_sec
-    past_cov = build_calendar_covariates(past_ts, tz) if config.use_calendar_covariates else {}
-    fut_cov = build_calendar_covariates(future_ts, tz) if config.use_calendar_covariates else {}
-    req = Chronos2InferenceRequest(target, past_cov, fut_cov, pred_len, NATIVE_QUANTILES)
-    row = backend.predict_quantiles(req)[-1]
-    q50, q95, q99 = float(row[_IDX_Q50]), float(row[_IDX_Q95]), float(row[_IDX_Q99])
-    spread = max(q99 - q50, q95 - q50, _SPREAD_EPS)
-    return q50, q99, spread
+    a_vals, a_ts, aligned_end = _align_to_bucket_end(values, timestamps_utc, step_sec)
+    key = (series_id, aligned_end, step_sec, pred_len, int(round(scale * 1e4)))
+    pair = cache.get(key) if (cache is not None and step_sec > INTERVAL_SECONDS) else None
+    if pair is None:
+        pair = _infer_chronos_pair(backend, a_vals, a_ts, step_sec, pred_len, tz, config)
+        if pair is None:
+            return None
+        if cache is not None and step_sec > INTERVAL_SECONDS:
+            if len(cache) >= _MAX_ANCHOR_CACHE:
+                cache.pop(next(iter(cache)))
+            cache[key] = pair
+    frac = 0.0 if (target_utc is None or step_sec <= INTERVAL_SECONDS) else (target_utc - (aligned_end + pred_len * step_sec)) / float(step_sec)
+    return _anchor_from_pair(pair[0], pair[1], frac)
 
 
 class CalibratedChronosForecaster(Forecaster):
@@ -165,6 +219,7 @@ class CalibratedChronosForecaster(Forecaster):
         self._series_tails = dict(series_tails or {})
         self._is_cold_start = is_cold_start
         self._backend = TorchChronos2Backend(config.model_id, config.device) if backend is None else backend
+        self._anchor_cache: _AnchorCache = {}
         self._spec = ForecasterSpec(
             name=CALIBRATED_CHRONOS_MODEL_NAME,
             version=CALIBRATED_CHRONOS_MODEL_VERSION,
@@ -211,7 +266,9 @@ class CalibratedChronosForecaster(Forecaster):
             return None
         h_eff = max(INTERVAL_SECONDS, request.target_utc - context.as_of_utc)
         anchor = _infer_chronos_anchor(
-            self._backend, grid.values, grid.timestamps_utc, h_eff, ZoneInfo(context.timezone), self._config
+            self._backend, grid.values, grid.timestamps_utc, h_eff, ZoneInfo(context.timezone), self._config,
+            target_utc=request.target_utc, cache=self._anchor_cache,
+            series_id=context.series.canonical_id, scale=grid.scale,
         )
         if anchor is None:
             return None
@@ -240,7 +297,8 @@ def _sample_series_scores(
         if not math.isfinite(fut):
             continue
         anchor = _infer_chronos_anchor(
-            backend, grid.values[: idx + 1], grid.timestamps_utc[: idx + 1], horizon_seconds, tz, config
+            backend, grid.values[: idx + 1], grid.timestamps_utc[: idx + 1], horizon_seconds, tz, config,
+            target_utc=int(grid.timestamps_utc[idx]) + horizon_seconds,
         )
         if anchor is not None:
             _, q99, spread = anchor

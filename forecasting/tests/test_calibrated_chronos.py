@@ -82,6 +82,35 @@ class CalibratedChronosTest(unittest.TestCase):
         loaded = store.load("chronos-cal-1")
         self.assertEqual(loaded.forecaster.spec.name, CALIBRATED_CHRONOS_MODEL_NAME)
 
+    def test_1w_predict_reuses_aligned_bucket_cache_across_5m_origins(self) -> None:
+        hp = SeriesRef("heatpump", "fleet_total")
+        full_ctx = _make_context(hp, 288 * 5 + 24, entities=10)
+        pts = full_ctx.target.points
+        backend = FakeChronos2Backend(spread=5.0)
+        cfg = CalibratedChronosConfig(
+            train_lookback_seconds=5 * 86_400,
+            predict_lookback_seconds=5 * 86_400,
+            context_steps=64,
+            calibration_origins=4,
+            min_valid_points=8,
+        )
+        fitted = CalibratedChronosTrainable(cfg, backend=backend).fit((full_ctx,), horizon_seconds=7 * 86_400)
+        backend.requests.clear()
+        base_idx = 288 * 5
+        for offset in (0, 1, 2, 3):
+            sub_pts = pts[: base_idx + offset + 1]
+            as_of = sub_pts[-1].timestamp_utc
+            ctx = ForecastContext(hp, as_of, "UTC", SeriesHistory(hp, sub_pts[0].timestamp_utc, as_of, sub_pts))
+            fc = fitted.predict(ctx, ForecastRequest(as_of, 7 * 86_400, 0.999))
+            assert fc is not None and math.isfinite(fc.predicted_kw)
+        self.assertEqual(len(backend.requests), 1)
+        next_pts = pts[: base_idx + 12 + 1]
+        next_as_of = next_pts[-1].timestamp_utc
+        next_ctx = ForecastContext(hp, next_as_of, "UTC", SeriesHistory(hp, next_pts[0].timestamp_utc, next_as_of, next_pts))
+        fc_next = fitted.predict(next_ctx, ForecastRequest(next_as_of, 7 * 86_400, 0.999))
+        assert fc_next is not None and math.isfinite(fc_next.predicted_kw)
+        self.assertEqual(len(backend.requests), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

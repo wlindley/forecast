@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
+from functools import lru_cache
 import json
 import math
 from zoneinfo import ZoneInfo
@@ -89,6 +90,7 @@ class FittedKalmanConfig:
         return cls(**data)  # type: ignore[arg-type]
 
 
+@lru_cache(maxsize=256)
 def _kalman_horizon_factors(phi: float, level_snr: float, slope_snr: float, h_steps: int) -> tuple[float, float]:
     a_h = (phi * (1.0 - phi**h_steps) / (1.0 - phi)) if abs(1.0 - phi) > 1e-6 else float(h_steps)
     p00, p01, p11, phi2 = 0.0, 0.0, 0.0, phi * phi
@@ -138,10 +140,11 @@ def _collect_tod_innovations(
     h_steps: int,
     burn_steps: int,
     stride_steps: int,
+    filtered: tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]] | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.int64], NDArray[np.float64]]:
     if residuals.size <= burn_steps + h_steps:
         return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.int64), np.ones(SLOTS_PER_DAY, dtype=np.float64)
-    lvl, slp, p00, p01, p11 = _filter_kalman(residuals, phi, level_snr, slope_snr)
+    lvl, slp, p00, p01, p11 = _filter_kalman(residuals, phi, level_snr, slope_snr) if filtered is None else filtered
     a_h, c_h = _kalman_horizon_factors(phi, level_snr, slope_snr, h_steps)
     idx = np.arange(burn_steps, residuals.size - h_steps, stride_steps, dtype=np.intp)
     fut, pred = residuals[idx + h_steps], lvl[idx] + a_h * slp[idx]
@@ -252,11 +255,12 @@ class FittedKalmanSeasonalForecaster(Forecaster):
     ) -> tuple[float, float]:
         burn_steps = self._config.burn_in_seconds // INTERVAL_SECONDS
         stride_steps = max(1, self._config.innovation_stride_seconds // INTERVAL_SECONDS)
+        filtered = _filter_kalman(res, self._phi, self._level_snr, self._slope_snr)
         z_local, _, sigma_tod = _collect_tod_innovations(
             res, timestamps_utc, tod_slots, self._phi, self._level_snr, self._slope_snr,
-            h_steps, burn_steps, stride_steps,
+            h_steps, burn_steps, stride_steps, filtered=filtered,
         )
-        lvl, slp, p00, p01, p11 = _filter_kalman(res, self._phi, self._level_snr, self._slope_snr)
+        lvl, slp, p00, p01, p11 = filtered
         a_h, c_h = _kalman_horizon_factors(self._phi, self._level_snr, self._slope_snr, h_steps)
         sigma_use = float(sigma_tod[tgt_tod]) if z_local.size >= 8 else max(
             compute_series_robust_scale(np.diff(res[np.isfinite(res)])) / math.sqrt(2.0), _SIGMA_EPS

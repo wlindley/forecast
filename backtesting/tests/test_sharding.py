@@ -373,6 +373,22 @@ class ShardMergeTest(unittest.TestCase):
             partial = merge_pass_results(pass_plan, {k: v for k, v in sdirs.items() if k != "heavy_a-s2"}, root / "partial", allow_partial=True)
             self.assertEqual(partial.missing_models, ("heavy_a",))
 
+    def test_plan_shards_isolates_multiple_fast_trainable_models(self) -> None:
+        reg = _build_tiered_registry()
+        spec = ExperimentSpec(
+            "multi_trainable", RunMode.TRAIN_AND_VERIFY,
+            (
+                ModelCandidateSpec("qm_a", "quantile_margin", ModelKind.TRAINABLE),
+                ModelCandidateSpec("qm_b", "quantile_margin", ModelKind.TRAINABLE),
+            ),
+            (SERIES_HP, SERIES_NZ),
+            HistorySubset(T0 + 86400, T0 + 3 * 86400),
+            WalkForwardPolicy("expanding", 86400, origin_stride_seconds=3600),
+        )
+        shards = plan_shards(spec, reg)
+        self.assertEqual([s.shard_id for s in shards], ["fast-baselines-1", "fast-baselines-2"])
+        self.assertEqual([tuple(m.alias for m in s.spec.models) for s in shards], [("qm_a",), ("qm_b",)])
+
 
 if __name__ == "__main__":
     unittest.main()
