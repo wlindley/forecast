@@ -230,7 +230,7 @@ cmd_merge_publish() {
     -m backtesting merge-shards --bundle-dir "${bundle_dir}" --shards-dir "${shards_dir}"
     --out-dir "${out_dir}" --artifacts-dir "${FORECAST_BACKTEST_DIR}/artifacts"
     --snapshot-out "${raw_snap}" --snapshot-dir "${horizon_snap_dir}"
-    --previous-snapshot-dir "${prev_horizon_dir}" --summary-md "${summary_md}" --allow-partial
+    --previous-snapshot-dir "${prev_horizon_dir}" --summary-md "${summary_md}" --allow-partial --merge-leaderboard
   )
   [[ -n ${FORECAST_ARTIFACT_BUCKET:-} ]] && args+=(--artifact-bucket "${FORECAST_ARTIFACT_BUCKET}")
   [[ -s ${prev_snap} ]] && args+=(--previous-snapshot "${prev_snap}")

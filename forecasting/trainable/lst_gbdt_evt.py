@@ -244,7 +244,7 @@ class LstGbdtEvtTrainable(TrainableForecaster):
         loc_booster = _train_lgb_booster(ds.features, ds.targets, "huber", self._config.num_boost_round, self._config)
         oof_e, oof_idx = _oof_gbdt_residuals(ds.features, ds.targets, ds.timestamps_utc, horizon_seconds, self._config)
         pos_e = np.maximum(oof_e, 0.0) * math.sqrt(2.0 * math.pi)
-        scale_floor = max(0.05 * max(float(np.mean(pos_e)), float(np.std(oof_e)), 1e-4), 1e-4)
+        scale_floor = max(0.20 * max(float(np.mean(pos_e)), float(np.std(oof_e)), 1e-4), 1e-4)
         sc_booster = _train_lgb_booster(ds.features[oof_idx], pos_e, "regression", self._config.scale_boost_round, self._config)
         pred_sc = np.maximum(np.asarray(sc_booster.predict(ds.features[oof_idx]), dtype=np.float64), scale_floor)
         sids = [contexts[int(i)].series.canonical_id for i in ds.series_indices[oof_idx]]
