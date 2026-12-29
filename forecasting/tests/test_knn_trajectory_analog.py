@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timezone
 import json
 import math
@@ -50,8 +51,8 @@ def _build_context(
     ref: SeriesRef,
     tz_name: str,
     start_utc: int,
-    values: list[float | None],
-    entities: list[int] | None = None,
+    values: Sequence[float | None],
+    entities: Sequence[int] | None = None,
 ) -> ForecastContext:
     as_of_utc = start_utc + (len(values) - 1) * INTERVAL_SECONDS
     pts: list[HistoryPoint] = []
