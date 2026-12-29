@@ -388,6 +388,17 @@ class PromoteBestForecasterTest(unittest.TestCase):
         d_cool = promote_best_forecaster(c_store, sched, flog, reg, InMemoryForecasterStore(reg), clock, policy=p1w)
         self.assertEqual(d_cool.outcome, PromotionOutcome.COOLDOWN_ACTIVE)
 
+        two_weeks_timer = _SAT_0000_PT + 14 * 86400 - 270
+        c_1w_pers2 = _cand(model_name="persistence", horizon_seconds=HORIZON_1W_SECONDS, hp_slots=18000, nz_slots=18000, hp_pinball=0.30, nz_pinball=0.30, evaluated_at_utc=two_weeks_timer - 3600)
+        c_1w_sq2 = _cand(model_name="seasonal_quantile", horizon_seconds=HORIZON_1W_SECONDS, hp_slots=18000, nz_slots=18000, hp_pinball=0.10, nz_pinball=0.10, evaluated_at_utc=two_weeks_timer - 3600)
+        c_store2 = InMemoryCandidateRegistryStore(CandidateRegistry(candidates=(c_1w_pers2, c_1w_sq2)))
+        d_ready = promote_best_forecaster(
+            c_store2, sched, flog, reg, InMemoryForecasterStore(reg),
+            FakeClock(datetime.fromtimestamp(two_weeks_timer, tz=timezone.utc)), policy=p1w,
+        )
+        self.assertEqual(d_ready.outcome, PromotionOutcome.PROMOTED)
+        self.assertEqual(d_ready.effective_from_utc, _SAT_0000_PT + 14 * 86400)
+
     def test_warmup_series_auto_graduates_per_horizon(self) -> None:
         from forecasting.canonical import CanonicalSeriesTarget, PromotionRole
 
