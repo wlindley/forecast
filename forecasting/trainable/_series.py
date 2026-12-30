@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import bisect
 from dataclasses import dataclass
 from datetime import datetime
+import heapq
+import math
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -186,6 +189,66 @@ def build_diurnal_profile(
     fallback = np.concatenate((tod_fill, tod_fill))
     profile = np.where(b_cnts >= _MIN_BUCKET_SAMPLES, b_meds, fallback)
     return DiurnalProfile(buckets=profile, global_median=global_med)
+
+
+def _sorted_median(sorted_vals: list[float]) -> float:
+    n = len(sorted_vals)
+    mid = n // 2
+    if n % 2 == 1:
+        return sorted_vals[mid]
+    return 0.5 * (sorted_vals[mid - 1] + sorted_vals[mid])
+
+
+class _RunningMedian:
+
+    __slots__ = ("_lo", "_hi")
+
+    def __init__(self) -> None:
+        self._lo: list[float] = []
+        self._hi: list[float] = []
+
+    def push(self, value: float) -> None:
+        if not self._lo or value <= -self._lo[0]:
+            heapq.heappush(self._lo, -value)
+        else:
+            heapq.heappush(self._hi, value)
+        if len(self._lo) > len(self._hi) + 1:
+            heapq.heappush(self._hi, -heapq.heappop(self._lo))
+        elif len(self._hi) > len(self._lo):
+            heapq.heappush(self._lo, -heapq.heappop(self._hi))
+
+    def median(self) -> float:
+        if not self._lo:
+            return 0.0
+        if len(self._lo) > len(self._hi):
+            return -self._lo[0]
+        return 0.5 * (-self._lo[0] + self._hi[0])
+
+
+class CausalDiurnalTracker:
+
+    __slots__ = ("_bucket_vals", "_tod_vals", "_global_med")
+
+    def __init__(self) -> None:
+        self._bucket_vals: list[list[float]] = [[] for _ in range(TOTAL_DIURNAL_BUCKETS)]
+        self._tod_vals: list[list[float]] = [[] for _ in range(SLOTS_PER_DAY)]
+        self._global_med = _RunningMedian()
+
+    def add(self, tod_slot: int, is_weekend: int, value: float) -> None:
+        if not math.isfinite(value):
+            return
+        bisect.insort(self._bucket_vals[is_weekend * SLOTS_PER_DAY + tod_slot], value)
+        bisect.insort(self._tod_vals[tod_slot], value)
+        self._global_med.push(value)
+
+    def lookup(self, bucket: int) -> float:
+        b_vals = self._bucket_vals[bucket]
+        if len(b_vals) >= _MIN_BUCKET_SAMPLES:
+            return _sorted_median(b_vals)
+        t_vals = self._tod_vals[bucket % SLOTS_PER_DAY]
+        if len(t_vals) >= _MIN_BUCKET_SAMPLES:
+            return _sorted_median(t_vals)
+        return self._global_med.median()
 
 
 def lookup_diurnal_baseline(profile: DiurnalProfile, ts_utc: int, tz: ZoneInfo) -> float:
