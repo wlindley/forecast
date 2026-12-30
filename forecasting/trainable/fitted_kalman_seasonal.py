@@ -34,8 +34,11 @@ from forecasting.models import (
 from forecasting.trainable._oof_tail import (
     EvtConformalTail,
     cold_start_tail,
+    decode_v1_json,
+    decode_versioned_json,
     deserialize_series_tails,
-    fit_per_series_tails,
+    encode_versioned_json,
+    fit_family_conformal_tails,
     predict_tail_quantile,
     select_series_tail,
     serialize_series_tails,
@@ -50,8 +53,9 @@ from forecasting.trainable._series import (
 )
 
 FITTED_KALMAN_MODEL_NAME = "fitted_kalman_seasonal"
-FITTED_KALMAN_MODEL_VERSION = "1"
-FITTED_KALMAN_FORMAT_VERSION = "1"
+FITTED_KALMAN_MODEL_VERSION = "2"
+FITTED_KALMAN_FORMAT_VERSION = "2"
+_FITTED_KALMAN_V1_VERSION = "1"
 _SECONDS_PER_DAY = 86_400
 _SIGMA_EPS = 1e-6
 
@@ -151,10 +155,11 @@ def _collect_tod_innovations(
     p_norm = np.maximum(p00[idx] + 2.0 * a_h * p01[idx] + (a_h * a_h) * p11[idx] + c_h, 1.0)
     mask = np.isfinite(fut) & np.isfinite(pred)
     raw_err = (fut[mask] - pred[mask]) / np.sqrt(p_norm[mask])
-    tgt_tod = tod_slots[idx[mask] + h_steps]
+    tgt_idx = idx[mask] + h_steps
+    tgt_tod = tod_slots[tgt_idx]
     sigma_tod, sigma_g = compute_smoothed_tod_sigma(raw_err, tgt_tod, stride_steps=stride_steps)
     denom = np.maximum(sigma_tod[tgt_tod] if sigma_g > _SIGMA_EPS else np.ones_like(raw_err), _SIGMA_EPS)
-    return raw_err / denom, timestamps_utc[idx[mask]], sigma_tod
+    return raw_err / denom, timestamps_utc[tgt_idx], sigma_tod
 
 
 def _prepare_training_residuals(
@@ -213,21 +218,24 @@ class FittedKalmanSeasonalForecaster(Forecaster):
         level_snr: float,
         slope_snr: float,
         tail: EvtConformalTail,
+        family_tails: Mapping[str, EvtConformalTail] | None = None,
         series_tails: Mapping[str, EvtConformalTail] | None = None,
         is_cold_start: bool = False,
+        model_version: str = FITTED_KALMAN_MODEL_VERSION,
     ) -> None:
         self._config = config
         self._phi = require_finite_float(phi, "phi")
         self._level_snr = require_finite_float(level_snr, "level_snr")
         self._slope_snr = require_finite_float(slope_snr, "slope_snr")
         self._tail = tail
+        self._family_tails = dict(family_tails or {})
         self._series_tails = dict(series_tails or {})
         self._is_cold_start = is_cold_start
         self._spec = ForecasterSpec(
             name=FITTED_KALMAN_MODEL_NAME,
-            version=FITTED_KALMAN_MODEL_VERSION,
+            version=model_version,
             history=HistorySpec(lookback_seconds=config.predict_lookback_seconds),
-            description="Fitted 2-state local linear trend Kalman seasonal model with per-series ToD EVT tail.",
+            description="Fitted 2-state local linear trend Kalman seasonal model with family-scoped ExtremeConformal tail.",
         )
 
     @property
@@ -238,7 +246,19 @@ class FittedKalmanSeasonalForecaster(Forecaster):
     def config(self) -> FittedKalmanConfig:
         return self._config
 
-    def to_payload(self) -> dict[str, object]:
+    @property
+    def tail(self) -> EvtConformalTail:
+        return self._tail
+
+    @property
+    def family_tails(self) -> Mapping[str, EvtConformalTail]:
+        return self._family_tails
+
+    @property
+    def series_tails(self) -> Mapping[str, EvtConformalTail]:
+        return self._series_tails
+
+    def to_v1_payload(self) -> dict[str, object]:
         return {
             "config": self._config.to_dict(),
             "phi": self._phi,
@@ -247,6 +267,12 @@ class FittedKalmanSeasonalForecaster(Forecaster):
             "tail": self._tail.to_dict(),
             "series_tails": serialize_series_tails(self._series_tails),
             "is_cold_start": self._is_cold_start,
+        }
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            **self.to_v1_payload(),
+            "family_tails": serialize_series_tails(self._family_tails),
         }
 
     def _predict_point_and_std(
@@ -285,7 +311,9 @@ class FittedKalmanSeasonalForecaster(Forecaster):
         h_steps = max(1, (request.target_utc - context.as_of_utc) // INTERVAL_SECONDS)
         tgt_bucket, tgt_tod, _, _ = local_bucket_for_ts(request.target_utc, tz)
         r_hat, pred_std = self._predict_point_and_std(res, grid.timestamps_utc, lt.tod_slots, h_steps, tgt_tod)
-        tail = select_series_tail(context.series.canonical_id, self._series_tails, self._tail)
+        tail = select_series_tail(
+            context.series.canonical_id, self._series_tails, self._tail, family_tails=self._family_tails
+        )
         pred_kw = (float(profile.buckets[tgt_bucket]) + r_hat + pred_std * predict_tail_quantile(tail, request.target_quantile)) * grid.scale
         meta = (("cold_start", str(self._is_cold_start).lower()), ("staleness_seconds", str(staleness)))
         return Forecast(
@@ -319,7 +347,7 @@ class FittedKalmanSeasonalTrainable(TrainableForecaster):
             name=FITTED_KALMAN_MODEL_NAME,
             version=FITTED_KALMAN_MODEL_VERSION,
             history=HistorySpec(lookback_seconds=self._config.predict_lookback_seconds),
-            description="Fitted 2-state local linear trend Kalman seasonal model with per-series ToD EVT tail.",
+            description="Fitted 2-state local linear trend Kalman seasonal model with family-scoped ExtremeConformal tail.",
         )
         self._train_history = HistorySpec(lookback_seconds=self._config.train_lookback_seconds)
 
@@ -350,15 +378,59 @@ class FittedKalmanSeasonalTrainable(TrainableForecaster):
         if not z_parts or sum(int(a.size) for a in z_parts) < self._config.min_train_samples:
             return FittedKalmanSeasonalForecaster(
                 self._config, phi=phi, level_snr=level_snr, slope_snr=slope_snr,
-                tail=cold_start_tail(1.0), is_cold_start=True,
+                tail=cold_start_tail(1.0, n_eff=1.0), is_cold_start=True,
             )
-        global_tail, series_tails = fit_per_series_tails(
-            np.concatenate(z_parts), np.concatenate(ts_parts), sids, cluster_gap_seconds=horizon_seconds
+        cal = fit_family_conformal_tails(
+            np.concatenate(z_parts), np.concatenate(ts_parts), sids,
+            horizon_seconds=horizon_seconds, use_tod_scaling=False,
         )
         return FittedKalmanSeasonalForecaster(
             self._config, phi=phi, level_snr=level_snr, slope_snr=slope_snr,
-            tail=global_tail, series_tails=series_tails, is_cold_start=False,
+            tail=cal.prior_tail, family_tails=cal.family_tails, series_tails=cal.series_tails, is_cold_start=False,
         )
+
+
+def _deserialize_fitted_kalman(data: Mapping[str, object], model_version: str) -> FittedKalmanSeasonalForecaster:
+    raw_cfg = data["config"]
+    if not isinstance(raw_cfg, Mapping):
+        raise ValueError("Invalid FittedKalmanConfig payload")
+    return FittedKalmanSeasonalForecaster(
+        config=FittedKalmanConfig.from_dict(raw_cfg),
+        phi=require_finite_float(data["phi"], "phi"),
+        level_snr=require_finite_float(data["level_snr"], "level_snr"),
+        slope_snr=require_finite_float(data["slope_snr"], "slope_snr"),
+        tail=EvtConformalTail.from_dict(data["tail"]),  # type: ignore[arg-type]
+        family_tails=deserialize_series_tails(data.get("family_tails")) if model_version == FITTED_KALMAN_MODEL_VERSION else {},
+        series_tails=deserialize_series_tails(data.get("series_tails")),
+        is_cold_start=bool(data.get("is_cold_start", False)),
+        model_version=model_version,
+    )
+
+
+class FittedKalmanSeasonalV1Codec(ForecasterCodec):
+
+    @property
+    def model_name(self) -> str:
+        return FITTED_KALMAN_MODEL_NAME
+
+    @property
+    def model_version(self) -> str:
+        return _FITTED_KALMAN_V1_VERSION
+
+    @property
+    def format_version(self) -> str:
+        return _FITTED_KALMAN_V1_VERSION
+
+    def serialize(self, forecaster: Forecaster) -> bytes:
+        if not isinstance(forecaster, FittedKalmanSeasonalForecaster):
+            raise TypeError(f"Expected FittedKalmanSeasonalForecaster, got {type(forecaster).__name__}")
+        if forecaster.spec.version != _FITTED_KALMAN_V1_VERSION:
+            raise ValueError(f"FittedKalmanSeasonalV1Codec cannot serialize version {forecaster.spec.version!r}")
+        return json.dumps(forecaster.to_v1_payload(), sort_keys=True).encode("utf-8")
+
+    def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> FittedKalmanSeasonalForecaster:
+        data = decode_v1_json(payload, manifest.format_version, "FittedKalmanSeasonalForecaster")
+        return _deserialize_fitted_kalman(data, _FITTED_KALMAN_V1_VERSION)
 
 
 class FittedKalmanSeasonalCodec(ForecasterCodec):
@@ -378,22 +450,15 @@ class FittedKalmanSeasonalCodec(ForecasterCodec):
     def serialize(self, forecaster: Forecaster) -> bytes:
         if not isinstance(forecaster, FittedKalmanSeasonalForecaster):
             raise TypeError(f"Expected FittedKalmanSeasonalForecaster, got {type(forecaster).__name__}")
-        return json.dumps(forecaster.to_payload(), sort_keys=True).encode("utf-8")
+        if forecaster.spec.version != FITTED_KALMAN_MODEL_VERSION:
+            raise ValueError(f"FittedKalmanSeasonalCodec cannot serialize version {forecaster.spec.version!r}")
+        return encode_versioned_json(forecaster.to_payload(), FITTED_KALMAN_FORMAT_VERSION)
 
     def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> FittedKalmanSeasonalForecaster:
-        del manifest
-        data = json.loads(payload.decode("utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError("Invalid FittedKalmanSeasonalForecaster payload")
-        return FittedKalmanSeasonalForecaster(
-            config=FittedKalmanConfig.from_dict(data["config"]),
-            phi=require_finite_float(data["phi"], "phi"),
-            level_snr=require_finite_float(data["level_snr"], "level_snr"),
-            slope_snr=require_finite_float(data["slope_snr"], "slope_snr"),
-            tail=EvtConformalTail.from_dict(data["tail"]),
-            series_tails=deserialize_series_tails(data.get("series_tails")),
-            is_cold_start=bool(data.get("is_cold_start", False)),
+        data = decode_versioned_json(
+            payload, manifest.format_version, FITTED_KALMAN_FORMAT_VERSION, "FittedKalmanSeasonalForecaster"
         )
+        return _deserialize_fitted_kalman(data, FITTED_KALMAN_MODEL_VERSION)
 
 
 def _build_fitted_kalman(params: Mapping[str, object]) -> TrainableForecaster:
@@ -403,5 +468,5 @@ def _build_fitted_kalman(params: Mapping[str, object]) -> TrainableForecaster:
 REGISTRATION = TrainableForecasterRegistration(
     spec=FittedKalmanSeasonalTrainable().spec,
     factory=_build_fitted_kalman,
-    codecs=(FittedKalmanSeasonalCodec(),),
+    codecs=(FittedKalmanSeasonalV1Codec(), FittedKalmanSeasonalCodec()),
 )
