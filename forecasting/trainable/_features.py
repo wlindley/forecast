@@ -11,9 +11,9 @@ from numpy.typing import NDArray
 from forecast_data import INTERVAL_SECONDS
 from forecasting.models import ForecastContext
 from forecasting.trainable._series import (
+    CausalDiurnalTracker,
     DiurnalProfile,
     SLOTS_PER_DAY,
-    build_diurnal_profile,
     compute_series_robust_scale,
     extract_series_grid,
     local_bucket_for_ts,
@@ -22,7 +22,7 @@ from forecasting.trainable._series import (
 
 FEATURE_NAMES: tuple[str, ...] = (
     "sin_tod_1", "cos_tod_1", "sin_tod_2", "cos_tod_2", "sin_tod_3", "cos_tod_3",
-    "sin_dow_1", "cos_dow_1", "is_weekend", "sin_doy_1", "cos_doy_1",
+    "sin_dow_1", "cos_dow_1", "is_weekend",
     "cur_resid", "seasonal_delta", "lag_15m_diff", "lag_1h_diff",
     "lag_6h_diff", "lag_24h_diff", "lag_7d_diff",
     "roll_1h_mean_diff", "roll_1h_std", "roll_24h_mean_diff", "roll_24h_std",
@@ -73,7 +73,7 @@ def _safe_ramp(values: NDArray[np.float64], idx: int, steps: int, scale: float) 
     return float(seg[valid_idx[-1]] - seg[valid_idx[0]]) / (dt * scale)
 
 
-def _calendar_part(tgt_tod: int, tgt_dow: int, tgt_doy: float) -> list[float]:
+def _calendar_part(tgt_tod: int, tgt_dow: int) -> list[float]:
     tod_frac = float(tgt_tod) / float(SLOTS_PER_DAY)
     dow_frac = (float(tgt_dow) + tod_frac) / 7.0
     return [
@@ -82,23 +82,20 @@ def _calendar_part(tgt_tod: int, tgt_dow: int, tgt_doy: float) -> list[float]:
         math.sin(3.0 * _TWO_PI * tod_frac), math.cos(3.0 * _TWO_PI * tod_frac),
         math.sin(_TWO_PI * dow_frac), math.cos(_TWO_PI * dow_frac),
         1.0 if tgt_dow >= 5 else 0.0,
-        math.sin(_TWO_PI * tgt_doy), math.cos(_TWO_PI * tgt_doy),
     ]
 
 
-def build_feature_vector(
+def _assemble_feature_vector(
     values: NDArray[np.float64],
     idx: int,
-    origin_ts: int,
     horizon_seconds: int,
-    tz: ZoneInfo,
-    profile: DiurnalProfile,
+    tgt_tod: int,
+    tgt_dow: int,
+    seas_orig: float,
+    seas_tgt: float,
     robust_scale: float,
 ) -> tuple[NDArray[np.float64], float]:
     cur = float(values[idx])
-    orig_bucket, _, _, _ = local_bucket_for_ts(origin_ts, tz)
-    tgt_bucket, tgt_tod, tgt_dow, tgt_doy = local_bucket_for_ts(origin_ts + horizon_seconds, tz)
-    seas_orig, seas_tgt = float(profile.buckets[orig_bucket]), float(profile.buckets[tgt_bucket])
     baseline = seas_tgt + (cur - seas_orig) * math.exp(-float(horizon_seconds) / 21_600.0)
     m1h, s1h = _safe_window_stats(values, idx, 12, cur, robust_scale)
     m24h, s24h = _safe_window_stats(values, idx, 288, cur, robust_scale)
@@ -111,7 +108,24 @@ def build_feature_vector(
         m1h, s1h, m24h, s24h, s7d,
         _safe_ramp(values, idx, 6, robust_scale), math.log1p(float(horizon_seconds) / 3600.0),
     ]
-    return np.array(_calendar_part(tgt_tod, tgt_dow, tgt_doy) + lag_part, dtype=np.float64), baseline
+    return np.array(_calendar_part(tgt_tod, tgt_dow) + lag_part, dtype=np.float64), baseline
+
+
+def build_feature_vector(
+    values: NDArray[np.float64],
+    idx: int,
+    origin_ts: int,
+    horizon_seconds: int,
+    tz: ZoneInfo,
+    profile: DiurnalProfile,
+    robust_scale: float,
+) -> tuple[NDArray[np.float64], float]:
+    orig_bucket, _, _, _ = local_bucket_for_ts(origin_ts, tz)
+    tgt_bucket, tgt_tod, tgt_dow, _ = local_bucket_for_ts(origin_ts + horizon_seconds, tz)
+    return _assemble_feature_vector(
+        values, idx, horizon_seconds, tgt_tod, tgt_dow,
+        float(profile.buckets[orig_bucket]), float(profile.buckets[tgt_bucket]), robust_scale,
+    )
 
 
 def default_train_stride_seconds(horizon_seconds: int) -> int:
@@ -131,6 +145,17 @@ class _DatasetBuilder:
     scales: list[float]
     sidx: list[int]
 
+    def append_row(
+        self, row: NDArray[np.float64], target: float, origin_ts: int,
+        baseline: float, scale: float, series_index: int,
+    ) -> None:
+        self.feats.append(row)
+        self.tgts.append(target)
+        self.ts.append(origin_ts)
+        self.bases.append(baseline)
+        self.scales.append(scale)
+        self.sidx.append(series_index)
+
     def to_dataset(self) -> DirectHorizonDataset:
         if not self.feats:
             return DirectHorizonDataset(
@@ -145,30 +170,46 @@ class _DatasetBuilder:
         )
 
 
+def _advance_tracker(
+    tracker: CausalDiurnalTracker,
+    tod_slots: NDArray[np.intp],
+    is_weekend: NDArray[np.intp],
+    values: NDArray[np.float64],
+    start_idx: int,
+    end_excl: int,
+) -> None:
+    for k in range(start_idx, end_excl):
+        tracker.add(int(tod_slots[k]), int(is_weekend[k]), float(values[k]))
+
+
 def _append_context_rows(
     acc: _DatasetBuilder, context: ForecastContext, series_index: int,
     horizon_seconds: int, lookback_seconds: int, stride_steps: int, normalize_by_active_entities: bool,
 ) -> None:
     grid = extract_series_grid(context, lookback_seconds, normalize_by_active_entities)
     h_steps = horizon_seconds // INTERVAL_SECONDS
-    if grid.values.size <= h_steps + 1:
+    if grid.values.size <= h_steps + SLOTS_PER_DAY:
         return
-    tz = ZoneInfo(context.timezone)
-    lt = local_time_features(grid.timestamps_utc, tz)
-    profile = build_diurnal_profile(lt.tod_slots, lt.is_weekend, grid.values)
-    r_scale = compute_series_robust_scale(grid.values)
-    for idx in range(0, grid.values.size - h_steps, stride_steps):
+    lt = local_time_features(grid.timestamps_utc, ZoneInfo(context.timezone))
+    tracker = CausalDiurnalTracker()
+    cursor, last_scale_idx, r_scale = 0, -SLOTS_PER_DAY, 1.0
+    for idx in range(SLOTS_PER_DAY, grid.values.size - h_steps, stride_steps):
+        _advance_tracker(tracker, lt.tod_slots, lt.is_weekend, grid.values, cursor, idx + 1)
+        cursor = idx + 1
         cur, fut = float(grid.values[idx]), float(grid.values[idx + h_steps])
         if not (math.isfinite(cur) and math.isfinite(fut)):
             continue
-        origin_ts = int(grid.timestamps_utc[idx])
-        row, baseline = build_feature_vector(grid.values, idx, origin_ts, horizon_seconds, tz, profile, r_scale)
-        acc.feats.append(row)
-        acc.tgts.append((fut - baseline) / r_scale)
-        acc.ts.append(origin_ts)
-        acc.bases.append(baseline)
-        acc.scales.append(r_scale)
-        acc.sidx.append(series_index)
+        if idx - last_scale_idx >= SLOTS_PER_DAY:
+            r_scale = compute_series_robust_scale(grid.values[: idx + 1])
+            last_scale_idx = idx
+        orig_b = int(lt.is_weekend[idx]) * SLOTS_PER_DAY + int(lt.tod_slots[idx])
+        tgt_i = idx + h_steps
+        tgt_b = int(lt.is_weekend[tgt_i]) * SLOTS_PER_DAY + int(lt.tod_slots[tgt_i])
+        row, baseline = _assemble_feature_vector(
+            grid.values, idx, horizon_seconds, int(lt.tod_slots[tgt_i]), int(lt.dow[tgt_i]),
+            tracker.lookup(orig_b), tracker.lookup(tgt_b), r_scale,
+        )
+        acc.append_row(row, (fut - baseline) / r_scale, int(grid.timestamps_utc[idx]), baseline, r_scale, series_index)
 
 
 def build_direct_dataset(

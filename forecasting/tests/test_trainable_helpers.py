@@ -9,7 +9,10 @@ import numpy as np
 from forecast_data import INTERVAL_SECONDS
 from forecasting.models import ForecastContext, HistoryPoint, SeriesHistory, SeriesRef
 from forecasting.trainable import (
+    FEATURE_NAMES,
     NUM_FEATURES,
+    SLOTS_PER_DAY,
+    CausalDiurnalTracker,
     EvtConformalTail,
     build_direct_dataset,
     build_diurnal_profile,
@@ -89,6 +92,53 @@ class TrainableHelpersTest(unittest.TestCase):
         val = lookup_diurnal_baseline(profile, int(grid.timestamps_utc[0]), tz)
         self.assertTrue(math.isfinite(val))
         self.assertGreater(val, 3000.0)
+
+    def test_feature_names_exclude_doy(self) -> None:
+        self.assertNotIn("sin_doy_1", FEATURE_NAMES)
+        self.assertNotIn("cos_doy_1", FEATURE_NAMES)
+        self.assertEqual(len(FEATURE_NAMES), NUM_FEATURES)
+        self.assertEqual(NUM_FEATURES, 23)
+
+    def test_causal_diurnal_tracker_matches_batch_profile(self) -> None:
+        nz = SeriesRef("nz_emi", "total", key="NZ")
+        ctx = _make_context(nz, 288 * 10, tz_name="UTC", entities=1, base_kw=400.0, amp_kw=50.0)
+        grid = extract_series_grid(ctx, 10 * 86_400, normalize_by_active_entities=False)
+        lt = local_time_features(grid.timestamps_utc, ZoneInfo("UTC"))
+        tracker = CausalDiurnalTracker()
+        cursor = 0
+        for checkpoint in (100, 288 * 4, 288 * 10):
+            for k in range(cursor, checkpoint):
+                tracker.add(int(lt.tod_slots[k]), int(lt.is_weekend[k]), float(grid.values[k]))
+            cursor = checkpoint
+            expected = build_diurnal_profile(
+                lt.tod_slots[:checkpoint], lt.is_weekend[:checkpoint], grid.values[:checkpoint]
+            )
+            for b in range(0, 2 * SLOTS_PER_DAY, 17):
+                self.assertAlmostEqual(tracker.lookup(b), float(expected.buckets[b]), places=10)
+
+    def test_build_direct_dataset_zero_lookahead_leakage(self) -> None:
+        hp = SeriesRef("heatpump", "fleet_total")
+        n_steps = 288 * 10
+        cutoff_idx = 288 * 6
+        base_ctx = _make_context(hp, n_steps, entities=10, base_kw=100.0, amp_kw=20.0)
+        mut_pts = tuple(
+            HistoryPoint(p.timestamp_utc, p.load_kw if i <= cutoff_idx else (p.load_kw or 0.0) * 5.0 + 5000.0, p.active_entities)
+            for i, p in enumerate(base_ctx.target.points)
+        )
+        mut_ctx = ForecastContext(
+            hp, base_ctx.as_of_utc, base_ctx.timezone,
+            SeriesHistory(hp, base_ctx.target.start_utc, base_ctx.as_of_utc, mut_pts),
+        )
+        ds_base = build_direct_dataset((base_ctx,), horizon_seconds=3600, lookback_seconds=10 * 86_400, stride_seconds=3600)
+        ds_mut = build_direct_dataset((mut_ctx,), horizon_seconds=3600, lookback_seconds=10 * 86_400, stride_seconds=3600)
+        cutoff_ts = _T0 + cutoff_idx * INTERVAL_SECONDS
+        pre = ds_base.timestamps_utc <= cutoff_ts
+        pre_tgt = ds_base.timestamps_utc + 3600 <= cutoff_ts
+        self.assertTrue(bool(np.any(pre)))
+        np.testing.assert_array_equal(ds_base.features[pre], ds_mut.features[pre])
+        np.testing.assert_array_equal(ds_base.baselines[pre], ds_mut.baselines[pre])
+        np.testing.assert_array_equal(ds_base.scales[pre], ds_mut.scales[pre])
+        np.testing.assert_array_equal(ds_base.targets[pre_tgt], ds_mut.targets[pre_tgt])
 
     def test_build_direct_dataset_multi_series_and_signed_load(self) -> None:
         hp = SeriesRef("heatpump", "fleet_total")

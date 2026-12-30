@@ -8,6 +8,7 @@ import numpy as np
 from forecast_data import INTERVAL_SECONDS
 from forecasting.artifact_store import InMemoryForecasterStore
 from forecasting.models import (
+    ArtifactManifest,
     ArtifactProvenance,
     ForecastContext,
     ForecastRequest,
@@ -19,7 +20,10 @@ from forecasting.registry import default_registry
 from forecasting.tests.fakes import StubOffsetForecaster
 from forecasting.trainable.qra_stacking import (
     QRA_STACKING_MODEL_NAME,
+    QRA_STACKING_MODEL_VERSION,
+    QraStackingCodec,
     QraStackingConfig,
+    QraStackingForecaster,
     QraStackingTrainable,
 )
 
@@ -77,6 +81,66 @@ class QraStackingTest(unittest.TestCase):
         store.save(fitted, prov)
         reloaded = store.load("qra-1").forecaster
         self.assertEqual(reloaded.spec.name, QRA_STACKING_MODEL_NAME)
+        bad_manifest = ArtifactManifest(
+            "qra-bad", QRA_STACKING_MODEL_NAME, QRA_STACKING_MODEL_VERSION, "99",
+            (hp,), short_ctx.as_of_utc, 3600, 0.999, fitted.spec.history, short_ctx.as_of_utc, "0" * 64, 2,
+        )
+        with self.assertRaises(ValueError):
+            QraStackingCodec().deserialize(b"{}", bad_manifest)
+
+    def test_qra_1m_non_cold_start_on_45d_and_120d_windows(self) -> None:
+        self.assertEqual(QraStackingConfig().train_lookback_seconds, 120 * 86_400)
+        hp = SeriesRef("heatpump", "fleet_total")
+        horizon = 30 * 86_400
+        for days in (45, 120):
+            ctx = _make_context(hp, 288 * days, base_kw=180.0, entities=12)
+            trainer = QraStackingTrainable(QraStackingConfig(eval_origins=24))
+            fitted = trainer.fit((ctx,), horizon_seconds=horizon, target_quantile=0.999)
+            f50 = fitted.predict(ctx, ForecastRequest(ctx.as_of_utc, horizon, 0.50))
+            f999 = fitted.predict(ctx, ForecastRequest(ctx.as_of_utc, horizon, 0.999))
+            assert f50 is not None and f999 is not None
+            self.assertIn(("cold_start", "false"), f999.metadata)
+            self.assertGreater(f999.predicted_kw, f50.predicted_kw)
+            self.assertTrue(math.isfinite(f999.predicted_kw))
+
+    def test_qra_intermediate_grid_lengths_guard_hi_lt_lo(self) -> None:
+        hp = SeriesRef("heatpump", "fleet_total")
+        horizon = 30 * 86_400
+        cfg = QraStackingConfig(members=("diurnal_ratio",), eval_origins=20, min_eval_rows=8)
+        for n_steps, expect_cold in ((8665, "true"), (10000, "true"), (12958, "false")):
+            ctx = _make_context(hp, n_steps, base_kw=150.0, entities=8)
+            trainer = QraStackingTrainable(cfg, member_forecasters=(StubOffsetForecaster("diurnal_ratio", offset_kw=2.0),))
+            fitted = trainer.fit((ctx,), horizon_seconds=horizon, target_quantile=0.999)
+            fc = fitted.predict(ctx, ForecastRequest(ctx.as_of_utc, horizon, 0.999))
+            assert fc is not None
+            self.assertIn(("cold_start", expect_cold), fc.metadata)
+
+    def test_qra_causal_r_scale_and_no_future_leakage(self) -> None:
+        hp = SeriesRef("heatpump", "fleet_total")
+        horizon = 30 * 86_400
+        base_ctx = _make_context(hp, 288 * 45, base_kw=160.0, entities=10)
+        spike_pts = tuple(
+            HistoryPoint(
+                p.timestamp_utc,
+                (p.load_kw or 0.0) + (50_000.0 if 288 * 16 <= i < 288 * 36 else 0.0),
+                p.active_entities,
+            )
+            for i, p in enumerate(base_ctx.target.points)
+        )
+        spike_ctx = ForecastContext(
+            hp, base_ctx.as_of_utc, base_ctx.timezone,
+            SeriesHistory(hp, base_ctx.target.start_utc, base_ctx.as_of_utc, spike_pts),
+        )
+        seen: list[tuple[int, int]] = []
+        cfg = QraStackingConfig(members=("diurnal_ratio", "fixed_kalman_seasonal"), eval_origins=20)
+        m1 = StubOffsetForecaster("diurnal_ratio", offset_kw=3.0, seen_as_of=seen)
+        m2 = StubOffsetForecaster("fixed_kalman_seasonal", offset_kw=-10.0)
+        fit_a = QraStackingTrainable(cfg, member_forecasters=(m1, m2)).fit((base_ctx,), horizon_seconds=horizon)
+        fit_b = QraStackingTrainable(cfg, member_forecasters=(m1, m2)).fit((spike_ctx,), horizon_seconds=horizon)
+        assert isinstance(fit_a, QraStackingForecaster) and isinstance(fit_b, QraStackingForecaster)
+        self.assertTrue(seen)
+        self.assertTrue(all(max_pt <= origin for origin, max_pt in seen))
+        self.assertEqual(fit_a.to_payload(), fit_b.to_payload())
 
 
 if __name__ == "__main__":
