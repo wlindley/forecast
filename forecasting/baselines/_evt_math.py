@@ -86,9 +86,9 @@ def compute_tod_sigma(
     return sigma
 
 
-def decluster_exceedances(
+def decluster_exceedances_with_timestamps(
     timestamps_utc: NDArray[np.int64], values: NDArray[np.float64], threshold: float, cluster_gap_seconds: int
-) -> NDArray[np.float64]:
+) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
     if timestamps_utc.size != values.size:
         raise ValueError("timestamps_utc and values must have equal length")
     if timestamps_utc.size > 1 and bool(np.any(timestamps_utc[1:] < timestamps_utc[:-1])):
@@ -96,13 +96,28 @@ def decluster_exceedances(
         timestamps_utc, values = timestamps_utc[order], values[order]
     above = values > threshold
     if not bool(np.any(above)):
-        return np.empty(0, dtype=np.float64)
+        return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.int64)
     ex_ts = timestamps_utc[above]
     ex_vals = values[above] - threshold
     new_cluster = np.empty(ex_ts.size, dtype=np.bool_)
     new_cluster[0] = True
     new_cluster[1:] = (ex_ts[1:] - ex_ts[:-1]) > cluster_gap_seconds
-    return np.maximum.reduceat(ex_vals, np.flatnonzero(new_cluster))
+    starts = np.flatnonzero(new_cluster)
+    ends = np.append(starts[1:], ex_vals.size)
+    peaks = np.empty(starts.size, dtype=np.float64)
+    peak_ts = np.empty(starts.size, dtype=np.int64)
+    for i in range(starts.size):
+        s_idx, e_idx = int(starts[i]), int(ends[i])
+        rel = int(np.argmax(ex_vals[s_idx:e_idx]))
+        peaks[i] = ex_vals[s_idx + rel]
+        peak_ts[i] = ex_ts[s_idx + rel]
+    return peaks, peak_ts
+
+
+def decluster_exceedances(
+    timestamps_utc: NDArray[np.int64], values: NDArray[np.float64], threshold: float, cluster_gap_seconds: int
+) -> NDArray[np.float64]:
+    return decluster_exceedances_with_timestamps(timestamps_utc, values, threshold, cluster_gap_seconds)[0]
 
 
 def fit_gpd_pwm(
