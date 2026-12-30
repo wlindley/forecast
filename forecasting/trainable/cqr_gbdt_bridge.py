@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
+from datetime import datetime
 import json
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -32,8 +33,11 @@ from forecasting.trainable._features import build_direct_dataset, build_feature_
 from forecasting.trainable._oof_tail import (
     EvtConformalTail,
     cold_start_tail,
+    decode_v1_json,
+    decode_versioned_json,
     deserialize_series_tails,
-    fit_per_series_tails,
+    encode_versioned_json,
+    fit_family_conformal_tails,
     predict_tail_quantile,
     select_series_tail,
     serialize_series_tails,
@@ -46,8 +50,9 @@ from forecasting.trainable._series import (
 )
 
 CQR_GBDT_MODEL_NAME = "cqr_gbdt_bridge"
-CQR_GBDT_MODEL_VERSION = "1"
-CQR_GBDT_FORMAT_VERSION = "1"
+CQR_GBDT_MODEL_VERSION = "2"
+CQR_GBDT_FORMAT_VERSION = "2"
+_CQR_GBDT_V1_VERSION = "1"
 _SECONDS_PER_DAY = 86_400
 
 
@@ -136,8 +141,10 @@ class CqrGbdtBridgeForecaster(Forecaster):
         qhi_model_str: str | None,
         spread_floor: float,
         tail: EvtConformalTail,
+        family_tails: Mapping[str, EvtConformalTail] | None = None,
         series_tails: Mapping[str, EvtConformalTail] | None = None,
         is_cold_start: bool = False,
+        model_version: str = CQR_GBDT_MODEL_VERSION,
     ) -> None:
         self._config = config
         self._q50_model_str = q50_model_str
@@ -146,20 +153,33 @@ class CqrGbdtBridgeForecaster(Forecaster):
         self._qhi_booster: Any = lgb.Booster(model_str=qhi_model_str) if qhi_model_str else None
         self._spread_floor = max(require_finite_float(spread_floor, "spread_floor"), 1e-4)
         self._tail = tail
+        self._family_tails = dict(family_tails or {})
         self._series_tails = dict(series_tails or {})
         self._is_cold_start = is_cold_start
         self._spec = ForecasterSpec(
             name=CQR_GBDT_MODEL_NAME,
-            version=CQR_GBDT_MODEL_VERSION,
+            version=model_version,
             history=HistorySpec(lookback_seconds=config.predict_lookback_seconds),
-            description="Conformalized Quantile Regression LightGBM with per-series GPD bridge.",
+            description="Conformalized Quantile Regression LightGBM with family-scoped ExtremeConformal bridge.",
         )
 
     @property
     def spec(self) -> ForecasterSpec:
         return self._spec
 
-    def to_payload(self) -> dict[str, object]:
+    @property
+    def tail(self) -> EvtConformalTail:
+        return self._tail
+
+    @property
+    def family_tails(self) -> Mapping[str, EvtConformalTail]:
+        return self._family_tails
+
+    @property
+    def series_tails(self) -> Mapping[str, EvtConformalTail]:
+        return self._series_tails
+
+    def to_v1_payload(self) -> dict[str, object]:
         return {
             "config": self._config.to_dict(),
             "q50_model_str": self._q50_model_str,
@@ -169,6 +189,23 @@ class CqrGbdtBridgeForecaster(Forecaster):
             "series_tails": serialize_series_tails(self._series_tails),
             "is_cold_start": self._is_cold_start,
         }
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            **self.to_v1_payload(),
+            "family_tails": serialize_series_tails(self._family_tails),
+        }
+
+    def _calibrated_delta(
+        self, series_id: str, x_row: NDArray[np.float64], target_q: float, target_hour: int
+    ) -> float:
+        q50 = 0.0 if self._q50_booster is None else float(self._q50_booster.predict(x_row)[0])
+        if target_q <= 0.50:
+            return q50
+        qhi = 1.0 if self._qhi_booster is None else float(self._qhi_booster.predict(x_row)[0])
+        spread = max(qhi - q50, self._spread_floor)
+        tail = select_series_tail(series_id, self._series_tails, self._tail, family_tails=self._family_tails)
+        return qhi + predict_tail_quantile(tail, target_q, local_hour=target_hour) * spread
 
     def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
         validate_predict_inputs(context, request)
@@ -188,17 +225,29 @@ class CqrGbdtBridgeForecaster(Forecaster):
         row, baseline = build_feature_vector(
             grid.values, idx, request.origin_utc, request.horizon_seconds, tz, profile, r_scale
         )
-        x_row = row.reshape(1, -1)
-        q50 = 0.0 if self._q50_booster is None else float(self._q50_booster.predict(x_row)[0])
-        qhi = 1.0 if self._qhi_booster is None else float(self._qhi_booster.predict(x_row)[0])
-        spread = max(qhi - q50, self._spread_floor)
-        tail = select_series_tail(context.series.canonical_id, self._series_tails, self._tail)
-        delta_norm = q50 if request.target_quantile <= 0.50 else qhi + predict_tail_quantile(tail, request.target_quantile) * spread
+        target_hour = datetime.fromtimestamp(request.target_utc, tz).hour
+        delta_norm = self._calibrated_delta(context.series.canonical_id, row.reshape(1, -1), request.target_quantile, target_hour)
         meta = (("cold_start", str(self._is_cold_start).lower()), ("staleness_seconds", str(staleness)))
         return Forecast(
             context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
             (baseline + delta_norm * r_scale) * grid.scale, self._spec.name, self._spec.version, meta,
         )
+
+
+def _fit_boosters_and_scores(
+    features: NDArray[np.float64],
+    targets: NDArray[np.float64],
+    tr_idx: NDArray[np.intp],
+    cal_idx: NDArray[np.intp],
+    config: CqrGbdtBridgeConfig,
+) -> tuple[str, str, float, NDArray[np.float64]]:
+    b50 = _train_quantile_booster(features[tr_idx], targets[tr_idx], 0.50, config)
+    bhi = _train_quantile_booster(features[tr_idx], targets[tr_idx], config.upper_anchor_quantile, config)
+    p50 = np.asarray(b50.predict(features[cal_idx]), dtype=np.float64)
+    phi = np.asarray(bhi.predict(features[cal_idx]), dtype=np.float64)
+    spread_floor = max(0.05 * float(np.std(targets[tr_idx])), 1e-4)
+    scores = (targets[cal_idx] - phi) / np.maximum(phi - p50, spread_floor)
+    return str(b50.model_to_string()), str(bhi.model_to_string()), spread_floor, scores
 
 
 class CqrGbdtBridgeTrainable(TrainableForecaster):
@@ -210,7 +259,7 @@ class CqrGbdtBridgeTrainable(TrainableForecaster):
             name=CQR_GBDT_MODEL_NAME,
             version=CQR_GBDT_MODEL_VERSION,
             history=HistorySpec(lookback_seconds=self._config.predict_lookback_seconds),
-            description="Conformalized Quantile Regression LightGBM with per-series GPD bridge.",
+            description="Conformalized Quantile Regression LightGBM with family-scoped ExtremeConformal bridge.",
         )
         self._train_history = HistorySpec(lookback_seconds=self._config.train_lookback_seconds)
 
@@ -236,20 +285,66 @@ class CqrGbdtBridgeTrainable(TrainableForecaster):
         if ds.targets.size < self._config.min_train_rows or tr_idx.size < 16 or cal_idx.size < 8:
             return CqrGbdtBridgeForecaster(
                 self._config, q50_model_str=None, qhi_model_str=None,
-                spread_floor=0.05, tail=cold_start_tail(1.0), is_cold_start=True,
+                spread_floor=0.05, tail=cold_start_tail(1.0, n_eff=1.0), is_cold_start=True,
             )
-        b50 = _train_quantile_booster(ds.features[tr_idx], ds.targets[tr_idx], 0.50, self._config)
-        bhi = _train_quantile_booster(ds.features[tr_idx], ds.targets[tr_idx], self._config.upper_anchor_quantile, self._config)
-        p50 = np.asarray(b50.predict(ds.features[cal_idx]), dtype=np.float64)
-        phi = np.asarray(bhi.predict(ds.features[cal_idx]), dtype=np.float64)
-        spread_floor = max(0.05 * float(np.std(ds.targets[tr_idx])), 1e-4)
-        scores = (ds.targets[cal_idx] - phi) / np.maximum(phi - p50, spread_floor)
-        sids = [contexts[int(i)].series.canonical_id for i in ds.series_indices[cal_idx]]
-        global_tail, series_tails = fit_per_series_tails(scores, ds.timestamps_utc[cal_idx], sids, cluster_gap_seconds=horizon_seconds)
-        return CqrGbdtBridgeForecaster(
-            self._config, q50_model_str=b50.model_to_string(), qhi_model_str=bhi.model_to_string(),
-            spread_floor=spread_floor, tail=global_tail, series_tails=series_tails, is_cold_start=False,
+        q50_str, qhi_str, spread_floor, scores = _fit_boosters_and_scores(
+            ds.features, ds.targets, tr_idx, cal_idx, self._config
         )
+        sids = [contexts[int(i)].series.canonical_id for i in ds.series_indices[cal_idx]]
+        tz_map = {ctx.series.canonical_id: ctx.timezone for ctx in contexts}
+        cal = fit_family_conformal_tails(
+            scores, ds.timestamps_utc[cal_idx] + horizon_seconds, sids,
+            horizon_seconds=horizon_seconds, timezones=tz_map, use_tod_scaling=True,
+        )
+        return CqrGbdtBridgeForecaster(
+            self._config, q50_model_str=q50_str, qhi_model_str=qhi_str,
+            spread_floor=spread_floor, tail=cal.prior_tail, family_tails=cal.family_tails,
+            series_tails=cal.series_tails, is_cold_start=False,
+        )
+
+
+def _deserialize_cqr_gbdt(data: Mapping[str, object], model_version: str) -> CqrGbdtBridgeForecaster:
+    raw_cfg = data["config"]
+    if not isinstance(raw_cfg, Mapping):
+        raise ValueError("Invalid CqrGbdtBridgeConfig payload")
+    q50_str, qhi_str = data.get("q50_model_str"), data.get("qhi_model_str")
+    return CqrGbdtBridgeForecaster(
+        config=CqrGbdtBridgeConfig.from_dict(raw_cfg),
+        q50_model_str=str(q50_str) if q50_str is not None else None,
+        qhi_model_str=str(qhi_str) if qhi_str is not None else None,
+        spread_floor=require_finite_float(data["spread_floor"], "spread_floor"),
+        tail=EvtConformalTail.from_dict(data["tail"]),  # type: ignore[arg-type]
+        family_tails=deserialize_series_tails(data.get("family_tails")) if model_version == CQR_GBDT_MODEL_VERSION else {},
+        series_tails=deserialize_series_tails(data.get("series_tails")),
+        is_cold_start=bool(data.get("is_cold_start", False)),
+        model_version=model_version,
+    )
+
+
+class CqrGbdtBridgeV1Codec(ForecasterCodec):
+
+    @property
+    def model_name(self) -> str:
+        return CQR_GBDT_MODEL_NAME
+
+    @property
+    def model_version(self) -> str:
+        return _CQR_GBDT_V1_VERSION
+
+    @property
+    def format_version(self) -> str:
+        return _CQR_GBDT_V1_VERSION
+
+    def serialize(self, forecaster: Forecaster) -> bytes:
+        if not isinstance(forecaster, CqrGbdtBridgeForecaster):
+            raise TypeError(f"Expected CqrGbdtBridgeForecaster, got {type(forecaster).__name__}")
+        if forecaster.spec.version != _CQR_GBDT_V1_VERSION:
+            raise ValueError(f"CqrGbdtBridgeV1Codec cannot serialize version {forecaster.spec.version!r}")
+        return json.dumps(forecaster.to_v1_payload(), sort_keys=True).encode("utf-8")
+
+    def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> CqrGbdtBridgeForecaster:
+        data = decode_v1_json(payload, manifest.format_version, "CqrGbdtBridgeForecaster")
+        return _deserialize_cqr_gbdt(data, _CQR_GBDT_V1_VERSION)
 
 
 class CqrGbdtBridgeCodec(ForecasterCodec):
@@ -269,23 +364,15 @@ class CqrGbdtBridgeCodec(ForecasterCodec):
     def serialize(self, forecaster: Forecaster) -> bytes:
         if not isinstance(forecaster, CqrGbdtBridgeForecaster):
             raise TypeError(f"Expected CqrGbdtBridgeForecaster, got {type(forecaster).__name__}")
-        return json.dumps(forecaster.to_payload(), sort_keys=True).encode("utf-8")
+        if forecaster.spec.version != CQR_GBDT_MODEL_VERSION:
+            raise ValueError(f"CqrGbdtBridgeCodec cannot serialize version {forecaster.spec.version!r}")
+        return encode_versioned_json(forecaster.to_payload(), CQR_GBDT_FORMAT_VERSION)
 
     def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> CqrGbdtBridgeForecaster:
-        del manifest
-        data = json.loads(payload.decode("utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError("Invalid CqrGbdtBridgeForecaster payload")
-        q50_str, qhi_str = data.get("q50_model_str"), data.get("qhi_model_str")
-        return CqrGbdtBridgeForecaster(
-            config=CqrGbdtBridgeConfig.from_dict(data["config"]),
-            q50_model_str=str(q50_str) if q50_str is not None else None,
-            qhi_model_str=str(qhi_str) if qhi_str is not None else None,
-            spread_floor=require_finite_float(data["spread_floor"], "spread_floor"),
-            tail=EvtConformalTail.from_dict(data["tail"]),
-            series_tails=deserialize_series_tails(data.get("series_tails")),
-            is_cold_start=bool(data.get("is_cold_start", False)),
+        data = decode_versioned_json(
+            payload, manifest.format_version, CQR_GBDT_FORMAT_VERSION, "CqrGbdtBridgeForecaster"
         )
+        return _deserialize_cqr_gbdt(data, CQR_GBDT_MODEL_VERSION)
 
 
 def _build_cqr_gbdt(params: Mapping[str, object]) -> TrainableForecaster:
@@ -295,5 +382,5 @@ def _build_cqr_gbdt(params: Mapping[str, object]) -> TrainableForecaster:
 REGISTRATION = TrainableForecasterRegistration(
     spec=CqrGbdtBridgeTrainable().spec,
     factory=_build_cqr_gbdt,
-    codecs=(CqrGbdtBridgeCodec(),),
+    codecs=(CqrGbdtBridgeV1Codec(), CqrGbdtBridgeCodec()),
 )
