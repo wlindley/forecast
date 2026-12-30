@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
+from datetime import datetime
 import json
 import math
+from zoneinfo import ZoneInfo
 
 import numpy as np
 from numpy.typing import NDArray
@@ -35,8 +37,11 @@ from forecasting.models import (
 from forecasting.trainable._oof_tail import (
     EvtConformalTail,
     cold_start_tail,
+    decode_v1_json,
+    decode_versioned_json,
     deserialize_series_tails,
-    fit_per_series_tails,
+    encode_versioned_json,
+    fit_family_conformal_tails,
     predict_tail_quantile,
     select_series_tail,
     serialize_series_tails,
@@ -44,8 +49,9 @@ from forecasting.trainable._oof_tail import (
 from forecasting.trainable._series import compute_series_robust_scale, extract_series_grid
 
 QRA_STACKING_MODEL_NAME = "qra_stacking"
-QRA_STACKING_MODEL_VERSION = "1"
-QRA_STACKING_FORMAT_VERSION = "1"
+QRA_STACKING_MODEL_VERSION = "2"
+QRA_STACKING_FORMAT_VERSION = "2"
+_QRA_STACKING_V1_VERSION = "1"
 DEFAULT_QRA_MEMBERS: tuple[str, ...] = (
     "diurnal_ratio",
     "ramp_blended_seasonal",
@@ -180,7 +186,7 @@ def _collect_series_oof(
             continue
         rows.append([p.predicted_kw / r_scale for p in preds if p is not None])
         acts.append(fut / r_scale)
-        ts_list.append(origin_ts)
+        ts_list.append(origin_ts + horizon_seconds)
         sids.append(sid)
 
 
@@ -210,30 +216,45 @@ class QraStackingForecaster(Forecaster):
         weights: NDArray[np.float64],
         bias: float,
         tail: EvtConformalTail,
+        family_tails: Mapping[str, EvtConformalTail] | None = None,
         series_tails: Mapping[str, EvtConformalTail] | None = None,
         is_cold_start: bool = False,
         member_forecasters: Sequence[Forecaster] | None = None,
+        model_version: str = QRA_STACKING_MODEL_VERSION,
     ) -> None:
         self._config = config
         self._weights = np.asarray(weights, dtype=np.float64)
         self._bias = require_finite_float(bias, "bias")
         self._tail = tail
+        self._family_tails = dict(family_tails or {})
         self._series_tails = dict(series_tails or {})
         self._is_cold_start = is_cold_start
         self._members = _resolve_members(config.members, member_forecasters)
         max_lb = max([config.predict_lookback_seconds, *(m.spec.history.lookback_seconds for m in self._members)])
         self._spec = ForecasterSpec(
             name=QRA_STACKING_MODEL_NAME,
-            version=QRA_STACKING_MODEL_VERSION,
+            version=model_version,
             history=HistorySpec(lookback_seconds=max_lb),
-            description="Quantile Regression Averaging stacker with per-series EVT-conformal upper tail.",
+            description="Quantile Regression Averaging stacker with family-scoped ExtremeConformal upper tail.",
         )
 
     @property
     def spec(self) -> ForecasterSpec:
         return self._spec
 
-    def to_payload(self) -> dict[str, object]:
+    @property
+    def tail(self) -> EvtConformalTail:
+        return self._tail
+
+    @property
+    def family_tails(self) -> Mapping[str, EvtConformalTail]:
+        return self._family_tails
+
+    @property
+    def series_tails(self) -> Mapping[str, EvtConformalTail]:
+        return self._series_tails
+
+    def to_v1_payload(self) -> dict[str, object]:
         return {
             "config": self._config.to_dict(),
             "weights": self._weights.tolist(),
@@ -243,8 +264,13 @@ class QraStackingForecaster(Forecaster):
             "is_cold_start": self._is_cold_start,
         }
 
-    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
-        validate_predict_inputs(context, request)
+    def to_payload(self) -> dict[str, object]:
+        return {
+            **self.to_v1_payload(),
+            "family_tails": serialize_series_tails(self._family_tails),
+        }
+
+    def _combine_members(self, context: ForecastContext, request: ForecastRequest) -> tuple[float, int] | None:
         req_anchor = ForecastRequest(request.origin_utc, request.horizon_seconds, self._config.anchor_quantile)
         valid_preds: list[float] = []
         valid_w: list[float] = []
@@ -258,14 +284,25 @@ class QraStackingForecaster(Forecaster):
         w_arr = np.asarray(valid_w, dtype=np.float64)
         w_sum = float(np.sum(w_arr))
         w_norm = w_arr / w_sum if w_sum > 0.0 else np.full(w_arr.size, 1.0 / float(w_arr.size))
+        return float(np.dot(w_norm, np.asarray(valid_preds, dtype=np.float64))), len(valid_preds)
+
+    def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
+        validate_predict_inputs(context, request)
+        combined = self._combine_members(context, request)
+        if combined is None:
+            return None
+        combo, active_count = combined
         grid = extract_series_grid(
             context, self._config.predict_lookback_seconds, self._config.normalize_by_active_entities
         )
         r_scale = max(compute_series_robust_scale(grid.values) * grid.scale, 1e-4)
-        combo = float(np.dot(w_norm, np.asarray(valid_preds, dtype=np.float64)))
-        tail = select_series_tail(context.series.canonical_id, self._series_tails, self._tail)
-        pred_kw = combo + (self._bias + predict_tail_quantile(tail, request.target_quantile)) * r_scale
-        meta = (("cold_start", str(self._is_cold_start).lower()), ("active_members", str(len(valid_preds))))
+        tail = select_series_tail(
+            context.series.canonical_id, self._series_tails, self._tail, family_tails=self._family_tails
+        )
+        target_hour = datetime.fromtimestamp(request.target_utc, ZoneInfo(context.timezone)).hour
+        tail_q = predict_tail_quantile(tail, request.target_quantile, local_hour=target_hour)
+        pred_kw = combo + (self._bias + tail_q) * r_scale
+        meta = (("cold_start", str(self._is_cold_start).lower()), ("active_members", str(active_count)))
         return Forecast(
             context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
             pred_kw, self._spec.name, self._spec.version, meta,
@@ -289,7 +326,7 @@ class QraStackingTrainable(TrainableForecaster):
             name=QRA_STACKING_MODEL_NAME,
             version=QRA_STACKING_MODEL_VERSION,
             history=HistorySpec(lookback_seconds=max_lb),
-            description="Quantile Regression Averaging stacker with per-series EVT-conformal upper tail.",
+            description="Quantile Regression Averaging stacker with family-scoped ExtremeConformal upper tail.",
         )
         self._train_history = HistorySpec(lookback_seconds=self._config.train_lookback_seconds)
 
@@ -307,23 +344,67 @@ class QraStackingTrainable(TrainableForecaster):
         contexts = validate_fit_inputs(
             training_contexts, horizon_seconds=horizon_seconds, target_quantile=target_quantile
         )
-        pred_mat, acts, ts_arr, sids = _collect_member_oof(contexts, self._members, horizon_seconds, self._config)
+        pred_mat, acts, target_ts_arr, sids = _collect_member_oof(contexts, self._members, horizon_seconds, self._config)
         n_m = len(self._members)
         if acts.size < self._config.min_eval_rows:
             uniform = np.full(n_m, 1.0 / float(n_m), dtype=np.float64)
             return QraStackingForecaster(
-                self._config, weights=uniform, bias=0.0, tail=cold_start_tail(0.25),
+                self._config, weights=uniform, bias=0.0, tail=cold_start_tail(0.25, n_eff=1.0),
                 is_cold_start=True, member_forecasters=self._members,
             )
         weights, bias = _fit_qra_weights(pred_mat, acts, self._config.anchor_quantile, self._config.l2_penalty)
         residuals = acts - (pred_mat @ weights + bias)
-        global_tail, series_tails = fit_per_series_tails(
-            residuals, ts_arr, sids, cluster_gap_seconds=horizon_seconds, min_series_samples=8
+        tz_map = {ctx.series.canonical_id: ctx.timezone for ctx in contexts}
+        cal = fit_family_conformal_tails(
+            residuals, target_ts_arr, sids, horizon_seconds=horizon_seconds,
+            timezones=tz_map, use_tod_scaling=True, min_series_samples=8,
         )
         return QraStackingForecaster(
-            self._config, weights=weights, bias=bias, tail=global_tail,
-            series_tails=series_tails, is_cold_start=False, member_forecasters=self._members,
+            self._config, weights=weights, bias=bias, tail=cal.prior_tail, family_tails=cal.family_tails,
+            series_tails=cal.series_tails, is_cold_start=False, member_forecasters=self._members,
         )
+
+
+def _deserialize_qra_stacking(data: Mapping[str, object], model_version: str) -> QraStackingForecaster:
+    raw_cfg = data["config"]
+    if not isinstance(raw_cfg, Mapping):
+        raise ValueError("Invalid QraStackingConfig payload")
+    return QraStackingForecaster(
+        config=QraStackingConfig.from_dict(raw_cfg),
+        weights=np.asarray(data["weights"], dtype=np.float64),
+        bias=require_finite_float(data["bias"], "bias"),
+        tail=EvtConformalTail.from_dict(data["tail"]),  # type: ignore[arg-type]
+        family_tails=deserialize_series_tails(data.get("family_tails")) if model_version == QRA_STACKING_MODEL_VERSION else {},
+        series_tails=deserialize_series_tails(data.get("series_tails")),
+        is_cold_start=bool(data.get("is_cold_start", False)),
+        model_version=model_version,
+    )
+
+
+class QraStackingV1Codec(ForecasterCodec):
+
+    @property
+    def model_name(self) -> str:
+        return QRA_STACKING_MODEL_NAME
+
+    @property
+    def model_version(self) -> str:
+        return _QRA_STACKING_V1_VERSION
+
+    @property
+    def format_version(self) -> str:
+        return _QRA_STACKING_V1_VERSION
+
+    def serialize(self, forecaster: Forecaster) -> bytes:
+        if not isinstance(forecaster, QraStackingForecaster):
+            raise TypeError(f"Expected QraStackingForecaster, got {type(forecaster).__name__}")
+        if forecaster.spec.version != _QRA_STACKING_V1_VERSION:
+            raise ValueError(f"QraStackingV1Codec cannot serialize version {forecaster.spec.version!r}")
+        return json.dumps(forecaster.to_v1_payload(), sort_keys=True).encode("utf-8")
+
+    def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> QraStackingForecaster:
+        data = decode_v1_json(payload, manifest.format_version, "QraStackingForecaster")
+        return _deserialize_qra_stacking(data, _QRA_STACKING_V1_VERSION)
 
 
 class QraStackingCodec(ForecasterCodec):
@@ -343,21 +424,15 @@ class QraStackingCodec(ForecasterCodec):
     def serialize(self, forecaster: Forecaster) -> bytes:
         if not isinstance(forecaster, QraStackingForecaster):
             raise TypeError(f"Expected QraStackingForecaster, got {type(forecaster).__name__}")
-        return json.dumps(forecaster.to_payload(), sort_keys=True).encode("utf-8")
+        if forecaster.spec.version != QRA_STACKING_MODEL_VERSION:
+            raise ValueError(f"QraStackingCodec cannot serialize version {forecaster.spec.version!r}")
+        return encode_versioned_json(forecaster.to_payload(), QRA_STACKING_FORMAT_VERSION)
 
     def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> QraStackingForecaster:
-        del manifest
-        data = json.loads(payload.decode("utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError("Invalid QraStackingForecaster payload")
-        return QraStackingForecaster(
-            config=QraStackingConfig.from_dict(data["config"]),
-            weights=np.asarray(data["weights"], dtype=np.float64),
-            bias=require_finite_float(data["bias"], "bias"),
-            tail=EvtConformalTail.from_dict(data["tail"]),
-            series_tails=deserialize_series_tails(data.get("series_tails")),
-            is_cold_start=bool(data.get("is_cold_start", False)),
+        data = decode_versioned_json(
+            payload, manifest.format_version, QRA_STACKING_FORMAT_VERSION, "QraStackingForecaster"
         )
+        return _deserialize_qra_stacking(data, QRA_STACKING_MODEL_VERSION)
 
 
 def _build_qra_stacking(params: Mapping[str, object]) -> TrainableForecaster:
@@ -367,5 +442,5 @@ def _build_qra_stacking(params: Mapping[str, object]) -> TrainableForecaster:
 REGISTRATION = TrainableForecasterRegistration(
     spec=QraStackingTrainable().spec,
     factory=_build_qra_stacking,
-    codecs=(QraStackingCodec(),),
+    codecs=(QraStackingV1Codec(), QraStackingCodec()),
 )
