@@ -107,7 +107,7 @@ class _PipelineRecord:
             self.inference_mode_entries += 1
         self.calls.append((inputs, prediction_length, list(quantile_levels)))
         arr = np.tile(np.linspace(10.0, 30.0, len(quantile_levels), dtype=np.float64), (1, prediction_length, 1))
-        return ([_TensorWrapper(arr)], np.full((1, prediction_length), 20.0, dtype=np.float64))
+        return ([_TensorWrapper(arr) for _ in inputs], np.full((len(inputs), prediction_length), 20.0, dtype=np.float64))
 
 
 class _CodecLookupAdapter(CodecLookup):
@@ -176,6 +176,24 @@ class Chronos2BackendAndRegistryTest(unittest.TestCase):
         bad_nan[0, 0] = math.nan
         with self.assertRaises(ValueError):
             coerce_quantile_matrix(bad_nan, 4, 3)
+
+    def test_torch_backend_predict_quantiles_batch_chunks_by_batch_size(self) -> None:
+        rec = _PipelineRecord(loaded_args=[], calls=[])
+        backend = TorchChronos2Backend(
+            DEFAULT_CHRONOS2_MODEL_ID, "cpu", load_pipeline=lambda m, d: rec, batch_size=4
+        )
+        self.assertEqual(backend.predict_quantiles_batch([]), [])
+        self.assertEqual(rec.calls, [])
+        reqs = [
+            Chronos2InferenceRequest(np.arange(16, dtype=np.float32), {}, {}, 6, NATIVE_QUANTILES)
+            for _ in range(10)
+        ]
+        outs = backend.predict_quantiles_batch(reqs)
+        self.assertEqual(len(outs), 10)
+        self.assertTrue(all(o.shape == (6, len(NATIVE_QUANTILES)) for o in outs))
+        self.assertEqual([len(call[0]) for call in rec.calls], [4, 4, 2])
+        with self.assertRaises(ValueError):
+            TorchChronos2Backend(DEFAULT_CHRONOS2_MODEL_ID, "cpu", batch_size=0)
 
 
 class Chronos2PredictAndCovariatesTest(unittest.TestCase):
