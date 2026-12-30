@@ -195,6 +195,61 @@ class ShardedCliPipelineTest(unittest.TestCase):
             h2h_res = json.loads((root / "merged" / "h2h" / "run_result.json").read_text(encoding="utf-8"))
             self.assertEqual([s["model_alias"] for s in h2h_res["skipped_models"]], ["short_heavy"])
 
+    def test_schedule_event_runs_verify_and_train_and_verify_per_horizon(self) -> None:
+        reg = build_test_registry()
+        clock = FakeClock(datetime(2025, 12, 6, 0, 0, tzinfo=timezone.utc))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            _seed_parquet_dir(data_dir, days=5)
+            bundle_dir = root / "bundle"
+            code, out, err = _invoke(
+                [
+                    "prepare-shards", "--event-name", "schedule", "--data-dir", str(data_dir),
+                    "--bundle-dir", str(bundle_dir), "--run-id", "gha-sched", "--mode", "verify",
+                    "--models", "all", "--series", "heatpump/fleet_total", "--horizon-seconds", "1h,7200",
+                    "--start-date", "2025-12-02", "--end-date", "2025-12-05",
+                    "--initial-train-days", "1", "--stride-seconds", "3600", "--json",
+                ],
+                reg=reg, clock=clock,
+            )
+            self.assertEqual(code, 0, err)
+            shard_ids = [e["shard_id"] for e in json.loads(out)["matrix"]["include"]]
+            self.assertEqual(
+                shard_ids,
+                [
+                    "h1h-verify-fast-baselines", "h1h-train_and_verify-fast-baselines",
+                    "h2h-verify-fast-baselines", "h2h-train_and_verify-fast-baselines",
+                ],
+            )
+            shards_dir = root / "shards"
+            for sid in shard_ids:
+                rc, _, rerr = _invoke(
+                    ["run-shard", "--bundle-dir", str(bundle_dir), "--shard-id", sid, "--out-dir", str(shards_dir / sid)],
+                    reg=reg, clock=clock,
+                )
+                self.assertEqual(rc, 0, rerr)
+            snap_out = root / "models.json"
+            snap_dir = root / "horizon-snaps"
+            mc, mout, merr = _invoke(
+                [
+                    "merge-shards", "--bundle-dir", str(bundle_dir), "--shards-dir", str(shards_dir),
+                    "--out-dir", str(root / "merged"), "--snapshot-out", str(snap_out),
+                    "--snapshot-dir", str(snap_dir), "--json",
+                ],
+                reg=reg, clock=clock,
+            )
+            self.assertEqual(mc, 0, merr)
+            self.assertEqual(
+                [p["pass_name"] for p in json.loads(mout)["passes"]],
+                ["h1h-verify", "h1h-train_and_verify", "h2h-verify", "h2h-train_and_verify"],
+            )
+            for fname in ("models_1h.json", "models_2h.json"):
+                snap = json.loads((snap_dir / fname).read_text(encoding="utf-8"))
+                models = {r["modelName"] for r in snap["payload"]["leaderboard"]}
+                self.assertIn("persistence", models)
+                self.assertIn("quantile_margin", models)
+
 
 if __name__ == "__main__":
     unittest.main()
