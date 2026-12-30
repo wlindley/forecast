@@ -28,7 +28,7 @@ from forecasting.models import (
     HistorySpec,
     require_aligned_span,
 )
-from forecasting.trainable._features import build_direct_dataset, build_feature_vector
+from forecasting.trainable._features import DirectHorizonDataset, build_direct_dataset, build_feature_vector
 from forecasting.trainable._oof_tail import (
     EvtConformalTail,
     cold_start_tail,
@@ -47,14 +47,15 @@ from forecasting.trainable._series import (
 
 CQR_GBDT_MODEL_NAME = "cqr_gbdt_bridge"
 CQR_GBDT_MODEL_VERSION = "1"
-CQR_GBDT_FORMAT_VERSION = "1"
+CQR_GBDT_FORMAT_VERSION = "2"
 _SECONDS_PER_DAY = 86_400
+_MAX_LOSO_FOLDS = 5
 
 
 @dataclass(frozen=True)
 class CqrGbdtBridgeConfig:
 
-    train_lookback_seconds: int = 60 * _SECONDS_PER_DAY
+    train_lookback_seconds: int = 120 * _SECONDS_PER_DAY
     predict_lookback_seconds: int = 35 * _SECONDS_PER_DAY
     max_staleness_seconds: int = 3_600
     upper_anchor_quantile: float = 0.92
@@ -161,6 +162,7 @@ class CqrGbdtBridgeForecaster(Forecaster):
 
     def to_payload(self) -> dict[str, object]:
         return {
+            "format_version": CQR_GBDT_FORMAT_VERSION,
             "config": self._config.to_dict(),
             "q50_model_str": self._q50_model_str,
             "qhi_model_str": self._qhi_model_str,
@@ -201,6 +203,78 @@ class CqrGbdtBridgeForecaster(Forecaster):
         )
 
 
+def _cold_start_forecaster(config: CqrGbdtBridgeConfig) -> CqrGbdtBridgeForecaster:
+    return CqrGbdtBridgeForecaster(
+        config, q50_model_str=None, qhi_model_str=None,
+        spread_floor=0.05, tail=cold_start_tail(1.0), is_cold_start=True,
+    )
+
+
+def _fit_split_calibration(
+    ds: DirectHorizonDataset, contexts: Sequence[ForecastContext],
+    tr_idx: NDArray[np.intp], cal_idx: NDArray[np.intp],
+    horizon_seconds: int, config: CqrGbdtBridgeConfig,
+) -> CqrGbdtBridgeForecaster:
+    b50 = _train_quantile_booster(ds.features[tr_idx], ds.targets[tr_idx], 0.50, config)
+    bhi = _train_quantile_booster(ds.features[tr_idx], ds.targets[tr_idx], config.upper_anchor_quantile, config)
+    p50 = np.asarray(b50.predict(ds.features[cal_idx]), dtype=np.float64)
+    phi = np.asarray(bhi.predict(ds.features[cal_idx]), dtype=np.float64)
+    spread_floor = max(0.05 * float(np.std(ds.targets[tr_idx])), 1e-4)
+    scores = (ds.targets[cal_idx] - phi) / np.maximum(phi - p50, spread_floor)
+    sids = [contexts[int(i)].series.canonical_id for i in ds.series_indices[cal_idx]]
+    global_tail, series_tails = fit_per_series_tails(
+        scores, ds.timestamps_utc[cal_idx], sids, cluster_gap_seconds=horizon_seconds
+    )
+    return CqrGbdtBridgeForecaster(
+        config, q50_model_str=b50.model_to_string(), qhi_model_str=bhi.model_to_string(),
+        spread_floor=spread_floor, tail=global_tail, series_tails=series_tails, is_cold_start=False,
+    )
+
+
+def _collect_loso_predictions(
+    ds: DirectHorizonDataset, unique_series: NDArray[np.intp], config: CqrGbdtBridgeConfig
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    n_groups = min(int(unique_series.size), _MAX_LOSO_FOLDS)
+    oof_p50 = np.full(ds.targets.size, np.nan, dtype=np.float64)
+    oof_phi = np.full(ds.targets.size, np.nan, dtype=np.float64)
+    for g in range(n_groups):
+        grp = unique_series[g::n_groups]
+        val_mask = np.isin(ds.series_indices, grp)
+        tr_mask = ~val_mask
+        if int(np.sum(tr_mask)) < 16 or int(np.sum(val_mask)) < 1:
+            continue
+        f50 = _train_quantile_booster(ds.features[tr_mask], ds.targets[tr_mask], 0.50, config)
+        fhi = _train_quantile_booster(ds.features[tr_mask], ds.targets[tr_mask], config.upper_anchor_quantile, config)
+        oof_p50[val_mask] = np.asarray(f50.predict(ds.features[val_mask]), dtype=np.float64)
+        oof_phi[val_mask] = np.asarray(fhi.predict(ds.features[val_mask]), dtype=np.float64)
+    return oof_p50, oof_phi
+
+
+def _fit_loso_oof(
+    ds: DirectHorizonDataset, contexts: Sequence[ForecastContext],
+    horizon_seconds: int, config: CqrGbdtBridgeConfig,
+) -> CqrGbdtBridgeForecaster | None:
+    unique_series = np.unique(ds.series_indices)
+    if unique_series.size < 2:
+        return None
+    oof_p50, oof_phi = _collect_loso_predictions(ds, unique_series, config)
+    ok = np.isfinite(oof_p50) & np.isfinite(oof_phi)
+    if int(np.sum(ok)) < 8:
+        return None
+    spread_floor = max(0.05 * float(np.std(ds.targets)), 1e-4)
+    scores = (ds.targets[ok] - oof_phi[ok]) / np.maximum(oof_phi[ok] - oof_p50[ok], spread_floor)
+    sids = [contexts[int(i)].series.canonical_id for i in ds.series_indices[ok]]
+    global_tail, series_tails = fit_per_series_tails(
+        scores, ds.timestamps_utc[ok], sids, cluster_gap_seconds=horizon_seconds
+    )
+    b50 = _train_quantile_booster(ds.features, ds.targets, 0.50, config)
+    bhi = _train_quantile_booster(ds.features, ds.targets, config.upper_anchor_quantile, config)
+    return CqrGbdtBridgeForecaster(
+        config, q50_model_str=b50.model_to_string(), qhi_model_str=bhi.model_to_string(),
+        spread_floor=spread_floor, tail=global_tail, series_tails=series_tails, is_cold_start=False,
+    )
+
+
 class CqrGbdtBridgeTrainable(TrainableForecaster):
 
     def __init__(self, config: CqrGbdtBridgeConfig | None = None, **overrides: object) -> None:
@@ -232,24 +306,20 @@ class CqrGbdtBridgeTrainable(TrainableForecaster):
             contexts, horizon_seconds=horizon_seconds, lookback_seconds=self._config.train_lookback_seconds,
             normalize_by_active_entities=self._config.normalize_by_active_entities,
         )
+        if ds.targets.size < self._config.min_train_rows:
+            return _cold_start_forecaster(self._config)
         tr_idx, cal_idx = _split_train_cal(ds.timestamps_utc, self._config.cal_fraction, horizon_seconds)
-        if ds.targets.size < self._config.min_train_rows or tr_idx.size < 16 or cal_idx.size < 8:
-            return CqrGbdtBridgeForecaster(
-                self._config, q50_model_str=None, qhi_model_str=None,
-                spread_floor=0.05, tail=cold_start_tail(1.0), is_cold_start=True,
-            )
-        b50 = _train_quantile_booster(ds.features[tr_idx], ds.targets[tr_idx], 0.50, self._config)
-        bhi = _train_quantile_booster(ds.features[tr_idx], ds.targets[tr_idx], self._config.upper_anchor_quantile, self._config)
-        p50 = np.asarray(b50.predict(ds.features[cal_idx]), dtype=np.float64)
-        phi = np.asarray(bhi.predict(ds.features[cal_idx]), dtype=np.float64)
-        spread_floor = max(0.05 * float(np.std(ds.targets[tr_idx])), 1e-4)
-        scores = (ds.targets[cal_idx] - phi) / np.maximum(phi - p50, spread_floor)
-        sids = [contexts[int(i)].series.canonical_id for i in ds.series_indices[cal_idx]]
-        global_tail, series_tails = fit_per_series_tails(scores, ds.timestamps_utc[cal_idx], sids, cluster_gap_seconds=horizon_seconds)
-        return CqrGbdtBridgeForecaster(
-            self._config, q50_model_str=b50.model_to_string(), qhi_model_str=bhi.model_to_string(),
-            spread_floor=spread_floor, tail=global_tail, series_tails=series_tails, is_cold_start=False,
-        )
+        if tr_idx.size >= 16 and cal_idx.size >= 8:
+            return _fit_split_calibration(ds, contexts, tr_idx, cal_idx, horizon_seconds, self._config)
+        loso = _fit_loso_oof(ds, contexts, horizon_seconds, self._config)
+        if loso is not None:
+            return loso
+        span = int(ds.timestamps_utc.max() - ds.timestamps_utc.min())
+        gap = min(horizon_seconds, max(0, span // 4))
+        tr_idx, cal_idx = _split_train_cal(ds.timestamps_utc, self._config.cal_fraction, gap)
+        if tr_idx.size >= 16 and cal_idx.size >= 8:
+            return _fit_split_calibration(ds, contexts, tr_idx, cal_idx, horizon_seconds, self._config)
+        return _cold_start_forecaster(self._config)
 
 
 class CqrGbdtBridgeCodec(ForecasterCodec):
@@ -272,9 +342,10 @@ class CqrGbdtBridgeCodec(ForecasterCodec):
         return json.dumps(forecaster.to_payload(), sort_keys=True).encode("utf-8")
 
     def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> CqrGbdtBridgeForecaster:
-        del manifest
+        if manifest.format_version != CQR_GBDT_FORMAT_VERSION:
+            raise ValueError(f"Unsupported CQR GBDT format_version: {manifest.format_version!r}")
         data = json.loads(payload.decode("utf-8"))
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or data.get("format_version") != CQR_GBDT_FORMAT_VERSION:
             raise ValueError("Invalid CqrGbdtBridgeForecaster payload")
         q50_str, qhi_str = data.get("q50_model_str"), data.get("qhi_model_str")
         return CqrGbdtBridgeForecaster(
