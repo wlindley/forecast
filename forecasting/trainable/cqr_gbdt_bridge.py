@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import datetime
-import json
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -29,11 +28,10 @@ from forecasting.models import (
     HistorySpec,
     require_aligned_span,
 )
-from forecasting.trainable._features import build_direct_dataset, build_feature_vector
+from forecasting.trainable._features import DirectHorizonDataset, build_direct_dataset, build_feature_vector
 from forecasting.trainable._oof_tail import (
     EvtConformalTail,
     cold_start_tail,
-    decode_v1_json,
     decode_versioned_json,
     deserialize_series_tails,
     encode_versioned_json,
@@ -51,15 +49,17 @@ from forecasting.trainable._series import (
 
 CQR_GBDT_MODEL_NAME = "cqr_gbdt_bridge"
 CQR_GBDT_MODEL_VERSION = "2"
-CQR_GBDT_FORMAT_VERSION = "2"
+CQR_GBDT_FORMAT_VERSION = "3"
 _CQR_GBDT_V1_VERSION = "1"
+_CQR_GBDT_V1_FORMAT_VERSION = "2"
 _SECONDS_PER_DAY = 86_400
+_MAX_LOSO_FOLDS = 5
 
 
 @dataclass(frozen=True)
 class CqrGbdtBridgeConfig:
 
-    train_lookback_seconds: int = 60 * _SECONDS_PER_DAY
+    train_lookback_seconds: int = 120 * _SECONDS_PER_DAY
     predict_lookback_seconds: int = 35 * _SECONDS_PER_DAY
     max_staleness_seconds: int = 3_600
     upper_anchor_quantile: float = 0.92
@@ -234,6 +234,13 @@ class CqrGbdtBridgeForecaster(Forecaster):
         )
 
 
+def _cold_start_forecaster(config: CqrGbdtBridgeConfig) -> CqrGbdtBridgeForecaster:
+    return CqrGbdtBridgeForecaster(
+        config, q50_model_str=None, qhi_model_str=None,
+        spread_floor=0.05, tail=cold_start_tail(1.0, n_eff=1.0), is_cold_start=True,
+    )
+
+
 def _fit_boosters_and_scores(
     features: NDArray[np.float64],
     targets: NDArray[np.float64],
@@ -250,6 +257,82 @@ def _fit_boosters_and_scores(
     return str(b50.model_to_string()), str(bhi.model_to_string()), spread_floor, scores
 
 
+def _calibrate_forecaster(
+    config: CqrGbdtBridgeConfig,
+    contexts: Sequence[ForecastContext],
+    q50_str: str,
+    qhi_str: str,
+    spread_floor: float,
+    scores: NDArray[np.float64],
+    target_ts: NDArray[np.int64],
+    series_indices: NDArray[np.int64],
+    horizon_seconds: int,
+) -> CqrGbdtBridgeForecaster:
+    sids = [contexts[int(i)].series.canonical_id for i in series_indices]
+    tz_map = {ctx.series.canonical_id: ctx.timezone for ctx in contexts}
+    cal = fit_family_conformal_tails(
+        scores, target_ts, sids,
+        horizon_seconds=horizon_seconds, timezones=tz_map, use_tod_scaling=True,
+    )
+    return CqrGbdtBridgeForecaster(
+        config, q50_model_str=q50_str, qhi_model_str=qhi_str,
+        spread_floor=spread_floor, tail=cal.prior_tail, family_tails=cal.family_tails,
+        series_tails=cal.series_tails, is_cold_start=False,
+    )
+
+
+def _fit_split_calibration(
+    ds: DirectHorizonDataset, contexts: Sequence[ForecastContext],
+    tr_idx: NDArray[np.intp], cal_idx: NDArray[np.intp],
+    horizon_seconds: int, config: CqrGbdtBridgeConfig,
+) -> CqrGbdtBridgeForecaster:
+    q50_str, qhi_str, spread_floor, scores = _fit_boosters_and_scores(
+        ds.features, ds.targets, tr_idx, cal_idx, config
+    )
+    return _calibrate_forecaster(
+        config, contexts, q50_str, qhi_str, spread_floor, scores,
+        ds.timestamps_utc[cal_idx] + horizon_seconds, ds.series_indices[cal_idx], horizon_seconds,
+    )
+
+
+def _collect_loso_predictions(
+    ds: DirectHorizonDataset, unique_series: NDArray[np.int64], config: CqrGbdtBridgeConfig
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    n_groups = min(int(unique_series.size), _MAX_LOSO_FOLDS)
+    oof_p50 = np.full(ds.targets.size, np.nan, dtype=np.float64)
+    oof_phi = np.full(ds.targets.size, np.nan, dtype=np.float64)
+    for g in range(n_groups):
+        grp = unique_series[g::n_groups]
+        val_mask = np.isin(ds.series_indices, grp)
+        tr_mask = ~val_mask
+        if int(np.sum(tr_mask)) < 16 or int(np.sum(val_mask)) < 1:
+            continue
+        f50 = _train_quantile_booster(ds.features[tr_mask], ds.targets[tr_mask], 0.50, config)
+        fhi = _train_quantile_booster(ds.features[tr_mask], ds.targets[tr_mask], config.upper_anchor_quantile, config)
+        oof_p50[val_mask] = np.asarray(f50.predict(ds.features[val_mask]), dtype=np.float64)
+        oof_phi[val_mask] = np.asarray(fhi.predict(ds.features[val_mask]), dtype=np.float64)
+    return oof_p50, oof_phi
+
+
+def _fit_loso_oof(
+    ds: DirectHorizonDataset, contexts: Sequence[ForecastContext],
+    horizon_seconds: int, config: CqrGbdtBridgeConfig,
+) -> CqrGbdtBridgeForecaster | None:
+    unique_series = np.unique(ds.series_indices)
+    if unique_series.size < 2:
+        return None
+    oof_p50, oof_phi = _collect_loso_predictions(ds, unique_series, config)
+    ok = np.isfinite(oof_p50) & np.isfinite(oof_phi)
+    if int(np.sum(ok)) < 8:
+        return None
+    spread_floor = max(0.05 * float(np.std(ds.targets)), 1e-4)
+    scores = (ds.targets[ok] - oof_phi[ok]) / np.maximum(oof_phi[ok] - oof_p50[ok], spread_floor)
+    b50 = _train_quantile_booster(ds.features, ds.targets, 0.50, config)
+    bhi = _train_quantile_booster(ds.features, ds.targets, config.upper_anchor_quantile, config)
+    return _calibrate_forecaster(
+        config, contexts, str(b50.model_to_string()), str(bhi.model_to_string()), spread_floor, scores,
+        ds.timestamps_utc[ok] + horizon_seconds, ds.series_indices[ok], horizon_seconds,
+    )
 class CqrGbdtBridgeTrainable(TrainableForecaster):
 
     def __init__(self, config: CqrGbdtBridgeConfig | None = None, **overrides: object) -> None:
@@ -281,26 +364,20 @@ class CqrGbdtBridgeTrainable(TrainableForecaster):
             contexts, horizon_seconds=horizon_seconds, lookback_seconds=self._config.train_lookback_seconds,
             normalize_by_active_entities=self._config.normalize_by_active_entities,
         )
+        if ds.targets.size < self._config.min_train_rows:
+            return _cold_start_forecaster(self._config)
         tr_idx, cal_idx = _split_train_cal(ds.timestamps_utc, self._config.cal_fraction, horizon_seconds)
-        if ds.targets.size < self._config.min_train_rows or tr_idx.size < 16 or cal_idx.size < 8:
-            return CqrGbdtBridgeForecaster(
-                self._config, q50_model_str=None, qhi_model_str=None,
-                spread_floor=0.05, tail=cold_start_tail(1.0, n_eff=1.0), is_cold_start=True,
-            )
-        q50_str, qhi_str, spread_floor, scores = _fit_boosters_and_scores(
-            ds.features, ds.targets, tr_idx, cal_idx, self._config
-        )
-        sids = [contexts[int(i)].series.canonical_id for i in ds.series_indices[cal_idx]]
-        tz_map = {ctx.series.canonical_id: ctx.timezone for ctx in contexts}
-        cal = fit_family_conformal_tails(
-            scores, ds.timestamps_utc[cal_idx] + horizon_seconds, sids,
-            horizon_seconds=horizon_seconds, timezones=tz_map, use_tod_scaling=True,
-        )
-        return CqrGbdtBridgeForecaster(
-            self._config, q50_model_str=q50_str, qhi_model_str=qhi_str,
-            spread_floor=spread_floor, tail=cal.prior_tail, family_tails=cal.family_tails,
-            series_tails=cal.series_tails, is_cold_start=False,
-        )
+        if tr_idx.size >= 16 and cal_idx.size >= 8:
+            return _fit_split_calibration(ds, contexts, tr_idx, cal_idx, horizon_seconds, self._config)
+        loso = _fit_loso_oof(ds, contexts, horizon_seconds, self._config)
+        if loso is not None:
+            return loso
+        span = int(ds.timestamps_utc.max() - ds.timestamps_utc.min())
+        gap = min(horizon_seconds, max(0, span // 4))
+        tr_idx, cal_idx = _split_train_cal(ds.timestamps_utc, self._config.cal_fraction, gap)
+        if tr_idx.size >= 16 and cal_idx.size >= 8:
+            return _fit_split_calibration(ds, contexts, tr_idx, cal_idx, horizon_seconds, self._config)
+        return _cold_start_forecaster(self._config)
 
 
 def _deserialize_cqr_gbdt(data: Mapping[str, object], model_version: str) -> CqrGbdtBridgeForecaster:
@@ -333,17 +410,19 @@ class CqrGbdtBridgeV1Codec(ForecasterCodec):
 
     @property
     def format_version(self) -> str:
-        return _CQR_GBDT_V1_VERSION
+        return _CQR_GBDT_V1_FORMAT_VERSION
 
     def serialize(self, forecaster: Forecaster) -> bytes:
         if not isinstance(forecaster, CqrGbdtBridgeForecaster):
             raise TypeError(f"Expected CqrGbdtBridgeForecaster, got {type(forecaster).__name__}")
         if forecaster.spec.version != _CQR_GBDT_V1_VERSION:
             raise ValueError(f"CqrGbdtBridgeV1Codec cannot serialize version {forecaster.spec.version!r}")
-        return json.dumps(forecaster.to_v1_payload(), sort_keys=True).encode("utf-8")
+        return encode_versioned_json(forecaster.to_v1_payload(), _CQR_GBDT_V1_FORMAT_VERSION)
 
     def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> CqrGbdtBridgeForecaster:
-        data = decode_v1_json(payload, manifest.format_version, "CqrGbdtBridgeForecaster")
+        data = decode_versioned_json(
+            payload, manifest.format_version, _CQR_GBDT_V1_FORMAT_VERSION, "CqrGbdtBridgeForecaster"
+        )
         return _deserialize_cqr_gbdt(data, _CQR_GBDT_V1_VERSION)
 
 

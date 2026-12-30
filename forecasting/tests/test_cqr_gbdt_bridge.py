@@ -84,11 +84,11 @@ class CqrGbdtBridgeTest(unittest.TestCase):
         v1_cfg = CqrGbdtBridgeConfig(train_lookback_seconds=5 * 86_400, predict_lookback_seconds=5 * 86_400)
         v1_tail = EvtConformalTail(0.95, 1.5, 0.5, 0.05, 0.0, 1.5, 2.5, 1.0, 40, 4).to_dict()
         v1_bytes = json.dumps({
-            "config": v1_cfg.to_dict(), "q50_model_str": None, "qhi_model_str": None,
+            "format_version": "2", "config": v1_cfg.to_dict(), "q50_model_str": None, "qhi_model_str": None,
             "spread_floor": 0.05, "tail": v1_tail, "series_tails": {}, "is_cold_start": True,
         }, sort_keys=True).encode("utf-8")
         v1_manifest = ArtifactManifest(
-            "cqr-v1", CQR_GBDT_MODEL_NAME, "1", "1", (hp,), ctx.as_of_utc, 3600, 0.999,
+            "cqr-v1", CQR_GBDT_MODEL_NAME, "1", "2", (hp,), ctx.as_of_utc, 3600, 0.999,
             HistorySpec(v1_cfg.predict_lookback_seconds), ctx.as_of_utc,
             hashlib.sha256(v1_bytes).hexdigest(), len(v1_bytes),
         )
@@ -98,6 +98,13 @@ class CqrGbdtBridgeTest(unittest.TestCase):
         self.assertIsNotNone(v1_loaded.predict(ctx, ForecastRequest(ctx.as_of_utc, 3600, 0.999)))
         with self.assertRaises(ValueError):
             CqrGbdtBridgeCodec().deserialize(v1_bytes, manifest)
+        legacy_v1_manifest = ArtifactManifest(
+            "cqr-v1-legacy", CQR_GBDT_MODEL_NAME, "1", "1", (hp,), ctx.as_of_utc, 3600, 0.999,
+            HistorySpec(v1_cfg.predict_lookback_seconds), ctx.as_of_utc,
+            hashlib.sha256(v1_bytes).hexdigest(), len(v1_bytes),
+        )
+        with self.assertRaises(ValueError):
+            CqrGbdtBridgeV1Codec().deserialize(v1_bytes, legacy_v1_manifest)
 
     def test_cold_start_and_staleness_abstention(self) -> None:
         hp = SeriesRef("heatpump", "fleet_total")
@@ -109,6 +116,51 @@ class CqrGbdtBridgeTest(unittest.TestCase):
         assert fc is not None
         self.assertIn(("cold_start", "true"), fc.metadata)
         self.assertIsNone(fitted.predict(short_ctx, ForecastRequest(short_ctx.as_of_utc + 7200, 3600, 0.999)))
+
+    def test_cqr_1m_non_cold_start_on_45d_loso_single_and_120d(self) -> None:
+        self.assertEqual(CqrGbdtBridgeConfig().train_lookback_seconds, 120 * 86_400)
+        hp = SeriesRef("heatpump", "fleet_total")
+        nz = SeriesRef("nz_emi", "total", key="NZ")
+        horizon = 30 * 86_400
+        trainer = CqrGbdtBridgeTrainable(num_boost_round=10, num_threads=1)
+        ctx_hp_45 = _make_context(hp, 288 * 45, base_kw=180.0, entities=12, seed=13)
+        ctx_nz_45 = _make_context(nz, 288 * 45, tz_name="Pacific/Auckland", base_kw=4000.0, entities=1, seed=29)
+        ctx_hp_120 = _make_context(hp, 288 * 120, base_kw=180.0, entities=12, seed=17)
+        for train_ctxs, eval_ctx in (
+            ((ctx_hp_45, ctx_nz_45), ctx_hp_45),
+            ((ctx_hp_45,), ctx_hp_45),
+            ((ctx_hp_120,), ctx_hp_120),
+        ):
+            fitted = trainer.fit(train_ctxs, horizon_seconds=horizon, target_quantile=0.999)
+            f50 = fitted.predict(eval_ctx, ForecastRequest(eval_ctx.as_of_utc, horizon, 0.50))
+            f999 = fitted.predict(eval_ctx, ForecastRequest(eval_ctx.as_of_utc, horizon, 0.999))
+            assert f50 is not None and f999 is not None
+            self.assertIn(("cold_start", "false"), f999.metadata)
+            self.assertGreater(f999.predicted_kw, f50.predicted_kw)
+            self.assertTrue(math.isfinite(f999.predicted_kw))
+
+    def test_cqr_intermediate_grid_lengths_and_codec_format_version(self) -> None:
+        hp = SeriesRef("heatpump", "fleet_total")
+        horizon = 30 * 86_400
+        trainer = CqrGbdtBridgeTrainable(num_boost_round=8, num_threads=1)
+        for n_steps in (8665, 10000, 12958):
+            ctx = _make_context(hp, n_steps, base_kw=160.0, entities=10, seed=19)
+            fitted = trainer.fit((ctx,), horizon_seconds=horizon, target_quantile=0.999)
+            fc = fitted.predict(ctx, ForecastRequest(ctx.as_of_utc, horizon, 0.999))
+            assert fc is not None
+            self.assertTrue(math.isfinite(fc.predicted_kw))
+        old_manifest = ArtifactManifest(
+            "cqr-old", CQR_GBDT_MODEL_NAME, CQR_GBDT_MODEL_VERSION, "1",
+            (hp,), ctx.as_of_utc, horizon, 0.999, fitted.spec.history, ctx.as_of_utc, "0" * 64, 2,
+        )
+        with self.assertRaises(ValueError):
+            CqrGbdtBridgeCodec().deserialize(b"{}", old_manifest)
+        cur_manifest = ArtifactManifest(
+            "cqr-cur", CQR_GBDT_MODEL_NAME, CQR_GBDT_MODEL_VERSION, CQR_GBDT_FORMAT_VERSION,
+            (hp,), ctx.as_of_utc, horizon, 0.999, fitted.spec.history, ctx.as_of_utc, "0" * 64, 2,
+        )
+        with self.assertRaises(ValueError):
+            CqrGbdtBridgeCodec().deserialize(b'{"format_version":"1"}', cur_manifest)
 
 
 if __name__ == "__main__":

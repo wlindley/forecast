@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import datetime
@@ -18,6 +19,7 @@ from forecasting.base import (
     ForecasterCodec,
     TrainableForecaster,
     TrainableForecasterRegistration,
+    history_window_bounds,
     validate_fit_inputs,
     validate_predict_inputs,
 )
@@ -46,7 +48,12 @@ from forecasting.trainable._oof_tail import (
     select_series_tail,
     serialize_series_tails,
 )
-from forecasting.trainable._series import compute_series_robust_scale, extract_series_grid
+from forecasting.trainable._series import (
+    SLOTS_PER_DAY,
+    DenseSeriesGrid,
+    compute_series_robust_scale,
+    extract_series_grid,
+)
 
 QRA_STACKING_MODEL_NAME = "qra_stacking"
 QRA_STACKING_MODEL_VERSION = "2"
@@ -58,13 +65,14 @@ DEFAULT_QRA_MEMBERS: tuple[str, ...] = (
     "fixed_kalman_seasonal",
 )
 _SECONDS_PER_DAY = 86_400
+_MIN_HISTORY_STEPS = 7 * SLOTS_PER_DAY
 
 
 @dataclass(frozen=True)
 class QraStackingConfig:
 
     members: tuple[str, ...] = DEFAULT_QRA_MEMBERS
-    train_lookback_seconds: int = 45 * _SECONDS_PER_DAY
+    train_lookback_seconds: int = 120 * _SECONDS_PER_DAY
     predict_lookback_seconds: int = 35 * _SECONDS_PER_DAY
     eval_origins: int = 96
     anchor_quantile: float = 0.95
@@ -128,9 +136,14 @@ def _resolve_members(
     return tuple(_default_member_instance(n) for n in names)
 
 
-def _slice_context(context: ForecastContext, as_of_utc: int) -> ForecastContext:
-    pts = tuple(p for p in context.target.points if p.timestamp_utc <= as_of_utc)
-    start_utc = pts[0].timestamp_utc if pts else context.target.start_utc
+def _slice_context(
+    context: ForecastContext, pts_ts: Sequence[int], as_of_utc: int, lookback_seconds: int
+) -> ForecastContext:
+    win_start, _ = history_window_bounds(as_of_utc, lookback_seconds)
+    left = bisect_left(pts_ts, win_start)
+    right = bisect_right(pts_ts, as_of_utc)
+    pts = context.target.points[left:right]
+    start_utc = pts[0].timestamp_utc if pts else min(as_of_utc, max(context.target.start_utc, win_start))
     hist = SeriesHistory(context.series, start_utc, as_of_utc, pts)
     return ForecastContext(
         context.series, as_of_utc, context.timezone, hist,
@@ -148,20 +161,57 @@ def _smoothed_pinball(err: NDArray[np.float64], tau: float, eps: float = 0.05) -
     return float(np.mean(tau * err + eps * np.logaddexp(0.0, -err / eps)))
 
 
+def _combine_predictions(
+    safe_pred: NDArray[np.float64], valid: NDArray[np.bool_], weights: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    masked_w = np.where(valid, weights[None, :], 0.0)
+    w_sum = np.maximum(np.sum(masked_w, axis=1), 1e-12)
+    return np.sum(masked_w * safe_pred, axis=1) / w_sum
+
+
 def _fit_qra_weights(
     pred_mat: NDArray[np.float64], actuals: NDArray[np.float64], tau: float, l2_penalty: float
 ) -> tuple[NDArray[np.float64], float]:
     n_members = pred_mat.shape[1]
     uniform = np.full(n_members, 1.0 / float(n_members), dtype=np.float64)
+    valid = np.isfinite(pred_mat)
+    safe_pred = np.where(valid, pred_mat, 0.0)
 
     def _obj(params: NDArray[np.float64]) -> float:
         w = _softmax(params[:n_members])
         bias = float(params[n_members])
-        err = actuals - (pred_mat @ w + bias)
+        err = actuals - (_combine_predictions(safe_pred, valid, w) + bias)
         return _smoothed_pinball(err, tau) + l2_penalty * float(np.sum((w - uniform) ** 2)) + 0.01 * bias * bias
 
     res = minimize(_obj, np.zeros(n_members + 1, dtype=np.float64), method="L-BFGS-B", options={"maxiter": 80})
     return _softmax(res.x[:n_members]), float(res.x[n_members])
+
+
+def _causal_entity_scales(grid: DenseSeriesGrid) -> NDArray[np.float64]:
+    if not grid.use_norm:
+        return np.ones(grid.values.size, dtype=np.float64)
+    idx = np.arange(grid.active_entities.size, dtype=np.intp)
+    last_valid = np.maximum.accumulate(np.where(grid.active_entities > 0, idx, -1))
+    safe = np.maximum(last_valid, 0)
+    return np.where(last_valid >= 0, grid.active_entities[safe].astype(np.float64), 1.0)
+
+
+def _eval_oof_origin(
+    ctx: ForecastContext, pts_ts: Sequence[int], grid: DenseSeriesGrid, ent_scales: NDArray[np.float64],
+    members: tuple[Forecaster, ...], idx: int, h_steps: int, horizon_seconds: int, anchor_quantile: float,
+) -> tuple[list[float], float, int] | None:
+    fut_ent = int(grid.active_entities[idx + h_steps])
+    fut_scale = float(fut_ent) if (grid.use_norm and fut_ent > 0) else float(ent_scales[idx])
+    fut = float(grid.values[idx + h_steps]) * fut_scale
+    if not math.isfinite(fut):
+        return None
+    origin_ts = int(grid.timestamps_utc[idx])
+    req = ForecastRequest(origin_ts, horizon_seconds, anchor_quantile)
+    preds = [m.predict(_slice_context(ctx, pts_ts, origin_ts, m.spec.history.lookback_seconds), req) for m in members]
+    if all(p is None for p in preds):
+        return None
+    r_scale = max(compute_series_robust_scale(grid.values[: idx + 1]) * float(ent_scales[idx]), 1e-4)
+    return [math.nan if p is None else p.predicted_kw / r_scale for p in preds], fut / r_scale, origin_ts
 
 
 def _collect_series_oof(
@@ -170,24 +220,23 @@ def _collect_series_oof(
     rows: list[list[float]], acts: list[float], ts_list: list[int], sids: list[str],
 ) -> None:
     grid = extract_series_grid(ctx, config.train_lookback_seconds, config.normalize_by_active_entities)
-    if grid.values.size <= h_steps + 24:
+    lo = min(_MIN_HISTORY_STEPS, max(24, grid.values.size // 3))
+    hi = grid.values.size - h_steps - 1
+    if hi < lo:
         return
-    r_scale = max(compute_series_robust_scale(grid.values) * grid.scale, 1e-4)
-    lo, hi = max(24, grid.values.size // 3), grid.values.size - h_steps - 1
+    pts_ts = [p.timestamp_utc for p in ctx.target.points]
+    ent_scales = _causal_entity_scales(grid)
     sid = ctx.series.canonical_id
     for idx in np.unique(np.linspace(lo, hi, num=min(per_ctx, hi - lo + 1), dtype=np.intp)):
-        fut = float(grid.values[idx + h_steps]) * grid.scale
-        if not math.isfinite(fut):
-            continue
-        origin_ts = int(grid.timestamps_utc[idx])
-        req = ForecastRequest(origin_ts, horizon_seconds, config.anchor_quantile)
-        preds = [m.predict(_slice_context(ctx, origin_ts), req) for m in members]
-        if any(p is None for p in preds):
-            continue
-        rows.append([p.predicted_kw / r_scale for p in preds if p is not None])
-        acts.append(fut / r_scale)
-        ts_list.append(origin_ts + horizon_seconds)
-        sids.append(sid)
+        item = _eval_oof_origin(
+            ctx, pts_ts, grid, ent_scales, members, int(idx), h_steps, horizon_seconds, config.anchor_quantile
+        )
+        if item is not None:
+            row, act, origin_ts = item
+            rows.append(row)
+            acts.append(act)
+            ts_list.append(origin_ts + horizon_seconds)
+            sids.append(sid)
 
 
 def _collect_member_oof(
@@ -353,7 +402,8 @@ class QraStackingTrainable(TrainableForecaster):
                 is_cold_start=True, member_forecasters=self._members,
             )
         weights, bias = _fit_qra_weights(pred_mat, acts, self._config.anchor_quantile, self._config.l2_penalty)
-        residuals = acts - (pred_mat @ weights + bias)
+        valid = np.isfinite(pred_mat)
+        residuals = acts - (_combine_predictions(np.where(valid, pred_mat, 0.0), valid, weights) + bias)
         tz_map = {ctx.series.canonical_id: ctx.timezone for ctx in contexts}
         cal = fit_family_conformal_tails(
             residuals, target_ts_arr, sids, horizon_seconds=horizon_seconds,
