@@ -311,12 +311,12 @@ class ShardMergeTest(unittest.TestCase):
         reg = default_registry()
         models = (
             ModelCandidateSpec("persistence", "persistence", ModelKind.DIRECT),
-            ModelCandidateSpec("flowstate_r1", "flowstate_r1", ModelKind.DIRECT),
+            ModelCandidateSpec("chronos2_small", "chronos2_small", ModelKind.DIRECT),
             ModelCandidateSpec("diurnal_ratio", "diurnal_ratio", ModelKind.DIRECT),
         )
         compat, skipped = partition_compatible_models(models, (HORIZON_1M_SECONDS,), reg)
         self.assertEqual([m.alias for m in compat], ["persistence"])
-        self.assertEqual({s.model_alias for s in skipped}, {"flowstate_r1", "diurnal_ratio"})
+        self.assertEqual({s.model_alias for s in skipped}, {"chronos2_small", "diurnal_ratio"})
         spec = ExperimentSpec(
             "m1", RunMode.VERIFY, compat, (SERIES_HP,),
             HistorySubset(T0 + 86400, T0 + 3 * 86400),
@@ -332,7 +332,7 @@ class ShardMergeTest(unittest.TestCase):
             clock = FakeClock(datetime(2026, 1, 10, tzinfo=timezone.utc))
             BacktestRunner(loader, forecaster_registry=reg, clock=clock).run(shards[0].spec, run_id="gha-1m-s", out_dir=sdir)
             merged = merge_pass_results(pass_plan, {shards[0].shard_id: sdir}, root / "merged")
-            self.assertEqual({s.model_alias for s in merged.run_result.skipped_models}, {"flowstate_r1", "diurnal_ratio"})
+            self.assertEqual({s.model_alias for s in merged.run_result.skipped_models}, {"chronos2_small", "diurnal_ratio"})
 
     def test_fast_model_chunking_heavy_series_batching_and_trainable_guard(self) -> None:
         reg = _build_tiered_registry()

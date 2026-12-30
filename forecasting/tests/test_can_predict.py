@@ -101,16 +101,8 @@ class TsfmCanPredictTest(unittest.TestCase):
 
     def test_tsfm_native_horizon_and_history_limits(self) -> None:
         from forecasting.baselines.chronos2 import Chronos2Forecaster
-        from forecasting.baselines.flowstate import FlowStateForecaster
         from forecasting.baselines.timestral import TimestralForecaster
         from forecasting.baselines.toto import TotoForecaster
-
-        flowstate = FlowStateForecaster()
-        self.assertEqual(flowstate.can_predict(HORIZON_1H_SECONDS), (True, None))
-        self.assertEqual(flowstate.can_predict(6 * 3600), (True, None))
-        self.assertFalse(flowstate.can_predict(6 * 3600 + 300)[0])
-        self.assertFalse(flowstate.can_predict(HORIZON_1W_SECONDS)[0])
-        self.assertFalse(flowstate.can_predict(HORIZON_1H_SECONDS, available_history_seconds=300)[0])
 
         for forecaster in (Chronos2Forecaster(), TimestralForecaster(), TotoForecaster()):
             self.assertEqual(forecaster.can_predict(HORIZON_1H_SECONDS), (True, None))
