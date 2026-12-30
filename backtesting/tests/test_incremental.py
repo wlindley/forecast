@@ -249,7 +249,6 @@ class PlanIncrementalRunTest(unittest.TestCase):
         )
         cases = (
             ("forecasting/baselines/_chronos2_runtime.py", "chronos2_small"),
-            ("forecasting/baselines/_flowstate_math.py", "flowstate_r1"),
             ("forecasting/baselines/_timestral_backend.py", "timestral_28m"),
             ("forecasting/baselines/_toto_math.py", "toto_2_22m"),
         )
@@ -257,7 +256,7 @@ class PlanIncrementalRunTest(unittest.TestCase):
             with self.subTest(changed_path=changed_path):
                 plan = plan_incremental_run(
                     RunMode.VERIFY, reg, covered, series_ids=CANONICAL_SERIES,
-                    changed_files=(changed_path, "forecasting/tests/test_flowstate.py", "README.md"),
+                    changed_files=(changed_path, "forecasting/tests/test_chronos2.py", "README.md"),
                     repo_root=REPO_ROOT,
                 )
                 self.assertEqual([s.spec.name for s in plan.selected], [expected_model])
@@ -426,14 +425,14 @@ class PlanIncrementalRunTest(unittest.TestCase):
         selected_names = {item.spec.name for item in plan_1m.selected}
         incompat_names = {name for name, _ in plan_1m.incompatible_models}
         self.assertIn("persistence", selected_names)
-        self.assertNotIn("flowstate_r1", selected_names)
-        self.assertIn("flowstate_r1", incompat_names)
+        self.assertNotIn("chronos2_small", selected_names)
+        self.assertIn("chronos2_small", incompat_names)
         self.assertIn("diurnal_ratio", incompat_names)
         self.assertEqual(IncrementalPlan.from_dict(plan_1m.to_dict()), plan_1m)
         skip_md = format_incremental_skip_markdown(
-            IncrementalPlan(RunMode.VERIFY, (), ("persistence",), None, None, (), (("flowstate_r1", "cap"),))
+            IncrementalPlan(RunMode.VERIFY, (), ("persistence",), None, None, (), (("chronos2_small", "cap"),))
         )
-        self.assertIn("Skipped (incompatible with horizon): `flowstate_r1` (cap).", skip_md)
+        self.assertIn("Skipped (incompatible with horizon): `chronos2_small` (cap).", skip_md)
 
 
 if __name__ == "__main__":
