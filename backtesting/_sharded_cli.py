@@ -206,6 +206,29 @@ def _build_non_push_passes(
     return tuple(passes)
 
 
+def _build_schedule_passes(
+    args: argparse.Namespace, run_id: str, deps: Any, helpers: Mapping[str, Any],
+    artifact_bucket: str | None, obj_store: ObjectStore | None, forecaster_store: LocalForecasterStore | None,
+) -> tuple[PassPlan, ...]:
+    horizons: tuple[int, ...] = helpers["parse_horizons_arg"](args.horizon_seconds)
+    modes = ("verify", "train_and_verify") if deps.forecaster_registry.trainable_names else ("verify",)
+    passes: list[PassPlan] = []
+    for h in horizons:
+        slug = format_horizon_slug(h)
+        for pass_mode in modes:
+            p_args = argparse.Namespace(**vars(args))
+            p_args.horizon_seconds = str(h)
+            p_args.mode = pass_mode
+            p_args.merge_leaderboard = True
+            pass_name = f"h{slug}-{pass_mode}"
+            plan = _build_adhoc_pass(
+                p_args, pass_name, f"{run_id}-{pass_name}", deps, helpers, artifact_bucket, obj_store, forecaster_store,
+            )
+            if plan is not None:
+                passes.append(plan)
+    return tuple(passes)
+
+
 def run_prepare_shards(args: argparse.Namespace, deps: Any, helpers: Mapping[str, Any]) -> int:
     data_dir = helpers["resolve_data_dir"](args.data_dir, deps.env)
     artifacts_dir = helpers["resolve_artifacts_dir"](args.artifacts_dir, deps.env)
@@ -213,11 +236,12 @@ def run_prepare_shards(args: argparse.Namespace, deps: Any, helpers: Mapping[str
     forecaster_store = LocalForecasterStore(artifacts_dir, deps.forecaster_registry) if artifacts_dir is not None else None
     obj_store = (deps.object_store or GcsCliObjectStore()) if artifact_bucket is not None else None
     run_id, _ = helpers["resolve_run_id"](args, deps.clock)
-    passes = (
-        _build_push_passes(args, run_id, deps, helpers, artifact_bucket, obj_store, forecaster_store)
-        if args.event_name == "push"
-        else _build_non_push_passes(args, run_id, deps, helpers, artifact_bucket, obj_store, forecaster_store)
-    )
+    if args.event_name == "push":
+        passes = _build_push_passes(args, run_id, deps, helpers, artifact_bucket, obj_store, forecaster_store)
+    elif args.event_name == "schedule" and args.spec is None:
+        passes = _build_schedule_passes(args, run_id, deps, helpers, artifact_bucket, obj_store, forecaster_store)
+    else:
+        passes = _build_non_push_passes(args, run_id, deps, helpers, artifact_bucket, obj_store, forecaster_store)
     run_plan = ShardedRunPlan(SHARD_PLAN_SCHEMA_VERSION, run_id, args.event_name, passes)
     args.bundle_dir.mkdir(parents=True, exist_ok=True)
     if run_plan.has_shards:
