@@ -201,7 +201,14 @@ def _count_unique_storms(peak_timestamps: NDArray[np.int64]) -> int:
     if peak_timestamps.size == 0:
         return 0
     ordered = np.sort(peak_timestamps)
-    return 1 + int(np.sum((ordered[1:] - ordered[:-1]) > _MAX_CLUSTER_GAP_SECONDS))
+    count = 1
+    win_start = int(ordered[0])
+    for ts in ordered[1:]:
+        cur = int(ts)
+        if cur - win_start > _MAX_CLUSTER_GAP_SECONDS:
+            count += 1
+            win_start = cur
+    return count
 
 
 def _fit_tod_multipliers(
