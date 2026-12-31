@@ -48,9 +48,12 @@ _IGNORED_RUNTIME_FILES = frozenset({
     "forecasting/snapshot.py",
     "forecasting/sqlite_schema.py",
 })
-_BASELINE_HELPER_PREFIX_MODELS: dict[str, str] = {
-    "_evt_": "evt_pot_residual",
-    "_hedge_": "pinball_hedge_ensemble",
+_BASELINE_HELPER_PREFIX_MODELS: dict[str, tuple[str, ...]] = {
+    "_chronos2_": ("chronos2_small", "calibrated_chronos"),
+    "_chronos3_": ("chronos3_tiny", "calibrated_chronos3"),
+    "_chronos_": ("chronos2_small", "chronos3_tiny", "calibrated_chronos", "calibrated_chronos3"),
+    "_evt_": ("evt_pot_residual",),
+    "_hedge_": ("pinball_hedge_ensemble",),
 }
 
 __all__ = [
@@ -339,9 +342,11 @@ def _match_private_helper(path: str, index: _ModelOwnershipIndex) -> set[tuple[M
         return set()
     parent = posix.parent.as_posix()
     if parent == "forecasting/baselines":
-        for prefix, model_name in _BASELINE_HELPER_PREFIX_MODELS.items():
-            if filename.startswith(prefix) and model_name in index.by_name:
-                return set(index.by_name[model_name])
+        for prefix, model_names in _BASELINE_HELPER_PREFIX_MODELS.items():
+            if filename.startswith(prefix):
+                matched = {key for name in model_names for key in index.by_name.get(name, ())}
+                if matched:
+                    return matched
     matches = [
         keys for (p_dir, stem), keys in index.by_dir_stem.items()
         if p_dir == parent and filename.startswith(f"_{stem}_")

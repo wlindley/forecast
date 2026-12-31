@@ -249,6 +249,7 @@ class PlanIncrementalRunTest(unittest.TestCase):
         )
         cases = (
             ("forecasting/baselines/_chronos2_runtime.py", "chronos2_small"),
+            ("forecasting/baselines/_chronos3_runtime.py", "chronos3_tiny"),
             ("forecasting/baselines/_timestral_backend.py", "timestral_28m"),
             ("forecasting/baselines/_toto_math.py", "toto_2_22m"),
         )
@@ -261,6 +262,35 @@ class PlanIncrementalRunTest(unittest.TestCase):
                 )
                 self.assertEqual([s.spec.name for s in plan.selected], [expected_model])
                 self.assertEqual(plan.selected[0].reasons, ("source_modified",))
+
+        shared_chronos = plan_incremental_run(
+            RunMode.VERIFY, reg, covered, series_ids=CANONICAL_SERIES,
+            changed_files=("forecasting/baselines/_chronos_shared.py",),
+            repo_root=REPO_ROOT,
+        )
+        self.assertEqual({s.spec.name for s in shared_chronos.selected}, {"chronos2_small", "chronos3_tiny"})
+        self.assertTrue(all(s.reasons == ("source_modified",) for s in shared_chronos.selected))
+        self.assertIn("timestral_28m", shared_chronos.skipped_models)
+        self.assertIn("toto_2_22m", shared_chronos.skipped_models)
+
+        covered_trainable = CandidateRegistry(
+            updated_at_utc=W1_END,
+            candidates=tuple(_make_record(name, artifact_id=f"{name}-art") for name in reg.trainable_names),
+        )
+        trainable_cases = (
+            ("forecasting/baselines/_chronos2_runtime.py", {"calibrated_chronos"}),
+            ("forecasting/baselines/_chronos3_runtime.py", {"calibrated_chronos3"}),
+            ("forecasting/baselines/_chronos_shared.py", {"calibrated_chronos", "calibrated_chronos3"}),
+        )
+        for changed_path, expected_names in trainable_cases:
+            with self.subTest(trainable_changed_path=changed_path):
+                tplan = plan_incremental_run(
+                    RunMode.TRAIN_AND_VERIFY, reg, covered_trainable, series_ids=CANONICAL_SERIES,
+                    changed_files=(changed_path,),
+                    repo_root=REPO_ROOT,
+                )
+                self.assertEqual({s.spec.name for s in tplan.selected}, expected_names)
+                self.assertTrue(all(s.reasons == ("source_modified",) for s in tplan.selected))
 
     def test_fast_baseline_and_helper_edits_cascade_to_fast_tier_only(self) -> None:
         from forecasting import ComputeTier
