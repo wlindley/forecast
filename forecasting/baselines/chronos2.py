@@ -3,22 +3,16 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 import json
-from zoneinfo import ZoneInfo
 
 import numpy as np
 from numpy.typing import NDArray
 
-from forecast_common.validation import (
-    require_finite_float,
-    require_non_empty_str,
-    require_pos_int,
-)
+from forecast_common.validation import require_finite_float
 from forecast_data import INTERVAL_SECONDS
 from forecasting.base import (
     DirectForecasterRegistration,
     Forecaster,
     ForecasterCodec,
-    validate_can_predict_args,
     validate_predict_inputs,
 )
 from forecasting.baselines._chronos2_runtime import (
@@ -27,9 +21,15 @@ from forecasting.baselines._chronos2_runtime import (
     Chronos2Backend,
     Chronos2InferenceRequest,
     TorchChronos2Backend,
-    build_calendar_covariates,
-    coerce_quantile_matrix,
     extrapolate_quantile,
+)
+from forecasting.baselines._chronos_shared import (
+    PreparedChronosContext,
+    build_inference_request,
+    check_chronos_can_predict,
+    coerce_quantile_matrix,
+    prepare_chronos_context,
+    validate_chronos_common_config,
 )
 from forecasting.models import (
     ArtifactManifest,
@@ -39,8 +39,6 @@ from forecasting.models import (
     ForecasterSpec,
     ForecastRequest,
     HistorySpec,
-    effective_normalize_by_active_entities,
-    require_aligned_span,
 )
 
 CHRONOS2_MODEL_NAME = "chronos2_small"
@@ -54,6 +52,22 @@ DEFAULT_LOOKBACK_SECONDS = DEFAULT_CONTEXT_STEPS * INTERVAL_SECONDS
 _IDX_Q50 = 10
 _IDX_Q95 = 19
 _IDX_Q99 = 20
+
+__all__ = [
+    "CHRONOS2_FORMAT_VERSION",
+    "CHRONOS2_MODEL_NAME",
+    "CHRONOS2_MODEL_VERSION",
+    "DEFAULT_CHRONOS2_MODEL_ID",
+    "DEFAULT_CONTEXT_STEPS",
+    "DEFAULT_LOOKBACK_SECONDS",
+    "MAX_NATIVE_HORIZON_SECONDS",
+    "REGISTRATION",
+    "Chronos2Backend",
+    "Chronos2Codec",
+    "Chronos2Config",
+    "Chronos2Forecaster",
+    "Chronos2InferenceRequest",
+]
 
 
 @dataclass(frozen=True)
@@ -69,22 +83,17 @@ class Chronos2Config:
     device: str = "cpu"
 
     def __post_init__(self) -> None:
-        require_non_empty_str(self.model_id, "model_id", trimmed=True)
-        require_non_empty_str(self.device, "device", trimmed=True)
-        lb = require_aligned_span(self.lookback_seconds, "lookback_seconds", allow_zero=False)
-        max_lb = MAX_CONTEXT_STEPS * INTERVAL_SECONDS
-        if lb > max_lb:
-            raise ValueError(f"lookback_seconds ({lb}) exceeds Chronos-2 context limit ({max_lb})")
-        stale = require_aligned_span(self.max_staleness_seconds, "max_staleness_seconds", allow_zero=True)
-        if stale > lb:
-            raise ValueError("max_staleness_seconds must be <= lookback_seconds")
-        min_pts = require_pos_int(self.min_valid_points, "min_valid_points")
-        if min_pts > lb // INTERVAL_SECONDS:
-            raise ValueError("min_valid_points must be <= lookback_seconds // INTERVAL_SECONDS")
-        if not isinstance(self.normalize_by_active_entities, bool):
-            raise ValueError(f"normalize_by_active_entities must be bool, got {self.normalize_by_active_entities!r}")
-        if not isinstance(self.use_calendar_covariates, bool):
-            raise ValueError(f"use_calendar_covariates must be bool, got {self.use_calendar_covariates!r}")
+        validate_chronos_common_config(
+            model_id=self.model_id,
+            device=self.device,
+            lookback_seconds=self.lookback_seconds,
+            max_context_steps=MAX_CONTEXT_STEPS,
+            max_staleness_seconds=self.max_staleness_seconds,
+            min_valid_points=self.min_valid_points,
+            normalize_by_active_entities=self.normalize_by_active_entities,
+            use_calendar_covariates=self.use_calendar_covariates,
+            model_label="Chronos-2",
+        )
         df = require_finite_float(self.tail_df, "tail_df")
         if df <= 1.0:
             raise ValueError(f"tail_df must be > 1.0, got {df!r}")
@@ -103,15 +112,6 @@ class Chronos2Config:
         return cls(**data)  # type: ignore[arg-type]
 
 
-@dataclass(frozen=True, slots=True)
-class _PreparedContext:
-    target: NDArray[np.float32]
-    past_ts: NDArray[np.int64]
-    valid_count: int
-    scale: float
-    staleness_seconds: int
-
-
 def _resolve_config(config: Chronos2Config | None, overrides: Mapping[str, object]) -> Chronos2Config:
     if config is not None and not isinstance(config, Chronos2Config):
         raise TypeError(f"config must be Chronos2Config or None, got {type(config).__name__}")
@@ -124,45 +124,6 @@ def _resolve_config(config: Chronos2Config | None, overrides: Mapping[str, objec
     merged = base.to_dict()
     merged.update(overrides)
     return Chronos2Config.from_dict(merged)
-
-
-def _normalize_values(
-    valid: list[tuple[int, float, int]], latest_entities: int, normalize: bool
-) -> tuple[NDArray[np.float64], float]:
-    vals = np.fromiter((row[1] for row in valid), dtype=np.float64, count=len(valid))
-    if not normalize:
-        return vals, 1.0
-    entities = np.fromiter((row[2] for row in valid), dtype=np.float64, count=len(valid))
-    return vals / entities, float(latest_entities)
-
-
-def _prepare_context(
-    context: ForecastContext, request: ForecastRequest, config: Chronos2Config
-) -> _PreparedContext | None:
-    latest = context.target.latest_valid
-    if latest is None or latest.load_kw is None:
-        return None
-    staleness = request.origin_utc - latest.timestamp_utc
-    if staleness > config.max_staleness_seconds:
-        return None
-    max_steps = min(config.lookback_seconds // INTERVAL_SECONDS, MAX_CONTEXT_STEPS)
-    window_start = request.origin_utc - (max_steps - 1) * INTERVAL_SECONDS
-    valid = [
-        (pt.timestamp_utc, pt.load_kw, pt.active_entities)
-        for pt in context.target.points
-        if pt.load_kw is not None and window_start <= pt.timestamp_utc <= context.as_of_utc
-    ]
-    if len(valid) < config.min_valid_points:
-        return None
-    grid_start = valid[0][0]
-    n_steps = (request.origin_utc - grid_start) // INTERVAL_SECONDS + 1
-    ts_arr = np.fromiter((row[0] for row in valid), dtype=np.int64, count=len(valid))
-    use_norm = effective_normalize_by_active_entities(config.normalize_by_active_entities, context)
-    vals, scale = _normalize_values(valid, latest.active_entities, use_norm)
-    target = np.full(n_steps, np.nan, dtype=np.float32)
-    target[(ts_arr - grid_start) // INTERVAL_SECONDS] = vals.astype(np.float32)
-    past_ts = grid_start + np.arange(n_steps, dtype=np.int64) * INTERVAL_SECONDS
-    return _PreparedContext(target, past_ts, len(valid), scale, staleness)
 
 
 class Chronos2Forecaster(Forecaster):
@@ -199,37 +160,15 @@ class Chronos2Forecaster(Forecaster):
     def can_predict(
         self, horizon_seconds: int, *, available_history_seconds: int | None = None
     ) -> tuple[bool, str | None]:
-        horizon, available = validate_can_predict_args(
-            horizon_seconds, available_history_seconds=available_history_seconds
-        )
-        if horizon > MAX_NATIVE_HORIZON_SECONDS:
-            return (False, f"horizon ({horizon}s) exceeds native cap ({MAX_NATIVE_HORIZON_SECONDS}s)")
-        min_span = self._config.min_valid_points * INTERVAL_SECONDS
-        if available is not None and available < min_span:
-            return (False, f"available_history_seconds ({available}s) is < min_valid_points span ({min_span}s)")
-        return (True, None)
-
-    def _build_inference_request(
-        self, prepared: _PreparedContext, context: ForecastContext, request: ForecastRequest
-    ) -> Chronos2InferenceRequest:
-        horizon_steps = request.horizon_steps
-        if self._config.use_calendar_covariates:
-            tz = ZoneInfo(context.timezone)
-            past_covs = build_calendar_covariates(prepared.past_ts, tz)
-            future_ts = request.origin_utc + np.arange(1, horizon_steps + 1, dtype=np.int64) * INTERVAL_SECONDS
-            future_covs = build_calendar_covariates(future_ts, tz)
-        else:
-            past_covs, future_covs = {}, {}
-        return Chronos2InferenceRequest(
-            target=prepared.target,
-            past_covariates=past_covs,
-            future_covariates=future_covs,
-            prediction_length=horizon_steps,
-            quantile_levels=NATIVE_QUANTILES,
+        return check_chronos_can_predict(
+            horizon_seconds,
+            available_history_seconds=available_history_seconds,
+            max_native_horizon_seconds=MAX_NATIVE_HORIZON_SECONDS,
+            min_valid_points=self._config.min_valid_points,
         )
 
     def _format_metadata(
-        self, prepared: _PreparedContext, horizon_q: NDArray[np.float64], tail_mode: str
+        self, prepared: PreparedChronosContext, horizon_q: NDArray[np.float64], tail_mode: str
     ) -> tuple[tuple[str, str], ...]:
         return (
             ("context_steps", str(prepared.target.size)),
@@ -244,24 +183,28 @@ class Chronos2Forecaster(Forecaster):
 
     def predict(self, context: ForecastContext, request: ForecastRequest) -> Forecast | None:
         validate_predict_inputs(context, request)
-        prepared = _prepare_context(context, request, self._config)
+        cfg = self._config
+        prepared = prepare_chronos_context(
+            context, request,
+            lookback_seconds=cfg.lookback_seconds, max_context_steps=MAX_CONTEXT_STEPS,
+            max_staleness_seconds=cfg.max_staleness_seconds, min_valid_points=cfg.min_valid_points,
+            normalize_by_active_entities=cfg.normalize_by_active_entities,
+        )
         if prepared is None:
             return None
-        inf_req = self._build_inference_request(prepared, context, request)
+        inf_req = build_inference_request(
+            prepared, context, request,
+            use_calendar_covariates=cfg.use_calendar_covariates, quantile_levels=NATIVE_QUANTILES,
+        )
         q_matrix = coerce_quantile_matrix(
-            self._backend.predict_quantiles(inf_req), inf_req.prediction_length, len(NATIVE_QUANTILES)
+            self._backend.predict_quantiles(inf_req), inf_req.prediction_length, len(NATIVE_QUANTILES), label="Chronos-2"
         )
         horizon_q = np.maximum.accumulate(q_matrix[-1])
-        pred_norm, tail_mode = extrapolate_quantile(horizon_q, request.target_quantile, self._config.tail_df)
+        pred_norm, tail_mode = extrapolate_quantile(horizon_q, request.target_quantile, cfg.tail_df)
         return Forecast(
-            series=context.series,
-            origin_utc=request.origin_utc,
-            horizon_seconds=request.horizon_seconds,
-            target_quantile=request.target_quantile,
-            predicted_kw=pred_norm * prepared.scale,
-            model_name=self._spec.name,
-            model_version=self._spec.version,
-            metadata=self._format_metadata(prepared, horizon_q, tail_mode),
+            context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
+            pred_norm * prepared.scale, self._spec.name, self._spec.version,
+            self._format_metadata(prepared, horizon_q, tail_mode),
         )
 
 

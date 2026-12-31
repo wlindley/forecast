@@ -9,6 +9,7 @@ import numpy as np
 
 from forecast_data import INTERVAL_SECONDS
 from forecasting.artifact_store import InMemoryForecasterStore
+from forecasting.baselines._chronos3_runtime import DEFAULT_CHRONOS3_MODEL_ID, NATIVE_QUANTILES as C3_NATIVE_QUANTILES
 from forecasting.canonical import CANONICAL_BENCHMARK_TARGETS, HORIZON_1H_SECONDS, HORIZON_1M_SECONDS, HORIZON_1W_SECONDS
 from forecasting.models import (
     ArtifactManifest,
@@ -21,17 +22,21 @@ from forecasting.models import (
     SeriesRef,
 )
 from forecasting.registry import default_registry
-from forecasting.tests.fakes import FakeChronos2Backend
+from forecasting.tests.fakes import FakeChronos2Backend, FakeChronos3Backend
 from forecasting.trainable._oof_tail import EvtConformalTail
 from forecasting.trainable.calibrated_chronos import (
+    CALIBRATED_CHRONOS3_MODEL_NAME,
     CALIBRATED_CHRONOS_FORMAT_VERSION,
     CALIBRATED_CHRONOS_MODEL_NAME,
     CALIBRATED_CHRONOS_MODEL_VERSION,
+    CHRONOS2_BACKBONE,
+    CHRONOS3_BACKBONE,
     CalibratedChronosCodec,
     CalibratedChronosConfig,
     CalibratedChronosForecaster,
     CalibratedChronosTrainable,
     CalibratedChronosV1Codec,
+    default_chronos3_calibrated_config,
 )
 
 _T0 = 1_764_547_200
@@ -172,13 +177,21 @@ class CalibratedChronosTest(unittest.TestCase):
         fitted = CalibratedChronosTrainable(cfg, backend=FakeChronos2Backend()).fit(
             (short_ctx,), horizon_seconds=HORIZON_1H_SECONDS, target_quantile=0.999
         )
+        raw_payload = json.loads(CalibratedChronosCodec().serialize(fitted).decode("utf-8"))
+        self.assertNotIn("backbone", raw_payload["config"])
+        self.assertNotIn("symmetric_averaging", raw_payload["config"])
         store = InMemoryForecasterStore(reg)
         prov = ArtifactProvenance("chronos-v2", (hp,), short_ctx.as_of_utc, HORIZON_1H_SECONDS, 0.999, short_ctx.as_of_utc)
         manifest = store.save(fitted, prov)
         self.assertEqual(manifest.model_version, CALIBRATED_CHRONOS_MODEL_VERSION)
         self.assertEqual(manifest.format_version, CALIBRATED_CHRONOS_FORMAT_VERSION)
         loaded = store.load("chronos-v2").forecaster
+        self.assertEqual(loaded.spec.name, CALIBRATED_CHRONOS_MODEL_NAME)
         self.assertEqual(loaded.spec.version, CALIBRATED_CHRONOS_MODEL_VERSION)
+        assert isinstance(loaded, CalibratedChronosForecaster)
+        self.assertEqual(loaded.config.backbone, CHRONOS2_BACKBONE)
+        with self.assertRaises(ValueError):
+            CalibratedChronosCodec(CALIBRATED_CHRONOS3_MODEL_NAME).serialize(fitted)
 
         v1_tail = EvtConformalTail(0.95, 1.5, 0.5, 0.05, 0.0, 1.5, 2.5, 1.0, 20, 4).to_dict()
         v1_payload_dict = {
@@ -208,12 +221,115 @@ class CalibratedChronosTest(unittest.TestCase):
         v1_codec = CalibratedChronosV1Codec()
         v1_loaded = v1_codec.deserialize(v1_bytes, v1_manifest)
         self.assertEqual(v1_loaded.spec.version, "1")
+        self.assertEqual(v1_loaded.config.backbone, CHRONOS2_BACKBONE)
         self.assertIsNone(v1_loaded.tail.n_eff)
         self.assertEqual(json.loads(v1_codec.serialize(v1_loaded).decode("utf-8"))["config"]["calibration_origins"], 48)
         with self.assertRaises(ValueError):
             CalibratedChronosCodec().deserialize(v1_bytes, manifest)
         with self.assertRaises(ValueError):
             CalibratedChronosCodec().serialize(v1_loaded)
+
+        spike_ctx = _make_context(hp, 288 * 4, base_kw=300.0, entities=1)
+        spike_cfg = CalibratedChronosConfig(
+            model_id=DEFAULT_CHRONOS3_MODEL_ID,
+            train_lookback_seconds=4 * _DAY,
+            predict_lookback_seconds=4 * _DAY,
+            context_steps=64,
+            origins_per_series=16,
+            min_valid_points=8,
+            normalize_by_active_entities=False,
+            backbone=CHRONOS3_BACKBONE,
+        )
+        under_backend = FakeChronos3Backend(spread=0.5, tail_df=10.0)
+        fitted_under = CalibratedChronosTrainable(
+            spike_cfg, backend=under_backend, model_name=CALIBRATED_CHRONOS3_MODEL_NAME
+        ).fit((spike_ctx,), horizon_seconds=HORIZON_1H_SECONDS, target_quantile=0.999)
+        f_under = fitted_under.predict(spike_ctx, ForecastRequest(spike_ctx.as_of_utc, HORIZON_1H_SECONDS, 0.999))
+        assert f_under is not None
+        raw_under_q999 = float(under_backend.predict_quantiles(under_backend.requests[-1])[-1, -1])
+        self.assertGreater(f_under.predicted_kw, raw_under_q999)
+
+    def test_chronos3_backbone_registered_anchored_on_native_q999_and_signed_residuals(self) -> None:
+        reg = default_registry()
+        self.assertIn(CALIBRATED_CHRONOS3_MODEL_NAME, reg.trainable_names)
+        self.assertIn((CALIBRATED_CHRONOS3_MODEL_NAME, "1"), reg.codec_keys)
+        self.assertIn((CALIBRATED_CHRONOS3_MODEL_NAME, "2"), reg.codec_keys)
+        tr3 = reg.create_trainable(CALIBRATED_CHRONOS3_MODEL_NAME)
+        self.assertIsInstance(tr3, CalibratedChronosTrainable)
+        assert isinstance(tr3, CalibratedChronosTrainable)
+        self.assertEqual(tr3.config.backbone, CHRONOS3_BACKBONE)
+        self.assertEqual(tr3.config.model_id, DEFAULT_CHRONOS3_MODEL_ID)
+        self.assertEqual(tr3.config.context_steps, 2016)
+
+        tr_override = reg.create_trainable(CALIBRATED_CHRONOS_MODEL_NAME, {"backbone": CHRONOS3_BACKBONE})
+        assert isinstance(tr_override, CalibratedChronosTrainable)
+        self.assertEqual(tr_override.spec.name, CALIBRATED_CHRONOS_MODEL_NAME)
+        self.assertEqual(tr_override.config.model_id, DEFAULT_CHRONOS3_MODEL_ID)
+
+        hp = SeriesRef("nz_emi", "region", "SolarExport")
+        ctx = _make_context(hp, 288 * 4, base_kw=-200.0, entities=1)
+        cfg = CalibratedChronosConfig(
+            model_id=DEFAULT_CHRONOS3_MODEL_ID,
+            train_lookback_seconds=4 * _DAY,
+            predict_lookback_seconds=4 * _DAY,
+            context_steps=64,
+            origins_per_series=16,
+            min_valid_points=8,
+            normalize_by_active_entities=False,
+            backbone=CHRONOS3_BACKBONE,
+        )
+        over_backend = FakeChronos3Backend(spread=80.0, tail_df=4.0)
+        fitted_over = CalibratedChronosTrainable(
+            cfg, backend=over_backend, model_name=CALIBRATED_CHRONOS3_MODEL_NAME
+        ).fit((ctx,), horizon_seconds=HORIZON_1H_SECONDS, target_quantile=0.999)
+        self.assertEqual(over_backend.requests[0].quantile_levels, C3_NATIVE_QUANTILES)
+        f99 = fitted_over.predict(ctx, ForecastRequest(ctx.as_of_utc, HORIZON_1H_SECONDS, 0.99))
+        f999 = fitted_over.predict(ctx, ForecastRequest(ctx.as_of_utc, HORIZON_1H_SECONDS, 0.999))
+        assert f99 is not None and f999 is not None
+        self.assertEqual(f999.metadata_dict["backbone"], CHRONOS3_BACKBONE)
+        self.assertGreaterEqual(f999.predicted_kw, f99.predicted_kw - 1e-6)
+        raw_q999 = float(over_backend.predict_quantiles(over_backend.requests[-1])[-1, -1])
+        self.assertLess(f999.predicted_kw, raw_q999)
+
+        store = InMemoryForecasterStore(reg)
+        prov = ArtifactProvenance("chronos3-cal-1", (hp,), ctx.as_of_utc, HORIZON_1H_SECONDS, 0.999, ctx.as_of_utc)
+        store.save(fitted_over, prov)
+        loaded = store.load("chronos3-cal-1").forecaster
+        self.assertEqual(loaded.spec.name, CALIBRATED_CHRONOS3_MODEL_NAME)
+        self.assertEqual(loaded.spec.version, CALIBRATED_CHRONOS_MODEL_VERSION)
+        assert isinstance(loaded, CalibratedChronosForecaster)
+        self.assertEqual(loaded.config.backbone, CHRONOS3_BACKBONE)
+
+    def test_chronos3_cold_start_is_neutral_around_native_q999_and_validates_config(self) -> None:
+        hp = SeriesRef("heatpump", "fleet_total")
+        short_ctx = _make_context(hp, 20, entities=1)
+        cfg = CalibratedChronosConfig(
+            model_id=DEFAULT_CHRONOS3_MODEL_ID,
+            train_lookback_seconds=_DAY,
+            predict_lookback_seconds=_DAY,
+            context_steps=32,
+            origins_per_series=4,
+            min_valid_points=8,
+            normalize_by_active_entities=False,
+            backbone=CHRONOS3_BACKBONE,
+        )
+        backend = FakeChronos3Backend(spread=5.0, tail_df=5.0)
+        fitted = CalibratedChronosTrainable(
+            cfg, backend=backend, model_name=CALIBRATED_CHRONOS3_MODEL_NAME
+        ).fit((short_ctx,), horizon_seconds=HORIZON_1H_SECONDS, target_quantile=0.999)
+        fc = fitted.predict(short_ctx, ForecastRequest(short_ctx.as_of_utc, HORIZON_1H_SECONDS, 0.999))
+        assert fc is not None
+        self.assertEqual(fc.metadata_dict["cold_start"], "true")
+        raw_q999 = float(backend.predict_quantiles(backend.requests[-1])[-1, -1])
+        self.assertAlmostEqual(fc.predicted_kw, raw_q999, places=6)
+
+        with self.assertRaises(ValueError):
+            CalibratedChronosConfig(backbone="chronos99")
+        with self.assertRaises(ValueError):
+            CalibratedChronosConfig(backbone=CHRONOS2_BACKBONE, symmetric_averaging=True)
+        with self.assertRaises(ValueError):
+            CalibratedChronosConfig(context_steps=9000, backbone=CHRONOS2_BACKBONE)
+        self.assertEqual(default_chronos3_calibrated_config().backbone, CHRONOS3_BACKBONE)
 
     def test_1w_predict_reuses_aligned_bucket_cache_across_5m_origins(self) -> None:
         hp = SeriesRef("heatpump", "fleet_total")
