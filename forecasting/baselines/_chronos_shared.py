@@ -129,6 +129,19 @@ def _normalize_values(
     return vals / entities, float(latest_entities)
 
 
+def _build_target_grid(
+    valid: list[tuple[int, float, int]], origin_utc: int, latest_entities: int, use_norm: bool
+) -> tuple[NDArray[np.float32], NDArray[np.int64], float]:
+    grid_start = valid[0][0]
+    n_steps = (origin_utc - grid_start) // INTERVAL_SECONDS + 1
+    ts_arr = np.fromiter((row[0] for row in valid), dtype=np.int64, count=len(valid))
+    vals, scale = _normalize_values(valid, latest_entities, use_norm)
+    target = np.full(n_steps, np.nan, dtype=np.float32)
+    target[(ts_arr - grid_start) // INTERVAL_SECONDS] = vals.astype(np.float32)
+    past_ts = grid_start + np.arange(n_steps, dtype=np.int64) * INTERVAL_SECONDS
+    return target, past_ts, scale
+
+
 def prepare_chronos_context(
     context: ForecastContext,
     request: ForecastRequest,
@@ -154,14 +167,8 @@ def prepare_chronos_context(
     ]
     if len(valid) < min_valid_points:
         return None
-    grid_start = valid[0][0]
-    n_steps = (request.origin_utc - grid_start) // INTERVAL_SECONDS + 1
-    ts_arr = np.fromiter((row[0] for row in valid), dtype=np.int64, count=len(valid))
     use_norm = effective_normalize_by_active_entities(normalize_by_active_entities, context)
-    vals, scale = _normalize_values(valid, latest.active_entities, use_norm)
-    target = np.full(n_steps, np.nan, dtype=np.float32)
-    target[(ts_arr - grid_start) // INTERVAL_SECONDS] = vals.astype(np.float32)
-    past_ts = grid_start + np.arange(n_steps, dtype=np.int64) * INTERVAL_SECONDS
+    target, past_ts, scale = _build_target_grid(valid, request.origin_utc, latest.active_entities, use_norm)
     return PreparedChronosContext(target, past_ts, len(valid), scale, staleness)
 
 

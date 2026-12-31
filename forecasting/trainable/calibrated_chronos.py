@@ -538,7 +538,7 @@ class CalibratedChronosCodec(ForecasterCodec):
 
 
 def _build_calibrated_chronos(params: Mapping[str, object]) -> TrainableForecaster:
-    return CalibratedChronosTrainable(None, backend=None, **params) if params else CalibratedChronosTrainable()
+    return CalibratedChronosTrainable(None, backend=None, model_name=CALIBRATED_CHRONOS_MODEL_NAME, **params)
 
 
 def _build_calibrated_chronos3(params: Mapping[str, object]) -> TrainableForecaster:
