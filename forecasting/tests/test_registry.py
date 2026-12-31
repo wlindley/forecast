@@ -182,7 +182,7 @@ class ForecasterRegistryTest(unittest.TestCase):
 
     def test_compute_tier_assignments_and_ensemble_propagation(self) -> None:
         reg = default_registry()
-        expected_heavy = {"chronos2_small", "timestral_28m", "toto_2_22m"}
+        expected_heavy = {"chronos2_small", "chronos3_tiny", "timestral_28m", "toto_2_22m"}
         actual_heavy = {s.name for s in reg.specs if s.compute_tier is forecasting.ComputeTier.HEAVY}
         self.assertEqual(actual_heavy, expected_heavy)
         for spec in reg.specs:
