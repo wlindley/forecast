@@ -1,11 +1,7 @@
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from datetime import datetime
+from collections.abc import Callable
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from chronos import Chronos2Pipeline
 import numpy as np
@@ -14,6 +10,13 @@ from scipy import stats
 import torch
 
 from forecast_common.validation import require_non_empty_str
+from forecasting.baselines._chronos_shared import (
+    ChronosBackend,
+    ChronosInferenceRequest,
+    build_calendar_covariates,
+    build_pipeline_item,
+    coerce_quantile_matrix,
+)
 
 MAX_CONTEXT_STEPS = 8192
 NATIVE_QUANTILES: tuple[float, ...] = (
@@ -22,52 +25,14 @@ NATIVE_QUANTILES: tuple[float, ...] = (
 )
 _NATIVE_QUANTILES_ARR = np.asarray(NATIVE_QUANTILES, dtype=np.float64)
 _IDX_Q01 = 0
-_IDX_Q05 = 1
 _IDX_Q50 = 10
-_IDX_Q95 = 19
 _IDX_Q99 = 20
-_SECONDS_PER_DAY = 86_400
+
+Chronos2InferenceRequest = ChronosInferenceRequest
 
 
-@dataclass(frozen=True)
-class Chronos2InferenceRequest:
-
-    target: NDArray[np.float32]
-    past_covariates: Mapping[str, NDArray[np.float32]]
-    future_covariates: Mapping[str, NDArray[np.float32]]
-    prediction_length: int
-    quantile_levels: tuple[float, ...]
-
-
-class Chronos2Backend(ABC):
-
-    @abstractmethod
-    def predict_quantiles(self, request: Chronos2InferenceRequest) -> NDArray[np.float64]: ...
-
-
-def _to_numpy_array(value: Any) -> NDArray[np.float64]:
-    if hasattr(value, "detach"):
-        value = value.detach()
-    if hasattr(value, "cpu"):
-        value = value.cpu()
-    if hasattr(value, "numpy"):
-        value = value.numpy()
-    return np.asarray(value, dtype=np.float64)
-
-
-def coerce_quantile_matrix(raw: Any, prediction_length: int, n_quantiles: int) -> NDArray[np.float64]:
-    item = raw[0] if isinstance(raw, (list, tuple)) else raw
-    arr = _to_numpy_array(item)
-    if arr.ndim == 4 and arr.shape[0] == 1 and arr.shape[1] == 1:
-        arr = arr[0, 0]
-    elif arr.ndim == 3 and arr.shape[0] == 1:
-        arr = arr[0]
-    expected = (prediction_length, n_quantiles)
-    if arr.shape != expected:
-        raise ValueError(f"Chronos-2 backend returned shape {arr.shape}, expected {expected}")
-    if not np.isfinite(arr).all():
-        raise ValueError("Chronos-2 backend returned non-finite quantile predictions")
-    return arr
+class Chronos2Backend(ChronosBackend):
+    pass
 
 
 def _default_load_pipeline(model_id: str, device: str) -> Any:
@@ -101,13 +66,9 @@ class TorchChronos2Backend(Chronos2Backend):
             self._pipeline = self._load_pipeline(self._model_id, self._device)
         return self._pipeline
 
-    def predict_quantiles(self, request: Chronos2InferenceRequest) -> NDArray[np.float64]:
+    def predict_quantiles(self, request: ChronosInferenceRequest) -> NDArray[np.float64]:
         pipeline = self._get_pipeline()
-        item: dict[str, Any] = {"target": request.target}
-        if request.past_covariates:
-            item["past_covariates"] = dict(request.past_covariates)
-        if request.future_covariates:
-            item["future_covariates"] = dict(request.future_covariates)
+        item = build_pipeline_item(request)
         with torch.inference_mode():
             result = pipeline.predict_quantiles(
                 [item],
@@ -115,42 +76,9 @@ class TorchChronos2Backend(Chronos2Backend):
                 quantile_levels=list(request.quantile_levels),
             )
         raw_quantiles = result[0] if isinstance(result, tuple) else result
-        return coerce_quantile_matrix(raw_quantiles, request.prediction_length, len(request.quantile_levels))
-
-
-def _utc_offset_seconds(ts_utc: int, tz: ZoneInfo) -> int:
-    offset = datetime.fromtimestamp(ts_utc, tz).utcoffset()
-    return int(offset.total_seconds()) if offset is not None else 0
-
-
-def _local_seconds(ts_utc: NDArray[np.int64], tz: ZoneInfo) -> NDArray[np.int64]:
-    if ts_utc.size == 0:
-        return np.empty(0, dtype=np.int64)
-    utc_days = ts_utc // _SECONDS_PER_DAY
-    d_min, d_max = int(utc_days.min()), int(utc_days.max())
-    bound_offs = [_utc_offset_seconds(d * _SECONDS_PER_DAY, tz) for d in range(d_min, d_max + 2)]
-    offsets = np.array(bound_offs[:-1], dtype=np.int64)[utc_days - d_min]
-    for i in range(len(bound_offs) - 1):
-        if bound_offs[i] != bound_offs[i + 1]:
-            mask = utc_days == (d_min + i)
-            offsets[mask] = np.array([_utc_offset_seconds(int(t), tz) for t in ts_utc[mask]], dtype=np.int64)
-    return ts_utc + offsets
-
-
-def build_calendar_covariates(ts_utc: NDArray[np.int64], tz: ZoneInfo) -> dict[str, NDArray[np.float32]]:
-    local_sec = _local_seconds(ts_utc, tz)
-    tod_frac = (local_sec % _SECONDS_PER_DAY).astype(np.float64) / float(_SECONDS_PER_DAY)
-    local_day = local_sec // _SECONDS_PER_DAY
-    dow = (local_day + 3) % 7
-    dow_frac = (dow.astype(np.float64) + tod_frac) / 7.0
-    two_pi = 2.0 * np.pi
-    return {
-        "sin_tod": np.sin(two_pi * tod_frac).astype(np.float32),
-        "cos_tod": np.cos(two_pi * tod_frac).astype(np.float32),
-        "sin_dow": np.sin(two_pi * dow_frac).astype(np.float32),
-        "cos_dow": np.cos(two_pi * dow_frac).astype(np.float32),
-        "is_weekend": (dow >= 5).astype(np.float32),
-    }
+        return coerce_quantile_matrix(
+            raw_quantiles, request.prediction_length, len(request.quantile_levels), label="Chronos-2"
+        )
 
 
 def _student_t_tail_scale(q_anchor: float, q_mid: float, t_anchor: float) -> float:
@@ -176,3 +104,15 @@ def extrapolate_quantile(
     if abs(NATIVE_QUANTILES[nearest_idx] - target_quantile) <= 1e-12:
         return float(q_vals[nearest_idx]), "native"
     return float(np.interp(target_quantile, _NATIVE_QUANTILES_ARR, q_vals)), "interpolated"
+
+
+__all__ = [
+    "MAX_CONTEXT_STEPS",
+    "NATIVE_QUANTILES",
+    "Chronos2Backend",
+    "Chronos2InferenceRequest",
+    "TorchChronos2Backend",
+    "build_calendar_covariates",
+    "coerce_quantile_matrix",
+    "extrapolate_quantile",
+]
