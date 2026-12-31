@@ -101,10 +101,11 @@ class TsfmCanPredictTest(unittest.TestCase):
 
     def test_tsfm_native_horizon_and_history_limits(self) -> None:
         from forecasting.baselines.chronos2 import Chronos2Forecaster
+        from forecasting.baselines.chronos3 import Chronos3Forecaster
         from forecasting.baselines.timestral import TimestralForecaster
         from forecasting.baselines.toto import TotoForecaster
 
-        for forecaster in (Chronos2Forecaster(), TimestralForecaster(), TotoForecaster()):
+        for forecaster in (Chronos2Forecaster(), Chronos3Forecaster(), TimestralForecaster(), TotoForecaster()):
             self.assertEqual(forecaster.can_predict(HORIZON_1H_SECONDS), (True, None))
             self.assertEqual(forecaster.can_predict(24 * 3600), (True, None))
             self.assertFalse(forecaster.can_predict(24 * 3600 + 300)[0])
