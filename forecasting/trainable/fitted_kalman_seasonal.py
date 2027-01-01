@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import minimize
+from scipy.signal import lfilter
 
 from forecast_common.validation import require_finite_float, require_pos_int
 from forecast_data import INTERVAL_SECONDS
@@ -107,30 +108,76 @@ def _kalman_horizon_factors(phi: float, level_snr: float, slope_snr: float, h_st
     return a_h, max(p00, 1e-6)
 
 
+_STEADY_TOL = 1e-11
+_MIN_LFILTER_RUN = 8
+
+
+def _kalman_scalar_step(
+    val: float, l_cur: float, b_cur: float, c00: float, c01: float, c11: float,
+    phi: float, phi2: float, level_snr: float, slope_snr: float,
+) -> tuple[float, float, float, float, float, bool]:
+    l_p, b_p = l_cur + phi * b_cur, phi * b_cur
+    q00 = c00 + 2.0 * phi * c01 + phi2 * c11 + level_snr
+    q01, q11 = phi * (c01 + phi * c11), phi2 * c11 + slope_snr
+    if not math.isfinite(val):
+        return l_p, b_p, q00, q01, q11, False
+    inv_s, inn = 1.0 / (q00 + 1.0), val - l_p
+    nc00, nc01, nc11 = q00 * inv_s, q01 * inv_s, max(0.0, q11 - (q01 * q01) * inv_s)
+    converged = max(abs(nc00 - c00), abs(nc01 - c01), abs(nc11 - c11)) < _STEADY_TOL
+    return l_p + nc00 * inn, b_p + nc01 * inn, nc00, nc01, nc11, converged
+
+
+def _kalman_lfilter_run(
+    seg: NDArray[np.float64], l_cur: float, b_cur: float, k0: float, k1: float, phi: float
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    m = 1.0 - k0
+    a1 = -(m + phi * (1.0 - k1))
+    a2 = m * phi
+    a = np.array([1.0, a1, a2], dtype=np.float64)
+    b_l = np.array([k0, phi * (k1 - k0), 0.0], dtype=np.float64)
+    zi_l = np.array([m * l_cur + m * phi * b_cur, -a2 * l_cur], dtype=np.float64)
+    b_b = np.array([k1, -k1, 0.0], dtype=np.float64)
+    zi_b = np.array([-k1 * l_cur + phi * (1.0 - k1) * b_cur, -a2 * b_cur], dtype=np.float64)
+    lvl_seg, _ = lfilter(b_l, a, seg, zi=zi_l)
+    slp_seg, _ = lfilter(b_b, a, seg, zi=zi_b)
+    return np.asarray(lvl_seg, dtype=np.float64), np.asarray(slp_seg, dtype=np.float64)
+
+
+def _next_nonfinite_indices(residuals: NDArray[np.float64]) -> NDArray[np.intp]:
+    nan_pos = np.flatnonzero(~np.isfinite(residuals))
+    sentinel = np.array([residuals.size], dtype=np.intp)
+    return sentinel if nan_pos.size == 0 else np.concatenate((nan_pos, sentinel))
+
+
 def _filter_kalman(
     residuals: NDArray[np.float64], phi: float, level_snr: float, slope_snr: float
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     n, phi2 = residuals.size, phi * phi
-    lvl, slp = np.zeros(n, dtype=np.float64), np.zeros(n, dtype=np.float64)
-    p00, p01 = np.ones(n, dtype=np.float64), np.zeros(n, dtype=np.float64)
+    lvl, slp, p00, p01 = np.zeros(n), np.zeros(n), np.ones(n), np.zeros(n)
     p11 = np.full(n, slope_snr / max(1.0 - phi2, 1e-4), dtype=np.float64)
+    if n == 0:
+        return lvl, slp, p00, p01, p11
     l_cur, b_cur, c00, c01, c11, started = 0.0, 0.0, 1.0, 0.0, float(p11[0]), False
-    for i in range(n):
+    nan_stops, stop_ptr, i = _next_nonfinite_indices(residuals), 0, 0
+    while i < n:
         val = float(residuals[i])
         if not started:
             if math.isfinite(val):
                 l_cur, started = val, True
-        else:
-            l_p, b_p = l_cur + phi * b_cur, phi * b_cur
-            q00 = c00 + 2.0 * phi * c01 + phi2 * c11 + level_snr
-            q01, q11 = phi * (c01 + phi * c11), phi2 * c11 + slope_snr
-            if math.isfinite(val):
-                inv_s, inn = 1.0 / (q00 + 1.0), val - l_p
-                l_cur, b_cur = l_p + q00 * inv_s * inn, b_p + q01 * inv_s * inn
-                c00, c01, c11 = q00 * inv_s, q01 * inv_s, max(0.0, q11 - (q01 * q01) * inv_s)
-            else:
-                l_cur, b_cur, c00, c01, c11 = l_p, b_p, q00, q01, q11
-        lvl[i], slp[i], p00[i], p01[i], p11[i] = l_cur, b_cur, c00, c01, c11
+            lvl[i], slp[i], p00[i], p01[i], p11[i], i = l_cur, b_cur, c00, c01, c11, i + 1
+            continue
+        l_cur, b_cur, c00, c01, c11, converged = _kalman_scalar_step(
+            val, l_cur, b_cur, c00, c01, c11, phi, phi2, level_snr, slope_snr
+        )
+        lvl[i], slp[i], p00[i], p01[i], p11[i], i = l_cur, b_cur, c00, c01, c11, i + 1
+        if converged and i < n:
+            while int(nan_stops[stop_ptr]) < i:
+                stop_ptr += 1
+            run_end = int(nan_stops[stop_ptr])
+            if run_end - i >= _MIN_LFILTER_RUN:
+                lvl[i:run_end], slp[i:run_end] = _kalman_lfilter_run(residuals[i:run_end], l_cur, b_cur, c00, c01, phi)
+                p00[i:run_end], p01[i:run_end], p11[i:run_end] = c00, c01, c11
+                l_cur, b_cur, i = float(lvl[run_end - 1]), float(slp[run_end - 1]), run_end
     return lvl, slp, p00, p01, p11
 
 

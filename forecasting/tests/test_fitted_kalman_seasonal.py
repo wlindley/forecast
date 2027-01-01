@@ -6,6 +6,7 @@ import math
 import unittest
 
 import numpy as np
+from numpy.typing import NDArray
 
 from forecast_data import INTERVAL_SECONDS
 from forecasting.artifact_store import InMemoryForecasterStore
@@ -119,6 +120,40 @@ class FittedKalmanSeasonalTest(unittest.TestCase):
         fc_cold = cold.predict(short_ctx, ForecastRequest(short_ctx.as_of_utc, 3600, 0.999))
         assert fc_cold is not None
         self.assertIn(("cold_start", "true"), fc_cold.metadata)
+
+    def test_lfilter_kalman_matches_scalar_reference_with_nan_gaps_and_edges(self) -> None:
+        from forecasting.trainable.fitted_kalman_seasonal import _filter_kalman
+
+        rng = np.random.default_rng(123)
+        gapped = rng.normal(0.0, 10.0, size=1500)
+        gapped[:5], gapped[200:203], gapped[600:625], gapped[-4:] = np.nan, np.nan, np.nan, np.nan
+        for arr in (np.empty(0), np.full(12, np.nan), rng.normal(0.0, 5.0, size=1200), gapped):
+            for phi, l_snr, s_snr in ((0.90, 0.25, 0.02), (0.30, 0.05, 0.001), (0.97, 2.0, 0.5)):
+                fast = _filter_kalman(arr, phi, l_snr, s_snr)
+                slow = _reference_filter_kalman(arr, phi, l_snr, s_snr)
+                for a, b in zip(fast, slow, strict=True):
+                    np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-9)
+
+
+def _reference_filter_kalman(
+    res: NDArray[np.float64], phi: float, l_snr: float, s_snr: float
+) -> tuple[NDArray[np.float64], ...]:
+    from forecasting.trainable.fitted_kalman_seasonal import _kalman_scalar_step
+
+    n, phi2 = res.size, phi * phi
+    lvl, slp = np.zeros(n), np.zeros(n)
+    p00, p01 = np.ones(n), np.zeros(n)
+    p11 = np.full(n, s_snr / max(1.0 - phi2, 1e-4))
+    l_c, b_c, c00, c01, c11, started = 0.0, 0.0, 1.0, 0.0, float(p11[0]) if n else 0.0, False
+    for i in range(n):
+        v = float(res[i])
+        if not started:
+            if math.isfinite(v):
+                l_c, started = v, True
+        else:
+            l_c, b_c, c00, c01, c11, _ = _kalman_scalar_step(v, l_c, b_c, c00, c01, c11, phi, phi2, l_snr, s_snr)
+        lvl[i], slp[i], p00[i], p01[i], p11[i] = l_c, b_c, c00, c01, c11
+    return lvl, slp, p00, p01, p11
 
 
 if __name__ == "__main__":
