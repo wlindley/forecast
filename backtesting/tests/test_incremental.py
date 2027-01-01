@@ -295,6 +295,28 @@ class PlanIncrementalRunTest(unittest.TestCase):
                 self.assertEqual({s.spec.name for s in tplan.selected}, expected_names)
                 self.assertTrue(all(s.reasons == ("source_modified",) for s in tplan.selected))
 
+        covered_1w = CandidateRegistry(
+            updated_at_utc=W1_END,
+            candidates=tuple(
+                _make_record(spec.name, spec.version, horizon_seconds=604_800, artifact_id=f"{spec.name}-art")
+                for spec in reg.trainable_specs
+            ),
+        )
+        tplan_crest = plan_incremental_run(
+            RunMode.TRAIN_AND_VERIFY, reg, covered_1w, series_ids=CANONICAL_SERIES,
+            horizon_seconds=604_800,
+            changed_files=("forecasting/trainable/_temporal_hier_chronos_crest.py",),
+            repo_root=REPO_ROOT,
+        )
+        self.assertEqual({s.spec.name for s in tplan_crest.selected}, {"temporal_hier_chronos"})
+        tplan_c3_1w = plan_incremental_run(
+            RunMode.TRAIN_AND_VERIFY, reg, covered_1w, series_ids=CANONICAL_SERIES,
+            horizon_seconds=604_800,
+            changed_files=("forecasting/baselines/_chronos3_runtime.py",),
+            repo_root=REPO_ROOT,
+        )
+        self.assertEqual({s.spec.name for s in tplan_c3_1w.selected}, {"calibrated_chronos3", "temporal_hier_chronos"})
+
     def test_fast_baseline_and_helper_edits_cascade_to_fast_tier_only(self) -> None:
         from forecasting import ComputeTier
 
