@@ -50,8 +50,14 @@ _IGNORED_RUNTIME_FILES = frozenset({
 })
 _BASELINE_HELPER_PREFIX_MODELS: dict[str, tuple[str, ...]] = {
     "_chronos2_": ("chronos2_small", "calibrated_chronos"),
-    "_chronos3_": ("chronos3_tiny", "calibrated_chronos3"),
-    "_chronos_": ("chronos2_small", "chronos3_tiny", "calibrated_chronos", "calibrated_chronos3"),
+    "_chronos3_": ("chronos3_tiny", "calibrated_chronos3", "temporal_hier_chronos"),
+    "_chronos_": (
+        "chronos2_small",
+        "chronos3_tiny",
+        "calibrated_chronos",
+        "calibrated_chronos3",
+        "temporal_hier_chronos",
+    ),
     "_evt_": ("evt_pot_residual",),
     "_hedge_": ("pinball_hedge_ensemble",),
 }
