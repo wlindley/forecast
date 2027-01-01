@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import math
 import unittest
@@ -16,7 +17,6 @@ from forecasting.canonical import (
     HORIZON_1W_SECONDS,
 )
 from forecasting.models import (
-    ArtifactManifest,
     ArtifactProvenance,
     ForecastContext,
     ForecastRequest,
@@ -256,14 +256,12 @@ class TemporalHierChronosForecasterTest(unittest.TestCase):
         store = InMemoryForecasterStore(reg)
         prov = ArtifactProvenance("thc-1", (hp,), _T0, HORIZON_1W_SECONDS, 0.999, ctx.as_of_utc)
         store.save(fitted, prov)
-        loaded = store.load("thc-1").forecaster
+        loaded_entry = store.load("thc-1")
+        loaded = loaded_entry.forecaster
         self.assertEqual(loaded.spec.name, TEMPORAL_HIER_CHRONOS_MODEL_NAME)
         self.assertEqual(loaded.spec.version, TEMPORAL_HIER_CHRONOS_MODEL_VERSION)
 
-        bad_manifest = ArtifactManifest(
-            "thc-bad", TEMPORAL_HIER_CHRONOS_MODEL_NAME, TEMPORAL_HIER_CHRONOS_MODEL_VERSION,
-            "999", "sha", 0, prov,
-        )
+        bad_manifest = replace(loaded_entry.manifest, format_version="999")
         with self.assertRaises(ValueError):
             codec.deserialize(raw, bad_manifest)
 
