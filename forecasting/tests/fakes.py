@@ -210,6 +210,13 @@ class FakeChronos2Backend(Chronos2Backend):
         self._spread = spread
         self._tail_df = tail_df
         self.requests: list[Chronos2InferenceRequest] = []
+        self.batch_sizes: list[int] = []
+
+    def predict_quantiles_batch(
+        self, requests: Sequence[Chronos2InferenceRequest]
+    ) -> list[NDArray[np.float64]]:
+        self.batch_sizes.append(len(requests))
+        return [self.predict_quantiles(req) for req in requests]
 
     def predict_quantiles(self, request: Chronos2InferenceRequest) -> NDArray[np.float64]:
         self.requests.append(request)

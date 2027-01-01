@@ -275,7 +275,10 @@ class PlanIncrementalRunTest(unittest.TestCase):
 
         covered_trainable = CandidateRegistry(
             updated_at_utc=W1_END,
-            candidates=tuple(_make_record(name, artifact_id=f"{name}-art") for name in reg.trainable_names),
+            candidates=tuple(
+                _make_record(spec.name, spec.version, artifact_id=f"{spec.name}-art")
+                for spec in reg.trainable_specs
+            ),
         )
         trainable_cases = (
             ("forecasting/baselines/_chronos2_runtime.py", {"calibrated_chronos"}),

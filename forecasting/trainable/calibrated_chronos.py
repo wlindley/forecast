@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
+from datetime import datetime
 import json
 import math
 from zoneinfo import ZoneInfo
@@ -51,18 +52,22 @@ from forecasting.models import (
 from forecasting.trainable._oof_tail import (
     EvtConformalTail,
     cold_start_tail,
+    decode_v1_json,
+    decode_versioned_json,
     deserialize_series_tails,
-    fit_per_series_tails,
+    encode_versioned_json,
+    fit_family_conformal_tails,
     predict_tail_quantile,
     select_series_tail,
     serialize_series_tails,
 )
-from forecasting.trainable._series import extract_series_grid
+from forecasting.trainable._series import DenseSeriesGrid, extract_series_grid
 
 CALIBRATED_CHRONOS_MODEL_NAME = "calibrated_chronos"
 CALIBRATED_CHRONOS3_MODEL_NAME = "calibrated_chronos3"
-CALIBRATED_CHRONOS_MODEL_VERSION = "1"
-CALIBRATED_CHRONOS_FORMAT_VERSION = "1"
+CALIBRATED_CHRONOS_MODEL_VERSION = "2"
+CALIBRATED_CHRONOS_FORMAT_VERSION = "2"
+_CALIBRATED_CHRONOS_V1_VERSION = "1"
 CHRONOS2_BACKBONE = "chronos2"
 CHRONOS3_BACKBONE = "chronos3"
 VALID_BACKBONES = frozenset({CHRONOS2_BACKBONE, CHRONOS3_BACKBONE})
@@ -81,11 +86,11 @@ class CalibratedChronosConfig:
 
     model_id: str = DEFAULT_CHRONOS_MODEL_ID
     device: str = "cpu"
-    train_lookback_seconds: int = 45 * _SECONDS_PER_DAY
+    train_lookback_seconds: int = 60 * _SECONDS_PER_DAY
     predict_lookback_seconds: int = 30 * _SECONDS_PER_DAY
     max_staleness_seconds: int = 3600
     context_steps: int = 512
-    calibration_origins: int = 48
+    origins_per_series: int = 28
     min_valid_points: int = 24
     normalize_by_active_entities: bool = True
     use_calendar_covariates: bool = True
@@ -101,7 +106,7 @@ class CalibratedChronosConfig:
         if stale > plb:
             raise ValueError("max_staleness_seconds must be <= predict_lookback_seconds")
         ctx_steps = require_pos_int(self.context_steps, "context_steps")
-        require_pos_int(self.calibration_origins, "calibration_origins")
+        require_pos_int(self.origins_per_series, "origins_per_series")
         require_pos_int(self.min_valid_points, "min_valid_points")
         if self.backbone not in VALID_BACKBONES:
             raise ValueError(f"backbone must be one of {sorted(VALID_BACKBONES)}, got {self.backbone!r}")
@@ -137,6 +142,22 @@ class CalibratedChronosConfig:
             **data,
         }
         return cls(**merged)  # type: ignore[arg-type]
+
+    @classmethod
+    def from_v1_dict(cls, data: Mapping[str, object]) -> tuple[CalibratedChronosConfig, int]:
+        all_keys = ({f.name for f in fields(cls)} - {"origins_per_series"}) | {"calibration_origins"}
+        required = all_keys - _OPTIONAL_CONFIG_KEYS
+        keys = set(data)
+        if not (required <= keys <= all_keys):
+            raise ValueError(f"Invalid v1 CalibratedChronosConfig keys: {sorted(data)}")
+        cal_origins = require_pos_int(data["calibration_origins"], "calibration_origins")
+        mapped: dict[str, object] = {
+            "backbone": CHRONOS2_BACKBONE,
+            "symmetric_averaging": False,
+            **{k: v for k, v in data.items() if k != "calibration_origins"},
+        }
+        mapped["origins_per_series"] = max(4, cal_origins // 15)
+        return cls(**mapped), cal_origins  # type: ignore[arg-type]
 
 
 def default_chronos3_calibrated_config() -> CalibratedChronosConfig:
@@ -187,6 +208,7 @@ def _neutral_cold_start_tail() -> EvtConformalTail:
         fallback_scale=1e-6,
         n_samples=0,
         n_exceedances=0,
+        n_eff=1.0,
     )
 
 
@@ -250,15 +272,14 @@ def _anchor_from_pair(
     return _ChronosAnchor(q50, q99, q99, max(q99 - q50, q95 - q50, _SPREAD_EPS))
 
 
-def _infer_chronos_pair(
-    backend: ChronosBackend,
+def _build_chronos_request(
     values: NDArray[np.float64],
     timestamps_utc: NDArray[np.int64],
     step_sec: int,
     pred_len: int,
     tz: ZoneInfo,
     config: CalibratedChronosConfig,
-) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None:
+) -> ChronosInferenceRequest | None:
     bucket_steps = max(1, step_sec // INTERVAL_SECONDS)
     target, past_ts = _downsample_grid(values, timestamps_utc, bucket_steps, config.context_steps)
     if int(np.sum(np.isfinite(target))) < config.min_valid_points:
@@ -268,10 +289,31 @@ def _infer_chronos_pair(
     past_cov = build_calendar_covariates(past_ts, tz) if config.use_calendar_covariates else {}
     fut_cov = build_calendar_covariates(future_ts, tz) if config.use_calendar_covariates else {}
     quantiles = C3_NATIVE_QUANTILES if config.backbone == CHRONOS3_BACKBONE else C2_NATIVE_QUANTILES
-    q_mat = backend.predict_quantiles(ChronosInferenceRequest(target, past_cov, fut_cov, req_len, quantiles))
+    return ChronosInferenceRequest(target, past_cov, fut_cov, req_len, quantiles)
+
+
+def _extract_pair(
+    q_mat: NDArray[np.float64], bucket_steps: int
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     row_lo = np.asarray(q_mat[-2 if bucket_steps > 1 else -1], dtype=np.float64)
     row_hi = np.asarray(q_mat[-1], dtype=np.float64)
     return row_lo, row_hi
+
+
+def _infer_chronos_pair(
+    backend: ChronosBackend,
+    values: NDArray[np.float64],
+    timestamps_utc: NDArray[np.int64],
+    step_sec: int,
+    pred_len: int,
+    tz: ZoneInfo,
+    config: CalibratedChronosConfig,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None:
+    req = _build_chronos_request(values, timestamps_utc, step_sec, pred_len, tz, config)
+    if req is None:
+        return None
+    bucket_steps = max(1, step_sec // INTERVAL_SECONDS)
+    return _extract_pair(backend.predict_quantiles(req), bucket_steps)
 
 
 def _infer_chronos_anchor(
@@ -306,8 +348,8 @@ def _infer_chronos_anchor(
 
 def _calibrated_description(backbone: str) -> str:
     if backbone == CHRONOS3_BACKBONE:
-        return "Multi-scale Chronos-3 adapter with per-series native q999-anchored EVT-conformal calibration."
-    return "Multi-scale Chronos-2/3 adapter with per-series q99-anchored EVT-conformal calibration."
+        return "Multi-scale Chronos-3 adapter with family-scoped native q999-anchored ExtremeConformal calibration."
+    return "Multi-scale Chronos-2/3 adapter with family-scoped ExtremeConformal calibration."
 
 
 class CalibratedChronosForecaster(Forecaster):
@@ -318,21 +360,26 @@ class CalibratedChronosForecaster(Forecaster):
         *,
         bias: float,
         tail: EvtConformalTail,
+        family_tails: Mapping[str, EvtConformalTail] | None = None,
         series_tails: Mapping[str, EvtConformalTail] | None = None,
         is_cold_start: bool = False,
         backend: ChronosBackend | None = None,
         model_name: str = CALIBRATED_CHRONOS_MODEL_NAME,
+        model_version: str = CALIBRATED_CHRONOS_MODEL_VERSION,
+        v1_calibration_origins: int | None = None,
     ) -> None:
         self._config = config
         self._bias = require_finite_float(bias, "bias")
         self._tail = tail
+        self._family_tails = dict(family_tails or {})
         self._series_tails = dict(series_tails or {})
         self._is_cold_start = is_cold_start
+        self._v1_calibration_origins = v1_calibration_origins
         self._backend = _build_backend(config, backend)
         self._anchor_cache: _AnchorCache = {}
         self._spec = ForecasterSpec(
             name=require_non_empty_str(model_name, "model_name", trimmed=True),
-            version=CALIBRATED_CHRONOS_MODEL_VERSION,
+            version=model_version,
             history=HistorySpec(lookback_seconds=config.predict_lookback_seconds),
             description=_calibrated_description(config.backbone),
             compute_tier=ComputeTier.HEAVY,
@@ -346,22 +393,50 @@ class CalibratedChronosForecaster(Forecaster):
     def config(self) -> CalibratedChronosConfig:
         return self._config
 
+    @property
+    def tail(self) -> EvtConformalTail:
+        return self._tail
+
+    @property
+    def family_tails(self) -> Mapping[str, EvtConformalTail]:
+        return self._family_tails
+
+    @property
+    def series_tails(self) -> Mapping[str, EvtConformalTail]:
+        return self._series_tails
+
     def to_payload(self) -> dict[str, object]:
         return {
             "config": self._config.to_dict(),
+            "bias": self._bias,
+            "tail": self._tail.to_dict(),
+            "family_tails": serialize_series_tails(self._family_tails),
+            "series_tails": serialize_series_tails(self._series_tails),
+            "is_cold_start": self._is_cold_start,
+        }
+
+    def to_v1_payload(self) -> dict[str, object]:
+        cfg_dict = {k: v for k, v in self._config.to_dict().items() if k != "origins_per_series"}
+        cfg_dict["calibration_origins"] = (
+            self._v1_calibration_origins if self._v1_calibration_origins is not None else self._config.origins_per_series * 15
+        )
+        return {
+            "config": cfg_dict,
             "bias": self._bias,
             "tail": self._tail.to_dict(),
             "series_tails": serialize_series_tails(self._series_tails),
             "is_cold_start": self._is_cold_start,
         }
 
-    def _calibrated_value(self, series_id: str, anchor: _ChronosAnchor, target_q: float) -> float:
+    def _calibrated_value(
+        self, series_id: str, anchor: _ChronosAnchor, target_q: float, local_hour: int
+    ) -> float:
         if target_q <= 0.50:
             return anchor.q50
         if target_q <= 0.99:
             return anchor.q50 + ((target_q - 0.50) / 0.49) * (anchor.q99 - anchor.q50)
-        tail = select_series_tail(series_id, self._series_tails, self._tail)
-        raw_z = predict_tail_quantile(tail, target_q)
+        tail = select_series_tail(series_id, self._series_tails, self._tail, family_tails=self._family_tails)
+        raw_z = predict_tail_quantile(tail, target_q, local_hour=local_hour)
         if self._config.backbone == CHRONOS3_BACKBONE:
             return max(anchor.q99, anchor.q_upper + (self._bias + raw_z) * anchor.spread)
         return anchor.q99 + (self._bias + max(raw_z, 0.0)) * anchor.spread
@@ -376,49 +451,87 @@ class CalibratedChronosForecaster(Forecaster):
         staleness = request.origin_utc - grid.latest_ts
         if staleness > self._config.max_staleness_seconds:
             return None
+        tz = ZoneInfo(context.timezone)
         h_eff = max(INTERVAL_SECONDS, request.target_utc - context.as_of_utc)
         anchor = _infer_chronos_anchor(
-            self._backend, grid.values, grid.timestamps_utc, h_eff, ZoneInfo(context.timezone), self._config,
+            self._backend, grid.values, grid.timestamps_utc, h_eff, tz, self._config,
             target_utc=request.target_utc, cache=self._anchor_cache,
             series_id=context.series.canonical_id, scale=grid.scale,
         )
         if anchor is None:
             return None
-        raw_pred = self._calibrated_value(context.series.canonical_id, anchor, request.target_quantile)
-        meta = (
-            ("backbone", self._config.backbone),
-            ("cold_start", str(self._is_cold_start).lower()),
-            ("staleness_seconds", str(staleness)),
-        )
+        target_hour = datetime.fromtimestamp(request.target_utc, tz).hour
+        raw_pred = self._calibrated_value(context.series.canonical_id, anchor, request.target_quantile, target_hour)
+        meta = (("backbone", self._config.backbone), ("cold_start", str(self._is_cold_start).lower()), ("staleness_seconds", str(staleness)))
         return Forecast(
             context.series, request.origin_utc, request.horizon_seconds, request.target_quantile,
             raw_pred * grid.scale, self._spec.name, self._spec.version, meta,
         )
 
 
-def _sample_series_scores(
-    ctx: ForecastContext, backend: ChronosBackend, h_steps: int, horizon_seconds: int,
-    per_series: int, config: CalibratedChronosConfig,
-    scores: list[float], ts_list: list[int], sids: list[str],
-) -> None:
-    grid = extract_series_grid(ctx, config.train_lookback_seconds, config.normalize_by_active_entities)
-    if grid.values.size <= h_steps + config.min_valid_points:
-        return
-    tz = ZoneInfo(ctx.timezone)
-    lo, hi = config.min_valid_points, grid.values.size - h_steps - 1
-    sid = ctx.series.canonical_id
-    for idx in np.unique(np.linspace(lo, hi, num=min(per_series, hi - lo + 1), dtype=np.intp)):
+def _origin_indices_for_grid(
+    grid_size: int, h_steps: int, step_sec: int, config: CalibratedChronosConfig
+) -> NDArray[np.intp]:
+    bucket_steps = max(1, step_sec // INTERVAL_SECONDS)
+    min_steps = config.min_valid_points * bucket_steps
+    hi = grid_size - h_steps - 1
+    pad = (bucket_steps - 1) if bucket_steps > 1 else 0
+    lo = min_steps + pad if (min_steps + pad) <= hi else min_steps
+    if lo > hi:
+        return np.empty(0, dtype=np.intp)
+    return np.unique(np.linspace(lo, hi, num=min(config.origins_per_series, hi - lo + 1), dtype=np.intp))
+
+
+def _collect_series_requests(
+    grid: DenseSeriesGrid, tz: ZoneInfo, h_steps: int, horizon_seconds: int,
+    step_sec: int, pred_len: int, config: CalibratedChronosConfig,
+) -> tuple[list[ChronosInferenceRequest], list[tuple[int, float, int, float]]]:
+    idxs = _origin_indices_for_grid(grid.values.size, h_steps, step_sec, config)
+    requests: list[ChronosInferenceRequest] = []
+    req_by_end: dict[int, int] = {}
+    entries: list[tuple[int, float, int, float]] = []
+    for idx in idxs:
         fut = float(grid.values[idx + h_steps])
         if not math.isfinite(fut):
             continue
-        anchor = _infer_chronos_anchor(
-            backend, grid.values[: idx + 1], grid.timestamps_utc[: idx + 1], horizon_seconds, tz, config,
-            target_utc=int(grid.timestamps_utc[idx]) + horizon_seconds,
-        )
-        if anchor is not None:
-            scores.append((fut - anchor.q_upper) / anchor.spread)
-            ts_list.append(int(grid.timestamps_utc[idx]))
-            sids.append(sid)
+        a_vals, a_ts, aligned_end = _align_to_bucket_end(grid.values[: idx + 1], grid.timestamps_utc[: idx + 1], step_sec)
+        req_idx = req_by_end.get(aligned_end) if step_sec > INTERVAL_SECONDS else None
+        if req_idx is None:
+            req = _build_chronos_request(a_vals, a_ts, step_sec, pred_len, tz, config)
+            if req is None:
+                continue
+            req_idx = len(requests)
+            requests.append(req)
+            if step_sec > INTERVAL_SECONDS:
+                req_by_end[aligned_end] = req_idx
+        target_utc = int(grid.timestamps_utc[idx]) + horizon_seconds
+        frac = 0.0 if step_sec <= INTERVAL_SECONDS else (target_utc - (aligned_end + pred_len * step_sec)) / float(step_sec)
+        entries.append((req_idx, fut, target_utc, frac))
+    return requests, entries
+
+
+def _sample_series_scores(
+    ctx: ForecastContext, backend: ChronosBackend, h_steps: int, horizon_seconds: int,
+    config: CalibratedChronosConfig,
+    scores: list[float], ts_list: list[int], sids: list[str],
+) -> None:
+    grid = extract_series_grid(ctx, config.train_lookback_seconds, config.normalize_by_active_entities)
+    step_sec = _step_seconds_for_horizon(horizon_seconds)
+    pred_len = max(1, math.ceil(horizon_seconds / step_sec))
+    bucket_steps = max(1, step_sec // INTERVAL_SECONDS)
+    requests, entries = _collect_series_requests(
+        grid, ZoneInfo(ctx.timezone), h_steps, horizon_seconds, step_sec, pred_len, config
+    )
+    if not requests:
+        return
+    q_mats = backend.predict_quantiles_batch(requests)
+    sid = ctx.series.canonical_id
+    for req_idx, fut, target_utc, frac in entries:
+        row_lo, row_hi = _extract_pair(q_mats[req_idx], bucket_steps)
+        anchor = _anchor_from_pair(row_lo, row_hi, frac, config.backbone)
+        scores.append((fut - anchor.q_upper) / anchor.spread)
+        ts_list.append(target_utc)
+        sids.append(sid)
 
 
 def _sample_calibration_scores(
@@ -428,9 +541,8 @@ def _sample_calibration_scores(
     scores: list[float] = []
     ts_list: list[int] = []
     sids: list[str] = []
-    per_series = max(4, config.calibration_origins // max(len(contexts), 1))
     for ctx in contexts:
-        _sample_series_scores(ctx, backend, h_steps, horizon_seconds, per_series, config, scores, ts_list, sids)
+        _sample_series_scores(ctx, backend, h_steps, horizon_seconds, config, scores, ts_list, sids)
     return np.asarray(scores, dtype=np.float64), np.asarray(ts_list, dtype=np.int64), sids
 
 
@@ -474,23 +586,69 @@ class CalibratedChronosTrainable(TrainableForecaster):
         contexts = validate_fit_inputs(
             training_contexts, horizon_seconds=horizon_seconds, target_quantile=target_quantile
         )
-        scores, ts_arr, sids = _sample_calibration_scores(contexts, self._backend, horizon_seconds, self._config)
+        scores, target_ts_arr, sids = _sample_calibration_scores(contexts, self._backend, horizon_seconds, self._config)
         if scores.size < 4:
             cold_tail = (
                 _neutral_cold_start_tail()
                 if self._config.backbone == CHRONOS3_BACKBONE
-                else cold_start_tail(0.25)
+                else cold_start_tail(0.25, n_eff=1.0)
             )
             return CalibratedChronosForecaster(
                 self._config, bias=0.0, tail=cold_tail,
                 is_cold_start=True, backend=self._backend, model_name=self._spec.name,
             )
-        global_tail, series_tails = fit_per_series_tails(
-            scores, ts_arr, sids, cluster_gap_seconds=horizon_seconds, min_series_samples=8
+        tz_map = {ctx.series.canonical_id: ctx.timezone for ctx in contexts}
+        cal = fit_family_conformal_tails(
+            scores, target_ts_arr, sids, horizon_seconds=horizon_seconds,
+            timezones=tz_map, use_tod_scaling=True, min_series_samples=8,
         )
         return CalibratedChronosForecaster(
-            self._config, bias=0.0, tail=global_tail, series_tails=series_tails,
-            is_cold_start=False, backend=self._backend, model_name=self._spec.name,
+            self._config, bias=0.0, tail=cal.prior_tail, family_tails=cal.family_tails,
+            series_tails=cal.series_tails, is_cold_start=False, backend=self._backend, model_name=self._spec.name,
+        )
+
+
+class CalibratedChronosV1Codec(ForecasterCodec):
+
+    def __init__(self, model_name: str = CALIBRATED_CHRONOS_MODEL_NAME) -> None:
+        self._model_name = require_non_empty_str(model_name, "model_name", trimmed=True)
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    @property
+    def model_version(self) -> str:
+        return _CALIBRATED_CHRONOS_V1_VERSION
+
+    @property
+    def format_version(self) -> str:
+        return _CALIBRATED_CHRONOS_V1_VERSION
+
+    def serialize(self, forecaster: Forecaster) -> bytes:
+        if not isinstance(forecaster, CalibratedChronosForecaster):
+            raise TypeError(f"Expected CalibratedChronosForecaster, got {type(forecaster).__name__}")
+        if forecaster.spec.name != self._model_name:
+            raise ValueError(f"Expected model_name {self._model_name!r}, got {forecaster.spec.name!r}")
+        if forecaster.spec.version != _CALIBRATED_CHRONOS_V1_VERSION:
+            raise ValueError(f"CalibratedChronosV1Codec cannot serialize version {forecaster.spec.version!r}")
+        return json.dumps(forecaster.to_v1_payload(), sort_keys=True).encode("utf-8")
+
+    def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> CalibratedChronosForecaster:
+        data = decode_v1_json(payload, manifest.format_version, "CalibratedChronosForecaster")
+        raw_cfg = data["config"]
+        if not isinstance(raw_cfg, Mapping):
+            raise ValueError("Invalid v1 CalibratedChronosConfig payload")
+        cfg, cal_origins = CalibratedChronosConfig.from_v1_dict(raw_cfg)
+        return CalibratedChronosForecaster(
+            config=cfg,
+            bias=require_finite_float(data["bias"], "bias"),
+            tail=EvtConformalTail.from_dict(data["tail"]),  # type: ignore[arg-type]
+            series_tails=deserialize_series_tails(data.get("series_tails")),
+            is_cold_start=bool(data.get("is_cold_start", False)),
+            model_name=self._model_name,
+            model_version=_CALIBRATED_CHRONOS_V1_VERSION,
+            v1_calibration_origins=cal_origins,
         )
 
 
@@ -516,24 +674,26 @@ class CalibratedChronosCodec(ForecasterCodec):
             raise TypeError(f"Expected CalibratedChronosForecaster, got {type(forecaster).__name__}")
         if forecaster.spec.name != self._model_name:
             raise ValueError(f"Expected model_name {self._model_name!r}, got {forecaster.spec.name!r}")
-        return json.dumps(forecaster.to_payload(), sort_keys=True).encode("utf-8")
+        if forecaster.spec.version != CALIBRATED_CHRONOS_MODEL_VERSION:
+            raise ValueError(f"CalibratedChronosCodec cannot serialize version {forecaster.spec.version!r}")
+        return encode_versioned_json(forecaster.to_payload(), CALIBRATED_CHRONOS_FORMAT_VERSION)
 
     def deserialize(self, payload: bytes, manifest: ArtifactManifest) -> CalibratedChronosForecaster:
-        if manifest.format_version != CALIBRATED_CHRONOS_FORMAT_VERSION:
-            raise ValueError(
-                f"Unsupported CalibratedChronosCodec format_version {manifest.format_version!r}, "
-                f"expected {CALIBRATED_CHRONOS_FORMAT_VERSION!r}"
-            )
-        data = json.loads(payload.decode("utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError("Invalid CalibratedChronosForecaster payload")
+        data = decode_versioned_json(
+            payload, manifest.format_version, CALIBRATED_CHRONOS_FORMAT_VERSION, "CalibratedChronosForecaster"
+        )
+        raw_cfg = data["config"]
+        if not isinstance(raw_cfg, Mapping):
+            raise ValueError("Invalid CalibratedChronosConfig payload")
         return CalibratedChronosForecaster(
-            config=CalibratedChronosConfig.from_dict(data["config"]),
+            config=CalibratedChronosConfig.from_dict(raw_cfg),
             bias=require_finite_float(data["bias"], "bias"),
-            tail=EvtConformalTail.from_dict(data["tail"]),
+            tail=EvtConformalTail.from_dict(data["tail"]),  # type: ignore[arg-type]
+            family_tails=deserialize_series_tails(data.get("family_tails")),
             series_tails=deserialize_series_tails(data.get("series_tails")),
             is_cold_start=bool(data.get("is_cold_start", False)),
             model_name=self._model_name,
+            model_version=CALIBRATED_CHRONOS_MODEL_VERSION,
         )
 
 
@@ -550,13 +710,19 @@ REGISTRATIONS = (
     TrainableForecasterRegistration(
         spec=CalibratedChronosTrainable().spec,
         factory=_build_calibrated_chronos,
-        codecs=(CalibratedChronosCodec(CALIBRATED_CHRONOS_MODEL_NAME),),
+        codecs=(
+            CalibratedChronosV1Codec(CALIBRATED_CHRONOS_MODEL_NAME),
+            CalibratedChronosCodec(CALIBRATED_CHRONOS_MODEL_NAME),
+        ),
     ),
     TrainableForecasterRegistration(
         spec=CalibratedChronosTrainable(
             default_chronos3_calibrated_config(), model_name=CALIBRATED_CHRONOS3_MODEL_NAME
         ).spec,
         factory=_build_calibrated_chronos3,
-        codecs=(CalibratedChronosCodec(CALIBRATED_CHRONOS3_MODEL_NAME),),
+        codecs=(
+            CalibratedChronosV1Codec(CALIBRATED_CHRONOS3_MODEL_NAME),
+            CalibratedChronosCodec(CALIBRATED_CHRONOS3_MODEL_NAME),
+        ),
     ),
 )

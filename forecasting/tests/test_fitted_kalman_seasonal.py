@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import unittest
 
@@ -8,17 +10,26 @@ import numpy as np
 from forecast_data import INTERVAL_SECONDS
 from forecasting.artifact_store import InMemoryForecasterStore
 from forecasting.models import (
+    ArtifactManifest,
     ArtifactProvenance,
     ForecastContext,
     ForecastRequest,
     HistoryPoint,
+    HistorySpec,
     SeriesHistory,
     SeriesRef,
 )
 from forecasting.registry import default_registry
+from forecasting.trainable._oof_tail import EvtConformalTail
 from forecasting.trainable.fitted_kalman_seasonal import (
+    FITTED_KALMAN_FORMAT_VERSION,
     FITTED_KALMAN_MODEL_NAME,
+    FITTED_KALMAN_MODEL_VERSION,
+    FittedKalmanConfig,
+    FittedKalmanSeasonalCodec,
+    FittedKalmanSeasonalForecaster,
     FittedKalmanSeasonalTrainable,
+    FittedKalmanSeasonalV1Codec,
 )
 
 _T0 = 1_764_547_200
@@ -46,9 +57,11 @@ def _make_context(
 
 
 class FittedKalmanSeasonalTest(unittest.TestCase):
-    def test_registry_discovery_and_artifact_roundtrip(self) -> None:
+    def test_registry_discovery_v2_roundtrip_and_v1_compatibility(self) -> None:
         reg = default_registry((FITTED_KALMAN_MODEL_NAME,))
         self.assertIn(FITTED_KALMAN_MODEL_NAME, reg.trainable_names)
+        self.assertIn((FITTED_KALMAN_MODEL_NAME, "1"), reg.codec_keys)
+        self.assertIn((FITTED_KALMAN_MODEL_NAME, "2"), reg.codec_keys)
         trainer = reg.create_trainable(
             FITTED_KALMAN_MODEL_NAME,
             {"train_lookback_seconds": 5 * 86_400, "predict_lookback_seconds": 5 * 86_400},
@@ -56,10 +69,13 @@ class FittedKalmanSeasonalTest(unittest.TestCase):
         hp = SeriesRef("heatpump", "fleet_total")
         ctx = _make_context(hp, 288 * 5, entities=25)
         fitted = trainer.fit((ctx,), horizon_seconds=3600, target_quantile=0.999)
+        assert isinstance(fitted, FittedKalmanSeasonalForecaster)
+        self.assertIsNone(fitted.series_tails[hp.canonical_id].tod_multipliers)
         store = InMemoryForecasterStore(reg)
-        prov = ArtifactProvenance("kalman-1", (hp,), ctx.as_of_utc, 3600, 0.999, ctx.as_of_utc)
-        store.save(fitted, prov)
-        reloaded = store.load("kalman-1").forecaster
+        prov = ArtifactProvenance("kalman-2", (hp,), ctx.as_of_utc, 3600, 0.999, ctx.as_of_utc)
+        manifest = store.save(fitted, prov)
+        self.assertEqual((manifest.model_version, manifest.format_version), (FITTED_KALMAN_MODEL_VERSION, FITTED_KALMAN_FORMAT_VERSION))
+        reloaded = store.load("kalman-2").forecaster
         req50 = ForecastRequest(origin_utc=ctx.as_of_utc, horizon_seconds=3600, target_quantile=0.50)
         req999 = ForecastRequest(origin_utc=ctx.as_of_utc, horizon_seconds=3600, target_quantile=0.999)
         f50 = reloaded.predict(ctx, req50)
@@ -67,6 +83,24 @@ class FittedKalmanSeasonalTest(unittest.TestCase):
         assert f50 is not None and f999 is not None
         self.assertGreater(f999.predicted_kw, f50.predicted_kw)
         self.assertAlmostEqual(f999.predicted_kw, fitted.predict(ctx, req999).predicted_kw)  # type: ignore[union-attr]
+
+        v1_cfg = FittedKalmanConfig(train_lookback_seconds=5 * 86_400, predict_lookback_seconds=5 * 86_400)
+        v1_tail = EvtConformalTail(0.95, 1.5, 0.5, 0.05, 0.0, 1.5, 2.5, 1.0, 50, 5).to_dict()
+        v1_bytes = json.dumps({
+            "config": v1_cfg.to_dict(), "phi": 0.9, "level_snr": 0.25, "slope_snr": 0.02,
+            "tail": v1_tail, "series_tails": {}, "is_cold_start": False,
+        }, sort_keys=True).encode("utf-8")
+        v1_manifest = ArtifactManifest(
+            "kalman-v1", FITTED_KALMAN_MODEL_NAME, "1", "1", (hp,), ctx.as_of_utc, 3600, 0.999,
+            HistorySpec(v1_cfg.predict_lookback_seconds), ctx.as_of_utc,
+            hashlib.sha256(v1_bytes).hexdigest(), len(v1_bytes),
+        )
+        v1_loaded = FittedKalmanSeasonalV1Codec().deserialize(v1_bytes, v1_manifest)
+        self.assertEqual(v1_loaded.spec.version, "1")
+        self.assertIsNone(v1_loaded.tail.n_eff)
+        self.assertIsNotNone(v1_loaded.predict(ctx, req999))
+        with self.assertRaises(ValueError):
+            FittedKalmanSeasonalCodec().deserialize(v1_bytes, manifest)
 
     def test_joint_fit_multi_horizon_and_cold_start_fallback(self) -> None:
         hp = SeriesRef("heatpump", "fleet_total")

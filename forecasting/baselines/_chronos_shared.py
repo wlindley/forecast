@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -37,6 +37,11 @@ class ChronosBackend(ABC):
 
     @abstractmethod
     def predict_quantiles(self, request: ChronosInferenceRequest) -> NDArray[np.float64]: ...
+
+    def predict_quantiles_batch(
+        self, requests: Sequence[ChronosInferenceRequest]
+    ) -> list[NDArray[np.float64]]:
+        return [self.predict_quantiles(req) for req in requests]
 
 
 @dataclass(frozen=True, slots=True)

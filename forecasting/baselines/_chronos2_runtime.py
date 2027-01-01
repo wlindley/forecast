@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from chronos import Chronos2Pipeline
@@ -39,6 +39,41 @@ def _default_load_pipeline(model_id: str, device: str) -> Any:
     return Chronos2Pipeline.from_pretrained(model_id, device_map=device)
 
 
+def _iter_compatible_chunks(
+    requests: Sequence[ChronosInferenceRequest], batch_size: int
+) -> list[list[ChronosInferenceRequest]]:
+    chunks: list[list[ChronosInferenceRequest]] = []
+    cur: list[ChronosInferenceRequest] = []
+    for req in requests:
+        same_spec = bool(cur) and (
+            cur[0].prediction_length == req.prediction_length and cur[0].quantile_levels == req.quantile_levels
+        )
+        if not cur or (same_spec and len(cur) < batch_size):
+            cur.append(req)
+        else:
+            chunks.append(cur)
+            cur = [req]
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def _coerce_batch_quantiles(
+    raw: Any, batch_len: int, prediction_length: int, n_quantiles: int
+) -> list[NDArray[np.float64]]:
+    raw_q = raw[0] if isinstance(raw, tuple) else raw
+    if isinstance(raw_q, (list, tuple)):
+        if len(raw_q) != batch_len:
+            raise ValueError(f"Chronos-2 backend returned {len(raw_q)} items for batch of {batch_len}")
+        return [coerce_quantile_matrix(item, prediction_length, n_quantiles, label="Chronos-2") for item in raw_q]
+    if batch_len == 1:
+        return [coerce_quantile_matrix(raw_q, prediction_length, n_quantiles, label="Chronos-2")]
+    raise ValueError(f"Chronos-2 backend returned non-sequence output for batch of {batch_len}")
+
+
+_DEFAULT_BATCH_SIZE = 16
+
+
 class TorchChronos2Backend(Chronos2Backend):
 
     def __init__(
@@ -47,10 +82,14 @@ class TorchChronos2Backend(Chronos2Backend):
         device: str = "cpu",
         *,
         load_pipeline: Callable[[str, str], Any] = _default_load_pipeline,
+        batch_size: int = _DEFAULT_BATCH_SIZE,
     ) -> None:
         self._model_id = require_non_empty_str(model_id, "model_id", trimmed=True)
         self._device = require_non_empty_str(device, "device", trimmed=True)
         self._load_pipeline = load_pipeline
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+            raise ValueError(f"batch_size must be a positive int, got {batch_size!r}")
+        self._batch_size = batch_size
         self._pipeline: Any = None
 
     @property
@@ -67,18 +106,25 @@ class TorchChronos2Backend(Chronos2Backend):
         return self._pipeline
 
     def predict_quantiles(self, request: ChronosInferenceRequest) -> NDArray[np.float64]:
+        return self.predict_quantiles_batch((request,))[0]
+
+    def predict_quantiles_batch(
+        self, requests: Sequence[ChronosInferenceRequest]
+    ) -> list[NDArray[np.float64]]:
+        if not requests:
+            return []
         pipeline = self._get_pipeline()
-        item = build_pipeline_item(request)
-        with torch.inference_mode():
-            result = pipeline.predict_quantiles(
-                [item],
-                prediction_length=request.prediction_length,
-                quantile_levels=list(request.quantile_levels),
-            )
-        raw_quantiles = result[0] if isinstance(result, tuple) else result
-        return coerce_quantile_matrix(
-            raw_quantiles, request.prediction_length, len(request.quantile_levels), label="Chronos-2"
-        )
+        outputs: list[NDArray[np.float64]] = []
+        for chunk in _iter_compatible_chunks(requests, self._batch_size):
+            items = [build_pipeline_item(req) for req in chunk]
+            pred_len = chunk[0].prediction_length
+            q_levels = list(chunk[0].quantile_levels)
+            with torch.inference_mode():
+                result = pipeline.predict_quantiles(
+                    items, prediction_length=pred_len, quantile_levels=q_levels
+                )
+            outputs.extend(_coerce_batch_quantiles(result, len(chunk), pred_len, len(q_levels)))
+        return outputs
 
 
 def _student_t_tail_scale(q_anchor: float, q_mid: float, t_anchor: float) -> float:

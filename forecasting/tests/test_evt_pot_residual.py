@@ -14,6 +14,7 @@ import numpy as np
 from forecast_data import INTERVAL_SECONDS
 from forecasting.artifact_store import InMemoryForecasterStore
 from forecasting.base import Forecaster, ForecasterCodec
+from forecasting.baselines._evt_math import decluster_exceedances_with_timestamps
 from forecasting.baselines.evt_pot_residual import (
     EvtPotResidualCodec,
     EvtPotResidualConfig,
@@ -113,9 +114,14 @@ class EvtMathPrimitivesTest(unittest.TestCase):
         vals = np.array([0.5, 2.0, 4.5, 3.0, 0.2, 2.5, 5.0], dtype=np.float64)
         declustered = decluster_exceedances(ts, vals, threshold=1.0, cluster_gap_seconds=3600)
         np.testing.assert_allclose(declustered, np.array([3.5, 1.5, 4.0]))
-        unsorted = decluster_exceedances(ts[::-1], vals[::-1], threshold=1.0, cluster_gap_seconds=3600)
-        np.testing.assert_allclose(unsorted, np.array([3.5, 1.5, 4.0]))
-        self.assertEqual(decluster_exceedances(ts, vals, threshold=10.0, cluster_gap_seconds=3600).size, 0)
+        peaks, peak_ts = decluster_exceedances_with_timestamps(ts, vals, threshold=1.0, cluster_gap_seconds=3600)
+        np.testing.assert_allclose(peaks, np.array([3.5, 1.5, 4.0]))
+        np.testing.assert_array_equal(peak_ts, np.array([7200, 21600, 36000], dtype=np.int64))
+        u_peaks, u_ts = decluster_exceedances_with_timestamps(ts[::-1], vals[::-1], threshold=1.0, cluster_gap_seconds=3600)
+        np.testing.assert_allclose(u_peaks, np.array([3.5, 1.5, 4.0]))
+        np.testing.assert_array_equal(u_ts, np.array([7200, 21600, 36000], dtype=np.int64))
+        empty_p, empty_ts = decluster_exceedances_with_timestamps(ts, vals, threshold=10.0, cluster_gap_seconds=3600)
+        self.assertEqual((empty_p.size, empty_ts.size), (0, 0))
         with self.assertRaises(ValueError):
             decluster_exceedances(ts[:3], vals, threshold=1.0, cluster_gap_seconds=3600)
 
